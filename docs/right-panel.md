@@ -433,7 +433,8 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
   - `detachPage(tabId, screenX, screenY)` → `detachTab { tabId, x, y }` を送ります。
   - Rust の `detach_tab` は次の順に処理します。
     1. `detach_position`：値を検査し、±100000 に収め、y から 28 を引きます。負の座標はほかのモニターとして受け付けます。
-    2. `add_window` → `build_browser_window(slot, Some((x, y)))`
+       - `fit_detached_window`：離した位置の下にあるモニター（無ければいちばん近いモニター）の作業領域に、窓（1200×850）を収めます。収まるときは位置を変えず、はみ出すときは内側へ寄せ、作業領域が窓より小さいときは最小の大きさ（640×480）まで縮めます。作業領域は、モニターごとの倍率で論理座標に直してから比べます。
+    2. `add_window` → `build_browser_window(slot, Some(position), size)`
     3. `register_live`
     4. `move_tab(tab_id, host_id, 0)`
     5. `reparent_tab`
@@ -593,7 +594,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 | macOS の配置 | Mac CI（`native macOS browser panel`）で、実際の AppKit / WKWebView にマウス入力を送り、旧配置ではブックマークが押せないことと、新配置では押せることを確かめています（#132）。「Tauri 製品版全体や利用者の Mac の実行確認とは区別する」と書かれています |
 | macOS の Retina、スリープ復帰、別窓との往復での履歴・ログイン・倍率 | 未確認（`docs/verification.md` の 2026-11-01） |
 | Linux | 仮想 X11 とソフトウェア描画で、実 Tauri / GTK / WebKit のテストを `GDK_SCALE=1/2` で CI 実行しています。GNOME / KDE の実機、Wayland、GPU 描画、aarch64 の実機、署名済み AppImage、BOOTH の実ログインは未確認です（#128） |
-| 強制ダーク | WebView2 で BOOTH のページが暗くなり、画像が元の色のままであることを確かめました（2026-11-14）。macOS / Linux は未検証です |
+| 強制ダーク | WebView2 で BOOTH のページが暗くなり、画像が元の色のままであることを確かめました（2026-11-14）。読み込み中も暗いこと、ログインフォーム、YouTube の埋め込みは 2026-12-12。macOS / Linux は未検証です |
 
 ---
 
@@ -998,13 +999,16 @@ Rust のテストの例（`browser_surface.rs` の `mod tests`）は次のとお
 
 - **Windows（WebView2）**
   - クリック、ドラッグ、分離、復帰と、分離後に履歴・ログイン・入力中の内容が残ることは、2026-11-14 に確かめました。分離すると、表示中ではないタブが前面になることがあります。
+  - 2026-12-12 に次を確かめました（[検証記録](verification.md#v100-の-windows-実機確認2026-12-12)）。
+    - 負の座標の副モニターへの分離で、別窓が離した位置に出る。画面の端で離すと作業領域の内側へ寄る（この確認で見つけて直した）
+    - メニュー表示中はネイティブのページを隠し、閉じると戻る
+    - 閲覧データの削除で、タブがすべて閉じ、専用プロファイルのフォルダが消える
+    - 強制ダークのログインフォーム（BOOTH・pixiv）、YouTube の埋め込み、ページ移動直後（読み込み中から暗い。この確認で見つけた不具合を直したあと）
   - #95 で挙げられた確認項目のうち、次が残っています。
-    - 画面倍率、複数モニター、負の座標で、別窓が離した位置の近くに出るか
+    - 倍率の違うモニターをまたぐ分離
     - 失敗したときにパネルへ戻るか
-    - ドラッグ中やメニュー表示中に、ネイティブ側が操作を遮らないか
-    - 全取得の対象タブが固定されるか
-    - ログアウトで全プロファイルが消えるか
-  - 強制ダークのログインフォーム、YouTube の埋め込み、ページ移動直後の見た目は確認していません。
+    - 実際のマウスでのドラッグ中に、ネイティブ側が操作を遮らないか
+    - 全取得の対象タブが固定されるか（BOOTH のログインが要る）
 - **macOS**
   - 利用者の Mac での製品版全体の確認
   - Retina、スリープ復帰

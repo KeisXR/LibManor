@@ -87,12 +87,15 @@ pub fn is_page_webview(label: &str) -> bool {
 /// A later load evaluates a freshly built string so a toggle does not need a restart.
 /// It only acts in the top frame: the page's `html` invert already covers child
 /// frames, and a second one inside them would turn their media back to negative.
+/// WebView2 runs document-start scripts before the parser has created `html`
+/// (WKWebView runs them after), so the sheet and its marker live on the document,
+/// which exists from the start. Only the `style` fallback waits for `html`.
 pub fn force_dark_script(enabled: bool) -> String {
     let css = serde_json::to_string(FORCE_DARK_CSS).unwrap_or_else(|_| "\"\"".to_string());
     let hosts = serde_json::to_string(OWN_THEME_HOSTS).unwrap_or_else(|_| "[]".to_string());
     let flag = if enabled { "true" } else { "false" };
     format!(
-        r#"(function(){{try{{if(window.top!==window.self)return;}}catch(ignore0){{return;}}var enabled={flag};var OWN_THEME={hosts};var host=String(location.hostname||"").toLowerCase();for(var k=0;k<OWN_THEME.length;k++){{var own=OWN_THEME[k];if(host===own||host.slice(-own.length-1)==="."+own)enabled=false;}}var STYLE_ID="vrclibman-force-dark";var MARK="__vrclibmanForceDarkSheet";var CSS={css};function apply(on){{try{{var doc=document;var root=doc.documentElement;if(!root)return false;var current=root[MARK]||null;var fallback=doc.getElementById(STYLE_ID);if(!on){{if(current&&doc.adoptedStyleSheets){{var kept=[];var list=doc.adoptedStyleSheets;for(var i=0;i<list.length;i++)if(list[i]!==current)kept.push(list[i]);doc.adoptedStyleSheets=kept;}}try{{delete root[MARK];}}catch(ignore){{root[MARK]=null;}}if(fallback&&fallback.getAttribute("data-vrclibman")==="force-dark"&&fallback.parentNode)fallback.parentNode.removeChild(fallback);return true;}}if(current||(fallback&&fallback.getAttribute("data-vrclibman")==="force-dark"))return true;try{{if(typeof CSSStyleSheet==="function"&&doc.adoptedStyleSheets&&CSSStyleSheet.prototype.replaceSync){{var sheet=new CSSStyleSheet();sheet.replaceSync(CSS);var next=[];var existing=doc.adoptedStyleSheets;for(var j=0;j<existing.length;j++)next.push(existing[j]);next.push(sheet);doc.adoptedStyleSheets=next;root[MARK]=sheet;return true;}}}}catch(ignore2){{}}var style=doc.createElement("style");style.id=STYLE_ID;style.setAttribute("data-vrclibman","force-dark");style.textContent=CSS;(doc.head||root).appendChild(style);return true;}}catch(ignore3){{return false;}}}}apply(enabled);}})();"#
+        r#"(function(){{try{{if(window.top!==window.self)return;}}catch(ignore0){{return;}}var enabled={flag};var OWN_THEME={hosts};var host=String(location.hostname||"").toLowerCase();for(var k=0;k<OWN_THEME.length;k++){{var own=OWN_THEME[k];if(host===own||host.slice(-own.length-1)==="."+own)enabled=false;}}var STYLE_ID="vrclibman-force-dark";var MARK="__vrclibmanForceDarkSheet";var CSS={css};function apply(on){{try{{var doc=document;var root=doc.documentElement;var current=doc[MARK]||null;var fallback=doc.getElementById(STYLE_ID);if(!on){{if(current&&doc.adoptedStyleSheets){{var kept=[];var list=doc.adoptedStyleSheets;for(var i=0;i<list.length;i++)if(list[i]!==current)kept.push(list[i]);doc.adoptedStyleSheets=kept;}}try{{delete doc[MARK];}}catch(ignore){{doc[MARK]=null;}}if(fallback&&fallback.getAttribute("data-vrclibman")==="force-dark"&&fallback.parentNode)fallback.parentNode.removeChild(fallback);return true;}}if(current||(fallback&&fallback.getAttribute("data-vrclibman")==="force-dark"))return true;try{{if(typeof CSSStyleSheet==="function"&&doc.adoptedStyleSheets&&CSSStyleSheet.prototype.replaceSync){{var sheet=new CSSStyleSheet();sheet.replaceSync(CSS);var next=[];var existing=doc.adoptedStyleSheets;for(var j=0;j<existing.length;j++)next.push(existing[j]);next.push(sheet);doc.adoptedStyleSheets=next;doc[MARK]=sheet;return true;}}}}catch(ignore2){{}}if(!root){{if(typeof MutationObserver==="function"){{var watcher=new MutationObserver(function(){{if(doc.documentElement){{watcher.disconnect();apply(on);}}}});watcher.observe(doc,{{childList:true}});}}return false;}}var style=doc.createElement("style");style.id=STYLE_ID;style.setAttribute("data-vrclibman","force-dark");style.textContent=CSS;(doc.head||root).appendChild(style);return true;}}catch(ignore3){{return false;}}}}apply(enabled);}})();"#
     )
 }
 
@@ -159,6 +162,28 @@ mod tests {
             assert!(!lower.contains("sessionstorage"));
             assert!(!lower.contains("indexeddb"));
         }
+    }
+
+    /// `test/force-dark-document-start.test.mjs` runs this script in Chromium at document
+    /// creation, before `html` exists, the way WebView2 runs it. The copy it reads must be
+    /// the script built here. To refresh it after changing the script:
+    /// `VRCLIBMAN_WRITE_FORCE_DARK_FIXTURE=1 cargo test --lib browser_dark`.
+    #[test]
+    fn the_chromium_test_runs_the_current_document_start_script() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test/fixtures/force-dark-document-start.js"
+        );
+        let script = force_dark_script(true);
+        if std::env::var_os("VRCLIBMAN_WRITE_FORCE_DARK_FIXTURE").is_some() {
+            std::fs::write(fixture, &script).unwrap();
+        }
+        let saved = std::fs::read_to_string(fixture).unwrap_or_default();
+        assert_eq!(
+            saved.trim_end(),
+            script,
+            "test/fixtures/force-dark-document-start.js is out of date"
+        );
     }
 
     #[test]

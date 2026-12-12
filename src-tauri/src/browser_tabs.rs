@@ -61,6 +61,52 @@ pub fn detach_position(x: f64, y: f64) -> Result<(f64, f64), String> {
     Ok((x.clamp(-LIMIT, LIMIT), (y - 28.0).clamp(-LIMIT, LIMIT)))
 }
 
+/// Default and smallest inner size of a separate browser window, in logical pixels.
+pub const WINDOW_SIZE: (f64, f64) = (1200.0, 850.0);
+pub const WINDOW_MIN_SIZE: (f64, f64) = (640.0, 480.0);
+
+/// A monitor's work area (the screen minus the taskbar or Dock), in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkArea {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl WorkArea {
+    /// How far a point is from the area: 0 inside it.
+    fn distance(&self, (x, y): (f64, f64)) -> f64 {
+        let dx = (self.x - x).max(x - (self.x + self.width)).max(0.0);
+        let dy = (self.y - y).max(y - (self.y + self.height)).max(0.0);
+        dx.hypot(dy)
+    }
+}
+
+/// Place a detached window inside the work area under the pointer (or the nearest one), so it never
+/// opens mostly off screen. The window keeps its place near the pointer when it fits, shrinks to the
+/// area when the area is smaller (not below the minimum size), and keeps its top-left corner (the
+/// title bar) on screen otherwise. With no monitors known the place and size are unchanged.
+pub fn fit_detached_window(
+    pointer: (f64, f64),
+    position: (f64, f64),
+    size: (f64, f64),
+    areas: &[WorkArea],
+) -> ((f64, f64), (f64, f64)) {
+    let Some(area) = areas
+        .iter()
+        .filter(|area| area.width > 0.0 && area.height > 0.0)
+        .min_by(|a, b| a.distance(pointer).total_cmp(&b.distance(pointer)))
+    else {
+        return (position, size);
+    };
+    let width = size.0.min(area.width).max(WINDOW_MIN_SIZE.0);
+    let height = size.1.min(area.height).max(WINDOW_MIN_SIZE.1);
+    let x = position.0.min(area.x + area.width - width).max(area.x);
+    let y = position.1.min(area.y + area.height - height).max(area.y);
+    ((x, y), (width, height))
+}
+
 /// A late Destroyed event matches only the generation still registered for that window.
 pub fn destroy_matches(live_generation: Option<u64>, event_generation: u64) -> bool {
     live_generation == Some(event_generation)
@@ -881,6 +927,56 @@ mod tests {
         assert_eq!(tabs.remove(&panel_a).unwrap(), None);
         assert!(tabs.has(&panel_b));
     }
+    #[test]
+    fn a_detached_window_stays_inside_the_work_area_under_the_pointer() {
+        let areas = [
+            WorkArea {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1032.0,
+            },
+            WorkArea {
+                x: -1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1032.0,
+            },
+        ];
+        let size = WINDOW_SIZE;
+        // Fits where it was dropped: unchanged.
+        assert_eq!(
+            fit_detached_window((-1500.0, 100.0), (-1500.0, 72.0), size, &areas),
+            ((-1500.0, 72.0), size)
+        );
+        // Dropped near the bottom of the left monitor: moved up so all of it is on that monitor.
+        assert_eq!(
+            fit_detached_window((-400.0, 1000.0), (-400.0, 972.0), size, &areas),
+            ((-1200.0, 182.0), size)
+        );
+        // Dropped past the right edge of the screen: pulled back onto the nearest monitor.
+        assert_eq!(
+            fit_detached_window((2500.0, -50.0), (2500.0, -78.0), size, &areas),
+            ((720.0, 0.0), size)
+        );
+        // A small screen: the window shrinks to it, not below the minimum size.
+        let small = [WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1024.0,
+            height: 400.0,
+        }];
+        assert_eq!(
+            fit_detached_window((900.0, 300.0), (900.0, 272.0), size, &small),
+            ((0.0, 0.0), (1024.0, 480.0))
+        );
+        // No monitors known: left as it was.
+        assert_eq!(
+            fit_detached_window((5.0, 5.0), (5.0, -23.0), size, &[]),
+            ((5.0, -23.0), size)
+        );
+    }
+
     #[test]
     fn detach_position_keeps_other_monitors_and_rejects_non_finite_values() {
         assert_eq!(detach_position(-1920.0, 40.0).unwrap(), (-1920.0, 12.0));
