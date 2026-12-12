@@ -27,8 +27,8 @@ use std::path::Path;
 use tauri::State;
 use vcc_git_sync::conflict::{Choice, ConflictView};
 use vcc_git_sync::engine::{
-    EngineReport, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HistoryReport, RestorePlan,
-    RestoreReport,
+    EngineReport, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HistoryReport, NameChoice,
+    NameRepairPlan, NameRepairReport, RestorePlan, RestoreReport,
 };
 use vcc_git_sync::service::RecoverView;
 
@@ -38,6 +38,7 @@ use super::{ProjectSyncState, blocking};
 const EMPTY_PATH: &str = "ファイル・フォルダのパスが空です。";
 const BAD_TARGET: &str = "戻す時点が分かりません。履歴から選び直してください。";
 const BAD_HEAD: &str = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
+const BAD_FINGERPRINT: &str = "確かめた内容が分からないため、まとめていません。もう一度「名前の重複を直す…」から確かめてください。";
 
 fn not_relative(path: &str) -> String {
     format!("プロジェクトのフォルダの中の相対パスで指定してください: {path}")
@@ -74,6 +75,26 @@ fn plan_head(head: &str) -> Result<String, String> {
     } else {
         Err(BAD_HEAD.into())
     }
+}
+
+/// 名前の重複の確認（エンジンの `name_repair_view` が返した `NameRepairPlan::fingerprint`）。16 進の 64 文字だけ。
+fn repair_fingerprint(fingerprint: &str) -> Result<String, String> {
+    let fingerprint = fingerprint.trim();
+    if fingerprint.len() == 64 && fingerprint.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(fingerprint.to_string())
+    } else {
+        Err(BAD_FINGERPRINT.into())
+    }
+}
+
+/// 残す方として選んだファイル。パスは確認（エンジンの `name_repair_view`）が出した候補で、エンジンが候補に
+/// あるかを確かめる。ここでは相対パスであることだけを確かめる。
+fn repair_choices(choices: Vec<NameChoice>) -> Result<Vec<NameChoice>, String> {
+    for choice in &choices {
+        relative_path(&choice.id)?;
+        relative_path(&choice.take)?;
+    }
+    Ok(choices)
 }
 
 /// Windows のドライブ（`C:`）か、区切りで始まるパス。どの OS で動いていても断る。
@@ -264,6 +285,45 @@ pub async fn project_sync_restore_apply(
     .await
 }
 
+/// Windows や macOS で同じ名前に見えるファイル（濁点などの文字コードや大文字・小文字だけが違う名前）を
+/// 1 つにまとめると、何が起きるか。書き換えない。
+#[tauri::command]
+pub async fn project_sync_name_repair_view(
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+) -> Result<NameRepairPlan, String> {
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        service.name_repair_view(&path).map_err(text)
+    })
+    .await
+}
+
+/// 確かめた内容（`fingerprint`）のとおりにまとめる。中身が違うものは `choices` で残す方を受け取る。外すファイルは
+/// エンジンが `.git` の中に写してから消し、結果は 1 つの記録になる（次の同期で送る）。確認のあとにフォルダが
+/// 変わっていたときは、何もせずに `outcome: refused` を返す。
+#[tauri::command]
+pub async fn project_sync_name_repair_apply(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+    fingerprint: String,
+    choices: Vec<NameChoice>,
+) -> Result<NameRepairReport, String> {
+    main_only(&view)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let fingerprint = repair_fingerprint(&fingerprint)?;
+        let choices = repair_choices(choices)?;
+        let path = listed(&service, &path)?;
+        service
+            .name_repair_apply(&path, &fingerprint, &choices)
+            .map_err(text)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +338,22 @@ mod tests {
             registry_options(Some(&dir.join("config.toml")), Some(&dir.join("vcc"))),
             dir.join("app.exe"),
         ))
+    }
+
+    #[test]
+    fn name_repair_takes_only_a_full_fingerprint_and_relative_choices() {
+        let good = "a".repeat(64);
+        assert_eq!(repair_fingerprint(&good).unwrap(), good);
+        for bad in ["", "abc", &"g".repeat(64), &"a".repeat(40)] {
+            assert_eq!(repair_fingerprint(bad).unwrap_err(), BAD_FINGERPRINT, "{bad}");
+        }
+        let choice = |id: &str, take: &str| NameChoice {
+            id: id.to_string(),
+            take: take.to_string(),
+        };
+        assert!(repair_choices(vec![choice("Assets/a.png", "Assets/A.png")]).is_ok());
+        assert!(repair_choices(vec![choice("Assets/a.png", "C:/x/a.png")]).is_err());
+        assert!(repair_choices(vec![choice("../a.png", "Assets/a.png")]).is_err());
     }
 
     #[test]
@@ -518,6 +594,7 @@ mod tests {
             "project_sync_conflict_apply",
             "project_sync_recover_open",
             "project_sync_restore_apply",
+            "project_sync_name_repair_apply",
         ];
         let mut names = Vec::new();
         for (at, _) in code.match_indices("#[tauri::command]") {
@@ -557,6 +634,16 @@ mod tests {
                     "{name} checks the point"
                 );
             }
+            if body.contains("choices: Vec<NameChoice>") {
+                assert!(
+                    body.contains("repair_choices(choices)?"),
+                    "{name} checks the chosen paths"
+                );
+                assert!(
+                    body.contains("repair_fingerprint(&fingerprint)?"),
+                    "{name} checks the confirmed plan"
+                );
+            }
             if body.contains("choices: Vec<Choice>") {
                 assert!(
                     body.contains("conflict_choices(choices)?"),
@@ -574,6 +661,8 @@ mod tests {
                 "project_sync_history",
                 "project_sync_restore_view",
                 "project_sync_restore_apply",
+                "project_sync_name_repair_view",
+                "project_sync_name_repair_apply",
             ]
         );
         // Every command is registered.

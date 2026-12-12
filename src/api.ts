@@ -113,6 +113,11 @@ import type {
   ProjectSyncRestoreReport,
 } from "./projectSyncResolve";
 import type { ProjectSyncProgressEvent } from "./projectSyncProgress";
+import type {
+  ProjectSyncNameChoice,
+  ProjectSyncNameRepairPlan,
+  ProjectSyncNameRepairReport,
+} from "./projectSyncNames";
 
 export type ClassificationFeedbackScope = "other" | "unclassified" | "both";
 
@@ -540,6 +545,11 @@ export const api = {
   /** `expectedHead` は画面で確かめた確認の `head`。エンジンは、それと違う状態では戻さずに断る。 */
   projectSyncRestoreApply: (path: string, target: string, paths: string[], expectedHead: string) =>
     call<ProjectSyncRestoreReport>("project_sync_restore_apply", { path, target, paths, expectedHead }),
+  /** 同じ名前に見えるファイル（濁点などの文字コード・大文字小文字だけが違う名前）をまとめる確認。書き換えない。 */
+  projectSyncNameRepairView: (path: string) => call<ProjectSyncNameRepairPlan>("project_sync_name_repair_view", { path }),
+  /** `fingerprint` は確認の `fingerprint`。エンジンは、確認のあとにフォルダが変わっていたらまとめずに断る。 */
+  projectSyncNameRepairApply: (path: string, fingerprint: string, choices: ProjectSyncNameChoice[]) =>
+    call<ProjectSyncNameRepairReport>("project_sync_name_repair_apply", { path, fingerprint, choices }),
   /** フォルダ・Unity を選ぶ OS のダイアログ（テストで差し替えられるよう、ここからも呼べる）。 */
   projectSyncChooseFolder: (title: string) => chooseFolder(title),
   projectSyncChooseUnity: () => chooseUnityEditor(),

@@ -36,6 +36,7 @@ import { ProjectSyncHistory } from "./ProjectSyncHistory";
 import { ProjectSyncNotices } from "./ProjectSyncNotices";
 import { ProjectSyncOnboardPanel, useOnboard } from "./ProjectSyncOnboard";
 import { ProjectSyncRecover } from "./ProjectSyncRecover";
+import { ProjectSyncNameRepair } from "./ProjectSyncNameRepair";
 import { ProjectSyncRowItem, type BlockedPeerLock, type ProjectSyncRowActions } from "./ProjectSyncRowItem";
 import { ProjectSyncServer } from "./ProjectSyncServer";
 import { ProjectSyncSwitchOffPanel } from "./ProjectSyncSwitchOffPanel";
@@ -45,7 +46,7 @@ export const PROJECT_SYNC_POLL_MS = 3000;
 
 /** 行から開く、競合の解決・復帰・履歴の欄（一度に 1 つ）。 */
 interface ResolvePanel {
-  kind: "conflict" | "recover" | "history";
+  kind: "conflict" | "recover" | "history" | "names";
   path: string;
 }
 
@@ -624,6 +625,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     onConflict: (row) => openPanel("conflict", row),
     onRecover: (row) => openPanel("recover", row),
     onHistory: (row) => openPanel("history", row),
+    onNameRepair: (row) => openPanel("names", row),
   };
 
   function openPanel(kind: ResolvePanel["kind"], row: ProjectSyncRow) {
@@ -675,6 +677,9 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     const props = { path: open.path, name, busy: anyBusy, deps: resolveDeps, onClose: closePanel };
     if (open.kind === "conflict") {
       return <ProjectSyncConflict key={key} {...props} liveProgress={progressForOperation(progressMap, "conflict_apply", open.path)} />;
+    }
+    if (open.kind === "names") {
+      return <ProjectSyncNameRepair key={key} {...props} />;
     }
     if (open.kind === "recover") {
       return <ProjectSyncRecover key={key} {...props} liveProgress={progressForOperation(progressMap, "recover", open.path)} />;
