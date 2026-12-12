@@ -1241,14 +1241,18 @@ fn build_browser_window(
     app: &AppHandle,
     slot: u64,
     position: Option<(f64, f64)>,
+    size: (f64, f64),
 ) -> Result<(Window, String), String> {
     crate::browser::release_probe_for_displayed_browser(app);
     let label = browser_tabs::window_label_for(slot);
     let toolbar = browser_tabs::toolbar_label_for(slot);
     let mut builder = WindowBuilder::new(app, &label)
         .title("ブラウザ — VRCLibMan")
-        .inner_size(1200.0, 850.0)
-        .min_inner_size(640.0, 480.0);
+        .inner_size(size.0, size.1)
+        .min_inner_size(
+            browser_tabs::WINDOW_MIN_SIZE.0,
+            browser_tabs::WINDOW_MIN_SIZE.1,
+        );
     if let Some((x, y)) = position {
         builder = builder.position(x, y);
     }
@@ -1267,7 +1271,7 @@ fn build_browser_window(
             .add_child(
                 WebviewBuilder::new(&toolbar, WebviewUrl::App(toolbar_url.into())),
                 LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(1200.0, browser_tabs::DEFAULT_TOOLBAR_HEIGHT),
+                LogicalSize::new(size.0, browser_tabs::DEFAULT_TOOLBAR_HEIGHT),
             )
             .map_err(|error| format!("操作バーを開けません: {error}"))?;
         #[cfg(windows)]
@@ -1381,13 +1385,14 @@ fn open_window_at(app: &AppHandle, position: Option<(f64, f64)>) -> Result<Strin
         .session
         .slot_of(&host_id)
         .ok_or("表示先が見つかりません")?;
-    let (window, toolbar) = match build_browser_window(app, slot, position) {
-        Ok(built) => built,
-        Err(error) => {
-            surface().session.take_host(&host_id);
-            return Err(error);
-        }
-    };
+    let (window, toolbar) =
+        match build_browser_window(app, slot, position, browser_tabs::WINDOW_SIZE) {
+            Ok(built) => built,
+            Err(error) => {
+                surface().session.take_host(&host_id);
+                return Err(error);
+            }
+        };
     let generation = register_live(LiveHost {
         id: host_id.clone(),
         kind: HostKind::Window,
@@ -1658,7 +1663,7 @@ pub fn undock(app: &AppHandle) -> Result<(), String> {
         .session
         .slot_of(&host_id)
         .ok_or("表示先が見つかりません")?;
-    let (window, toolbar) = match build_browser_window(app, slot, None) {
+    let (window, toolbar) = match build_browser_window(app, slot, None, browser_tabs::WINDOW_SIZE) {
         Ok(built) => built,
         Err(error) => {
             surface().session.take_host(&host_id);
@@ -1852,10 +1857,35 @@ pub fn reorder(app: &AppHandle, host_id: &str, ids: &[String]) -> Result<(), Str
     Ok(())
 }
 
+/// Every monitor's work area in logical pixels, each converted with its own scale factor.
+fn work_areas(app: &AppHandle) -> Vec<browser_tabs::WorkArea> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| {
+            let scale = monitor.scale_factor().max(f64::MIN_POSITIVE);
+            let area = monitor.work_area();
+            browser_tabs::WorkArea {
+                x: f64::from(area.position.x) / scale,
+                y: f64::from(area.position.y) / scale,
+                width: f64::from(area.size.width) / scale,
+                height: f64::from(area.size.height) / scale,
+            }
+        })
+        .collect()
+}
+
 pub fn detach_tab(app: &AppHandle, tab_id: &str, x: f64, y: f64) -> Result<(), String> {
     browser::browser_enabled(app)?;
     mutable()?;
-    let (x, y) = browser_tabs::detach_position(x, y)?;
+    let pointer = (x, y);
+    let position = browser_tabs::detach_position(x, y)?;
+    let (position, size) = browser_tabs::fit_detached_window(
+        pointer,
+        position,
+        browser_tabs::WINDOW_SIZE,
+        &work_areas(app),
+    );
     let from = surface()
         .session
         .host_of(tab_id)
@@ -1865,7 +1895,7 @@ pub fn detach_tab(app: &AppHandle, tab_id: &str, x: f64, y: f64) -> Result<(), S
         .session
         .slot_of(&host_id)
         .ok_or("表示先が見つかりません")?;
-    let (window, toolbar) = match build_browser_window(app, slot, Some((x, y))) {
+    let (window, toolbar) = match build_browser_window(app, slot, Some(position), size) {
         Ok(built) => built,
         Err(error) => {
             surface().session.take_host(&host_id);

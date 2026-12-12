@@ -72,11 +72,10 @@ Chrome か Edge に、このブランチの `extension` フォルダを読み込
 
 ## 4. メイン画面の CSP の残り
 
-デバッグビルドで開発者ツール（Ctrl+Shift+I）の Console に `Refused to …` と `Content Security Policy` を含む行が出ないことを、次の場面で見ます。ほかの画面は確認済みです。
+デバッグビルドで開発者ツール（Ctrl+Shift+I）の Console に `Refused to …` と `Content Security Policy` を含む行が出ないことを、次の場面で見ます。ほかの画面は確認済みです。OS のダイアログを通ったあとの画面（フォルダの「選ぶ」、ヒーロー画像の「画像を変更」、保存ダイアログを通る書き出し）は 2026-12-12 に確かめました（「ZIP に書き出す」は今の画面に無い）。
 
 - 内蔵ブラウザでログインしたあとの、サイドバーのアカウント表示（BOOTH のアイコン画像が出る。`pximg.net` か `booth.pm` 以外から来ていたら Console に出る）
 - ファイルを受け取っているあいだと受け取ったあとの、サイドバーの「ダウンロード」一覧
-- 設定の「ZIP に書き出す」、ヒーロー画像の「画像を変更」、フォルダの「選ぶ」（OS のダイアログを通ったあとの画面）
 
 CSP の行が出たら、止められた種類（`img-src` など）と相手（ホストまで。パスとクエリは書かない）を記録します。アプリが実際に必要としているものなら、`tauri.conf.json` の `csp`、`src/media.ts` の `remoteImageUrl`（画像のとき）、`test/media.test.mjs` をそろえて直します。`script-src` に `'unsafe-inline'`・`'unsafe-eval'` を足す、`img-src` や `connect-src` に `https:` や `*` を足す、という直し方はしません。
 

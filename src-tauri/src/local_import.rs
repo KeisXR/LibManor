@@ -71,6 +71,7 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
         format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
     })?;
     let (request_tx, request_rx) = std::sync::mpsc::channel::<Request>();
+    let requeue_tx = request_tx.clone();
     std::thread::Builder::new()
         .name("vrclibman-http".into())
         .spawn(move || http::serve(listener, request_tx))
@@ -164,6 +165,14 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                     }
                     continue;
                 }
+                // 認証を通る相手の本文がまだ届いていなければ、別のスレッドで読み切ってから列に戻す。
+                // 本文の遅い（途中で止まった）要求に、ほかの要求を待たせないため。
+                if !request.body_ready()
+                    && let Some(limit) = prefetch_limit(&app, &request, &path)
+                {
+                    prefetch_off_thread(request, limit, &requeue_tx);
+                    continue;
+                }
                 let response = respond(&app, &mut request);
                 let _ = request.respond(response);
             }
@@ -172,6 +181,94 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
             format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
         })?;
     Ok(())
+}
+
+/// 本文を受け口のスレッドの外で先に読むか。読むなら上限を返す。
+///
+/// ヘッダーだけで認証を通る相手に限る（認証前の相手の本文は読まない。`discard_body`）。拡張は
+/// `respond` と同じ締め出しの状態で `classify` を通すので、締め出し中はペアリングコードを確かめず、
+/// 先に読むかどうかの違いからコードの当たり外れは分からない（締め出し中でなければ、外れたコードは
+/// このあとすぐ `respond` で 401 になり数えられる）。締め出しの記録はしない。
+/// `/unity/` は「処理中」の枠で別のスレッドが答えるので、ここでは扱わない。
+fn prefetch_limit(app: &AppHandle, request: &Request, path: &str) -> Option<usize> {
+    // 宣言された長さが上限を超える本文は、どの受け口も読まずに 413 を返すので先に読まない。
+    trusted_body_limit(app, request, path)
+        .filter(|limit| !declared_length(request).is_some_and(|length| length > *limit))
+}
+
+fn trusted_body_limit(app: &AppHandle, request: &Request, path: &str) -> Option<usize> {
+    let method = request.method().as_str();
+    let origin = header(request, "Origin");
+    let authorization = header(request, "Authorization");
+    if path.starts_with("/mcp/") {
+        let (enabled, expected) = agent_access(app, false)?;
+        crate::mcp_api::gate(
+            method,
+            request.url(),
+            origin,
+            authorization,
+            enabled,
+            &expected,
+            false,
+        )
+        .ok()?;
+        return Some(crate::mcp_api::BODY_LIMIT);
+    }
+    if path.starts_with("/unity/") || !origin.is_some_and(is_extension_origin) {
+        return None;
+    }
+    let state = app.state::<AppState>();
+    let (token, key, pinned) = {
+        let connection = state.db.lock().ok()?;
+        (
+            db::extension_token(&connection).ok()?,
+            db::extension_key(&connection).ok()?,
+            db::extension_origin(&connection).ok()?,
+        )
+    };
+    let origin_key = origin.unwrap_or_default();
+    let now = now_ms();
+    let locked = state
+        .import_guard
+        .lock()
+        .map(|mut guard| {
+            guard.is_locked(origin_key, now) || guard.extension_failures_exhausted(now)
+        })
+        .unwrap_or(false);
+    let gate = classify(
+        RequestView {
+            method,
+            path,
+            origin,
+            authorization,
+        },
+        Access {
+            token: &token,
+            key: key.as_deref(),
+            pinned: pinned.as_deref(),
+            locked,
+        },
+    );
+    match gate {
+        Gate::Reject { .. } | Gate::Preflight => None,
+        _ => Some(MAX_BODY),
+    }
+}
+
+/// 本文を別のスレッドで先に読み（`http::Request::prefetch_body`）、読み終えた要求を受け口の列へ戻す。
+fn prefetch_off_thread(
+    mut request: Request,
+    limit: usize,
+    requeue: &std::sync::mpsc::Sender<Request>,
+) {
+    let requeue = requeue.clone();
+    // スレッドを作れなければ要求は捨てられ、500 を返す。
+    let _ = std::thread::Builder::new()
+        .name("vrclibman-body".into())
+        .spawn(move || {
+            request.prefetch_body(limit);
+            let _ = requeue.send(request);
+        });
 }
 
 fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -2044,6 +2141,10 @@ mod http {
         body: Body,
         expect_continue: bool,
         deadline: Option<Instant>,
+        /// `prefetch_body` で先に読んだ本文。読み終えたら続きを接続から読む。
+        prefetched: Option<Cursor<Vec<u8>>>,
+        /// 先に読む途中で起きたエラー。先に読んだ分を渡し終えたあとに返す。
+        prefetch_error: Option<io::ErrorKind>,
         reader: Option<BufReader<TcpStream>>,
         done: Option<mpsc::Sender<Finished>>,
     }
@@ -2071,6 +2172,44 @@ mod http {
             self.finish(response)
         }
 
+        /// 本文を読むときに接続を待たないか。本文が無いか、すでに全部届いて手元にあるか、先に読んだあと。
+        pub fn body_ready(&self) -> bool {
+            if self.prefetched.is_some() || self.body.finished() {
+                return true;
+            }
+            match (&self.body, &self.reader) {
+                (Body::Length(left), Some(reader)) => {
+                    !self.expect_continue && reader.buffer().len() as u64 >= *left
+                }
+                _ => false,
+            }
+        }
+
+        /// 本文を `limit` より 1 バイト多くまで、期限つきで先に読んでおく。受け口のスレッドの外で呼び、
+        /// 届くのが遅い本文で受け口を待たせないために使う。読んだ分は `as_reader` が先に返し、
+        /// 上限を超えた続きと、読めなかったときのエラーはそのあとに返す。
+        pub fn prefetch_body(&mut self, limit: usize) {
+            let cap = match self.body {
+                Body::Length(left) => usize::try_from(left).unwrap_or(usize::MAX),
+                _ => 0,
+            }
+            .min(limit.saturating_add(1));
+            let mut body = Vec::with_capacity(cap);
+            let mut chunk = [0u8; 8192];
+            while body.len() <= limit {
+                let want = chunk.len().min(limit + 1 - body.len());
+                match self.read(&mut chunk[..want]) {
+                    Ok(0) => break,
+                    Ok(read) => body.extend_from_slice(&chunk[..read]),
+                    Err(error) => {
+                        self.prefetch_error = Some(error.kind());
+                        break;
+                    }
+                }
+            }
+            self.prefetched = Some(Cursor::new(body));
+        }
+
         fn finish(&mut self, response: Reply) -> io::Result<()> {
             let (Some(done), Some(reader)) = (self.done.take(), self.reader.take()) else {
                 return Ok(());
@@ -2095,6 +2234,15 @@ mod http {
 
     impl Read for Request {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(prefetched) = self.prefetched.as_mut() {
+                let read = prefetched.read(buf)?;
+                if read > 0 || buf.is_empty() {
+                    return Ok(read);
+                }
+                if let Some(kind) = self.prefetch_error {
+                    return Err(kind.into());
+                }
+            }
             if buf.is_empty() || self.body.finished() {
                 return Ok(0);
             }
@@ -2406,6 +2554,8 @@ mod http {
             body: head.body,
             expect_continue: head.expect_continue,
             deadline: None,
+            prefetched: None,
+            prefetch_error: None,
             reader: Some(reader),
             done: Some(done),
         };
@@ -3051,6 +3201,82 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || http::serve(listener, sender));
         (addr, receiver)
+    }
+
+    /// 正しい相手が本文の途中で止まっても、受け口（1 本のスレッド）はほかの要求に答え続ける。
+    /// 先に読んだ本文の続き（上限を超えた分）は接続から読み、全体が欠けずに届く。
+    #[test]
+    fn a_trusted_sender_that_stalls_mid_body_does_not_hold_up_the_receiver() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel::<Request>();
+        let requeue = sender.clone();
+        std::thread::spawn(move || http::serve(listener, sender));
+        std::thread::spawn(move || {
+            for mut request in receiver {
+                let trusted = header(&request, "Authorization") == Some("Bearer ok");
+                if trusted && !request.body_ready() {
+                    // 上限を小さくして、先に読んだ分のあとに接続から続きを読む道も通す。
+                    prefetch_off_thread(request, 16, &requeue);
+                    continue;
+                }
+                let response = if trusted {
+                    match read_limited(request.as_reader(), MAX_BODY) {
+                        Ok(body) => plain_json(200, format!("{{\"bytes\":{}}}", body.len())),
+                        Err(()) => plain_json(400, "{}".into()),
+                    }
+                } else {
+                    plain_json(200, "{}".into())
+                };
+                let _ = request.respond(response);
+            }
+        });
+
+        // 100 バイトと宣言して 10 バイトで止まる。
+        let mut stalled = TcpStream::connect(addr).unwrap();
+        stalled
+            .write_all(b"POST /import HTTP/1.1\r\nAuthorization: Bearer ok\r\nContent-Length: 100\r\n\r\n0123456789")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let started = std::time::Instant::now();
+        let (status, _) = raw_exchange(
+            addr,
+            "GET /health HTTP/1.1\r\n\r\n".into(),
+            Vec::new(),
+            false,
+        );
+        assert_eq!(status, 200);
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "waited {:?}",
+            started.elapsed()
+        );
+
+        // 本文が 2 回に分かれて遅れて届いても、100 バイトすべてを受け取る。
+        let mut late = TcpStream::connect(addr).unwrap();
+        late.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        late.write_all(
+            b"POST /import HTTP/1.1\r\nAuthorization: Bearer ok\r\nContent-Length: 100\r\n\r\n",
+        )
+        .unwrap();
+        late.write_all(&[b'a'; 40]).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        late.write_all(&[b'b'; 60]).unwrap();
+        let mut bytes = Vec::new();
+        let _ = late.read_to_end(&mut bytes);
+        let (status, body) = parse_reply(&bytes);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"bytes\":100"), "{body}");
+
+        // 止まった側は本文の期限で切られる。
+        stalled
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let _ = stalled.read_to_end(&mut bytes);
+        assert_eq!(parse_reply(&bytes).0, 400);
     }
 
     /// `respond` と同じ順で答える受け口（1 本のスレッド）。認証前は本文を読まず、

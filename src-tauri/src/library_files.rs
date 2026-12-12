@@ -2395,6 +2395,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Windows のジャンクションは特権なしで作れるので、ここでは飛ばさずに必ず確かめる。
+    #[cfg(windows)]
+    #[test]
+    fn staging_refuses_a_junction_at_either_level_on_windows() {
+        let root = fixture_root("stage-junction");
+        let downloads = root.join("Downloads");
+        let pocket = root.join("pocket");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&pocket).unwrap();
+
+        // Downloads\VRCLibMan がジャンクション。
+        assert!(link_dir(&pocket, &downloads.join("VRCLibMan")));
+        assert!(prepare_staging_dir(&downloads, "424242").is_err());
+        assert!(!pocket.join("424242").exists());
+        unlink_dir(&downloads.join("VRCLibMan"));
+
+        // Downloads\VRCLibMan\<商品ID> がジャンクション。
+        std::fs::create_dir_all(downloads.join("VRCLibMan")).unwrap();
+        let product = downloads.join("VRCLibMan").join("424242");
+        assert!(link_dir(&pocket, &product));
+        assert!(prepare_staging_dir(&downloads, "424242").is_err());
+        assert!(std::fs::read_dir(&pocket).unwrap().next().is_none());
+
+        // ジャンクションの先に置いたファイルは、商品フォルダ経由でも受け付けない。
+        write_file(&pocket.join("body.unitypackage"), b"outside");
+        assert!(
+            staged_download_ok(&product.join("body.unitypackage"), &downloads, "424242").is_err()
+        );
+        assert!(
+            !staged_download_candidates(&downloads)
+                .iter()
+                .any(|path| path.ends_with("body.unitypackage"))
+        );
+        assert_eq!(
+            std::fs::read(pocket.join("body.unitypackage")).unwrap(),
+            b"outside"
+        );
+        unlink_dir(&product);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn download_name_keeps_a_real_row_name_and_a_number_takes_the_suggestion() {
         assert_eq!(
