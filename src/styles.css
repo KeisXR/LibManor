@@ -345,12 +345,13 @@ a.drag-over {
   white-space: nowrap;
   border: 0;
 }
-/* 開閉の動きは左サイドバーと同じ data-rail-motion を使う（src/useAppLayout.tsx） */
-.app-shell[data-rail-motion] :is(.genre-rail, .genre-link) { overflow: hidden; }
-.app-shell[data-rail-motion] .genre-rail:not(.collapsed) :is(.genre-link-label, .genre-link-count, .genre-rail-head h2) {
+/* 開閉の動きは左サイドバーと同じ data-rail-motion を使う（src/useAppLayout.tsx）。
+   ラベルを出し直すのは、アイコンだけ⇔ラベル付きが切り替わる列だけ（data-genre-flip）。 */
+.app-shell[data-rail-motion][data-genre-flip] :is(.genre-rail, .genre-link) { overflow: hidden; }
+.app-shell[data-rail-motion][data-genre-flip] .genre-rail:not(.collapsed) :is(.genre-link-label, .genre-link-count, .genre-rail-head h2) {
   animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;
 }
-.app-shell[data-rail-motion] .genre-rail.collapsed :is(.genre-icon, .genre-rail-toggle) {
+.app-shell[data-rail-motion][data-genre-flip] .genre-rail.collapsed :is(.genre-icon, .genre-rail-toggle) {
   animation: rail-icon-in var(--motion-fast) var(--ease-out) both;
 }
 /* アバター詳細の対応アイテム。「対応アイテムへ」で、上の固定バナーの下へ先頭を出す */
@@ -574,15 +575,17 @@ a.drag-over {
 }
 /* 左サイドバーの開閉の動き。開閉ボタンを押した直後だけ App が data-rail-motion を付ける。
    slide = 幅を動かす（右パネルの有無にかかわらず）。data-rail-hold = パネル自体も動く開閉なので、その間ネイティブのページを隠す。
+   data-rail-flip = 左サイドバー自体がアイコンだけ⇔ラベル付きに切り替わる開閉。ジャンル列・設定の列だけの開閉では付けず、
+   左サイドバーのラベルを出し直さない（ちらつき防止）。
    動かすのは grid-template-columns / opacity / transform だけ。reduced-motion では先頭の規則で全部止まる */
 .app-shell[data-rail-motion="slide"] { transition: grid-template-columns var(--motion-rail) var(--ease-out); }
-.app-shell[data-rail-motion] :is(.rail, .rail .rail-head) { overflow: hidden; }
+.app-shell[data-rail-motion][data-rail-flip] :is(.rail, .rail .rail-head) { overflow: hidden; }
 .rail .nav-link { overflow: hidden; }
 .rail .nav-label, .rail .count, .rail .rail-status { white-space: nowrap; }
-.app-shell[data-rail-motion] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {
+.app-shell[data-rail-motion][data-rail-flip] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {
   animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;
 }
-.app-shell[data-rail-motion] .rail.collapsed :is(.nav-icon, .rail-toggle) {
+.app-shell[data-rail-motion][data-rail-flip] .rail.collapsed :is(.nav-icon, .rail-toggle) {
   animation: rail-icon-in var(--motion-fast) var(--ease-out) both;
 }
 @keyframes rail-label-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }

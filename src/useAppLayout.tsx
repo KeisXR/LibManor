@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { RIGHT_PANEL_SEPARATOR } from "./rightPanel";
-import { UI_GENRE_WIDTH, UI_RAIL_WIDTH, clampGenreWidth, clampRailWidth, computeAppLayout, railMotionAttrs, railMotionHoldsPanel } from "./uiLayout";
-import type { AppLayoutInput, RailMotion } from "./uiLayout";
+import { UI_GENRE_WIDTH, UI_RAIL_WIDTH, clampGenreWidth, clampRailWidth, computeAppLayout, railMotionAttrs, railMotionFlip, railMotionHoldsPanel } from "./uiLayout";
+import type { AppLayoutInput, RailMotion, RailMotionFlip } from "./uiLayout";
 
 /** How long the toggle keeps the motion attributes on (width 140ms + label 30ms delay + 120ms, rounded up). */
 export const RAIL_MOTION_HOLD_MS = 220;
@@ -31,6 +31,8 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
   const [windowWidth, setWindowWidth] = useState(currentWindowWidth);
   // Set only by the toggle, so window resizes, separator drags and the first load never animate.
   const [railMotion, setRailMotion] = useState<RailMotion>("none");
+  // Only the column that switches between icons and labels replays its label motion.
+  const [railFlip, setRailFlip] = useState<RailMotionFlip>({ rail: false, genre: false });
   const railMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (railMotionTimer.current) clearTimeout(railMotionTimer.current); }, []);
 
@@ -80,8 +82,10 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
   // resize the panel itself, the page is hidden for the motion instead ("hold").
   const startToggleMotion = useCallback((change: Partial<AppLayoutInput>) => {
     const input = layoutInputRef.current;
-    const hold = railMotionHoldsPanel(computeAppLayout(input), computeAppLayout({ ...input, ...change }));
-    setRailMotion(hold ? "hold" : "slide");
+    const before = computeAppLayout(input);
+    const after = computeAppLayout({ ...input, ...change });
+    setRailFlip(railMotionFlip(before, after));
+    setRailMotion(railMotionHoldsPanel(before, after) ? "hold" : "slide");
     if (railMotionTimer.current) clearTimeout(railMotionTimer.current);
     railMotionTimer.current = setTimeout(() => setRailMotion("none"), RAIL_MOTION_HOLD_MS);
   }, []);
@@ -145,7 +149,7 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
     panelMax: layout.panelMax,
     gridStyle,
     /** data-rail-motion for the app shell while a toggle is animating. */
-    railMotionAttrs: railMotionAttrs(railMotion),
+    railMotionAttrs: railMotionAttrs(railMotion, railFlip),
     setRailWidth,
     setGenreWidth,
     persistRail,
