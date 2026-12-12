@@ -345,7 +345,11 @@ mod tests {
         let good = "a".repeat(64);
         assert_eq!(repair_fingerprint(&good).unwrap(), good);
         for bad in ["", "abc", &"g".repeat(64), &"a".repeat(40)] {
-            assert_eq!(repair_fingerprint(bad).unwrap_err(), BAD_FINGERPRINT, "{bad}");
+            assert_eq!(
+                repair_fingerprint(bad).unwrap_err(),
+                BAD_FINGERPRINT,
+                "{bad}"
+            );
         }
         let choice = |id: &str, take: &str| NameChoice {
             id: id.to_string(),
