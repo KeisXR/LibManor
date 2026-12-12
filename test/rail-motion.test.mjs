@@ -9,9 +9,11 @@ test("rail motion: width slides on every toggle, hold only when the panel rectan
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { railMotionAttrs, railMotionHoldsPanel, computeAppLayout } = await server.ssrLoadModule("/src/uiLayout.ts");
+    const railOnly = { rail: true, genre: false };
     assert.deepEqual(railMotionAttrs("none"), {});
-    assert.deepEqual(railMotionAttrs("slide"), { "data-rail-motion": "slide" });
-    assert.deepEqual(railMotionAttrs("hold"), { "data-rail-motion": "slide", "data-rail-hold": "" });
+    assert.deepEqual(railMotionAttrs("slide", railOnly), { "data-rail-motion": "slide", "data-rail-flip": "" });
+    assert.deepEqual(railMotionAttrs("hold", railOnly), { "data-rail-motion": "slide", "data-rail-hold": "", "data-rail-flip": "" });
+    assert.deepEqual(railMotionAttrs("slide", { rail: false, genre: true }), { "data-rail-motion": "slide", "data-genre-flip": "" });
     const base = { railWidth: 200, genreWidth: 200, browseGenre: true, panelOpen: true, panelMaximized: false, panelStoredWidth: 360 };
     const toggle = (input) => railMotionHoldsPanel(computeAppLayout({ ...input, railCollapsed: false }), computeAppLayout({ ...input, railCollapsed: true }));
     // Panel closed: never hold.
@@ -39,6 +41,26 @@ test("rail motion: width slides on every toggle, hold only when the panel rectan
   } finally {
     await server.close();
   }
+});
+
+test("rail motion: opening the genre column does not replay the main sidebar's labels", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { railMotionFlip, computeAppLayout } = await server.ssrLoadModule("/src/uiLayout.ts");
+    const input = { windowWidth: 1600, railWidth: 200, railCollapsed: false, genreWidth: 200, genreCollapsed: true, browseGenre: true, panelOpen: false, panelMaximized: false, panelStoredWidth: 360 };
+    // Genre (or settings) column: icons -> labels. The main sidebar stays open with its labels.
+    assert.deepEqual(railMotionFlip(computeAppLayout(input), computeAppLayout({ ...input, genreCollapsed: false })), { rail: false, genre: true });
+    // Main sidebar toggle in a wide window: the genre column keeps its look.
+    assert.deepEqual(railMotionFlip(computeAppLayout(input), computeAppLayout({ ...input, railCollapsed: true })), { rail: true, genre: false });
+    // A narrow window shows the rail as icons already; the genre toggle never flips it.
+    const narrow = { ...input, windowWidth: 840 };
+    assert.equal(railMotionFlip(computeAppLayout(narrow), computeAppLayout({ ...narrow, genreCollapsed: false })).rail, false);
+  } finally {
+    await server.close();
+  }
+  // The label motion and the clipping are tied to the flipping column only.
+  assert.doesNotMatch(css, /\.app-shell\[data-rail-motion\] [^{]*\.rail\b/);
+  assert.doesNotMatch(css, /\.app-shell\[data-rail-motion\] [^{]*\.genre-(rail|link)\b/);
 });
 
 test("rail motion: hold hides the docked page like a drag", async () => {
@@ -89,8 +111,8 @@ test("rail motion: the old fade mode is gone", () => {
 });
 
 test("rail motion: slide mode values are unchanged (C2)", () => {
-  assert.ok(css.includes(".app-shell[data-rail-motion] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {\n  animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;"));
-  assert.ok(css.includes(".app-shell[data-rail-motion] .rail.collapsed :is(.nav-icon, .rail-toggle) {\n  animation: rail-icon-in var(--motion-fast) var(--ease-out) both;"));
+  assert.ok(css.includes(".app-shell[data-rail-motion][data-rail-flip] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {\n  animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;"));
+  assert.ok(css.includes(".app-shell[data-rail-motion][data-rail-flip] .rail.collapsed :is(.nav-icon, .rail-toggle) {\n  animation: rail-icon-in var(--motion-fast) var(--ease-out) both;"));
   assert.ok(css.includes("@keyframes rail-label-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }"));
   assert.ok(css.includes("@keyframes rail-icon-in { from { opacity: 0; } to { opacity: 1; } }"));
   assert.doesNotMatch(css, /\[data-rail-motion="slide"\][^{]*\.rail/);

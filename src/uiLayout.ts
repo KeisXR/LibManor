@@ -177,9 +177,35 @@ export function computeAppLayout(input: AppLayoutInput): AppLayout {
  */
 export type RailMotion = "none" | "slide" | "hold";
 
-export function railMotionAttrs(motion: RailMotion): Record<string, string> {
+/** Which columns switch between icons and labels in a toggle; only those replay their label motion. */
+export interface RailMotionFlip {
+  rail: boolean;
+  genre: boolean;
+}
+
+const BOTH_FLIP: RailMotionFlip = { rail: true, genre: true };
+
+/**
+ * The columns whose look changes with a toggle. Opening the genre column (or the settings
+ * column) leaves the main sidebar as it is, so its labels must not fade in again.
+ */
+export function railMotionFlip(
+  before: Pick<AppLayout, "railCollapsed" | "genreVisible" | "genreCollapsed">,
+  after: Pick<AppLayout, "railCollapsed" | "genreVisible" | "genreCollapsed">,
+): RailMotionFlip {
+  return {
+    rail: before.railCollapsed !== after.railCollapsed,
+    genre: before.genreVisible !== after.genreVisible || (after.genreVisible && before.genreCollapsed !== after.genreCollapsed),
+  };
+}
+
+export function railMotionAttrs(motion: RailMotion, flip: RailMotionFlip = BOTH_FLIP): Record<string, string> {
   if (motion === "none") return {};
-  return motion === "hold" ? { "data-rail-motion": "slide", "data-rail-hold": "" } : { "data-rail-motion": "slide" };
+  const attrs: Record<string, string> = { "data-rail-motion": "slide" };
+  if (motion === "hold") attrs["data-rail-hold"] = "";
+  if (flip.rail) attrs["data-rail-flip"] = "";
+  if (flip.genre) attrs["data-genre-flip"] = "";
+  return attrs;
 }
 
 /**
