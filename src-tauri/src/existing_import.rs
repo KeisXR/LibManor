@@ -283,8 +283,7 @@ pub fn register(
                     )? != library_files::CopyOutcome::Copied
                     {
                         return Err(
-                            "コピー先に同名のファイルがあります。既存ファイルは保持しました"
-                                .into(),
+                            "コピー先に同名のファイルがあります。既存ファイルは保持しました".into(),
                         );
                     }
                     library_files::library_destination(
@@ -457,7 +456,9 @@ mod tests {
         let old: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM local_files WHERE path=?1",
-                [library_files::without_verbatim_prefix(&path).display().to_string()],
+                [library_files::without_verbatim_prefix(&path)
+                    .display()
+                    .to_string()],
                 |r| r.get(0),
             )
             .unwrap();

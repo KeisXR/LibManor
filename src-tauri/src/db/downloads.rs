@@ -952,8 +952,10 @@ pub(crate) fn route_staged_download(
     )?;
     if manual
         && !crate::library_files::same_path(&plan.source, &placed)
-        && let (Some(dir), Ok(downloads)) =
-            (plan.source.parent(), crate::library_files::downloads_folder())
+        && let (Some(dir), Ok(downloads)) = (
+            plan.source.parent(),
+            crate::library_files::downloads_folder(),
+        )
     {
         crate::library_files::remove_empty_staged_dir(&downloads, dir);
     }

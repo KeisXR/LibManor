@@ -6576,7 +6576,10 @@ fn scan_staged_leftovers_lists_files_without_moving_them() {
     assert_eq!(off[0].booth_id, "818181");
     assert_eq!(off[0].filename, "body.unitypackage");
     assert!(off[0].reason.contains("自動整理はオフ"));
-    assert!(!off[0].ready, "without a library folder the file cannot move");
+    assert!(
+        !off[0].ready,
+        "without a library folder the file cannot move"
+    );
     assert!(first.exists());
 
     browser_settings(&connection, &library, false, true).unwrap();
@@ -6599,8 +6602,20 @@ fn scan_staged_leftovers_lists_files_without_moving_them() {
             .unwrap()
     };
     assert_eq!(reason("body.unitypackage"), STAGED_READY_NOTE);
-    assert!(found.iter().find(|item| item.filename == "body.unitypackage").unwrap().ready);
-    assert!(!found.iter().find(|item| item.filename == "hair.zip").unwrap().ready);
+    assert!(
+        found
+            .iter()
+            .find(|item| item.filename == "body.unitypackage")
+            .unwrap()
+            .ready
+    );
+    assert!(
+        !found
+            .iter()
+            .find(|item| item.filename == "hair.zip")
+            .unwrap()
+            .ready
+    );
     assert_eq!(reason("howto.mp4"), BROWSER_UNSUPPORTED_FILE_MESSAGE);
     assert_eq!(reason("hair.zip"), BROWSER_LOGIN_MESSAGE);
     // Nothing moved, nothing rewritten, no product row created.
@@ -6750,8 +6765,10 @@ fn known_booth_ids_keeps_free_library_products_without_files() {
 #[test]
 fn staged_list_is_empty_when_the_library_is_the_staging_folder() {
     let connection = open_memory().unwrap();
-    let root = crate::library_files::resolved_temp_dir()
-        .join(format!("vrclibman-staged-is-library-{}", std::process::id()));
+    let root = crate::library_files::resolved_temp_dir().join(format!(
+        "vrclibman-staged-is-library-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let downloads = root.join("Downloads");
     std::fs::create_dir_all(&downloads).unwrap();
@@ -6799,7 +6816,10 @@ fn manual_move_works_with_routing_off_and_cleans_empty_folders() {
 
     let listed = scan_staged_leftovers(&connection).unwrap();
     assert_eq!(listed.len(), 1);
-    assert!(listed[0].ready, "the button can move it even with routing off");
+    assert!(
+        listed[0].ready,
+        "the button can move it even with routing off"
+    );
     assert_eq!(listed[0].reason, STAGED_ROUTE_OFF_NOTE);
 
     // 起動時の自動整理はオフのまま動かさない。
@@ -6816,6 +6836,9 @@ fn manual_move_works_with_routing_off_and_cleans_empty_folders() {
     std::fs::write(kept.join("notes.txt"), b"keep").unwrap();
     sweep_staged_downloads(&mut connection);
     assert!(!empty.exists(), "an empty product folder is cleaned up");
-    assert!(kept.join("notes.txt").exists(), "a folder with anything in it stays");
+    assert!(
+        kept.join("notes.txt").exists(),
+        "a folder with anything in it stays"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
