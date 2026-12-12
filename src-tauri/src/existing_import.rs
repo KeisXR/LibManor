@@ -42,6 +42,15 @@ pub struct Selection {
     filename: String,
     size: u64,
 }
+/// 選んだファイルの扱い方。`Register` は元の場所のまま、`Copy` はライブラリへ写して元を残し、
+/// `Move` はライブラリへ移して元の場所から消す。どれも既存のファイルを上書きしない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Register,
+    Copy,
+    Move,
+}
 #[derive(Serialize, Default)]
 pub struct Report {
     registered: usize,
@@ -174,7 +183,13 @@ fn validate(rows: &[Choice], s: &Selection) -> Result<(), String> {
     }
     Ok(())
 }
-fn record(c: &mut Connection, s: &Selection, path: &Path) -> Result<(), String> {
+/// `moved_from` は移動したときの元の場所。その場所の古い記録を消す（もうファイルが無いため）。
+fn record(
+    c: &mut Connection,
+    s: &Selection,
+    path: &Path,
+    moved_from: Option<&Path>,
+) -> Result<(), String> {
     let tx = c.transaction().map_err(sql)?;
     validate(&catalog(&tx)?, s)?;
     let path = library_files::without_verbatim_prefix(path)
@@ -204,14 +219,24 @@ fn record(c: &mut Connection, s: &Selection, path: &Path) -> Result<(), String> 
         .and_then(|n| n.to_str())
         .ok_or("ファイル名を確認できません")?;
     tx.execute("INSERT INTO local_files(path,filename,size,linked_product_id,candidate_product_id,match_score,link_source,scanned_at) VALUES(?1,?2,?3,?4,?4,1,'manual',datetime('now')) ON CONFLICT(path) DO UPDATE SET filename=excluded.filename,size=excluded.size,linked_product_id=excluded.linked_product_id,candidate_product_id=excluded.candidate_product_id,match_score=1,link_source='manual'",params![path,filename,s.size as i64,s.booth_id]).map_err(sql)?;
+    if let Some(old) = moved_from {
+        let old = library_files::without_verbatim_prefix(old)
+            .display()
+            .to_string();
+        if old != path {
+            tx.execute("DELETE FROM local_files WHERE path=?1", [&old])
+                .map_err(sql)?;
+        }
+    }
     tx.commit().map_err(sql)
 }
 pub fn register(
     app: &AppHandle,
     root: &Path,
     selections: Vec<Selection>,
-    copy: bool,
+    mode: Mode,
 ) -> Result<Report, String> {
+    let to_library = mode != Mode::Register;
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _busy = BUSY.try_lock().map_err(|_| "別の取り込みを実行中です")?;
     let root = checked_root(root)?;
@@ -220,7 +245,7 @@ pub fn register(
         let c = state.db.lock().map_err(|_| "登録情報を読めません")?;
         db::settings(&c)?.library_folder
     };
-    if copy && library.is_empty() {
+    if to_library && library.is_empty() {
         return Err("設定でライブラリの保存先を選んでください".into());
     }
     let mut report = Report::default();
@@ -247,28 +272,46 @@ pub fn register(
                     return Err("登録済みの保存先を保持しました".into());
                 }
             }
-            let dest = if copy {
-                // Existing helper writes through a temporary file and never overwrites.
-                if library_files::push_missing_file(
+            let dest = match mode {
+                Mode::Copy => {
+                    // Existing helper writes through a temporary file and never overwrites.
+                    if library_files::push_missing_file(
+                        &source,
+                        Path::new(&library),
+                        &s.booth_id,
+                        &s.filename,
+                    )? != library_files::CopyOutcome::Copied
+                    {
+                        return Err(
+                            "コピー先に同名のファイルがあります。既存ファイルは保持しました"
+                                .into(),
+                        );
+                    }
+                    library_files::library_destination(
+                        Path::new(&library),
+                        &s.booth_id,
+                        &s.filename,
+                    )?
+                }
+                // Renames (or copies, then removes the source) without replacing anything.
+                Mode::Move => library_files::move_into_library(
                     &source,
                     Path::new(&library),
                     &s.booth_id,
                     &s.filename,
-                )? != library_files::CopyOutcome::Copied
-                {
-                    return Err(
-                        "コピー先に同名のファイルがあります。既存ファイルは保持しました".into(),
-                    );
-                }
-                library_files::library_destination(Path::new(&library), &s.booth_id, &s.filename)?
-            } else {
-                source
+                )?,
+                Mode::Register => source.clone(),
             };
             let mut c = state.db.lock().map_err(|_| "登録情報を読めません")?;
-            if copy && db::settings(&c)?.library_folder != library {
-                return Err("保存先が変更されました。コピー済みファイルを確認してください".into());
+            if to_library && db::settings(&c)?.library_folder != library {
+                return Err(match mode {
+                    Mode::Move => "保存先が変更されました。移動したファイルを確認してください",
+                    _ => "保存先が変更されました。コピー済みファイルを確認してください",
+                }
+                .into());
             }
-            record(&mut c, &s, &dest)
+            let moved_from = (mode == Mode::Move).then_some(source.as_path());
+            record(&mut c, &s, &dest, moved_from)
         })();
         match result {
             Ok(()) => report.registered += 1,
@@ -350,14 +393,14 @@ mod tests {
         let (dir, mut c) = fixture();
         let s = selection(dir.path());
         let p = source(dir.path(), &s).unwrap();
-        record(&mut c, &s, &p).unwrap();
+        record(&mut c, &s, &p, None).unwrap();
         assert!(p.is_file());
         assert_eq!(
             preview(catalog(&c).unwrap(), dir.path()).unwrap().entries[0].status,
             "registered"
         );
         c.execute_batch("INSERT INTO products(booth_id,title,imported_at,updated_at) VALUES('123457','別の商品','t','t'); UPDATE local_files SET linked_product_id='123457';").unwrap();
-        assert!(record(&mut c, &s, &p).is_err());
+        assert!(record(&mut c, &s, &p, None).is_err());
     }
     #[test]
     fn explicit_registration_replaces_an_automatic_link() {
@@ -366,7 +409,7 @@ mod tests {
         let p = source(dir.path(), &s).unwrap();
         c.execute_batch("INSERT INTO products(booth_id,title,imported_at,updated_at) VALUES('123457','別の商品','t','t');").unwrap();
         c.execute("INSERT INTO local_files(path,filename,linked_product_id,link_source,scanned_at) VALUES(?1,'outfit_v1.zip','123457','auto','t')",[p.display().to_string()]).unwrap();
-        record(&mut c, &s, &p).unwrap();
+        record(&mut c, &s, &p, None).unwrap();
         let link: (String, String) = c
             .query_row(
                 "SELECT linked_product_id,link_source FROM local_files WHERE path=?1",
@@ -397,6 +440,37 @@ mod tests {
         );
         assert_eq!(std::fs::read(dest).unwrap(), b"existing");
         assert!(path.is_file());
+    }
+    #[test]
+    fn move_removes_the_source_and_never_overwrites() {
+        let (dir, mut c) = fixture();
+        let library = tempfile::tempdir().unwrap();
+        let s = selection(dir.path());
+        let path = source(dir.path(), &s).unwrap();
+        c.execute("INSERT INTO local_files(path,filename,linked_product_id,link_source,scanned_at) VALUES(?1,'outfit_v1.zip','123456','auto','t')",[library_files::without_verbatim_prefix(&path).display().to_string()]).unwrap();
+        let dest =
+            library_files::move_into_library(&path, library.path(), &s.booth_id, &s.filename)
+                .unwrap();
+        assert!(!path.exists(), "the source is gone after a move");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"test");
+        record(&mut c, &s, &dest, Some(&path)).unwrap();
+        let old: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM local_files WHERE path=?1",
+                [library_files::without_verbatim_prefix(&path).display().to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old, 0, "the record of the old place is dropped");
+
+        // A file already at the name stays, and so does the source.
+        std::fs::write(&path, b"next").unwrap();
+        assert!(
+            library_files::move_into_library(&path, library.path(), &s.booth_id, &s.filename)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"test");
+        assert_eq!(std::fs::read(&path).unwrap(), b"next");
     }
     #[test]
     fn excluded_products_and_changed_source_are_rejected() {

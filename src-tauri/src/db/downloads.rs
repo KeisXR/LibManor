@@ -329,8 +329,18 @@ pub(crate) fn prepare_download(
     connection: &mut Connection,
     notice: &DownloadFinished,
 ) -> Result<DownloadPlan, String> {
+    prepare_download_with(connection, notice, true)
+}
+
+/// `require_route` が false のときは、自動整理のオン・オフを問わない（利用者が 1 件を選んで
+/// 「移す」を押したとき）。そのほかの確かめ方は同じ。
+fn prepare_download_with(
+    connection: &mut Connection,
+    notice: &DownloadFinished,
+    require_route: bool,
+) -> Result<DownloadPlan, String> {
     let saved = settings(connection)?;
-    if !saved.route_downloads {
+    if require_route && !saved.route_downloads {
         return Err("ダウンロードの自動整理はオフです".into());
     }
     if saved.library_folder.trim().is_empty() {
@@ -891,9 +901,12 @@ pub(crate) struct SweepReport {
     pub left: Vec<crate::model::StagedLeftover>,
 }
 
+/// `manual` は利用者が「移す」を押したとき。自動整理がオフでも移し、移したあと空になった
+/// 商品フォルダを片付ける。
 pub(crate) fn route_staged_download(
     connection: &mut Connection,
     source: &Path,
+    manual: bool,
 ) -> Result<(), String> {
     let booth_id = source
         .parent()
@@ -920,7 +933,7 @@ pub(crate) fn route_staged_download(
         variation: String::new(),
         title: String::new(),
     };
-    let plan = prepare_download(connection, &notice)?;
+    let plan = prepare_download_with(connection, &notice, !manual)?;
     if crate::library_files::file_looks_like_login_page(&plan.source) {
         return Err(BROWSER_LOGIN_MESSAGE.into());
     }
@@ -936,7 +949,15 @@ pub(crate) fn route_staged_download(
         &plan.variation,
         &placed,
         notice.size,
-    )
+    )?;
+    if manual
+        && !crate::library_files::same_path(&plan.source, &placed)
+        && let (Some(dir), Ok(downloads)) =
+            (plan.source.parent(), crate::library_files::downloads_folder())
+    {
+        crate::library_files::remove_empty_staged_dir(&downloads, dir);
+    }
+    Ok(())
 }
 
 /// One pass over `Downloads/VRCLibMan/<booth id>/<file>`. No network and no directory walk
@@ -961,27 +982,35 @@ pub(crate) fn sweep_staged_downloads(connection: &mut Connection) -> SweepReport
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_string();
-        match route_staged_download(connection, &path) {
+        match route_staged_download(connection, &path, false) {
             Ok(()) => report.moved += 1,
             Err(reason) => report.left.push(crate::model::StagedLeftover {
                 path: path.display().to_string(),
                 booth_id,
                 filename,
+                title: None,
                 reason,
+                ready: false,
             }),
         }
     }
+    // 前に移したあとに残った空の商品フォルダを片付ける（中身のあるフォルダには触れない）。
+    crate::library_files::remove_empty_staged_dirs(&downloads);
     report
 }
 
-/// 自動で動かせたときに表に出す言葉。手で「このファイルを移す」を押せば移せる状態。
-pub(crate) const STAGED_READY_NOTE: &str = "「このファイルを移す」でライブラリへ移動できます";
+/// 移せる状態のファイルに付ける言葉（自動整理はオンで、何かの理由で残ったもの）。
+pub(crate) const STAGED_READY_NOTE: &str = "ライブラリへ移せます";
+
+/// 自動整理がオフのため残っているが、ボタンを押せば移せるファイルに付ける言葉。
+pub(crate) const STAGED_ROUTE_OFF_NOTE: &str = "自動整理がオフのため、ここに残っています";
 
 /// `list_staged_downloads` が DB から一度に読む設定と除外印。
 pub(crate) struct StagedScanDb {
     route_downloads: bool,
     library_folder: String,
     excluded: std::collections::HashSet<String>,
+    titles: std::collections::HashMap<String, String>,
 }
 
 /// 待機中ファイルの一覧に必要な DB 値だけを読む（ファイルやフォルダの確認は外で行う）。
@@ -991,6 +1020,7 @@ pub(crate) fn staged_scan_snapshot(
 ) -> Result<StagedScanDb, String> {
     let saved = settings(connection)?;
     let mut excluded = std::collections::HashSet::new();
+    let mut titles = std::collections::HashMap::new();
     for path in paths {
         let Some(booth_id) = path
             .parent()
@@ -999,17 +1029,27 @@ pub(crate) fn staged_scan_snapshot(
         else {
             continue;
         };
-        if crate::library_files::valid_booth_id(booth_id)
-            && !excluded.contains(booth_id)
-            && product_excluded(connection, booth_id)?
-        {
+        if !crate::library_files::valid_booth_id(booth_id) || titles.contains_key(booth_id) {
+            continue;
+        }
+        if product_excluded(connection, booth_id)? {
             excluded.insert(booth_id.to_string());
         }
+        let title: Option<String> = connection
+            .query_row(
+                "SELECT title FROM products WHERE booth_id = ?1",
+                [booth_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .sql()?;
+        titles.insert(booth_id.to_string(), title.unwrap_or_default());
     }
     Ok(StagedScanDb {
         route_downloads: saved.route_downloads,
         library_folder: saved.library_folder,
         excluded,
+        titles,
     })
 }
 
@@ -1019,6 +1059,15 @@ pub(crate) fn evaluate_staged_leftovers(
     paths: &[std::path::PathBuf],
     snapshot: &StagedScanDb,
 ) -> Vec<crate::model::StagedLeftover> {
+    // ライブラリが `Downloads/VRCLibMan` そのものなら、置いてあるファイルはもう整理済み。
+    if !paths.is_empty()
+        && crate::library_files::staging_is_library(
+            downloads,
+            Path::new(snapshot.library_folder.trim()),
+        )
+    {
+        return Vec::new();
+    }
     let mut library_probe: Option<Result<(), String>> = None;
     let mut left = Vec::new();
     for path in paths {
@@ -1033,15 +1082,22 @@ pub(crate) fn evaluate_staged_leftovers(
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_string();
-        let reason =
-            staged_leftover_reason(snapshot, downloads, path, &booth_id, &mut library_probe)
-                .err()
-                .unwrap_or_else(|| STAGED_READY_NOTE.to_string());
+        let checked =
+            staged_leftover_reason(snapshot, downloads, path, &booth_id, &mut library_probe);
+        let ready = checked.is_ok();
+        let reason = checked.unwrap_or_else(|reason| reason);
+        let title = snapshot
+            .titles
+            .get(&booth_id)
+            .filter(|title| !title.is_empty())
+            .cloned();
         left.push(crate::model::StagedLeftover {
             path: path.display().to_string(),
             booth_id,
             filename,
+            title,
             reason,
+            ready,
         });
     }
     left
@@ -1069,7 +1125,7 @@ fn staged_leftover_reason(
     path: &Path,
     booth_id: &str,
     library_probe: &mut Option<Result<(), String>>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if !crate::library_files::valid_booth_id(booth_id) {
         return Err("商品IDを特定できません".into());
     }
@@ -1089,12 +1145,13 @@ fn staged_leftover_reason(
     if !crate::library_files::is_packaged_asset(&filename) {
         return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
     }
-    if !snapshot.route_downloads {
-        return Err("ダウンロードの自動整理はオフです".into());
-    }
     let library = snapshot.library_folder.trim();
     if library.is_empty() {
-        return Err("ライブラリのフォルダを選んでから、自動整理をオンにしてください".into());
+        return Err(if snapshot.route_downloads {
+            "ライブラリのフォルダを選ぶと移せます".into()
+        } else {
+            "ダウンロードの自動整理はオフです。ライブラリのフォルダを選ぶと移せます".into()
+        });
     }
     library_probe
         .get_or_insert_with(|| {
@@ -1111,7 +1168,12 @@ fn staged_leftover_reason(
                 }
             }
         })
-        .clone()
+        .clone()?;
+    Ok(if snapshot.route_downloads {
+        STAGED_READY_NOTE.to_string()
+    } else {
+        STAGED_ROUTE_OFF_NOTE.to_string()
+    })
 }
 
 pub(crate) fn require_download(
@@ -1254,7 +1316,7 @@ mod tests {
         for name in ["run.exe", "page.html", "notes.txt", "body.zip.lnk", "noext"] {
             let staged = staging.join(name);
             std::fs::write(&staged, b"MZ not an asset").unwrap();
-            let err = route_staged_download(&mut connection, &staged).unwrap_err();
+            let err = route_staged_download(&mut connection, &staged, true).unwrap_err();
             assert!(err.contains("アセットのファイルだけ"), "{name}: {err}");
             assert!(staged.exists(), "{name} stays where it was");
             assert!(!library.join("818181").join(name).exists(), "{name}");
@@ -1271,7 +1333,7 @@ mod tests {
 
         let package = staging.join("body.unitypackage");
         std::fs::write(&package, b"package").unwrap();
-        route_staged_download(&mut connection, &package).unwrap();
+        route_staged_download(&mut connection, &package, true).unwrap();
         assert!(!package.exists());
         assert!(library.join("818181").join("body.unitypackage").is_file());
     }

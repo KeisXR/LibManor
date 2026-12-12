@@ -2473,6 +2473,8 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return { truncated: false, entries: [
         { path: "/見本/Downloads/outfit_v1.zip", filename: "outfit_v1.zip", size: 4, status: "matched", choices: [{ boothId: "123456", title: "見本の衣装", variation: "通常", filename: "outfit_v1.zip", sizeBytes: 4, registered: false }] },
         { path: "/見本/Downloads/hair (1).zip", filename: "hair (1).zip", size: 8, status: "review", choices: [{ boothId: "123457", title: "見本の髪", variation: "", filename: "hair.zip", sizeBytes: null, registered: false }] },
+        { path: "/見本/Downloads/old/shoes.zip", filename: "shoes.zip", size: 12, status: "registered", choices: [{ boothId: "123458", title: "見本の靴", variation: "", filename: "shoes.zip", sizeBytes: 12, registered: true }] },
+        { path: "/見本/Downloads/photo_pack.zip", filename: "photo_pack.zip", size: 2048, status: "unmatched", choices: [] },
       ] } as T;
     case "register_existing_import":
       return { registered: (args.selections as unknown[]).length, errors: [] } as T;
@@ -2824,7 +2826,12 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "browser_auto_pending": return [] as T;
     case "browser_auto_finish": return undefined as T;
     case "list_staged_downloads":
-      return [] as T;
+      // 見本: 移せるファイルと、除外した商品のため移せないファイル。
+      return [
+        { path: "/見本/Downloads/VRCLibMan/123456/outfit_v2.zip", boothId: "123456", filename: "outfit_v2.zip", title: "見本の衣装", reason: "ライブラリへ移せます", ready: true },
+        { path: "/見本/Downloads/VRCLibMan/123457/hair_v2.zip", boothId: "123457", filename: "hair_v2.zip", title: "見本の髪", reason: "自動整理がオフのため、ここに残っています", ready: true },
+        { path: "/見本/Downloads/VRCLibMan/999999/extra.zip", boothId: "999999", filename: "extra.zip", title: null, reason: "この商品は除外されています", ready: false },
+      ] as T;
     case "list_directory":
       return previewListDirectory(
         String(args.path ?? ""),

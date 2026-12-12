@@ -2476,7 +2476,7 @@ pub fn route_staged_download(
     let source = std::path::PathBuf::from(path.trim());
     {
         let mut connection = db(&state)?;
-        db::route_staged_download(&mut connection, &source)?;
+        db::route_staged_download(&mut connection, &source, true)?;
     }
     if let Ok(mut left) = state.staged_left.lock() {
         let shown = source.display().to_string();
@@ -4213,12 +4213,12 @@ pub async fn register_existing_import(
     app: AppHandle,
     path: String,
     selections: Vec<crate::existing_import::Selection>,
-    copy: bool,
+    mode: crate::existing_import::Mode,
 ) -> Result<crate::existing_import::Report, String> {
     trusted_updater(&view)?;
     let report = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
-        move || crate::existing_import::register(&app, Path::new(&path), selections, copy)
+        move || crate::existing_import::register(&app, Path::new(&path), selections, mode)
     })
     .await
     .map_err(|_| "取り込みを実行できません")??;

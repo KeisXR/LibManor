@@ -219,12 +219,14 @@ test("E-2: SearchPage and AvatarDetailPage use useProgressiveCount, and AddAvata
   assert.match(unity, /Unity に渡す\{chosen\.length/);
   assert.match(unity, /絞り込んだ \$\{filteredEntries\.length\} 件を選択/);
   assert.match(unity, /検索で隠れている選択済みのパッケージが/);
-  const imp = readFileSync("src/pages/ImportPage.tsx", "utf8");
+  const imp = readFileSync("src/components/ExistingImportPanel.tsx", "utf8");
   assert.match(imp, /formatBytes\(entry\.size\)/);
   assert.doesNotMatch(imp, /entry\.size\.toLocaleString\(\)\s*\}\s*bytes/);
   assert.doesNotMatch(imp, /表示中をすべて選択|すべて取り込まない/);
-  assert.match(imp, /一致したファイルを選択（\{bulkSelectCount\}件）/);
-  assert.match(imp, /該当するファイルはありません/);
+  // 結び付けられるものだけを前に出し、登録済み・候補なしは「対象外」に畳む。
+  assert.match(imp, /selectMatchedExisting\(existingPreview\.entries, groups\.matched/);
+  assert.match(imp, /新しく結び付けるファイルはありませんでした/);
+  assert.match(imp, /<details className="settings-details existing-others">/);
 });
 
 test("E-3: rightPanel tab cap aligns canAddTab/canAddWebTab with openTab and carries web loading state", async () => {
@@ -441,6 +443,21 @@ test("E-4: the first-run setup does not put the first focus on 「セットア�
     Object.assign(api, original);
   } finally {
     if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("E-2: the import check shows the subfolder even when Rust returns a \\\\?\\ path", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { subfolder } = await server.ssrLoadModule("/src/components/ExistingImportPanel.tsx");
+    const root = "C:\\Users\\me\\Downloads";
+    assert.equal(subfolder(root, "\\\\?\\C:\\Users\\me\\Downloads\\a.zip"), "", "a file right in the folder");
+    assert.equal(subfolder(root, "\\\\?\\C:\\Users\\me\\Downloads\\sub\\deep\\a.zip"), "sub/deep");
+    assert.equal(subfolder(root + "\\", "C:\\users\\ME\\downloads\\sub\\a.zip"), "sub", "case and a trailing separator do not matter");
+    assert.equal(subfolder("\\\\server\\share\\assets", "\\\\?\\UNC\\server\\share\\assets\\x\\a.zip"), "x");
+    assert.equal(subfolder(root, "D:\\other\\a.zip"), "", "nothing is shown for a path outside the folder");
+  } finally {
     await server.close();
   }
 });

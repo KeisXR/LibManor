@@ -2941,25 +2941,102 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .exclusion-list strong { display: block; overflow-wrap: anywhere; font-size: 13px; }
 .exclusion-list .meta { display: block; font-size: 12px; }
 .exclusion-list .button { flex: 0 0 auto; }
-.existing-preview-toolbar {
+/* 「別のフォルダから取り込む」の照合結果。結び付けられるものだけを前に出し、残りは「対象外」に畳む。
+   行は 1 行ずつ区切り線で分け、チェックボックスは行全体を押せる（label）。 */
+.existing-preview-panel { gap: var(--space-3); }
+.existing-root { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.existing-summary { margin: 0; font-weight: 600; }
+.existing-result {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-secondary);
+}
+.existing-result ul { margin: var(--space-1) 0 0; padding-left: 1.3em; font-size: 12.5px; color: var(--text-secondary); }
+.existing-result.has-errors strong { color: var(--warn); }
+.existing-group { display: flex; flex-direction: column; gap: var(--space-1); }
+.existing-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 32px;
+}
+.existing-group-head h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.existing-rows { margin: 0; padding: 0; list-style: none; }
+.existing-rows > li + li { border-top: 1px solid var(--line); }
+.existing-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-1);
+  border-radius: var(--radius-sm);
+}
+label.existing-row { cursor: pointer; }
+label.existing-row:hover { background: var(--hover); }
+.existing-row.is-blocked { cursor: default; opacity: 0.6; }
+.existing-row input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; }
+.existing-row-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.existing-row-main strong { font-weight: 500; overflow-wrap: anywhere; }
+.existing-row-main .meta { font-size: 12px; overflow-wrap: anywhere; }
+.existing-row.is-choice { flex-wrap: wrap; }
+.existing-row.is-choice .existing-row-main { flex-basis: 14rem; }
+.existing-row.is-choice select { flex: 0 1 26rem; min-width: min(100%, 14rem); max-width: 100%; }
+.existing-rows.is-quiet .existing-row { min-height: 0; padding: 6px var(--space-1); }
+.existing-others summary .meta { margin-left: 4px; font-weight: 400; }
+.existing-mode {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.existing-mode legend { padding: 0; margin-bottom: var(--space-1); font-weight: 600; font-size: 13px; }
+.existing-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.existing-mode-option:hover { background: var(--hover); }
+.existing-mode-option input { margin: 3px 0 0; flex: 0 0 auto; }
+.existing-mode-option > span { display: flex; flex-direction: column; gap: 2px; }
+.existing-mode-option .meta { font-size: 12px; }
+.existing-mode-option.is-disabled { cursor: default; opacity: 0.55; }
+.existing-mode-option.is-disabled:hover { background: none; }
+/* ダウンロードフォルダに残っているファイルと、商品未設定のファイル。1 件 1 行、操作は普通の大きさのボタン。 */
+.staged-rows,
+.unlinked-rows { margin: 0; padding: 0; list-style: none; }
+.staged-row,
+.unlinked-row { padding: var(--space-2) 0; }
+.staged-row + .staged-row,
+.unlinked-row + .unlinked-row { border-top: 1px solid var(--line); }
+.staged-row,
+.unlinked-row-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.staged-row-main,
+.unlinked-row-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 14rem; min-width: 0; }
+.staged-row-main strong,
+.unlinked-row-main strong { font-weight: 500; overflow-wrap: anywhere; }
+.staged-row-main .meta,
+.unlinked-row-main .meta { font-size: 12px; overflow-wrap: anywhere; }
+.staged-reason { color: var(--warn); }
+.unlinked-row .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+.unlinked-candidate { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unlinked-picker {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 2fr) auto;
   gap: var(--space-2);
-  margin: var(--space-2) 0 var(--space-3);
+  margin-top: var(--space-2);
 }
-.existing-status-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-.existing-bulk-actions { flex: 0 0 auto; }
-.existing-preview-panel .file-list li { padding: 10px 0; }
-.existing-preview-panel .file-list li > div { width: 100%; min-width: 0; }
-.existing-preview-panel .file-list li .meta { margin: 2px 0 6px; }
-.existing-preview-panel .file-list select { max-width: 100%; }
+@media (max-width: 760px) { .unlinked-picker { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .exclusion-filters { grid-template-columns: 1fr; } }
 
 /* Browser controls are used in their own window, on the browser page and in the right panel. */
