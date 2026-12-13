@@ -1,6 +1,6 @@
 [package]
 name = "tauri-app"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local organizer for VRChat and Booth assets you already own"
 authors = ["VRCLibMan"]
 license = "MPL-2.0"
