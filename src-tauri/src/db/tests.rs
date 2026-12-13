@@ -4887,10 +4887,10 @@ fn startup_sweep_moves_only_the_staged_file_without_network() {
     }
     let _clear = ClearDownloads;
     crate::library_files::set_test_downloads(Some(downloads));
-    assert!(route_staged_download(&mut connection, &outside).is_err());
+    assert!(route_staged_download(&mut connection, &outside, true).is_err());
     assert!(outside.exists());
     assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
-    assert!(route_staged_download(&mut connection, &foreign).is_err());
+    assert!(route_staged_download(&mut connection, &foreign, true).is_err());
     assert!(foreign.exists());
     let report = sweep_staged_downloads(&mut connection);
     assert_eq!(report.moved, 1);
@@ -6576,6 +6576,10 @@ fn scan_staged_leftovers_lists_files_without_moving_them() {
     assert_eq!(off[0].booth_id, "818181");
     assert_eq!(off[0].filename, "body.unitypackage");
     assert!(off[0].reason.contains("自動整理はオフ"));
+    assert!(
+        !off[0].ready,
+        "without a library folder the file cannot move"
+    );
     assert!(first.exists());
 
     browser_settings(&connection, &library, false, true).unwrap();
@@ -6598,6 +6602,20 @@ fn scan_staged_leftovers_lists_files_without_moving_them() {
             .unwrap()
     };
     assert_eq!(reason("body.unitypackage"), STAGED_READY_NOTE);
+    assert!(
+        found
+            .iter()
+            .find(|item| item.filename == "body.unitypackage")
+            .unwrap()
+            .ready
+    );
+    assert!(
+        !found
+            .iter()
+            .find(|item| item.filename == "hair.zip")
+            .unwrap()
+            .ready
+    );
     assert_eq!(reason("howto.mp4"), BROWSER_UNSUPPORTED_FILE_MESSAGE);
     assert_eq!(reason("hair.zip"), BROWSER_LOGIN_MESSAGE);
     // Nothing moved, nothing rewritten, no product row created.
@@ -6740,4 +6758,87 @@ fn known_booth_ids_keeps_free_library_products_without_files() {
     let known = known_booth_ids(&connection).unwrap();
     assert!(known.iter().any(|id| id == "9200001"));
     assert!(known.iter().any(|id| id == "9200002"));
+}
+
+/// ライブラリが `Downloads/VRCLibMan` そのものなら、置いてあるファイルは整理済みなので
+/// 「残っているファイル」に出さない。
+#[test]
+fn staged_list_is_empty_when_the_library_is_the_staging_folder() {
+    let connection = open_memory().unwrap();
+    let root = crate::library_files::resolved_temp_dir().join(format!(
+        "vrclibman-staged-is-library-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let downloads = root.join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+    let _clear = ClearDownloads;
+    crate::library_files::set_test_downloads(Some(downloads.clone()));
+    let staging = crate::library_files::prepare_staging_dir(&downloads, "838383").unwrap();
+    let file = staging.join("body.unitypackage");
+    std::fs::write(&file, b"pkg").unwrap();
+    browser_settings(&connection, &downloads.join("VRCLibMan"), false, true).unwrap();
+    assert!(scan_staged_leftovers(&connection).unwrap().is_empty());
+    assert!(file.exists(), "the file stays where the library keeps it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 「移す」を押したときは、自動整理がオフでも移し、空になった商品フォルダを片付ける。
+/// 起動時の片付けも、空の商品フォルダだけを消す。
+#[test]
+fn manual_move_works_with_routing_off_and_cleans_empty_folders() {
+    let mut connection = open_memory().unwrap();
+    let root = crate::library_files::resolved_temp_dir()
+        .join(format!("vrclibman-staged-manual-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let downloads = root.join("Downloads");
+    let library = root.join("library");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::create_dir_all(&library).unwrap();
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+    let _clear = ClearDownloads;
+    crate::library_files::set_test_downloads(Some(downloads.clone()));
+    browser_settings(&connection, &library, false, false).unwrap();
+    let staging = crate::library_files::prepare_staging_dir(&downloads, "848484").unwrap();
+    let file = staging.join("body.unitypackage");
+    std::fs::write(&file, b"pkg").unwrap();
+
+    let listed = scan_staged_leftovers(&connection).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].ready,
+        "the button can move it even with routing off"
+    );
+    assert_eq!(listed[0].reason, STAGED_ROUTE_OFF_NOTE);
+
+    // 起動時の自動整理はオフのまま動かさない。
+    sweep_staged_downloads(&mut connection);
+    assert!(file.exists());
+
+    route_staged_download(&mut connection, &file, true).unwrap();
+    assert!(!file.exists());
+    assert!(library.join("848484").join("body.unitypackage").is_file());
+    assert!(!staging.exists(), "the emptied product folder is removed");
+
+    let empty = crate::library_files::prepare_staging_dir(&downloads, "858585").unwrap();
+    let kept = crate::library_files::prepare_staging_dir(&downloads, "868686").unwrap();
+    std::fs::write(kept.join("notes.txt"), b"keep").unwrap();
+    sweep_staged_downloads(&mut connection);
+    assert!(!empty.exists(), "an empty product folder is cleaned up");
+    assert!(
+        kept.join("notes.txt").exists(),
+        "a folder with anything in it stays"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

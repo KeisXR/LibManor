@@ -1615,6 +1615,100 @@ pub(crate) fn staged_download_candidates(downloads: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Whether the library folder is the staging folder `Downloads/VRCLibMan` itself. Then a
+/// staged file already sits where the library keeps it, and nothing is left to move.
+pub(crate) fn staging_is_library(downloads: &Path, library: &Path) -> bool {
+    if library.as_os_str().is_empty() || !library.is_absolute() || !downloads.is_absolute() {
+        return false;
+    }
+    match (
+        canonicalize_timed(&downloads.join("VRCLibMan")),
+        canonicalize_timed(library),
+    ) {
+        (Ok(staging), Ok(library)) => same_path(&staging, &library),
+        _ => false,
+    }
+}
+
+/// Removes a product folder under `Downloads/VRCLibMan` when it holds nothing. Only an empty,
+/// real folder named by a product ID goes; `remove_dir` refuses anything with contents.
+pub(crate) fn remove_empty_staged_dir(downloads: &Path, dir: &Path) {
+    let Ok(root) = std::fs::canonicalize(downloads) else {
+        return;
+    };
+    let staging = root.join("VRCLibMan");
+    let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    if !valid_booth_id(id) {
+        return;
+    }
+    let Some(parent) = dir.parent() else {
+        return;
+    };
+    let Ok(parent) = std::fs::canonicalize(parent) else {
+        return;
+    };
+    if !same_path(&parent, &staging) {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// Removes every empty product folder under `Downloads/VRCLibMan` (the files in them were
+/// moved to the library earlier). Folders with anything in them stay.
+pub(crate) fn remove_empty_staged_dirs(downloads: &Path) {
+    let Ok(root) = std::fs::canonicalize(downloads) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(root.join("VRCLibMan")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        remove_empty_staged_dir(&root, &entry.path());
+    }
+}
+
+/// Moves `source` into `library/<booth_id>/<filename>` without replacing anything. A file
+/// already at that name stays, and so does `source`. A source already at that place is kept.
+pub(crate) fn move_into_library(
+    source: &Path,
+    library: &Path,
+    booth_id: &str,
+    filename: &str,
+) -> Result<PathBuf, String> {
+    let dest = library_destination(library, booth_id, filename)?;
+    if probe_path(&dest, PROBE_TIMEOUT) == Probe::Present
+        && let (Ok(source_canon), Ok(dest_canon)) =
+            (canonicalize_timed(source), canonicalize_timed(&dest))
+        && source_canon == dest_canon
+    {
+        return Ok(dest);
+    }
+    create_dir_timed(library)?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "保存先を作れません".to_string())?;
+    create_dir_timed(parent)?;
+    let root = canonicalize_timed(library)?;
+    let parent_canon = canonicalize_timed(parent)?;
+    if !parent_canon.starts_with(&root) {
+        return Err("保存先がライブラリの外です".into());
+    }
+    match claim_name(source, &dest, true)? {
+        Claim::Placed => Ok(dest),
+        Claim::Taken => {
+            Err("移動先に同じ名前のファイルがあります。元のファイルはそのまま残しました".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

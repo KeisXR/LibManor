@@ -465,7 +465,7 @@ export const api = {
   restoreSeed: () => call<number>("restore_seed"),
   reresolve: () => call<number>("reresolve"),
   previewExistingImport: (path: string) => call<ExistingImportPreview>("preview_existing_import", { path }),
-  registerExistingImport: (path: string, selections: ExistingImportSelection[], copy: boolean) => call<{ registered: number; errors: string[] }>("register_existing_import", { path, selections, copy }),
+  registerExistingImport: (path: string, selections: ExistingImportSelection[], mode: ExistingImportMode) => call<{ registered: number; errors: string[] }>("register_existing_import", { path, selections, mode }),
   scanLibrary: (path: string) => call<ScanReport>("scan_library", { path }),
   classificationStatus: () => call<ClassificationStatus>("classification_status"),
   extractProducts: (target: ExtractTarget) => call<ExtractReport>("extract_products", { target }),
@@ -837,4 +837,6 @@ export async function listenBrowserControlEvents(onFocus: () => void, onError: (
 export interface ExistingImportChoice { boothId: string; title: string; variation: string; filename: string; sizeBytes: number | null; registered: boolean }
 export interface ExistingImportEntry { path: string; filename: string; size: number; status: "matched" | "review" | "unmatched" | "registered"; choices: ExistingImportChoice[] }
 export interface ExistingImportPreview { entries: ExistingImportEntry[]; truncated: boolean }
+/** 選んだファイルの扱い。register は元の場所のまま、move はライブラリへ移す、copy はライブラリへ写す。 */
+export type ExistingImportMode = "register" | "move" | "copy";
 export interface ExistingImportSelection { path: string; boothId: string; variation: string; filename: string; size: number }
