@@ -64,7 +64,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tauri-plugin-notification = "2.8"
 # The off-by-default 「プロジェクト同期」 section (project_sync.rs). Same licence (MPL-2.0).
 # Uses native-tls to share the TLS stack with reqwest and tauri-plugin-updater (no rustls/ring).
-vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "2e4d07468bf66fee1c4c509a5edc7b12b750d2de", default-features = false, features = ["native-tls"] }
+vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "daf4528a5cb5e695945a7312471cca05ba9453db", default-features = false, features = ["native-tls"] }
 
 # Removes the API key the retired cloud classifier saved in Windows Credential Manager /
 # macOS Keychain (retired_classifier.rs).

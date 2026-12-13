@@ -87,7 +87,7 @@ export interface ProjectSyncHistoryEntry {
   time: string;
   committed_utc: string;
   host: string;
-  /** `import`、`auto`、`auto-merge`、`restore`、`recover`、`conflict-save`、`other`。 */
+  /** `import`、`auto`、`auto-merge`、`restore`、`recover`、`conflict-save`、`name-repair`、`other`。 */
   kind: string;
   auto_merged?: boolean;
   restored_from: string | null;
@@ -281,6 +281,7 @@ export function historyMarks(entry: ProjectSyncHistoryEntry): string[] {
   if (entry.restored_from) marks.push(`${entry.restored_from.slice(0, 7)} に戻した`);
   else if (entry.auto_merged || entry.kind === "auto-merge") marks.push("自動でまとめた");
   else if (entry.kind === "recover") marks.push("競合の解決");
+  else if (entry.kind === "name-repair") marks.push("名前の重複をまとめた");
   return marks;
 }
 

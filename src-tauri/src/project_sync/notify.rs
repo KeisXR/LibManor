@@ -579,6 +579,7 @@ mod tests {
             lock_stale: false,
             lock_oid: None,
             waiting_launch: false,
+            repair: None,
         }
     }
 

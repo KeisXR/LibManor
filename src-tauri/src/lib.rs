@@ -468,6 +468,8 @@ pub fn run() {
             project_sync::resolve::project_sync_history,
             project_sync::resolve::project_sync_restore_view,
             project_sync::resolve::project_sync_restore_apply,
+            project_sync::resolve::project_sync_name_repair_view,
+            project_sync::resolve::project_sync_name_repair_apply,
             project_sync::notify::project_sync_take_route,
             project_sync::background::project_sync_close_window,
             project_sync::progress::project_sync_progress,

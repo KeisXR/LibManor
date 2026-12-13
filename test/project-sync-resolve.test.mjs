@@ -1377,3 +1377,95 @@ test("ProjectSyncDialog closes on Escape and backdrop click only while idle", as
   work.resolve({ phase: "synced", pushed: true, messages: [] });
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for busy finish to close dialog");
 });
+
+// ---- 名前の重複を直す（濁点などの文字コード・大文字小文字だけが違う名前） ----
+
+function namesPlan(overrides = {}) {
+  const candidate = (path, form, content, extra = {}) => ({
+    path, form, on_disk: true, tracked: true, in_head: true, size: 305, modified: "2026-12-07T02:33:25Z",
+    content, alias_of: null, ...extra,
+  });
+  return {
+    head: HEAD,
+    fingerprint: "f".repeat(64),
+    groups: [
+      {
+        id: "Assets/Prefab/note.txt", path: "Assets/Prefab/note.txt", kind: "unicode", same_content: true, needs_choice: false,
+        take: "Assets/Prefab/note.txt",
+        candidates: [candidate("Assets/Prefab/note.txt", "NFC", "a77063902f5e"), candidate("Assets/Prefab/note-nfd.txt", "NFD", "a77063902f5e")],
+        meta: { path: "Assets/Prefab/note.txt.meta", guid: "13c6c2c1bb4f6e54b8f1baa0f9549d19", guid_source: "head", candidates: [], note: null },
+      },
+      {
+        id: "Assets/Prefab/pic.png", path: "Assets/Prefab/pic.png", kind: "unicode", same_content: false, needs_choice: true, take: null,
+        candidates: [candidate("Assets/Prefab/pic.png", "NFC", "111111111111"), candidate("Assets/Prefab/pic-nfd.png", "NFD", "222222222222")],
+        meta: null,
+      },
+    ],
+    renames: [{ from: "Assets/Prefab/other-nfd.txt", to: "Assets/Prefab/other.txt" }],
+    blocking: [],
+    notes: ["外すファイルは、まとめる前に .git/vcc-git-sync/name-repair に写します。"],
+    ...overrides,
+  };
+}
+
+test("a row stopped by same-looking names offers the repair; contents that differ need a choice before anything is sent", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const message = "濁点などの文字コードだけが違う同じ名前があります（…）。\n詳細: unicode-collision: Assets/Prefab/note.txt | Assets/Prefab/note.txt";
+  let views = 0;
+  let reply = () => ({ outcome: "refused", reason: "確認したあとに、フォルダの中身か履歴が変わりました。何も変えていません。もう一度、確認からやり直してください。", commit: null, backup: null, merged: 0, renamed: 0, messages: [], plan: namesPlan() });
+  const asked = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "error", { message, repair: "names" })]),
+    projectSyncNameRepairView: () => { views += 1; return namesPlan(); },
+    projectSyncNameRepairApply: (...args) => reply(...args),
+  });
+  a.window.confirm = (text) => { asked.push(text); return true; };
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "名前の重複を直す…"), "for the row");
+  await a.click(a.button(a.rowOf("MyWorld"), "名前の重複を直す…"));
+  await a.wait(() => document.querySelector("#project-sync-names-body .project-sync-conflict-file"), "for the plan");
+  assert.equal(document.querySelector("#project-sync-names")?.getAttribute("role"), "dialog");
+  assert.match(a.text("#project-sync-names-title"), /名前の重複を直す：MyWorld/);
+  const body = a.text("#project-sync-names-body");
+  assert.match(body, /1 つにまとめるもの（2 件）/);
+  assert.match(body, /中身は同じなので、1 つだけ残します/);
+  assert.match(body, /記録にある GUID（13c6c2c1bb4f6e54b8f1baa0f9549d19）を残します/);
+  assert.match(body, /名前をそろえるもの（1 件）/);
+  assert.match(body, /macOS 形式（NFD）/);
+  // The group whose contents differ blocks the button until one is chosen.
+  assert.equal(document.querySelector("#project-sync-names-apply").disabled, true);
+  assert.match(a.text("#project-sync-names-undecided"), /まだ選んでいないものが 1 件/);
+  const radio = document.querySelector('#project-sync-names input[type="radio"][data-path="Assets/Prefab/pic-nfd.png"]');
+  await a.check(radio);
+  assert.equal(document.querySelector("#project-sync-names-apply").disabled, false);
+
+  // Refused (the folder changed): the reason shows, the plan is read again, nothing closes.
+  await a.click(document.querySelector("#project-sync-names-apply"));
+  await a.wait(() => a.text("#project-sync-names-error").includes("確認したあとに"), "for the refusal");
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /「MyWorld」で、同じ名前に見えるファイルをまとめます/);
+  assert.deepEqual(
+    a.calls.find((call) => call[0] === "projectSyncNameRepairApply"),
+    ["projectSyncNameRepairApply", world.path, "f".repeat(64), [{ id: "Assets/Prefab/pic.png", take: "Assets/Prefab/pic-nfd.png" }]],
+  );
+  await a.wait(() => views === 2, "for the plan to be read again");
+  assert.ok(document.querySelector("#project-sync-names"));
+  await a.wait(() => document.querySelector("#project-sync-names-apply")?.disabled === true, "for the choice to be asked again");
+
+  // Done: the screen closes and says where the copies are.
+  reply = () => ({ outcome: "repaired", reason: null, commit: HEAD, backup: "C:\\Example\\.git\\vcc-git-sync\\name-repair\\x", merged: 2, renamed: 1, messages: ["外したファイルは C:\\Example\\.git\\vcc-git-sync\\name-repair\\x に写してあります。", "2 件をまとめ、1 件の名前をそろえました。次の同期で送ります。"], plan: namesPlan() });
+  await a.check(document.querySelector('#project-sync-names input[type="radio"][data-path="Assets/Prefab/pic.png"]'));
+  await a.click(document.querySelector("#project-sync-names-apply"));
+  await a.wait(() => !document.querySelector("#project-sync-names"), "for the screen to close");
+  assert.match(a.banner("notice"), /2 件をまとめ、1 件の名前をそろえました/);
+});
+
+test("the repair button shows only for rows stopped by same-looking names", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "error", { message: "missing-meta" })]),
+  });
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "フォルダを開く"), "for the row");
+  assert.equal(a.button(a.rowOf("MyWorld"), "名前の重複を直す…"), undefined);
+});

@@ -38,11 +38,12 @@ export interface ProjectSyncRowActions {
   onConflict: (row: ProjectSyncRow) => void;
   onRecover: (row: ProjectSyncRow) => void;
   onHistory: (row: ProjectSyncRow) => void;
+  onNameRepair: (row: ProjectSyncRow) => void;
 }
 
 /**
  * 一覧の 1 行。スイッチ・取り込み・移動・外す・フォルダを開く・同期してから Unity を開く・
- * 起動待ち・ロック引き継ぎ・ロック喪失の再開・競合を解決する・復帰の操作を選ぶ・履歴（過去の状態に戻す）。
+ * 起動待ち・ロック引き継ぎ・ロック喪失の再開・競合を解決する・復帰の操作を選ぶ・名前の重複を直す・履歴（過去の状態に戻す）。
  * 何をできるかはエンジンの行（`switch_enabled` / `can_disable` / `onboard` / `can_relocate` / `can_remove`）に従う。
  */
 export function ProjectSyncRowItem({
@@ -188,6 +189,11 @@ export function ProjectSyncRowItem({
         {state === "paused-open-unsynced" && (
           <button className="button primary" type="button" data-action="recover" disabled={busy} onClick={() => actions.onRecover(row)}>
             復帰の操作を選ぶ…
+          </button>
+        )}
+        {status?.repair === "names" && (
+          <button className="button primary" type="button" data-action="name-repair" disabled={busy} onClick={() => actions.onNameRepair(row)}>
+            名前の重複を直す…
           </button>
         )}
         {isLockLost && (

@@ -68,6 +68,8 @@ export interface ProjectSyncLiveStatus {
   lock_stale?: boolean;
   lock_oid?: string | null;
   waiting_launch?: boolean;
+  /** 止まった理由を直せる操作。`names`：同じ名前に見えるファイル（「名前の重複を直す…」）。 */
+  repair?: string | null;
 }
 
 /**

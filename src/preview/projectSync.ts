@@ -520,6 +520,8 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     case "project_sync_conflict_apply":
     case "project_sync_recover_view":
     case "project_sync_recover_open":
+    case "project_sync_name_repair_view":
+    case "project_sync_name_repair_apply":
       throw new Error(PREVIEW_ONLY_PROJECTS);
     case "project_sync_restore_apply":
       planHead(args.expectedHead);
