@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ExistingImportPreview } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ExistingImportMode, ExistingImportPreview } from "../api";
 import {
   api,
   assetUpdates,
@@ -23,14 +23,14 @@ import type {
   StagedDownload,
 } from "../types";
 import { ProgressTrack, errorText } from "../ui";
-import { formatBytes } from "../media";
 import { NOTICE_DURATION_MS } from "../notice";
-import { selectMatchedExisting } from "../existingImport";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProductExclusions, type ManagedProductFilter } from "../components/ProductExclusions";
 import { scrollToAnchor } from "../anchorScroll";
 import { UnlinkedFiles } from "../components/UnlinkedFiles";
+import { ExistingImportPanel, type ExistingImportResult } from "../components/ExistingImportPanel";
+import { StagedDownloads } from "../components/StagedDownloads";
 import { ExtensionInstructions, LIBRARY_URL } from "../components/BoothImportSettings";
 import { confirmAction } from "../confirm";
 import {
@@ -126,248 +126,6 @@ function useImportAssetUpdate() {
   };
 }
 
-type ExistingStatusFilter = "all" | "matched" | "review" | "unmatched" | "registered";
-
-const EXISTING_STATUS_FILTERS: readonly { value: ExistingStatusFilter; label: string }[] = [
-  { value: "all", label: "すべて" },
-  { value: "matched", label: "一致" },
-  { value: "review", label: "要確認" },
-  { value: "unmatched", label: "候補なし" },
-  { value: "registered", label: "登録済み" },
-];
-
-function ExistingImportPanel({
-  existingRoot,
-  existingPreview,
-  selectedExisting,
-  setSelectedExisting,
-  existingCopy,
-  setExistingCopy,
-  existingFilter,
-  setExistingFilter,
-  existingLimit,
-  setExistingLimit,
-  libraryFolder,
-  busy,
-  onRegister,
-  onClose,
-}: {
-  existingRoot: string;
-  existingPreview: ExistingImportPreview;
-  selectedExisting: Record<string, number>;
-  setSelectedExisting: React.Dispatch<React.SetStateAction<Record<string, number>>>;
-  existingCopy: boolean;
-  setExistingCopy: (copy: boolean) => void;
-  existingFilter: ExistingStatusFilter;
-  setExistingFilter: (filter: ExistingStatusFilter) => void;
-  existingLimit: number;
-  setExistingLimit: React.Dispatch<React.SetStateAction<number>>;
-  libraryFolder: string;
-  busy: boolean;
-  onRegister: () => void;
-  onClose: () => void;
-}) {
-  const existingCounts = useMemo(() => {
-    const counts: Record<ExistingStatusFilter, number> = {
-      all: 0,
-      matched: 0,
-      review: 0,
-      unmatched: 0,
-      registered: 0,
-    };
-    counts.all = existingPreview.entries.length;
-    for (const entry of existingPreview.entries) {
-      if (entry.status === "matched") counts.matched += 1;
-      else if (entry.status === "review") counts.review += 1;
-      else if (entry.status === "registered") counts.registered += 1;
-      else counts.unmatched += 1;
-    }
-    return counts;
-  }, [existingPreview]);
-
-  const filteredExisting = useMemo(() => {
-    if (existingFilter === "all") return existingPreview.entries;
-    return existingPreview.entries.filter((entry) => {
-      if (existingFilter === "unmatched") {
-        return entry.status !== "matched" && entry.status !== "review" && entry.status !== "registered";
-      }
-      return entry.status === existingFilter;
-    });
-  }, [existingPreview, existingFilter]);
-
-  // 一括選択は照合で一致した行だけが対象（要確認の行は利用者が候補を選ぶ）。描画していない行にも効くので件数を出す。
-  const bulkSelectedExisting = useMemo(
-    () => selectMatchedExisting(existingPreview.entries, filteredExisting, selectedExisting),
-    [existingPreview, filteredExisting, selectedExisting],
-  );
-  const bulkSelectCount = Object.keys(bulkSelectedExisting).length - Object.keys(selectedExisting).length;
-  const filteredSelectedCount = filteredExisting.filter((entry) => selectedExisting[entry.path] != null).length;
-
-  function selectAllFilteredExisting() {
-    setSelectedExisting((prev) => selectMatchedExisting(existingPreview.entries, filteredExisting, prev));
-  }
-
-  function clearFilteredExisting() {
-    setSelectedExisting((prev) => {
-      const next = { ...prev };
-      for (const entry of filteredExisting) delete next[entry.path];
-      return next;
-    });
-  }
-
-  return (
-    <div className="import-subpanel existing-preview-panel">
-      <div className="import-preview-head">
-        <h3>照合結果</h3>
-        <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
-          閉じる
-        </button>
-      </div>
-      <p className="meta">
-        {existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}
-      </p>
-      <p>
-        配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。
-      </p>
-      {existingPreview.entries.length === 0 ? (
-        <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>
-      ) : (
-        <>
-          <div className="existing-preview-toolbar">
-            <div className="existing-status-filters" role="group" aria-label="照合結果で絞り込む">
-              {EXISTING_STATUS_FILTERS.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  className={existingFilter === item.value ? "tab active" : "tab"}
-                  aria-pressed={existingFilter === item.value}
-                  onClick={() => {
-                    setExistingFilter(item.value);
-                    setExistingLimit(50);
-                  }}
-                >
-                  {item.label} <span className="tab-count">{existingCounts[item.value]}</span>
-                </button>
-              ))}
-            </div>
-            <div className="row-actions existing-bulk-actions">
-              <button
-                type="button"
-                className="button secondary"
-                disabled={busy || bulkSelectCount === 0}
-                onClick={selectAllFilteredExisting}
-              >
-                一致したファイルを選択（{bulkSelectCount}件）
-              </button>
-              <button
-                type="button"
-                className="button secondary"
-                disabled={busy || filteredSelectedCount === 0}
-                onClick={clearFilteredExisting}
-              >
-                {existingFilter === "all" ? "選択を解除" : "絞り込んだファイルの選択を解除"}（{filteredSelectedCount}件）
-              </button>
-            </div>
-          </div>
-          {filteredExisting.length === 0 && <p className="meta">該当するファイルはありません。</p>}
-          <ul className="file-list">
-            {filteredExisting.slice(0, existingLimit).map((entry) => (
-              <li key={entry.path}>
-                <div>
-                  <strong>{entry.filename}</strong> —{" "}
-                  {entry.status === "matched"
-                    ? "一致"
-                    : entry.status === "registered"
-                      ? "登録済み"
-                      : entry.status === "review"
-                        ? "要確認"
-                        : "候補なし"}
-                  <p className="meta">
-                    {entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span>
-                  </p>
-                  {entry.choices.length > 0 && (
-                    <select className="select-control"
-                      aria-label={`${entry.filename} の商品`}
-                      disabled={busy}
-                      value={selectedExisting[entry.path] ?? -1}
-                      onChange={(event) =>
-                        setSelectedExisting((prev) => {
-                          const next = { ...prev };
-                          const value = Number(event.target.value);
-                          if (value < 0) delete next[entry.path];
-                          else next[entry.path] = value;
-                          return next;
-                        })
-                      }
-                    >
-                      <option value={-1}>取り込まない</option>
-                      {entry.choices.map((c, i) => (
-                        <option
-                          key={i}
-                          value={i}
-                          disabled={c.registered || (c.sizeBytes != null && c.sizeBytes !== entry.size)}
-                        >
-                          {c.title} / {c.variation || "通常"} / {c.filename}
-                          {c.registered
-                            ? "（登録済み）"
-                            : c.sizeBytes != null && c.sizeBytes !== entry.size
-                              ? "（サイズ不一致）"
-                              : ""}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-          {existingLimit < filteredExisting.length && (
-            <div className="exclusion-more">
-              <button
-                className="button secondary"
-                type="button"
-                onClick={() => setExistingLimit((n) => n + 50)}
-              >
-                さらに表示（残り {filteredExisting.length - existingLimit} 件）
-              </button>
-            </div>
-          )}
-        </>
-      )}
-      <label className="field">
-        <span>取り込み方法</span>
-        <select
-          value={existingCopy ? "copy" : "register"}
-          disabled={busy}
-          onChange={(e) => setExistingCopy(e.target.value === "copy")}
-        >
-          <option value="register">元の場所のまま登録</option>
-          <option value="copy" disabled={!libraryFolder}>
-            ライブラリへコピー（元のファイルを残す）
-          </option>
-        </select>
-      </label>
-      {!libraryFolder && (
-        <p className="meta">「ライブラリへコピー」を選ぶには、ライブラリのフォルダを設定してください。</p>
-      )}
-      {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
-      <div className="row-actions">
-        <button
-          className="button primary"
-          type="button"
-          disabled={busy || Object.keys(selectedExisting).length === 0}
-          onClick={onRegister}
-        >
-          {busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}
-        </button>
-        <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
-          閉じる
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function ImportPage({
   focusBoothId,
   focusRequest = 0,
@@ -387,9 +145,8 @@ export function ImportPage({
   const [existingRoot, setExistingRoot] = useState("");
   const [existingPreview, setExistingPreview] = useState<ExistingImportPreview | null>(null);
   const [selectedExisting, setSelectedExisting] = useState<Record<string, number>>({});
-  const [existingCopy, setExistingCopy] = useState(false);
-  const [existingFilter, setExistingFilter] = useState<ExistingStatusFilter>("all");
-  const [existingLimit, setExistingLimit] = useState(50);
+  const [existingMode, setExistingMode] = useState<ExistingImportMode | null>(null);
+  const [existingResult, setExistingResult] = useState<ExistingImportResult | null>(null);
   const [over, setOver] = useState(false);
   const [extractAfter, setExtractAfter] = useState(isTauri());
   const [report, setReport] = useState<ImportReport | null>(null);
@@ -692,23 +449,8 @@ export function ImportPage({
       if (!path) return;
       setBusy(true);
       setExistingPreview(null);
-      const result = await api.previewExistingImport(path);
-      setExistingRoot(path);
-      setExistingPreview(result);
-      const chosen: Record<string, number> = {};
-      const targets = new Set<string>();
-      for (const e of result.entries) {
-        const c = e.choices[0];
-        if (e.status !== "matched" || !c) continue;
-        const key = JSON.stringify([c.boothId, c.variation, c.filename]);
-        if (!targets.has(key)) {
-          chosen[e.path] = 0;
-          targets.add(key);
-        }
-      }
-      setSelectedExisting(chosen);
-      setExistingFilter("all");
-      setExistingLimit(50);
+      setExistingResult(null);
+      await loadExisting(path);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -716,7 +458,26 @@ export function ImportPage({
     }
   }
 
-  async function registerExisting() {
+  /** フォルダを照合し、商品が分かったファイルを最初から選んでおく（同じ配布ファイルは 1 件だけ）。 */
+  async function loadExisting(path: string) {
+    const result = await api.previewExistingImport(path);
+    setExistingRoot(path);
+    setExistingPreview(result);
+    const chosen: Record<string, number> = {};
+    const targets = new Set<string>();
+    for (const e of result.entries) {
+      const c = e.choices[0];
+      if (e.status !== "matched" || !c) continue;
+      const key = JSON.stringify([c.boothId, c.variation, c.filename]);
+      if (!targets.has(key)) {
+        chosen[e.path] = 0;
+        targets.add(key);
+      }
+    }
+    setSelectedExisting(chosen);
+  }
+
+  async function registerExisting(mode: ExistingImportMode) {
     if (!existingPreview) return;
     const selections = existingPreview.entries.flatMap((e) => {
       const c = e.choices[selectedExisting[e.path]];
@@ -724,15 +485,15 @@ export function ImportPage({
     });
     try {
       setBusy(true);
-      const result = await api.registerExistingImport(existingRoot, selections, existingCopy);
-      notify(
-        `${result.registered} 件を登録しました${result.errors.length ? `（${result.errors.length} 件失敗）` : ""}`,
-        undefined,
-        { persist: result.errors.length > 0 },
-      );
-      setExistingPreview(null);
+      const result = await api.registerExistingImport(existingRoot, selections, mode);
+      setExistingResult({ registered: result.registered, mode, errors: result.errors });
       refresh();
-      if (result.errors.length) fail(result.errors.join("\n"));
+      // 結果はパネルに出したまま、一覧だけ照合し直す（登録したものは「対象外」に移る）。
+      try {
+        await loadExisting(existingRoot);
+      } catch {
+        setExistingPreview(null);
+      }
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -801,10 +562,33 @@ export function ImportPage({
     setBusy(true);
     try {
       await api.routeStagedDownload(path);
-      notify("ファイルをライブラリへ移しました");
+      setStaged((items) => items.filter((item) => item.path !== path));
       refresh();
     } catch (err) {
       fail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function routeAllStaged() {
+    const targets = staged.filter((item) => item.ready);
+    if (targets.length === 0) return;
+    setBusy(true);
+    let moved = 0;
+    const errors: string[] = [];
+    try {
+      for (const item of targets) {
+        try {
+          await api.routeStagedDownload(item.path);
+          moved += 1;
+          setStaged((items) => items.filter((row) => row.path !== item.path));
+        } catch (err) {
+          errors.push(`${item.filename}: ${errorText(err)}`);
+        }
+      }
+      if (errors.length) fail(`${moved} 件を移しました。${errors.length} 件は移せませんでした。\n${errors.join("\n")}`);
+      refresh();
     } finally {
       setBusy(false);
     }
@@ -848,46 +632,27 @@ export function ImportPage({
       existingPreview={existingPreview}
       selectedExisting={selectedExisting}
       setSelectedExisting={setSelectedExisting}
-      existingCopy={existingCopy}
-      setExistingCopy={setExistingCopy}
-      existingFilter={existingFilter}
-      setExistingFilter={setExistingFilter}
-      existingLimit={existingLimit}
-      setExistingLimit={setExistingLimit}
+      mode={existingMode ?? (libraryFolder ? "move" : "register")}
+      setMode={setExistingMode}
       libraryFolder={libraryFolder}
       busy={busy}
-      onRegister={() => void registerExisting()}
-      onClose={() => setExistingPreview(null)}
+      result={existingResult}
+      onRegister={() => void registerExisting(existingMode ?? (libraryFolder ? "move" : "register"))}
+      onClose={() => {
+        setExistingPreview(null);
+        setExistingResult(null);
+      }}
     />
   ) : null;
 
-  const stagedNode =
-    staged.length > 0 ? (
-      <div className="import-subpanel">
-        <h3>ダウンロードフォルダに残っているファイル</h3>
-        <p className="meta">
-          ダウンロード後に自動整理されなかったファイルです。自動整理と保存先を設定すると、ライブラリへ移動できます。
-        </p>
-        <ul className="file-list">
-          {staged.map((item) => (
-            <li key={item.path}>
-              <span>
-                {item.boothId} / {item.filename}
-                <span className="meta"> {item.reason}</span>
-              </span>
-              <button
-                className="button secondary"
-                type="button"
-                disabled={busy}
-                onClick={() => void routeStaged(item.path)}
-              >
-                このファイルを移す
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    ) : null;
+  const stagedNode = (
+    <StagedDownloads
+      staged={staged}
+      busy={busy}
+      onMove={(path) => void routeStaged(path)}
+      onMoveAll={() => void routeAllStaged()}
+    />
+  );
 
   const copyPairingCode = () => {
     if (!pairingCode) return;

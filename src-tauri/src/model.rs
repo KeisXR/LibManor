@@ -666,7 +666,11 @@ pub struct StagedLeftover {
     pub path: String,
     pub booth_id: String,
     pub filename: String,
+    /// 商品名（DB に商品があるとき）。
+    pub title: Option<String>,
     pub reason: String,
+    /// 「移す」を押せば移せるか。false のときは `reason` が移せない理由。
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

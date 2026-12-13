@@ -430,7 +430,11 @@ export interface StagedDownload {
   path: string;
   boothId: string;
   filename: string;
+  /** 商品名（取り込み済みの商品のとき）。 */
+  title?: string | null;
   reason: string;
+  /** 「移す」を押せば移せるか。false のときは `reason` が移せない理由。 */
+  ready: boolean;
 }
 
 export interface LibraryStats {

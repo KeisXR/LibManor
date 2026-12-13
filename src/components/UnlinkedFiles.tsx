@@ -24,6 +24,7 @@ const FileEditor = memo(function FileEditor({
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
   const [productId, setProductId] = useState(file.candidateProductId ?? "");
+  const [picking, setPicking] = useState(false);
   const visible = useMemo(() => {
     const trimmed = deferred.trim();
     if (!trimmed) return options.slice(0, 30);
@@ -48,37 +49,61 @@ const FileEditor = memo(function FileEditor({
     [file.path, onDone, onError],
   );
 
+  const candidateTitle = file.candidateTitle ?? file.candidateProductId ?? "";
   return (
-    <article className="edit-card">
-      <div>
-        <h3 className="card-title">{file.filename}</h3>
-        <div className="meta">
-          {file.isDir ? "フォルダ" : "ファイル"} ・ {formatBytes(file.size)}
+    <li className="unlinked-row">
+      <div className="unlinked-row-head">
+        <span className="unlinked-row-main" title={file.path}>
+          <strong>{file.filename}</strong>
+          <span className="meta">
+            {file.isDir ? "フォルダ" : "ファイル"} ・ {formatBytes(file.size)}
+          </span>
+        </span>
+        <div className="row-actions">
+          {file.candidateProductId && (
+            <button
+              className="button primary unlinked-candidate"
+              type="button"
+              title={`候補「${candidateTitle}」に結び付ける`}
+              onClick={() => void link(file.candidateProductId)}
+            >
+              「{candidateTitle}」に結び付ける
+            </button>
+          )}
+          <button
+            className="button secondary"
+            type="button"
+            aria-expanded={picking}
+            onClick={() => setPicking((open) => !open)}
+          >
+            {file.candidateProductId ? "別の商品を選ぶ" : "商品を選ぶ"}
+          </button>
+          <button
+            className="button import-text-action"
+            type="button"
+            onClick={() => void openLocal(file.path).catch((err: unknown) => onError(errorText(err)))}
+          >
+            開く
+          </button>
         </div>
-        <button className="button secondary" type="button" onClick={() => void openLocal(file.path).catch((err: unknown) => onError(errorText(err)))}>
-          開く
-        </button>
       </div>
-      {file.candidateProductId && (
-        <button className="button secondary" type="button" onClick={() => void link(file.candidateProductId)}>
-          候補「{file.candidateTitle ?? file.candidateProductId}」に結び付ける
-        </button>
+      {picking && (
+        <div className="unlinked-picker">
+          <input className="search" type="search" value={query} placeholder="商品を検索" onChange={(event) => setQuery(event.target.value)} />
+          <select className="select-control" aria-label={`${file.filename} を結び付ける商品`} value={productId} onChange={(event) => setProductId(event.target.value)}>
+            <option value="">商品を選ぶ</option>
+            {visible.map((option) => (
+              <option key={option.boothId} value={option.boothId}>
+                {option.title}
+              </option>
+            ))}
+          </select>
+          <button className="button primary" type="button" disabled={!productId} onClick={() => void link(productId)}>
+            選択した商品に結び付ける
+          </button>
+        </div>
       )}
-      <div className="form-grid">
-        <input className="search" type="search" value={query} placeholder="商品を検索" onChange={(event) => setQuery(event.target.value)} />
-        <select className="select-control" aria-label={`${file.filename} を結び付ける商品`} value={productId} onChange={(event) => setProductId(event.target.value)}>
-          <option value="">商品を選ぶ</option>
-          {visible.map((option) => (
-            <option key={option.boothId} value={option.boothId}>
-              {option.title}
-            </option>
-          ))}
-        </select>
-      </div>
-      <button className="button primary" type="button" disabled={!productId} onClick={() => void link(productId)}>
-        選択した商品に結び付ける
-      </button>
-    </article>
+    </li>
   );
 });
 
@@ -141,9 +166,11 @@ export function UnlinkedFiles() {
       <summary>商品未設定のファイル {total} 件</summary>
       {open && (
         <div className="stack">
-          {files.map((file) => (
-            <FileEditor key={file.path} file={file} options={options} onDone={onDone} onError={fail} />
-          ))}
+          <ul className="unlinked-rows">
+            {files.map((file) => (
+              <FileEditor key={file.path} file={file} options={options} onDone={onDone} onError={fail} />
+            ))}
+          </ul>
           <Pager offset={offset} pageSize={PAGE} total={total} onChange={setOffset} />
         </div>
       )}
