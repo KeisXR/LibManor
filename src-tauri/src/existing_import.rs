@@ -230,19 +230,63 @@ fn record(
     }
     tx.commit().map_err(sql)
 }
+// A different variation or product can have the same distribution filename.
+// Check both ends before moving anything, including records hidden from the catalog.
+fn check_move_links(
+    c: &Connection,
+    source: &Path,
+    dest: &Path,
+    booth_id: &str,
+) -> Result<(), String> {
+    let source = library_files::without_verbatim_prefix(source);
+    let dest = library_files::without_verbatim_prefix(dest);
+    let mut stmt = c
+        .prepare(
+            "SELECT local_path FROM product_files WHERE local_path IS NOT NULL
+         UNION ALL
+         SELECT path FROM local_files WHERE linked_product_id <> ?1
+           AND COALESCE(link_source, '') <> 'auto'",
+        )
+        .map_err(sql)?;
+    let paths = stmt
+        .query_map([booth_id], |row| row.get::<_, String>(0))
+        .map_err(sql)?;
+    for path in paths {
+        let linked = library_files::without_verbatim_prefix(Path::new(&path.map_err(sql)?));
+        if library_files::same_path(&source, &linked) {
+            return Err("登録済みのファイルは移動できません。元の場所に残すには「ライブラリへコピー」を選んでください".into());
+        }
+        if library_files::same_path(&dest, &linked) {
+            return Err(
+                "移動先は別のファイルの保存先として登録済みです。元のファイルは移動していません"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn register(
     app: &AppHandle,
     root: &Path,
     selections: Vec<Selection>,
     mode: Mode,
 ) -> Result<Report, String> {
-    let to_library = mode != Mode::Register;
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _busy = BUSY.try_lock().map_err(|_| "別の取り込みを実行中です")?;
+    register_with_db(&app.state::<AppState>().db, root, selections, mode)
+}
+
+fn register_with_db(
+    database: &std::sync::Mutex<Connection>,
+    root: &Path,
+    selections: Vec<Selection>,
+    mode: Mode,
+) -> Result<Report, String> {
+    let to_library = mode != Mode::Register;
     let root = checked_root(root)?;
-    let state = app.state::<AppState>();
     let library = {
-        let c = state.db.lock().map_err(|_| "登録情報を読めません")?;
+        let c = database.lock().map_err(|_| "登録情報を読めません")?;
         db::settings(&c)?.library_folder
     };
     if to_library && library.is_empty() {
@@ -260,7 +304,7 @@ pub fn register(
             }
             let source = source(&root, &s)?;
             {
-                let c = state.db.lock().map_err(|_| "登録情報を読めません")?;
+                let c = database.lock().map_err(|_| "登録情報を読めません")?;
                 let rows = catalog(&c)?;
                 validate(&rows, &s)?;
                 if rows.iter().any(|row| {
@@ -270,6 +314,14 @@ pub fn register(
                         && row.local_path.is_some()
                 }) {
                     return Err("登録済みの保存先を保持しました".into());
+                }
+                if mode == Mode::Move {
+                    let dest = library_files::library_destination(
+                        Path::new(&library),
+                        &s.booth_id,
+                        &s.filename,
+                    )?;
+                    check_move_links(&c, &source, &dest, &s.booth_id)?;
                 }
             }
             let dest = match mode {
@@ -301,7 +353,7 @@ pub fn register(
                 )?,
                 Mode::Register => source.clone(),
             };
-            let mut c = state.db.lock().map_err(|_| "登録情報を読めません")?;
+            let mut c = database.lock().map_err(|_| "登録情報を読めません")?;
             if to_library && db::settings(&c)?.library_folder != library {
                 return Err(match mode {
                     Mode::Move => "保存先が変更されました。移動したファイルを確認してください",
@@ -439,6 +491,53 @@ mod tests {
         );
         assert_eq!(std::fs::read(dest).unwrap(), b"existing");
         assert!(path.is_file());
+    }
+    #[test]
+    fn move_keeps_another_products_file_and_link() {
+        let (dir, c) = fixture();
+        let library = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let s = selection(&root);
+        let src = library_files::without_verbatim_prefix(Path::new(&s.path));
+        c.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('library_folder',?1)",
+            [library.path().display().to_string()],
+        )
+        .unwrap();
+        c.execute_batch("INSERT INTO products(booth_id,title,imported_at,updated_at) VALUES('123457','別の商品','t','t');").unwrap();
+        c.execute("INSERT INTO product_files(booth_id,filename,local_path) VALUES('123457','outfit_v1.zip',?1)", [src.display().to_string()]).unwrap();
+        let db = std::sync::Mutex::new(c);
+        let run = || register_with_db(&db, &root, vec![s.clone()], Mode::Move).unwrap();
+        let report = run();
+        assert_eq!(report.registered, 0);
+        assert!(report.errors[0].contains("登録済み"), "{:?}", report.errors);
+        assert!(src.is_file());
+        {
+            let c = db.lock().unwrap();
+            c.execute("DELETE FROM product_files WHERE booth_id='123457'", [])
+                .unwrap();
+            c.execute("INSERT INTO local_files(path,filename,linked_product_id,link_source,scanned_at) VALUES(?1,'outfit_v1.zip','123457','manual','t')", [src.display().to_string()]).unwrap();
+        }
+        assert_eq!(run().registered, 0);
+        assert!(src.is_file());
+        assert!(!library.path().join("123456/outfit_v1.zip").exists());
+        let dest = library.path().join("123456/outfit_v1.zip");
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE local_files SET path=?1",
+                [dest.display().to_string()],
+            )
+            .unwrap();
+        assert_eq!(run().registered, 0);
+        assert!(src.is_file());
+        assert!(!dest.exists());
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM local_files", [])
+            .unwrap();
+        assert_eq!(run().registered, 1);
+        assert!(!src.exists());
     }
     #[test]
     fn move_removes_the_source_and_never_overwrites() {
