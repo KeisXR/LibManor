@@ -2106,21 +2106,19 @@ pub struct ProjectSuggestions {
 pub(crate) fn project_suggestions(
     app: &AppHandle,
     project: &crate::unity_projects::UnityProject,
-) -> Result<ProjectSuggestions, String> {
-    let contents = crate::unity_index_jobs::read(app, |connection| {
-        crate::unity_index_store::project_contents(connection, &project.id)
-    })?;
+    contents: &crate::unity_index_store::ProjectContents,
+) -> ProjectSuggestions {
     // 調べていない・古い・途中までしか歩けなかった結果からは候補を出さない（入っていないと言わない）。
-    if !crate::unity_index_store::absence_known(&contents) {
-        return Ok(ProjectSuggestions {
+    if !crate::unity_index_store::absence_known(contents) {
+        return ProjectSuggestions {
             scanned: false,
             items: Vec::new(),
-        });
+        };
     }
     let missing: std::collections::HashSet<&str> = contents
         .products
         .iter()
-        .filter(|product| product.verdict == crate::unity_index::Verdict::Missing)
+        .filter(|product| product.missing_candidate())
         .map(|product| product.booth_id.as_str())
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -2140,10 +2138,10 @@ pub(crate) fn project_suggestions(
         }
     }
     items.sort_by_key(|item| std::cmp::Reverse(crate::view::available_local_file_count(item)));
-    Ok(ProjectSuggestions {
+    ProjectSuggestions {
         scanned: true,
         items,
-    })
+    }
 }
 
 /// AI エージェントが渡したプロジェクト（フォルダか名前）を一覧から探す。名前は 1 つに決まるときだけ。
@@ -2184,8 +2182,7 @@ pub(crate) fn agent_unity_project(
         crate::unity_index_store::project_contents(connection, &project.id)
     })
     .map_err(internal)?;
-    let missing: Vec<String> = project_suggestions(app, &project)
-        .map_err(internal)?
+    let missing: Vec<String> = project_suggestions(app, &project, &contents)
         .items
         .into_iter()
         .map(|item| item.booth_id)
@@ -2434,7 +2431,10 @@ pub async fn unity_project_suggestions(
 ) -> Result<ProjectSuggestions, String> {
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
-        project_suggestions(app, &project)
+        let contents = crate::unity_index_jobs::read(app, |connection| {
+            crate::unity_index_store::project_contents(connection, &project.id)
+        })?;
+        Ok(project_suggestions(app, &project, &contents))
     })
     .await
 }

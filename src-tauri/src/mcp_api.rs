@@ -1322,42 +1322,52 @@ fn find_avatar<'a>(snapshot: &'a view::Snapshot, raw: &str) -> Option<&'a crate:
         .or_else(|| crate::resolve::resolve_name(raw, &snapshot.avatars))
 }
 
-/// Unity のエディタ拡張の検索（`unity_bridge`）。MCP の `search_library` と同じ規則で、言葉と種類だけで探す。
-/// 空の検索語でも種類ごとの一覧（ブラウズ）ができ、`offset` で続きを読める。
+/// Unity では空の検索語でも一覧できる。MCP の入力形式と件数制限は変えない。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct UnitySearch {
+    pub query: String,
+    pub kind: String,
+    pub category: String,
+    pub genre: String,
+    pub avatar: String,
+    pub offset: usize,
+}
+
 pub(crate) fn search_library_page(
     connection: &Connection,
-    query: &str,
-    kind: Option<&str>,
+    filters: &UnitySearch,
     limit: usize,
-    offset: usize,
-    adult_ok: bool,
 ) -> Result<Reply, String> {
+    let category = filters.category.trim();
+    if !matches!(category, "" | "uncategorized") && Category::parse(category).is_none() {
+        return Ok(Reply::error(400, "カテゴリを読めません"));
+    }
     search_inner(
         connection,
         SearchBody {
-            query: query.to_string(),
-            kind: kind.map(str::to_string),
-            genre: None,
-            avatar: None,
+            query: filters.query.clone(),
+            kind: Some(filters.kind.clone()),
+            genre: Some(filters.genre.clone()),
+            avatar: Some(filters.avatar.clone()),
             limit: Some(limit),
         },
-        adult_ok,
         true,
-        offset,
+        Some((category, filters.offset)),
     )
 }
 
 fn search(connection: &Connection, body: SearchBody, adult_ok: bool) -> Result<Reply, String> {
-    search_inner(connection, body, adult_ok, false, 0)
+    search_inner(connection, body, adult_ok, None)
 }
 
 fn search_inner(
     connection: &Connection,
     body: SearchBody,
     adult_ok: bool,
-    allow_empty: bool,
-    offset: usize,
+    unity_page: Option<(&str, usize)>,
 ) -> Result<Reply, String> {
+    let (category_filter, offset) = unity_page.unwrap_or_default();
     let snapshot = visible_snapshot(connection, adult_ok)?;
     let facts = Facts::new(&snapshot);
     let query = body.query.trim();
@@ -1367,6 +1377,16 @@ fn search_inner(
         .map(str::trim)
         .filter(|a| !a.is_empty())
     {
+        Some(raw) if unity_page.is_some() => {
+            // 選択後に削除された ID を別のアバターの別名として解決しない。
+            let Some(avatar) = snapshot.avatars.iter().find(|a| a.owned && a.id == raw) else {
+                return Ok(Reply::error(
+                    400,
+                    "所持アバターが見つかりません。絞り込みを解除してください",
+                ));
+            };
+            Some(avatar)
+        }
         Some(raw) => match find_avatar(&snapshot, raw) {
             Some(avatar) => Some(avatar),
             None => {
@@ -1394,7 +1414,7 @@ fn search_inner(
         .as_deref()
         .map(str::trim)
         .filter(|g| !g.is_empty());
-    if !allow_empty && query.is_empty() && avatar.is_none() && genre.is_none() {
+    if unity_page.is_none() && query.is_empty() && avatar.is_none() && genre.is_none() {
         return Ok(Reply::error(
             400,
             "query・avatar・genre のどれかを指定してください",
@@ -1436,7 +1456,10 @@ fn search_inner(
             Some("world") => category == Some(Category::World),
             Some(_) => !matches!(category, Some(Category::Avatar) | Some(Category::World)),
         };
-        if !kind_ok {
+        if !kind_ok
+            || (!category_filter.is_empty()
+                && category.map(Category::as_str).unwrap_or("uncategorized") != category_filter)
+        {
             continue;
         }
         if let Some(genre) = genre
@@ -1463,12 +1486,34 @@ fn search_inner(
         }
         total += 1;
     }
-    Ok(Reply::ok(json!({
+    let mut page = json!({
         "total": total,
         "offset": offset,
         "returned": items.len(),
         "items": items,
-    })))
+    });
+    if unity_page.is_some() {
+        // 候補は表示中の 50 件や検索語に依存させない。
+        let mut avatars: Vec<_> = snapshot.avatars.iter().filter(|a| a.owned).collect();
+        avatars.sort_by_key(|a| (&a.display_name, &a.id));
+        page["avatars"] = Value::Array(
+            avatars
+                .into_iter()
+                .map(|a| json!({"key": a.id, "label": a.display_name}))
+                .collect(),
+        );
+        page["genres"] = Value::Array(
+            crate::genre::ASSET_GENRES
+                .iter()
+                .chain(crate::genre::WORLD_GENRES)
+                .filter_map(|(key, label)| {
+                    let category = crate::genre::category_for_genre(key)?;
+                    Some(json!({"key": key, "label": label, "category": category.as_str()}))
+                })
+                .collect(),
+        );
+    }
+    Ok(Reply::ok(page))
 }
 
 #[cfg(test)]
@@ -1661,6 +1706,7 @@ mod tests {
                 verdict,
                 unique_total: 4,
                 unique_matched: 4,
+                matched: 4,
                 bundled_with: None,
                 closest: false,
                 loose: false,
