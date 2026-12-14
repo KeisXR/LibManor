@@ -1,8 +1,8 @@
-//! 「Unityで開く」: zip の中の `.unitypackage` を一覧し、選んだものだけを取り出して Unity に渡す。
+//! 「Unityで開く」: ZIP・7z・RAR の中の `.unitypackage` を一覧し、選んだものだけを取り出して Unity に渡す。
 //!
-//! - zip は展開しない。中央ディレクトリを読み、選ばれた `.unitypackage` だけを
+//! - 圧縮ファイルの目次を読み、選ばれた `.unitypackage` だけを
 //!   アプリのキャッシュ `unity-import/<商品ID>/` に取り出す。
-//! - 取り出し先のファイル名は zip 内の名前の最後の部分だけを使い、使えない文字を置き換える。
+//! - 取り出し先のファイル名は 圧縮ファイル内の名前の最後の部分だけを使い、使えない文字を置き換える。
 //!   `..` や絶対パスを含む名前でも、取り出し先フォルダの外には書かない（zip slip 対策）。
 //! - 1 件の大きさに上限がある。宣言より大きいデータは途中で打ち切る。
 //! - キャッシュの古いものは起動時に消す。ライブラリのファイルは読むだけで、書き換えない。
@@ -13,8 +13,7 @@
 use crate::file_browser::{NO_ANSWER, optional_root, read_zip, requested_path, resolve};
 use crate::library_files::wait_for;
 use serde::Serialize;
-use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -32,8 +31,7 @@ pub(crate) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(20);
 /// 続けて渡すときの間隔。Import 画面が順に出るように少し空ける。
 pub(crate) const HANDOFF_GAP: Duration = Duration::from_millis(1200);
 
-const NOT_PACKAGE: &str =
-    "zip か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
+const NOT_PACKAGE: &str = "ZIP・7z・RAR か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
 const OUTSIDE: &str = "ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity で開けます";
 const NO_EDITOR: &str =
     "既定の Unity が設定されていません。設定の「Unity」で選ぶか、関連付けで開いてください";
@@ -58,12 +56,12 @@ pub(crate) struct UnityPackageEntry {
 pub(crate) struct UnityPackageList {
     /// 解決したパス。
     pub path: String,
-    /// "zip" か "package"、単体の mp3・png などは "loose"（Unity パッケージに包んで渡す）。
+    /// "zip" か "package"、包んで渡す素材は単体なら "loose"、zip 内なら "looseZip"。
     pub kind: &'static str,
     pub packages: Vec<UnityPackageEntry>,
     /// zip の項目が多く、一部だけを読んだ。
     pub truncated: bool,
-    /// "loose" のとき、Unity の中で入る場所（`Assets/VRCLibMan/<商品名>/<ファイル名>`）。
+    /// 素材が Unity の中で入る場所。zip のときは末尾が / のフォルダ。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
 }
@@ -113,7 +111,7 @@ fn is_package_name(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".unitypackage")
 }
 
-/// 受け付けるのは、ライブラリかリモートライブラリの中にある zip と `.unitypackage` だけ。
+/// 受け付けるのは、ライブラリかリモートライブラリの中にある対応形式のファイルだけ。
 pub(crate) fn allowed_source(raw: &str, library: &str, remote: &str) -> Result<PathBuf, String> {
     if raw.trim().is_empty() {
         return Err(NOT_PACKAGE.into());
@@ -122,7 +120,10 @@ pub(crate) fn allowed_source(raw: &str, library: &str, remote: &str) -> Result<P
     let loose = requested
         .file_name()
         .is_some_and(|name| crate::unity_wrap::is_loose_name(&name.to_string_lossy()));
-    if !has_extension(&requested, "zip") && !has_extension(&requested, "unitypackage") && !loose {
+    if !crate::archive::supported(&requested)
+        && !has_extension(&requested, "unitypackage")
+        && !loose
+    {
         return Err(NOT_PACKAGE.into());
     }
     let resolved = resolve(&requested)?;
@@ -144,7 +145,7 @@ fn last_part(entry: &str) -> &str {
     entry.rsplit(['/', '\\']).next().unwrap_or(entry)
 }
 
-/// zip または単体の `.unitypackage` から、Unity に渡せるものを一覧する。展開しない。
+/// 圧縮ファイルまたは単体の `.unitypackage` から、Unity に渡せるものを一覧する。展開しない。
 pub(crate) fn list_packages(path: &Path) -> Result<UnityPackageList, String> {
     let display = path.display().to_string();
     if has_extension(path, "unitypackage") {
@@ -190,18 +191,25 @@ pub(crate) fn list_packages(path: &Path) -> Result<UnityPackageList, String> {
         None => return Err(NO_ANSWER.into()),
         Some(result) => result?,
     };
+    let loose = entries.iter().any(|entry| entry.unity_loose);
+    let mut seen = std::collections::HashSet::new();
     let packages = entries
         .into_iter()
-        .filter(|entry| !entry.dir && is_package_name(&entry.path))
+        .filter(|entry| entry.unity_loose || (!entry.dir && is_package_name(&entry.path)))
+        .filter(|entry| seen.insert(entry.path.clone()))
         .map(|entry| UnityPackageEntry {
-            name: last_part(&entry.path).to_string(),
+            name: if loose {
+                entry.path.clone()
+            } else {
+                last_part(&entry.path).to_string()
+            },
             entry: entry.path,
             size: entry.size,
         })
         .collect();
     Ok(UnityPackageList {
         path: display,
-        kind: "zip",
+        kind: if loose { "looseZip" } else { "zip" },
         packages,
         truncated,
         destination: None,
@@ -299,85 +307,58 @@ where
     if entries.is_empty() {
         return Err("取り出す Unity パッケージを選んでください".into());
     }
-    let file = File::open(zip_path).map_err(|_| "zip を開けません".to_string())?;
-    let mut reader = BufReader::new(file);
-    // 目次が異常に大きい zip は、zip の読み取りに渡す前に断る。
-    crate::file_browser::zip_directory_ok(&mut reader)?;
-    std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(0))
-        .map_err(|_| "zip を開けません".to_string())?;
-    let mut archive = zip::ZipArchive::new(reader)
-        .map_err(|_| "zip として読めません。壊れているか、別の形式です".to_string())?;
-    // 表示用の名前（Shift_JIS を考慮して読んだもの）から番号を引く。
+    let mut archive = crate::archive::Archive::open(zip_path)?;
     let mut index_of = std::collections::HashMap::new();
-    for index in 0..archive.len().min(crate::file_browser::MAX_ZIP_ENTRIES) {
-        let Ok(entry) = archive.by_index_raw(index) else {
-            continue;
-        };
-        let name = crate::file_browser::decode_zip_name(entry.name_raw(), entry.name());
-        let path = crate::file_browser::clean_zip_path(&name);
-        if entry.is_dir() || path.is_empty() {
-            continue;
+    for (index, entry) in archive.entries()?.0 {
+        if !entry.dir && is_package_name(&entry.path) {
+            index_of.entry(entry.path).or_insert((index, entry.size));
         }
-        index_of.entry(path).or_insert(index);
     }
     std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
     let dest = std::fs::canonicalize(dest)
         .map(|path| crate::library_files::without_verbatim_prefix(&path))
         .map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
-    let total = entries.len();
-    let mut prepared = Vec::new();
-    for (step, wanted) in entries.iter().enumerate() {
-        let Some(&index) = index_of.get(wanted.as_str()) else {
-            return Err("選んだ Unity パッケージが zip の中に見つかりません".into());
-        };
-        let name = safe_file_name(wanted)
-            .ok_or_else(|| "Unity パッケージ（.unitypackage）だけを取り出せます".to_string())?;
-        on_step(step, total, &name);
-        let name = unique_name(taken, name);
-        let target = dest.join(&name);
-        // 名前は最後の部分だけなので外へは出ないが、念のため確かめる。
+    let mut indices = Vec::new();
+    let mut outputs = Vec::new();
+    for wanted in entries {
+        let &(index, size) = index_of
+            .get(wanted)
+            .ok_or("選んだ Unity パッケージが圧縮ファイルの中に見つかりません")?;
+        if size > max_bytes {
+            return Err("Unity パッケージが大きすぎるため、取り出しません".into());
+        }
+        let name = safe_file_name(wanted).ok_or("Unity パッケージの名前が正しくありません")?;
+        let target = dest.join(unique_name(taken, name));
         if target.parent() != Some(dest.as_path()) {
             return Err("取り出し先がフォルダの外になるため、取り出しません".into());
         }
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|_| "この zip の圧縮方式には対応していません".to_string())?;
-        let declared = entry.size();
-        if declared > max_bytes {
-            return Err("Unity パッケージが大きすぎるため、取り出しません".into());
+        indices.push(index);
+        outputs.push((target, size, None));
+    }
+    // 検査が最後まで通るまでは一時ファイルのまま。途中で失敗しても残さない。
+    let mut step = 0;
+    let failed = "取り出し先に書き込めません";
+    archive.visit(&indices, |order, reader| {
+        let (_, size, temp) = &mut outputs[order];
+        on_step(step, entries.len(), last_part(&entries[order]));
+        step += 1;
+        let mut out = tempfile::NamedTempFile::new_in(&dest).map_err(|_| failed)?;
+        let copied = std::io::copy(&mut reader.take(*size + 1), &mut out)
+            .map_err(|_| "圧縮ファイルから取り出せません。破損や空き容量を確かめてください")?;
+        if copied != *size {
+            return Err("圧縮ファイルの大きさが記録と合いません".into());
         }
-        let partial = dest.join(format!("{name}.part"));
-        let written = (|| -> Result<u64, String> {
-            let mut out =
-                File::create(&partial).map_err(|_| "取り出し先に書き込めません".to_string())?;
-            let mut limited = (&mut entry).take(declared.min(max_bytes) + 1);
-            let copied = std::io::copy(&mut limited, &mut out).map_err(|_| {
-                "zip から取り出せません。壊れているか、対応していない形式です".to_string()
-            })?;
-            out.flush()
-                .map_err(|_| "取り出し先に書き込めません".to_string())?;
-            Ok(copied)
-        })();
-        match written {
-            Ok(copied) if copied == declared => {}
-            Ok(_) => {
-                let _ = std::fs::remove_file(&partial);
-                return Err("zip の中の大きさが記録と合わないため、取り出しません".into());
-            }
-            Err(err) => {
-                let _ = std::fs::remove_file(&partial);
-                return Err(err);
-            }
-        }
-        let _ = std::fs::remove_file(&target);
-        std::fs::rename(&partial, &target).map_err(|_| {
-            let _ = std::fs::remove_file(&partial);
-            "取り出し先に書き込めません".to_string()
-        })?;
+        out.flush().map_err(|_| failed)?;
+        *temp = Some(out.into_temp_path());
+        Ok(())
+    })?;
+    let mut prepared = Vec::new();
+    for (wanted, (target, size, temp)) in entries.iter().zip(outputs) {
+        temp.ok_or(failed)?.persist(&target).map_err(|_| failed)?;
         prepared.push(PreparedPackage {
             name: last_part(wanted).to_string(),
             path: target.display().to_string(),
-            size: declared,
+            size,
         });
     }
     Ok(prepared)
@@ -1074,7 +1055,7 @@ mod tests {
     }
 
     fn write_zip(path: &Path, files: &[(&str, &[u8], bool)]) {
-        let file = File::create(path).unwrap();
+        let file = std::fs::File::create(path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
         for (name, data, deflate) in files {
             let method = if *deflate {
@@ -1102,6 +1083,7 @@ mod tests {
             &[
                 ("Sample/Sample_Outfit.unitypackage", b"aaaa", false),
                 ("Sample/Readme.txt", b"bb", false),
+                ("Sample/Preview.png", b"preview", false),
                 ("Sample_PhysBone.UNITYPACKAGE", b"ccc", true),
             ],
         );

@@ -617,7 +617,7 @@ pub(crate) fn plan_browser_download(
     let Some(stored) = stored else {
         return Err("ダウンロード項目がありません".into());
     };
-    // A real name that is not an asset (.mp4, .pdf, ...) would be thrown away after the
+    // A real name that is not an asset (.mkv, .pdf, ...) would be thrown away after the
     // download. Say so before any request instead of blaming the login afterwards.
     if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename) {
         return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());

@@ -2,10 +2,10 @@ import type { FileEntry, ZipEntry } from "./types";
 
 /**
  * Right panel file tab: pure helpers. The tab only lists. It never writes, moves or deletes,
- * and zip files are read from their index without extracting anything.
+ * and archives are read from their index without extracting anything.
  */
 
-/** "Unityで開く" on .unitypackage and zip rows. Only files inside the library or the remote library. */
+/** "Unityで開く" on .unitypackage and archive rows. Only files inside the library or the remote library. */
 export const UNITY_OPEN_AVAILABLE = true;
 
 export type FileKind = "dir" | "zip" | "unitypackage" | "file" | "link";
@@ -18,7 +18,7 @@ export function extensionOf(name: string): string {
 export function fileKind(name: string, kind: FileEntry["kind"]): FileKind {
   if (kind === "dir" || kind === "link") return kind;
   const ext = extensionOf(name);
-  if (ext === "zip") return "zip";
+  if (isArchiveExtension(ext)) return "zip";
   if (ext === "unitypackage") return "unitypackage";
   return "file";
 }
@@ -95,9 +95,9 @@ export function zipParent(inner: string): string | null {
   return cut < 0 ? "" : inner.slice(0, cut);
 }
 
-/** `.unitypackage` files anywhere in an archive. "Unityで開く" on a zip offers these. */
+/** 「Unityで開く」で選べるパッケージ、または Rust が判定した素材。 */
 export function zipUnityPackages(entries: ZipEntry[]): ZipEntry[] {
-  return entries.filter((entry) => !entry.dir && extensionOf(entry.path) === "unitypackage");
+  return entries.filter((entry) => !entry.dir && (entry.unityLoose || extensionOf(entry.path) === "unitypackage"));
 }
 
 export function sortByFolderThenName<T extends { name: string }>(items: T[], isDir: (item: T) => boolean): T[] {
@@ -109,9 +109,13 @@ export function sortByFolderThenName<T extends { name: string }>(items: T[], isD
   });
 }
 
-/** What the path box submits. A path ending in `.zip` opens the archive's index instead. */
+/** What the path box submits. A supported archive path opens the archive's index instead. */
+function isArchiveExtension(ext: string): boolean {
+  return ext === "zip" || ext === "7z" || ext === "rar";
+}
+
 export function isZipPath(path: string): boolean {
-  return extensionOf(baseName(path.trim().replace(/^"(.*)"$/, "$1"))) === "zip";
+  return isArchiveExtension(extensionOf(baseName(path.trim().replace(/^"(.*)"$/, "$1"))));
 }
 
 export interface PathCrumb {

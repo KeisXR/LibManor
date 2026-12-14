@@ -30,7 +30,7 @@ const FOLDERS: Record<string, FileEntry[]> = {
   "C:\\Assets\\1000003": [file("森の環境音_15分.mp3", 21 * MB), file("雨音_10分.wav", 100 * MB)],
   "C:\\Assets\\Lime": [file("見本の本体.unitypackage", 32 * MB), file("eye_base.zip", 8 * MB)],
   "C:\\Assets\\Manuka": [file("Manuka_Hair.zip", 15 * MB)],
-  "C:\\Assets\\Free": [file("無料アイテム.zip", 4 * MB)],
+  "C:\\Assets\\Free": [file("無料アイテム.zip", 4 * MB), file("照明.7z", 8 * MB), file("家具.rar", 6 * MB)],
   "C:\\Assets\\_未整理": [link("ショートカット"), file("memo.txt", 320)],
   "\\\\nas\\vrclibman": [dir("1000001")],
   "\\\\nas\\vrclibman\\1000001": [file("Sample_Outfit_v1.2.zip", 48 * MB)],
@@ -52,6 +52,14 @@ const UNITY_TITLES: Record<string, string> = {
 };
 
 const ZIPS: Record<string, ZipListing["entries"]> = {
+  "C:\\Assets\\Free\\照明.7z": [
+    { path: "空/夜.hdr", dir: false, size: 3 * MB, unityLoose: true },
+    { path: "空/昼.exr", dir: false, size: 5 * MB, unityLoose: true },
+  ],
+  "C:\\Assets\\Free\\家具.rar": [
+    { path: "椅子.obj", dir: false, size: 2 * MB, unityLoose: true },
+    { path: "映像.mp4", dir: false, size: 4 * MB, unityLoose: true },
+  ],
   "C:\\Assets\\1000001\\Sample_Outfit_v1.2.zip": [
     { path: "Sample_Outfit", dir: true, size: 0 },
     { path: "Sample_Outfit/Sample_Outfit_v1.2.unitypackage", dir: false, size: 40 * MB },
@@ -61,8 +69,8 @@ const ZIPS: Record<string, ZipListing["entries"]> = {
     { path: "利用規約.txt", dir: false, size: 2400 },
   ],
   "C:\\Assets\\1000002\\Sample_Hair_Textures.zip": [
-    { path: "hair_a.png", dir: false, size: 2 * MB },
-    { path: "hair_b.png", dir: false, size: 2 * MB },
+    { path: "hair_a.png", dir: false, size: 2 * MB, unityLoose: true },
+    { path: "hair_b.png", dir: false, size: 2 * MB, unityLoose: true },
   ],
 };
 ZIPS["\\\\nas\\vrclibman\\1000001\\Sample_Outfit_v1.2.zip"] = ZIPS["C:\\Assets\\1000001\\Sample_Outfit_v1.2.zip"]!;
@@ -139,7 +147,7 @@ export function previewListDirectory(raw: string, library: string, remote: strin
 
 export function previewListZip(raw: string, library = "", remote = ""): ZipListing {
   const path = requested(raw, "");
-  if (!/\.zip$/i.test(path)) throw new Error("zip ファイルではありません");
+  if (!/\.(zip|7z|rar)$/i.test(path)) throw new Error("ZIP・7z・RAR ファイルではありません");
   const key = lookup(ZIPS, path);
   if (!key) throw new Error("このパスは見つかりません");
   return {
@@ -152,11 +160,11 @@ export function previewListZip(raw: string, library = "", remote = ""): ZipListi
 }
 
 /**
- * Preview stand-in for "Unityで開く". Same rules as `src-tauri/src/unity_import.rs`: only zip and
- * .unitypackage files inside the library or the remote library; zip files are listed, not extracted.
+ * Preview stand-in for "Unityで開く". Same rules as `src-tauri/src/unity_import.rs`: only supported
+ * files inside the library or the remote library. Archive contents are listed without extraction.
  */
 const OUTSIDE = "ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity で開けます";
-const NOT_PACKAGE = "zip か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
+const NOT_PACKAGE = "ZIP・7z・RAR か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
 
 function under(path: string, root: string): boolean {
   const base = clean(root).toLowerCase();
@@ -184,7 +192,7 @@ export function previewUnityPackages(
   if (!raw.trim()) throw new Error(NOT_PACKAGE);
   const path = requested(raw, "");
   const loose = isUnityLooseName(baseOf(path));
-  if (!/\.(zip|unitypackage)$/i.test(path) && !loose) throw new Error(NOT_PACKAGE);
+  if (!/\.(zip|7z|rar|unitypackage)$/i.test(path) && !loose) throw new Error(NOT_PACKAGE);
   if (!under(path, library) && !under(path, remote)) throw new Error(OUTSIDE);
   if (loose) {
     const name = baseOf(path);
@@ -201,6 +209,16 @@ export function previewUnityPackages(
   }
   const key = lookup(ZIPS, path);
   if (!key) throw new Error("このパスは見つかりません");
+  const materials = ZIPS[key]!.filter((entry) => entry.unityLoose);
+  if (materials.length) {
+    return {
+      path: key,
+      kind: "looseZip",
+      packages: materials.map((item) => ({ entry: item.path, name: item.path, size: item.size })),
+      truncated: false,
+      destination: previewDestination(boothId, baseOf(key).replace(/\.(zip|7z|rar)$/i, "/")),
+    };
+  }
   const packages = ZIPS[key]!
     .filter((entry) => !entry.dir && /\.unitypackage$/i.test(entry.path))
     .map((entry) => ({ entry: entry.path, name: baseOf(entry.path), size: entry.size }));
@@ -220,9 +238,13 @@ export function previewPrepareUnityPackages(
   }
   if (entries.length === 0) throw new Error("取り出す Unity パッケージを選んでください");
   const folder = `C:\\Users\\Preview\\AppData\\Local\\app.vrclibman.desktop\\unity-import\\${boothId && /^\d{1,12}$/.test(boothId) ? boothId : "other"}`;
-  return entries.map((entry) => {
+  const selected = entries.map((entry) => {
     const found = list.packages.find((item) => item.entry === entry);
-    if (!found) throw new Error("選んだ Unity パッケージが zip の中に見つかりません");
+    if (!found) throw new Error("選んだ Unity パッケージが圧縮ファイルの中に見つかりません");
     return { name: found.name, path: `${folder}\\${found.name}`, size: found.size };
   });
+  if (list.kind === "looseZip") {
+    return [{ name: baseOf(list.path), path: `${folder}\\VRCLibMan-preview.unitypackage`, size: selected.reduce((sum, item) => sum + item.size, 0) }];
+  }
+  return selected;
 }

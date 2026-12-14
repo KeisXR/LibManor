@@ -72,7 +72,7 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
         </SettingRow>
         <details className="settings-details" id="settings-ai-agent-about">
           <summary>AI エージェントに渡すもの</summary>
-          <p>許可した範囲で、商品名・ショップ・種類とジャンル・対応アバター・説明の冒頭、手元にあるファイルの場所と zip に入っている unitypackage の名前、Unity プロジェクトの導入状況を渡します。ファイルの場所は、ライブラリとリモートライブラリのフォルダの中にあるものだけです。</p>
+          <p>許可した範囲で、商品名・ショップ・種類とジャンル・対応アバター・説明の冒頭、手元にあるファイルの場所と圧縮ファイル内のパッケージや対応素材の名前、Unity プロジェクトの導入状況を渡します。ファイルの場所は、ライブラリとリモートライブラリのフォルダの中にあるものだけです。</p>
           <p>除外した商品、購入金額、BOOTH のログイン状態は渡しません。ブラウザやほかのアプリのページからは使えません。</p>
         </details>
       </div>}

@@ -976,7 +976,7 @@ pub(crate) fn downloaded(plan: &DownloadPlan, path: &str) -> Value {
         "path": path,
     });
     let file = Path::new(path);
-    if has_extension(file, "unitypackage") || has_extension(file, "zip") {
+    if has_extension(file, "unitypackage") || crate::archive::supported(file) {
         match unity_import::list_packages(file) {
             Ok(list) => value["unityPackages"] = json!(list.packages),
             Err(error) => value["unityPackagesError"] = json!(error),
@@ -1050,7 +1050,8 @@ pub(crate) fn finish_files(pending: PendingFiles) -> Value {
             });
             if let Some((path, _)) = inside {
                 value["path"] = json!(path.display().to_string());
-                let package = has_extension(&path, "unitypackage") || has_extension(&path, "zip");
+                let package =
+                    has_extension(&path, "unitypackage") || crate::archive::supported(&path);
                 if package && listed < MAX_LISTED_ARCHIVES {
                     listed += 1;
                     match unity_import::list_packages(&path) {

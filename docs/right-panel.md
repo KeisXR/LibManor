@@ -325,7 +325,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 - **UI（`src/components/FilesTab.tsx`、補助は `src/fileBrowser.ts`）**
   - 上部はパス欄（「移動」か Enter）と、「上の階層へ」「ライブラリ」「リモート」（つながるときだけ）「再読み込み」です。
   - 最初の場所は path `""` です。Rust がライブラリフォルダに解決します。
-  - `.zip` で終わるパスを入力すると、その zip の目次を開きます（`isZipPath`）。
+  - `.zip`・`.7z`・`.rar` で終わるパスを入力すると、その圧縮ファイルの目次を開きます（`isZipPath`）。
   - 欄の下に「ライブラリの中/外・読み取りのみ」を出します。商品 ID のフォルダには商品名を `（商品名）` の形で添えます（#94）。R-18 にはバッジを出します。
   - ファイルには「保存先を開く」を出します。`.unitypackage` には `UnityOpenButton` を出しますが、ライブラリかリモートのルートの中にあるときだけです。
     - `UNITY_OPEN_AVAILABLE = true`。#89 では false で、#91 で有効にしました。
@@ -335,7 +335,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
   - 書き込み、削除、移動、展開はしません。
   - パスは絶対パスだけを受け付けます。`..` は拒否します。
   - 待ちは5秒が上限です（`library_files::wait_for`）。
-  - 件数の上限は、フォルダ 2000、zip 5000 です（`truncated`）。
+  - 件数の上限は、フォルダ 2000、ZIP 5000 です（`truncated`）。7z・RAR は 5000 項目または展開後の合計 16 GiB を超えると開けません。
   - UTF-8 の印がない zip の名前は Shift_JIS として読みます（`encoding_rs`）。
   - リンクは表示するだけで、たどりません。
 - 詳しい約束は `AGENTS.md` の「ファイル」タブの段落にあります。

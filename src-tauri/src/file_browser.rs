@@ -89,6 +89,8 @@ pub(crate) struct ZipEntryView {
     pub path: String,
     pub dir: bool,
     pub size: u64,
+    /// パッケージを含まない zip で、Unity に包んで渡せる素材。
+    pub unity_loose: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -464,7 +466,7 @@ pub(crate) fn zip_directory_ok<R: Read + Seek>(reader: &mut R) -> Result<(), Str
 }
 
 /// Very long names are cut for display; nothing is extracted, so the full name is not needed.
-fn display_zip_path(path: String) -> String {
+pub(crate) fn display_zip_path(path: String) -> String {
     if path.chars().count() <= MAX_ZIP_NAME_CHARS {
         return path;
     }
@@ -473,16 +475,23 @@ fn display_zip_path(path: String) -> String {
     cut
 }
 
-pub(crate) fn read_zip(path: PathBuf) -> Result<(Vec<ZipEntryView>, bool), String> {
-    let file = File::open(&path).map_err(|_| "zip を開けません".to_string())?;
+pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<BufReader<File>>, String> {
+    let file = File::open(path).map_err(|_| "zip を開けません".to_string())?;
     let mut reader = BufReader::new(file);
     zip_directory_ok(&mut reader)?;
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|_| "zip を開けません".to_string())?;
-    let mut archive = zip::ZipArchive::new(reader).map_err(|_| NOT_A_ZIP.to_string())?;
+    zip::ZipArchive::new(reader).map_err(|_| NOT_A_ZIP.to_string())
+}
+
+/// 一覧と取り出しで同じ項目を指すよう、目次の番号を保つ。
+pub(crate) fn zip_entries(
+    archive: &mut zip::ZipArchive<BufReader<File>>,
+) -> (Vec<(usize, ZipEntryView)>, bool) {
     let total = archive.len();
     let mut entries = Vec::new();
+    let mut has_package = false;
     for index in 0..total.min(MAX_ZIP_ENTRIES) {
         let Ok(entry) = archive.by_index_raw(index) else {
             continue;
@@ -493,27 +502,50 @@ pub(crate) fn read_zip(path: PathBuf) -> Result<(Vec<ZipEntryView>, bool), Strin
         if path.is_empty() {
             continue;
         }
-        entries.push(ZipEntryView {
-            path: display_zip_path(path),
-            dir,
-            size: if dir { 0 } else { entry.size() },
-        });
+        has_package |= !dir && path.to_ascii_lowercase().ends_with(".unitypackage");
+        let unity_loose = !dir
+            && entry.size() > 0
+            && !entry.is_symlink()
+            && !name.starts_with(['/', '\\'])
+            && path.chars().count() <= MAX_ZIP_NAME_CHARS
+            && crate::unity_wrap::is_loose_entry(&path);
+        entries.push((
+            index,
+            ZipEntryView {
+                path: display_zip_path(path),
+                dir,
+                size: if dir { 0 } else { entry.size() },
+                unity_loose,
+            },
+        ));
     }
-    Ok((entries, total > MAX_ZIP_ENTRIES))
+    let truncated = total > MAX_ZIP_ENTRIES;
+    // 後ろにパッケージがあるか分からない場合も、素材だけの zip とは扱わない。
+    if has_package || truncated {
+        for (_, entry) in &mut entries {
+            entry.unity_loose = false;
+        }
+    }
+    (entries, truncated)
+}
+
+pub(crate) fn read_zip(path: PathBuf) -> Result<(Vec<ZipEntryView>, bool), String> {
+    let (entries, truncated) = crate::archive::Archive::open(&path)?.entries()?;
+    Ok((
+        entries.into_iter().map(|(_, entry)| entry).collect(),
+        truncated,
+    ))
 }
 
 /// Lists a zip file's entries without extracting anything.
 pub(crate) fn list_zip(raw: &str, library: &str, remote: &str) -> Result<ZipListing, String> {
     let requested = requested_path(raw, "")?;
-    let is_zip = requested
-        .extension()
-        .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("zip"));
-    if !is_zip {
-        return Err("zip ファイルではありません".into());
+    if !crate::archive::supported(&requested) {
+        return Err("ZIP・7z・RAR ファイルではありません".into());
     }
     let resolved = resolve(&requested)?;
     if !file_type(&resolved)?.is_file() {
-        return Err("zip ファイルではありません".into());
+        return Err("ZIP・7z・RAR ファイルではありません".into());
     }
     let read_from = resolved.clone();
     let (entries, truncated) = match wait_for(LIST_TIMEOUT, move || read_zip(read_from)) {
@@ -919,26 +951,31 @@ mod tests {
             vec![
                 ZipEntryView {
                     path: "テスト".into(),
+                    unity_loose: false,
                     dir: true,
                     size: 0
                 },
                 ZipEntryView {
                     path: "テスト/sample.unitypackage".into(),
+                    unity_loose: false,
                     dir: false,
                     size: 5
                 },
                 ZipEntryView {
                     path: "フォルダ/readme.txt".into(),
+                    unity_loose: false,
                     dir: false,
                     size: 2
                 },
                 ZipEntryView {
                     path: "フォルダ/two.unitypackage".into(),
+                    unity_loose: false,
                     dir: false,
                     size: 0
                 },
                 ZipEntryView {
                     path: "loose/name.txt".into(),
+                    unity_loose: false,
                     dir: false,
                     size: 3
                 },

@@ -23,7 +23,8 @@ pub(crate) const FILE_NAME: &str = "unity-index.sqlite";
 /// 4: `project_packages` にマテリアルなどの大きさの一致（`other_matched`・`other_same_size`）を足した。
 /// 5: unitypackage の無い zip の単体のファイルを名前と大きさで照らす（`packages.loose`・`package_files`）。
 /// 6: `project_scans` に調べたときの `Assets` 配下のスタンプと `vpm-manifest.json` のスタンプ（`assets_stamp`・`vpm_stamp`）を足した。
-pub(crate) const INDEX_VERSION: i64 = 6;
+/// 7: 既存の ZIP 内の OBJ・EXR・HDR・MP4 も拾い直す。
+pub(crate) const INDEX_VERSION: i64 = 7;
 /// 共有のファイルの大きさを確かめる時間の上限。
 const STAT_TIMEOUT: Duration = Duration::from_secs(2);
 /// `Assets` 配下の変更検知（ファイルは開かずディレクトリ列挙だけ）の上限。
@@ -517,7 +518,7 @@ pub(crate) fn refresh_counted(
         };
         // unitypackage が 1 つも無い zip だけ、単体のファイルの目次を読む。
         let loose = match &result {
-            Ok(packages) if packages.is_empty() && is_zip(&source.path) => {
+            Ok(packages) if packages.is_empty() && crate::archive::supported(&source.path) => {
                 unity_index::loose_files(&source.path).unwrap_or_default()
             }
             _ => Vec::new(),
@@ -531,11 +532,6 @@ pub(crate) fn refresh_counted(
         mark_index_changed(connection)?;
     }
     Ok((read, removed))
-}
-
-fn is_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("zip"))
 }
 
 /// VPM パッケージの名前として歩いてよい形（`jp.lilxyzw.liltoon` など）。

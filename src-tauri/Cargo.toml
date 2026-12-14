@@ -52,6 +52,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 # .unitypackage entries, so only Deflate is enabled, through flate2 + zlib-rs which are already
 # in the tree (reqwest, tauri). No other compression methods or crates come in.
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["deflate", "ppmd", "bzip2"] }
+rar-reader = "0.1"
 # "Unityで開く" wraps a single mp3 / png / fbx into a .unitypackage (a gzipped tar). The same
 # flate2 + zlib-rs that zip already brings in; nothing new is downloaded.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
@@ -86,6 +88,7 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 tauri = { version = "2", features = ["test"] }
 # Tests count commits with commit_hook. The app itself does not need the hooks API.
 rusqlite = { version = "0.40.2", features = ["hooks"] }

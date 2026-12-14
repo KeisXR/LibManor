@@ -1,11 +1,11 @@
-//! 「Unityで開く」で、mp3・png・fbx のような単体のファイルを Unity に渡す。
+//! 「Unityで開く」で、単体または圧縮ファイル内の mp3・png・fbx などを Unity に渡す。
 //!
-//! Unity の Import 画面は `.unitypackage` しか受けないので、選んだ 1 ファイルを
+//! Unity の Import 画面は `.unitypackage` しか受けないので、選んだ素材をまとめて
 //! アプリのキャッシュ `unity-import/<商品ID>/` に `.unitypackage`（gzip した tar）として包む。
 //! Unity へは既存の `-openfile` で渡し、Import 画面で本人が確かめてから取り込まれる。
 //! プロジェクトには直接書き込まない。
 //!
-//! 入る場所は `Assets/VRCLibMan/<商品名>/<ファイル名>` に決め、渡す前に画面で見せる。
+//! `Assets/VRCLibMan/<商品名>/` の下に、圧縮ファイルではその名前と中の階層を保って入れる。
 //! GUID は入る場所から決めるので、同じファイルをもう一度渡しても Unity は同じアセットとして扱い、
 //! 複製を作らない。ライブラリのファイルは読むだけで、パスやファイル名はログに書かない。
 
@@ -16,10 +16,11 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// 包んで渡せる拡張子。Unity が標準で取り込める音声・画像・3D だけ。
+/// 包んで渡せる拡張子。Unity が標準で取り込める音声・画像・3D・動画。
 /// （flac・m4a・webp・clip は Unity が読めないので出さない。）
 pub(crate) const LOOSE_EXTENSIONS: &[&str] = &[
-    "mp3", "wav", "ogg", "aif", "aiff", "png", "jpg", "jpeg", "psd", "tga", "fbx", "blend",
+    "mp3", "wav", "ogg", "aif", "aiff", "png", "jpg", "jpeg", "psd", "tga", "fbx", "blend", "obj",
+    "exr", "hdr", "mp4",
 ];
 
 /// 入る場所の親。
@@ -39,6 +40,24 @@ pub(crate) fn is_loose_name(name: &str) -> bool {
             .strip_suffix(&format!(".{ext}"))
             .is_some_and(|stem| !stem.trim().is_empty())
     })
+}
+
+/// 圧縮ファイル内の名前は Unity が実際に使う。階層ごとに検査し、隠しファイルや Mac の付随情報も除く。
+pub(crate) fn is_loose_entry(path: &str) -> bool {
+    is_loose_name(path.rsplit('/').next().unwrap_or_default())
+        && path.split('/').all(|part| {
+            !part.starts_with('.')
+                && !part.eq_ignore_ascii_case("__MACOSX")
+                && crate::library_files::safe_filename(part).as_deref() == Some(part)
+        })
+}
+
+pub(crate) fn zip_destination(folder: &str, source: &Path) -> String {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let name = clean_part(&stem, MAX_FOLDER_CHARS);
+    let name = crate::library_files::safe_filename(&name).unwrap_or_else(|| "zip".into());
+    let folder = folder_name(Some(folder), None);
+    format!("{ASSET_ROOT}/{folder}/{name}/")
 }
 
 /// Unity のアセット名に使えない文字を置き換え、前後の空白と末尾の `.` を外す。
@@ -154,14 +173,33 @@ fn small_entry<W: Write>(out: &mut W, name: &str, body: &[u8]) -> std::io::Resul
     pad(out, body.len() as u64)
 }
 
-/// `source` を `asset_path` に入る `.unitypackage` として `package` に書く。
-/// 読み込み中に大きさが変わったら失敗にする。
-pub(crate) fn write_package(
-    source: &Path,
+fn write_asset(
+    out: &mut impl Write,
+    input: impl Read,
+    size: u64,
     asset_path: &str,
-    package: &Path,
-) -> Result<u64, String> {
-    let mut input = File::open(source).map_err(|_| "ファイルを開けません".to_string())?;
+) -> std::io::Result<()> {
+    let guid = guid_for(asset_path);
+    let meta = format!("fileFormatVersion: 2\nguid: {guid}\n");
+    out.write_all(&tar_header(&format!("{guid}/asset"), size))?;
+    // 末尾まで読んで圧縮ファイルの CRC も検査する。宣言より大きければ 1 バイトで止める。
+    if std::io::copy(&mut input.take(size + 1), out)? != size {
+        return Err(std::io::Error::other("size changed"));
+    }
+    pad(out, size)?;
+    small_entry(out, &format!("{guid}/asset.meta"), meta.as_bytes())?;
+    small_entry(out, &format!("{guid}/pathname"), asset_path.as_bytes())
+}
+
+fn finish_package(mut out: GzEncoder<BufWriter<File>>) -> std::io::Result<()> {
+    out.write_all(&[0u8; 1024])?;
+    let mut inner = out.finish()?;
+    inner.flush()?;
+    inner.get_ref().sync_all()
+}
+
+fn write_package(source: &Path, asset_path: &str, package: &Path) -> Result<u64, String> {
+    let input = File::open(source).map_err(|_| "ファイルを開けません".to_string())?;
     let size = input
         .metadata()
         .map_err(|_| "ファイルを開けません".to_string())?
@@ -169,29 +207,89 @@ pub(crate) fn write_package(
     if size > MAX_TAR_SIZE || size > crate::unity_import::MAX_PACKAGE_BYTES {
         return Err("ファイルが大きすぎるため、Unity パッケージにしません".into());
     }
-    let guid = guid_for(asset_path);
-    let meta = format!("fileFormatVersion: 2\nguid: {guid}\n");
-    let mut write = || -> std::io::Result<u64> {
+    let write = || -> std::io::Result<u64> {
         let file = File::create(package)?;
         let mut out = GzEncoder::new(BufWriter::new(file), Compression::default());
-        out.write_all(&tar_header(&format!("{guid}/asset"), size))?;
-        let copied = std::io::copy(&mut (&mut input).take(size), &mut out)?;
-        if copied != size {
-            return Err(std::io::Error::other("size changed"));
-        }
-        pad(&mut out, size)?;
-        small_entry(&mut out, &format!("{guid}/asset.meta"), meta.as_bytes())?;
-        small_entry(&mut out, &format!("{guid}/pathname"), asset_path.as_bytes())?;
-        out.write_all(&[0u8; 1024])?;
-        let mut inner = out.finish()?;
-        inner.flush()?;
-        inner
-            .into_inner()
-            .map_err(|err| err.into_error())?
-            .sync_all()?;
-        Ok(copied)
+        write_asset(&mut out, input, size, asset_path)?;
+        finish_package(out)?;
+        Ok(size)
     };
     write().map_err(|_| "Unity パッケージを作れません".to_string())
+}
+
+/// 選択した素材だけを、展開用のファイルを作らず 1 つの Import 画面にまとめる。
+pub(crate) fn wrap_zip(
+    source: &Path,
+    folder: &str,
+    entries: &[String],
+    dest: &Path,
+    max_bytes: u64,
+    mut on_step: impl FnMut(usize, usize, &str),
+) -> Result<PreparedPackage, String> {
+    use std::collections::{HashMap, HashSet};
+    if entries.is_empty() {
+        return Err("Unity に渡すファイルを選んでください".into());
+    }
+    let mut archive = crate::archive::Archive::open(source)?;
+    let (items, _) = archive.entries()?;
+    let mut available = HashMap::new();
+    for (index, item) in items {
+        if item.unity_loose {
+            available.entry(item.path).or_insert((index, item.size));
+        }
+    }
+    let mut selected = Vec::new();
+    let mut names = HashSet::new();
+    let mut total = 0;
+    for path in entries {
+        let &(index, size) = available
+            .get(path)
+            .ok_or("選んだ素材が圧縮ファイルに見つかりません。もう一度選んでください")?;
+        if !names.insert(path.to_lowercase()) {
+            return Err("同じ場所に入るファイルがあります。どちらか一方を選んでください".into());
+        }
+        if size > MAX_TAR_SIZE || size > max_bytes - total {
+            return Err("素材の合計サイズが大きすぎます。選ぶファイルを減らしてください".into());
+        }
+        total += size;
+        selected.push((path, index, size));
+    }
+    let root = zip_destination(folder, source);
+    let failed = "Unity パッケージを作れません。圧縮ファイルの内容と空き容量を確かめてください";
+    std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません")?;
+    // 別の選択で作ったパッケージを上書きしない。失敗したら一時ファイルも消える。
+    let (file, temp) = tempfile::Builder::new()
+        .prefix("VRCLibMan-")
+        .suffix(".unitypackage")
+        .tempfile_in(dest)
+        .map_err(|_| failed)?
+        .into_parts();
+    let mut out = GzEncoder::new(BufWriter::new(file), Compression::fast());
+    let indices = selected
+        .iter()
+        .map(|&(_, index, _)| index)
+        .collect::<Vec<_>>();
+    let mut step = 0;
+    archive.visit(&indices, |order, reader| {
+        let (path, _, size) = selected[order];
+        on_step(step, entries.len(), path);
+        step += 1;
+        write_asset(&mut out, reader, size, &format!("{root}{path}"))
+            .map_err(|_| failed.to_string())
+    })?;
+    finish_package(out).map_err(|_| failed)?;
+    let path = temp.keep().map_err(|_| failed)?;
+    Ok(PreparedPackage {
+        name: source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: crate::library_files::without_verbatim_prefix(&path)
+            .display()
+            .to_string(),
+        size: total,
+    })
 }
 
 /// 選んだ 1 ファイルを `dest` に包む。名前は `VRCLibMan-<GUID の先頭 12 桁>.unitypackage`。
@@ -267,6 +365,120 @@ mod tests {
             at += size.div_ceil(512) * 512;
         }
         found
+    }
+
+    #[test]
+    fn zip_materials_are_selected_and_wrapped_together_without_flattening() {
+        use crate::unity_import::{allowed_launch_path, list_packages};
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).unwrap();
+        let source = library.join("瞳.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (path, body) in [
+            ("青/eye.PNG", "blue"),
+            ("赤/eye.PNG", "red"),
+            ("緑\\eye.png", "green"),
+            ("empty.png", ""),
+            ("readme.txt", "note"),
+            ("setup.exe", "no"),
+            ("../bad.png", "no"),
+            ("/absolute.png", "no"),
+            ("C:\\test.png", "no"),
+            ("__MACOSX/._eye.png", "no"),
+            ("._eye.png", "no"),
+            ("NUL.png", "no"),
+        ] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.add_symlink("link.png", "赤/eye.PNG", options).unwrap();
+        zip.finish().unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let list = list_packages(&source).unwrap();
+        assert_eq!(list.kind, "looseZip");
+        let paths: Vec<_> = list.packages.into_iter().map(|p| p.entry).collect();
+        assert_eq!(paths, ["青/eye.PNG", "赤/eye.PNG", "緑/eye.png"]);
+        let cache = dir.path().join("cache");
+        let library = library.to_str().unwrap();
+        let prepare = |selected: &[String]| {
+            crate::commands::prepare_packages_in(
+                library,
+                "",
+                &cache,
+                "アイ",
+                source.to_str().unwrap(),
+                selected,
+                Some("1234"),
+                &mut vec![],
+                None,
+            )
+        };
+        let packages = prepare(&paths[..2]).unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].size, 7);
+        let package = allowed_launch_path(&packages[0].path, &cache, library, "").unwrap();
+        let contents = entries(&package);
+        assert_eq!(contents.len(), 6);
+        for (index, (color, body)) in [("青", "blue"), ("赤", "red")].iter().enumerate() {
+            let path = format!("Assets/VRCLibMan/アイ/瞳/{color}/eye.PNG");
+            let guid = guid_for(&path);
+            assert_eq!(
+                contents[index * 3],
+                (format!("{guid}/asset"), body.as_bytes().to_vec())
+            );
+            assert_eq!(
+                contents[index * 3 + 2],
+                (format!("{guid}/pathname"), path.into_bytes())
+            );
+        }
+        let single = prepare(&paths[..1]).unwrap();
+        assert_eq!(entries(Path::new(&single[0].path)), contents[..3]);
+        assert_eq!(entries(&package), contents);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        for bad in ["../bad.png", "readme.txt", "link.png", "missing.png"] {
+            assert!(prepare(&[bad.into()]).is_err());
+        }
+        assert!(prepare(&[]).is_err());
+        assert!(prepare(&[paths[0].clone(), paths[0].clone()]).is_err());
+        assert!(wrap_zip(&source, "アイ", &paths[..2], &cache, 6, |_, _, _| {}).is_err());
+    }
+
+    #[test]
+    fn damaged_zip_material_does_not_leave_a_partial_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("images.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
+        zip.start_file(
+            "body.png",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(b"png-data").unwrap();
+        zip.finish().unwrap();
+        let mut bytes = std::fs::read(&source).unwrap();
+        let offset = bytes
+            .windows(8)
+            .position(|part| part == b"png-data")
+            .unwrap();
+        bytes[offset] ^= 1;
+        std::fs::write(&source, bytes).unwrap();
+        let cache = dir.path().join("cache");
+        assert!(
+            wrap_zip(
+                &source,
+                "x",
+                &["body.png".into()],
+                &cache,
+                100,
+                |_, _, _| {}
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
     }
 
     #[test]

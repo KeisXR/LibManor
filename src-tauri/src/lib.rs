@@ -1,4 +1,5 @@
 mod agent_setup;
+mod archive;
 mod arrival_notice;
 mod asset_updates;
 mod auto_classify;

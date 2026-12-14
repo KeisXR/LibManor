@@ -69,10 +69,10 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 | `search_library` | `query`、`avatar`、`kind`（asset / world / avatar）、`genre`、`limit`（既定 20、最大 50） | 商品 ID、題、ショップ、カテゴリ、ジャンル、対応アバター、汎用か、手元にファイルがあるか、説明の先頭 300 字。`avatar` を渡したときは `viaBaseBody` も返す |
 | `list_avatars` | なし | アプリのアバター一覧と同じアバター。名前、別名、所持、共通素体、件数 |
 | `avatar_assets` | `avatar`（名前・別名・ID）、`genre` | アバター詳細と同じ分け方の見出しと商品 |
-| `product_files` | `boothId` | ファイル名、バリエーション、大きさ、状態（`local` / `remote` / `outsideLibrary` / `notDownloaded`）、`local` と `remote` のときのパス、zip と .unitypackage の中の Unity パッケージ |
+| `product_files` | `boothId` | ファイル名、バリエーション、大きさ、状態（`local` / `remote` / `outsideLibrary` / `notDownloaded`）、`local` と `remote` のときのパス、ZIP・7z・RAR 内および単体の Unity パッケージ。パッケージのない圧縮ファイル は PNG などの対応素材を `unityPackages` に列挙 |
 | `unity_project` | `project`（Unity プロジェクトのフォルダか名前） | プロジェクトの名前・版・種類・結び付けたアバター、入っている商品（`installed` に `installed` か `partial`）、結び付けたアバターに対応していて入っていないと分かった商品（`notInstalledCompatible`）、調べた日時（`scannedAt`）。調べていない・古いときは `note`。パスは返さない |
 | `download_file` | `boothId`、`filename`、`variation` | 権限「BOOTH からのダウンロード」が「確認してから許可」または「確認なしで許可」のときだけ `tools/list` に出る。1 ファイルを受け取り、置いた場所と中の Unity パッケージを返す |
-| `import_to_unity` | `boothId`、`filename`、`variation`、`entries`、`project` | 権限「Unity へのインポート」がオンのときだけ `tools/list` に出る。手元の `.unitypackage`・zip 内パッケージ・単体ファイル（mp3・png・fbx 等）を「Unityで開く」と同じ検査・取り出しで起動中の Unity の Import 画面へ渡す。渡した件数・パッケージ名・プロジェクト名・確認事項（`check`）を返す |
+| `import_to_unity` | `boothId`、`filename`、`variation`、`entries`、`project` | 権限「Unity へのインポート」がオンのときだけ `tools/list` に出る。手元の `.unitypackage`・圧縮ファイル内パッケージ・圧縮ファイル内の素材（選択分を 1 パッケージにまとめる）・単体ファイル（mp3・png・fbx 等）を「Unityで開く」と同じ検査・取り出しで起動中の Unity の Import 画面へ渡す。渡した件数・パッケージ名・プロジェクト名・確認事項（`check`）を返す |
 
 - `unity_project` は VRCLibMan が前に調べた結果を返すだけで、調べ直さない。調べたあとに索引が変わった（古い）ときは、入っている商品を返さず、`note` で調べ直すよう伝える。プロジェクトの一覧（ALCOM の設定）と索引（`unity-index.sqlite`）は、受信口がデータベースのロックを外してから読む。判定の決まりは [Unity プロジェクト連携](unity-projects.md#段階-2-導入済みの判定)。
 
@@ -93,7 +93,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
 - 権限「Unity へのインポート」（`mcp_allow_unity_import`、既定オフ）がオンのときだけ `tools/list` に出る。オフなら受信口は 403。
 - ライブラリまたはリモートライブラリの中にある商品ファイルだけを対象にし、任意のパスは受けない。取り出しと受け渡しは画面の「Unityで開く」と同じ `commands::prepare_packages`・`unity_import::launch_into_instance` / `launch_with_editor` を使い、Unity の Import 画面を開くだけでプロジェクトのフォルダに直接は書き込まない。
-- Unity が複数開いているときは `project` の指定を必須とし（409 で開いている一覧を返す。macOS・Linux は窓の特定ができないため `project` 指定は 400 で断る）、zip に複数の `.unitypackage` があるときは `entries` の指定を必須とする。受け取りは別スレッドで同時に 1 件だけ受け、2 件目は 409 ですぐ断る。渡せたら対象プロジェクトの索引結果を古いとする。
+- Unity が複数開いているときは `project` の指定を必須とし（409 で開いている一覧を返す。macOS・Linux は窓の特定ができないため `project` 指定は 400 で断る）、圧縮ファイルに複数の候補があるときは `entries` の指定を必須とする。受け取りは別スレッドで同時に 1 件だけ受け、2 件目は 409 ですぐ断る。渡せたら対象プロジェクトの索引結果を古いとする。
 
 ## エージェントへの設定と SKILL
 
@@ -105,7 +105,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 - R-18 の商品。設定の「R-18 の商品も含める」をオンにしたときだけ返し、そのときも説明文は渡さない（`adult: true` を付ける）。
 - URL、価格、購入履歴、BOOTH のログイン状態、トークン。
 - ライブラリとリモートライブラリのフォルダの外にあるパス。正規化したうえでフォルダの中かを確かめ、外なら `outsideLibrary` とだけ返す。
-- zip の中身。読むのは目次だけで、目次を読む zip は 1 回に 8 個まで。
+- ZIP・7z・RAR の中身。読むのは目次だけで、目次を読む圧縮ファイル は 1 回に 8 個まで。
 
 ## 確認
 

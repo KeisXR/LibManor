@@ -177,7 +177,7 @@ export function ExistingImportPanel({
 
       <p className="existing-summary">
         {existingPreview.entries.length === 0
-          ? "このフォルダに ZIP や Unitypackage は見つかりませんでした。"
+          ? "このフォルダに対応ファイル（ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4）は見つかりませんでした。"
           : actionable === 0
             ? "新しく結び付けるファイルはありませんでした。"
             : `${existingPreview.entries.length} 件のうち、${actionable} 件を商品と結び付けられます。`}

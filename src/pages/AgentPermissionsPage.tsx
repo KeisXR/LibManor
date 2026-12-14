@@ -161,7 +161,7 @@ export function AgentPermissionsPage() {
             <SettingRow
               id="agent-perm-files"
               label="手元ファイル・パスの閲覧"
-              help="商品のダウンロード一覧、手元にあるファイルの場所、zip の中の unitypackage 一覧を読み取れます。ライブラリとリモートライブラリのフォルダの中だけを渡します。"
+              help="商品のダウンロード一覧、手元にあるファイルの場所、圧縮ファイル内のパッケージや対応素材の一覧を読み取れます。ライブラリとリモートライブラリのフォルダの中だけを渡します。"
             >
               <label className="switch-label">
                 <input
@@ -226,7 +226,7 @@ export function AgentPermissionsPage() {
             <SettingRow
               id="agent-perm-unity-import"
               label="Unity へのインポート"
-              help="手元にある .unitypackage や zip の中のパッケージを、起動中の Unity の Import 画面に渡します。取り込むかどうかは Unity の Import 画面で決められます。プロジェクトのフォルダに直接は書き込みません。"
+              help="手元にある .unitypackage や対応素材（圧縮ファイル内のものを含む）を、起動中の Unity の Import 画面に渡します。取り込むかどうかは Unity の Import 画面で決められます。プロジェクトのフォルダに直接は書き込みません。"
               note={
                 permissions.allowUnityImport
                   ? "開いている Unity が 1 つのときはその窓へ、複数あるときは指定されたプロジェクトの窓へ渡します。単体の画像・音声などは Unity パッケージに包んで渡します。"
