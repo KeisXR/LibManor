@@ -1,7 +1,12 @@
-# VRCLibMan
+<h1>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/vrclibman-cover.webp">
+    <img src="docs/images/vrclibman-demo.webp" alt="VRCLibMan">
+  </picture>
+</h1>
 
-BOOTH で入手したアバター・衣装・髪・小物・ワールドを、手元のファイルとまとめて整理できるデスクトップアプリです。  
-アバターごとに対応する衣装を探したり、そのまま Unity の Import 画面へ渡したりできます。
+VRCLibMan は、BOOTH で入手したアバター・衣装・髪・小物・ワールドを、手元のファイルとまとめて整理できるデスクトップアプリです。
+アバターを選ぶと、対応する衣装や髪が一覧に並びます。使いたいファイルは「Unityで開く」から Unity の Import 画面に渡せます。
 
 **[VRCLibMan でできること](docs/introduction.md) · [ダウンロード（GitHub Releases）](https://github.com/KeisXR/VRCLibMan/releases) · [画面付きの使い方ガイド](how-to-use.md)**
 
@@ -71,3 +76,5 @@ obtain one at https://mozilla.org/MPL/2.0/.
 ```
 
 同梱データの権利表記は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) および [対応表の出典](src-tauri/knowledge/mochifitter-profiles.SOURCE.md) を参照してください。
+
+冒頭のデモと[使い方ガイド](how-to-use.md)では、商品画像に[説明用のアイコン](public/samples/)を使っています。
