@@ -288,7 +288,11 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     };
   }, [loadList, refreshSync]);
 
-  const rows = useMemo(() => registry?.projects ?? [], [registry]);
+  // スイッチがオンの行を先頭にし、それぞれの中ではエンジンの順序を保つ。
+  const rows = useMemo(() => {
+    const projects = registry?.projects ?? [];
+    return [...projects.filter((row) => row.enabled), ...projects.filter((row) => !row.enabled)];
+  }, [registry]);
   const statuses = useMemo(() => snap?.projects ?? [], [snap]);
   const statusOf = useMemo(() => new Map(statuses.map((status) => [status.path, status])), [statuses]);
   const focusedIndex = focus ? rows.findIndex((row) => row.path === focus) : -1;

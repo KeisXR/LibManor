@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { api } from "../../api";
 import { confirmAction } from "../../confirm";
 import {
-  ONBOARD_CONFIRM,
+  ONBOARD_BACKUP_NOTE,
   ONBOARD_TITLES,
   actionNoteText,
   addOnboardChoice,
@@ -13,6 +13,7 @@ import {
   ignoredLabel,
   issuePlace,
   onboardChoiceItems,
+  onboardConfirm,
   removeOnboardChoice,
   reportText,
   splitOnboardIssues,
@@ -256,7 +257,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
     setBusyState(true);
     let confirmed = false;
     try {
-      confirmed = await confirmAction(ONBOARD_CONFIRM);
+      confirmed = await confirmAction(onboardConfirm(mode));
     } finally {
       current.confirming = false;
       setBusyState(current.busy);
@@ -503,6 +504,7 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
     : "確認中はファイルを書き換えません。リポジトリ作成と設定の反映は初回送信のときだけ行います。";
   const overviewNote = hasWarnings ? `${baseNote}確認事項はそのままでも送信できます。` : baseNote;
   const issueActions = (plan.issues ?? []).flatMap((issue) => issue.actions ?? []);
+  const offerCopy = view.mode === "in-place" && !issueActions.some((action) => action.kind === "switch-to-copy");
   // 名前が使われているときの選び方は、一覧の操作にあればそちらだけを出す。
   const legacyNameChoices = plan.name_taken
     && !issueActions.some((action) => action.kind === "use-alternative-name" || action.kind === "clone-instead");
@@ -558,6 +560,22 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
       )}
     >
       <div className="project-sync-plan" id="project-sync-onboard-body">
+        <div className="project-sync-dialog-alert" id="project-sync-onboard-backup">
+          <p className="note-strong">{ONBOARD_BACKUP_NOTE}</p>
+          {copy && <p className="meta">元のフォルダは変更せず、コピー先だけを同期します。</p>}
+          {offerCopy && (
+            <div className="row-actions">
+              <button
+                className="button secondary"
+                type="button"
+                disabled={planLocked}
+                onClick={() => { if (onboard.path) void onboard.open(onboard.path, onboard.name.trim(), true, false); }}
+              >
+                元のフォルダを残してコピーを同期する…
+              </button>
+            </div>
+          )}
+        </div>
         <p className="meta project-sync-onboard-note">{overviewNote}</p>
         <div className="field">
           <label htmlFor="project-sync-onboard-name" className="project-sync-field-head">

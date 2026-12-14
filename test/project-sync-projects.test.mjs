@@ -210,6 +210,33 @@ test("the list shows rows, live states, and what each row can do; a conflict off
   assert.equal(a.button(old, "フォルダを開く"), undefined, "a missing folder cannot be opened");
 });
 
+test("enabled rows come first in registry order and keep the focused path when a switch changes", async (t) => {
+  const first = row("NotStarted", ROOT, { onboard: "copy" });
+  const second = row("World", ROOT, { enabled: true, can_disable: true });
+  const third = row("Avatar", ROOT, { switch_enabled: true });
+  const last = row("Another", ROOT, { enabled: true, can_disable: true });
+  const rows = Object.freeze([first, second, third, last]);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry(rows),
+    projectSyncSwitchOn: () => ({
+      result: { message: "同期をオンにしました。" },
+      registry: registry([first, second, { ...third, enabled: true, can_disable: true }, last]),
+    }),
+  }, last.path);
+  const names = () => [...document.querySelectorAll("#project-sync-projects .project-sync-row strong")].map((el) => el.textContent);
+  await a.wait(() => a.rowOf(last.name), "for the mixed list");
+  assert.deepEqual(names(), ["World", "Another", "NotStarted", "Avatar"]);
+  assert.equal(document.querySelector("#project-sync-row-1[aria-current]")?.dataset.path, last.path);
+
+  const toggle = a.rowOf(third.name).querySelector(".project-sync-switch");
+  toggle.checked = true;
+  await a.click(toggle);
+  await a.wait(() => a.count("projectSyncSwitchOn") === 1, "for the switch");
+  assert.deepEqual(names(), ["World", "Avatar", "Another", "NotStarted"]);
+  assert.equal(document.querySelector("#project-sync-row-2[aria-current]")?.dataset.path, last.path);
+  assert.equal(a.calls.find(([name]) => name === "projectSyncSwitchOn")[1], third.path);
+});
+
 test("the sync switch turns on and off through the service with the row's path, asking before off", async (t) => {
   const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
   const off = row("SharedWorld", SANDBOX, { switch_enabled: true });
@@ -291,11 +318,13 @@ test("the onboarding plan shows what is sent; one confirmation runs the import o
   assert.match(body, /LFS 1 件/);
   assert.match(body, /Library\/（Unity が作り直すもの）/);
   assert.match(body, /forgejo\.example\.test.*alice/);
+  assert.match(body, /試験的.*バックアップ.*おすすめ/);
   assert.equal(document.querySelector("#project-sync-onboard-dest"), null, "no destination outside copy mode");
 
   await a.click(document.querySelector("#project-sync-onboard-run"));
   await a.wait(() => a.count("projectSyncOnboardRun") === 1, "for the run");
   assert.match(asked, /初回送信.*非公開リポジトリの作成/);
+  assert.match(asked, /バックアップ.*おすすめ/);
   assert.equal(document.querySelector("#project-sync-onboard").getAttribute("aria-busy"), "true");
   assert.equal(document.querySelector("#project-sync-onboard").getAttribute("role"), "dialog");
   assert.equal(document.querySelector("#project-sync-onboard").getAttribute("aria-modal"), "true");
@@ -355,6 +384,40 @@ test("a stop or a taken name cannot be sent; another name re-plans; copy mode se
     ["projectSyncOnboardCopy", real.path, `${SANDBOX}\\TestWorld-2`, "TestWorld-2"]);
   await a.wait(() => a.banner("error").includes("残っているもの：.git"), "for the partial result");
   assert.match(document.querySelector("#project-sync-onboard-error").textContent, /残っているもの：\.git/);
+});
+
+test("the backup recommendation offers a copy before writing, and declining either confirmation sends nothing", async (t) => {
+  const real = row("MyWorld", ROOT, { onboard: "copy", in_place: true });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: (_path, name, inPlace) => ({
+      ...copyPlan(name || real.name), mode: inPlace ? "in-place" : "copy",
+    }),
+    projectSyncOnboardInPlace: () => assert.fail("no in-place start"),
+    projectSyncOnboardCopy: () => assert.fail("no copy"),
+  });
+  const prompts = [];
+  a.window.confirm = (text) => { prompts.push(text); return false; };
+  await a.wait(() => a.rowOf(real.name), "for the row");
+  await a.click(a.button(a.rowOf(real.name), "この場所で同期を始める…"));
+  const backup = () => document.querySelector("#project-sync-onboard-backup");
+  await a.wait(backup, "for the backup recommendation");
+  assert.match(backup().textContent, /試験的.*Unity を閉じ.*バックアップ/);
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  assert.match(prompts[0], /バックアップ.*\n+このフォルダに/);
+
+  await a.typeInto(document.querySelector("#project-sync-onboard-name"), "WorldCopy");
+  await a.click(backup().querySelector("button"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-dest"), "for the copy plan");
+  assert.deepEqual(a.calls.filter(([name]) => name === "projectSyncOnboardPlan").at(-1),
+    ["projectSyncOnboardPlan", real.path, "WorldCopy", false]);
+  assert.equal(document.querySelector("#project-sync-onboard-dest").value, `${SANDBOX}\\WorldCopy`);
+  assert.match(backup().textContent, /元のフォルダは変更せず.*コピー先/);
+  assert.equal(backup().querySelector("button"), null);
+  assert.equal(prompts.length, 1, "switching only refreshes the plan");
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  assert.match(prompts[1], /バックアップ.*\n+元のフォルダは変更せず.*コピー先/);
+  assert.equal(a.count("projectSyncOnboardInPlace") + a.count("projectSyncOnboardCopy"), 0);
 });
 
 test("the in-place start sends the in-place command, and stopping an import waits while one runs", async (t) => {

@@ -728,9 +728,16 @@ export const ONBOARD_TITLES: Record<string, string> = {
   "in-place": "この場所で同期を始める",
 };
 
-/** 「初回送信」の前の確認（同期エンジンの画面の説明と同じ）。 */
-export const ONBOARD_CONFIRM =
-  "「初回送信」を押すと、git init と雛形の配置、サーバーへの非公開リポジトリの作成、初回送信（ロック → LFS → main → 解放）までを続けて行います。途中で止まっても作ったものは消さず、続きから再開できます。";
+export const ONBOARD_BACKUP_NOTE =
+  "プロジェクト同期は試験的な機能です。続ける前に Unity を閉じ、ALCOM や VCC などでプロジェクトのバックアップを取ることをおすすめします。";
+
+/** 「初回送信」の前の確認。書き込む先が元のフォルダかコピーかを明示する。 */
+export function onboardConfirm(mode: string): string {
+  const target = mode === "copy"
+    ? "元のフォルダは変更せず、コピー先で同期を始めます。"
+    : "このフォルダに同期用のファイルを書き込みます。";
+  return `${ONBOARD_BACKUP_NOTE}\n\n${target}初回送信では、git init と雛形の配置、サーバーへの非公開リポジトリの作成、送信（ロック → LFS → main → 解放）までを続けて行います。途中で止まっても作ったものは消さず、続きから再開できます。`;
+}
 
 /** オフにする前の確認（同期エンジンの画面のオフの欄の説明と同じ）。 */
 export const SWITCH_OFF_NOTE =
