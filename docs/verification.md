@@ -1,5 +1,13 @@
 # 検証記録
 
+## v1.0.2 の公開前確認（2026-12-15）
+
+`7998f89`（#100〜#103 のマージ後）から作った作業ツリーで、アプリと同梱の拡張を 1.0.2 に揃えて Windows x64 で確認した。
+
+- `node scripts/check-release-version.mjs --tag v1.0.2` で 7 か所の版とタグの一致を確認。配布用の本文を生成し、ダウンロード名と変更内容を確認した。
+- `npm run build`、`cargo fmt --check` が成功。Chrome のパスを指定して `npm test` が 579 件、拡張と右パネルの操作テストが 12 件成功。失敗・スキップはともに 0 件。
+- 機能ごとの検証は [Unity の検索と導入判定](https://github.com/KeisXR/VRCLibMan/pull/100)、[プロジェクト同期](https://github.com/KeisXR/VRCLibMan/pull/101)、[圧縮ファイルの素材選択](https://github.com/KeisXR/VRCLibMan/pull/103) を参照。この版の配布物でのインストールとアプリ内更新、選択した素材の Unity への取り込み完了、Mac・Linux 実機は未確認。
+
 ## v1.0.1 の公開前確認（2026-12-13）
 
 `c924618`（#96・#97・#98 のマージ後）に 1.0.1 の版番号と、別の商品に登録したファイルの移動を防ぐ修正を加えた Windows x64 での結果。
