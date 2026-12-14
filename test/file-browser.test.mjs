@@ -8,7 +8,10 @@ test("file tab helpers handle paths, kinds and zip folders", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const files = await server.ssrLoadModule("/src/fileBrowser.ts");
-    assert.equal(files.fileKind("a.ZIP", "file"), "zip");
+    for (const ext of ["ZIP", "7Z", "rar"]) {
+      assert.equal(files.fileKind("a." + ext, "file"), "zip");
+      assert.equal(files.isZipPath("C:/Lib/a." + ext), true);
+    }
     assert.equal(files.fileKind("b.unitypackage", "file"), "unitypackage");
     assert.equal(files.fileKind("c.txt", "file"), "file");
     assert.equal(files.fileKind("d.zip", "dir"), "dir");
@@ -69,7 +72,7 @@ test("preview fake lists folders and zips with the app's wording", async () => {
     assert.equal(zip.library, library);
     assert.equal(zip.remote, "\\\\nas\\vrclibman");
     assert.ok(zip.entries.some((entry) => entry.path.endsWith(".unitypackage")));
-    assert.throws(() => fake.previewListZip("C:\\Assets\\readme.txt"), /zip ファイルではありません/);
+    assert.throws(() => fake.previewListZip("C:\\Assets\\readme.txt"), /ZIP・7z・RAR ファイルではありません/);
   } finally {
     await server.close();
   }

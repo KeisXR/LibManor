@@ -681,10 +681,14 @@ fn needs_known_for(
 ) -> Result<crate::unity_index_store::NeedsKnown, String> {
     use crate::unity_index_store::NeedsKnown;
     let source = Path::new(path);
-    let loose = entries.iter().all(String::is_empty)
-        && source
-            .file_name()
-            .is_some_and(|name| crate::unity_wrap::is_loose_name(&name.to_string_lossy()));
+    let loose = (!entries.is_empty()
+        && entries
+            .iter()
+            .all(|entry| crate::unity_wrap::is_loose_entry(entry)))
+        || entries.iter().all(String::is_empty)
+            && source
+                .file_name()
+                .is_some_and(|name| crate::unity_wrap::is_loose_name(&name.to_string_lossy()));
     if loose {
         return Ok(
             if crate::unity_index_store::scan_usable(connection, project_id)? {
@@ -874,7 +878,7 @@ pub(crate) fn importable_files(listed: &Value) -> Value {
                         "entry": package.get("entry").and_then(Value::as_str).unwrap_or(""),
                         "name": package.get("name").and_then(Value::as_str).unwrap_or(""),
                         "size": package.get("size").and_then(Value::as_u64).unwrap_or(0),
-                        "loose": false,
+                        "loose": package.get("entry").and_then(Value::as_str).is_some_and(crate::unity_wrap::is_loose_entry),
                     })
                 })
                 .collect();
@@ -1488,13 +1492,15 @@ mod tests {
                 { "filename": "c.zip", "variation": "", "sizeBytes": 5, "state": "local", "path": "L/1234/c.zip", "unityPackages": [] },
                 { "filename": "tex.png", "variation": "PNG", "sizeBytes": 2048, "state": "local", "path": "L/1234/tex.png" },
                 { "filename": "bgm.mp3", "variation": "", "sizeBytes": 4096, "state": "local", "path": "L/1234/bgm.mp3" },
-                { "filename": "prop.fbx", "variation": "", "sizeBytes": 8192, "state": "local", "path": "L/1234/prop.fbx" }
+                { "filename": "prop.fbx", "variation": "", "sizeBytes": 8192, "state": "local", "path": "L/1234/prop.fbx" },
+                { "filename": "eyes.zip", "path": "L/1234/eyes.zip",
+                  "unityPackages": [{ "entry": "青/eye.PNG", "name": "青/eye.PNG", "size": 10 }] }
             ]
         });
         let files = importable_files(&listed);
         assert_eq!(files["title"], "衣装");
         let list = files["files"].as_array().unwrap();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
         assert_eq!(list[0]["path"], "L/1234/a.zip");
         assert_eq!(list[0]["packages"][0]["entry"], "x/a.unitypackage");
         assert_eq!(list[0]["packages"][0]["loose"], false);
@@ -1507,6 +1513,8 @@ mod tests {
         assert_eq!(list[2]["packages"][0]["loose"], true);
         assert_eq!(list[3]["packages"][0]["name"], "prop.fbx");
         assert_eq!(list[3]["packages"][0]["loose"], true);
+        assert_eq!(list[4]["packages"][0]["entry"], "青/eye.PNG");
+        assert_eq!(list[4]["packages"][0]["loose"], true);
         assert!(!files.to_string().contains("null"));
     }
 

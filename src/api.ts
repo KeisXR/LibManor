@@ -591,8 +591,8 @@ export const api = {
   listDirectory: (path: string) => call<DirListing>("list_directory", { path }),
   /** zip の中身を一覧だけ読む。展開しない。 */
   listZipEntries: (path: string) => call<ZipListing>("list_zip_entries", { path }),
-  /** zip か .unitypackage の中の Unity パッケージを一覧する。展開しない。ライブラリ内のファイルだけ。
-   * mp3・png などの単体のファイルは "loose" として、Unity の中で入る場所を添えて返す。 */
+  /** ライブラリ内の Unity パッケージや素材を展開せずに一覧する。
+   * 素材は単体（loose）でも圧縮ファイル内（looseZip）でも、Unity の中で入る場所を添えて返す。 */
   unityPackages: (path: string, boothId: string | null = null) =>
     call<UnityPackageList>("unity_packages", { path, boothId }),
   /** 選んだものだけをアプリのキャッシュに取り出す。単体の .unitypackage はそのまま返す。

@@ -143,7 +143,7 @@ fn checked_root(root: &Path) -> Result<PathBuf, String> {
 fn source(root: &Path, s: &Selection) -> Result<PathBuf, String> {
     let path = Path::new(&s.path);
     if !scan::is_import_package(path) || !scan::is_import_package(Path::new(&s.filename)) {
-        return Err("取り込める形式は ZIP と Unitypackage だけです".into());
+        return Err("ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4 を選んでください".into());
     }
     let relative = path
         .strip_prefix(root)
@@ -397,8 +397,8 @@ mod tests {
         for name in [
             "texture.psd",
             "model.fbx",
-            "archive.7z",
-            "archive.rar",
+            "archive.7z.exe",
+            "archive.rar.part",
             "body.vrm",
             "pack.zip.part",
         ] {

@@ -1382,7 +1382,7 @@ export function ImportPage({
             <div>
               <h2 id="import-existing-files">PC のファイルを結び付ける</h2>
               <p className="import-card-sub">
-                BOOTH には触れず、手元にある ZIP や Unitypackage だけを商品と結び付けます。
+                BOOTH には触れず、手元にある ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4 を商品と結び付けます。
               </p>
             </div>
           </div>

@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { api, chooseFolder, revealInFolder } from "../api";
 import {
   FILE_KIND_LABEL,
+  extensionOf,
   UNITY_OPEN_AVAILABLE,
   baseName,
   fileKind,
@@ -144,9 +145,10 @@ function EntryLabel({ kind, name, detail, label }: { kind: FileKind; name: strin
   );
 }
 
-function sizeText(kind: FileKind, size: number | null): string {
-  if (kind === "dir" || kind === "link" || size == null) return FILE_KIND_LABEL[kind];
-  return `${FILE_KIND_LABEL[kind]}・${formatBytes(size)}`;
+function sizeText(kind: FileKind, size: number | null, name: string): string {
+  const label = kind === "zip" ? extensionOf(name) : FILE_KIND_LABEL[kind];
+  if (kind === "dir" || kind === "link" || size == null) return label;
+  return `${label}・${formatBytes(size)}`;
 }
 
 /**
@@ -557,7 +559,7 @@ function DirView({
         {entries.map((entry) => {
           const kind = fileKind(entry.name, entry.kind);
           const path = joinPath(listing.path, entry.name);
-          const detail = kind === "link" ? "リンク（たどりません）" : sizeText(kind, entry.size);
+          const detail = kind === "link" ? "リンク（たどりません）" : sizeText(kind, entry.size, entry.name);
           const opens = kind === "dir" || kind === "zip";
           return (
             <li className={`files-row files-row-${kind}`} key={entry.name}>
@@ -566,7 +568,7 @@ function DirView({
                   className="files-entry"
                   type="button"
                   disabled={busy}
-                  title={kind === "zip" ? "zip の中身を見る（展開しません）" : "開く"}
+                  title={kind === "zip" ? "圧縮ファイルの中身を見る（展開しません）" : "開く"}
                   onClick={() => onOpen(kind === "zip" ? { kind: "zip", path, inner: "" } : { kind: "dir", path })}
                 >
                   <EntryLabel kind={kind} name={entry.name} detail={detail} label={entry.label} />
@@ -625,21 +627,22 @@ function ZipView({
     if (!filter.trim()) return allChildren;
     return allChildren.filter((child) => matchesSearch(child.name, filter));
   }, [allChildren, filter]);
-  const canUnity = unity.canUnity(zip.path) && zipUnityPackages(zip.entries).length > 0;
+  const targets = useMemo(() => new Set(zipUnityPackages(zip.entries).map((entry) => entry.path)), [zip.entries]);
+  const canUnity = unity.canUnity(zip.path) && targets.size > 0;
   const boothId = boothIdFromPath(zip.path);
   return (
     <>
       <div className="files-zip-head">
         <div>
-          <p className="meta">zip の中身（展開していません）</p>
-          {inner ? <p className="meta files-zip-inner">zip 内: {inner}</p> : null}
+          <p className="meta">圧縮ファイルの中身（展開していません）</p>
+          {inner ? <p className="meta files-zip-inner">圧縮ファイル内: {inner}</p> : null}
         </div>
         <div className="row-actions">
           {canUnity && (
             <UnityOpenButton className="button" target={{ path: zip.path, boothId }} notify={unity.notify} fail={unity.fail} />
           )}
           <button className="button" type="button" onClick={onReveal}>
-            zip の保存先を開く
+            圧縮ファイルの保存先を開く
           </button>
         </div>
       </div>
@@ -648,10 +651,10 @@ function ZipView({
       ) : children.length === 0 ? (
         <p className="meta">条件に合う項目はありません。</p>
       ) : (
-        <ul className="file-list files-list" aria-label="zip の中身">
+        <ul className="file-list files-list" aria-label="圧縮ファイルの中身">
           {children.map((child) => {
             const kind = fileKind(child.name, child.dir ? "dir" : "file");
-            const detail = sizeText(kind, child.size);
+            const detail = sizeText(kind, child.size, child.name);
             return (
               <li className={`files-row files-row-${kind}`} key={child.path}>
                 {child.dir ? (
@@ -663,7 +666,7 @@ function ZipView({
                     <EntryLabel kind={kind} name={child.name} detail={detail} />
                   </div>
                 )}
-                {kind === "unitypackage" && canUnity && (
+                {!child.dir && canUnity && targets.has(child.path) && (
                   <div className="row-actions">
                     <UnityOpenButton
                       target={{ path: zip.path, boothId, entry: child.path }}

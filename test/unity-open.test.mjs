@@ -16,7 +16,10 @@ test("Unityで開く: plan, selection and paths", async () => {
   try {
     const unity = await server.ssrLoadModule("/src/unityOpen.ts");
     assert.equal(unity.isUnityOpenableName("a.unitypackage"), true);
-    assert.equal(unity.isUnityOpenableName("A.ZIP"), true);
+    for (const ext of ["ZIP", "7Z", "RaR", "OBJ", "exr", "HDR", "MP4"]) {
+      assert.equal(unity.isUnityOpenableName("A." + ext), true);
+      assert.equal(unity.isUnityOpenableName("A." + ext + ".exe"), false);
+    }
     assert.equal(unity.isUnityOpenableName("a.txt"), false);
 
     assert.equal(unity.unityEditorReady(null), false);
@@ -79,11 +82,30 @@ test("Unityで開く: preview mode lists and fakes extraction without leaving th
     const zip = files.previewUnityPackages("C:\\Assets\\1000001\\Sample_Outfit_v1.2.zip", "C:\\Assets", "\\\\nas\\vrclibman", () => null);
     assert.equal(zip.kind, "zip");
     assert.equal(zip.packages.length, 2);
+    for (const [archive, expected] of [["照明.7z", ["空/夜.hdr", "空/昼.exr"]], ["家具.rar", ["椅子.obj", "映像.mp4"]]]) {
+      const list = files.previewUnityPackages("C:\\Assets\\Free\\" + archive, "C:\\Assets", "", () => null);
+      assert.equal(list.kind, "looseZip");
+      assert.deepEqual(list.packages.map((item) => item.entry), expected);
+      assert.equal(list.destination, "Assets/VRCLibMan/その他/" + archive.split(".")[0] + "/");
+    }
+    const textures = files.previewUnityPackages("C:\\Assets\\1000002\\Sample_Hair_Textures.zip", "C:\\Assets", "", () => null, "1000002");
+    const unity = await server.ssrLoadModule("/src/unityOpen.ts");
+    const browser = await server.ssrLoadModule("/src/fileBrowser.ts");
+    assert.equal(textures.kind, "looseZip");
+    assert.match(textures.destination, /\/Sample_Hair_Textures\/$/);
+    const names = browser.zipUnityPackages(files.previewListZip(textures.path).entries).map((entry) => entry.path);
+    assert.deepEqual(names, ["hair_a.png", "hair_b.png"]);
+    assert.deepEqual(unity.unityOpenPlan(textures, true), { kind: "choose" });
+    assert.deepEqual(unity.unityOpenPlan(unity.onlyEntry(textures, names[1]), true), { kind: "choose" });
+    const combined = files.previewPrepareUnityPackages(textures, names, "1000002");
+    assert.equal(combined.length, 1);
+    assert.equal(combined[0].size, 4 * 1024 * 1024);
+    assert.match(combined[0].path, /\.unitypackage$/);
     const prepared = files.previewPrepareUnityPackages(zip, [zip.packages[1].entry], "1000001");
     assert.equal(prepared.length, 1);
     assert.match(prepared[0].path, /unity-import\\1000001\\/);
     assert.throws(() => files.previewUnityPackages("D:\\Else\\a.zip", "C:\\Assets", "", () => null), /ライブラリ/);
-    assert.throws(() => files.previewUnityPackages("C:\\Assets\\a.txt", "C:\\Assets", "", () => null), /zip か/);
+    assert.throws(() => files.previewUnityPackages("C:\\Assets\\a.txt", "C:\\Assets", "", () => null), /ZIP・7z・RAR/);
     const single = files.previewUnityPackages("C:\\Assets\\1000002\\Sample_Hair.unitypackage", "C:\\Assets", "", () => 5);
     assert.equal(single.kind, "package");
     assert.deepEqual(files.previewPrepareUnityPackages(single, [], null).map((item) => item.path), [single.path]);

@@ -1,19 +1,19 @@
 import type { PackageNeed, UnityInstance, UnityPackageList, UnityProject, UnityStatus } from "./types";
 
 /**
- * 「Unityで開く」の純粋な判断。zip は展開せずに一覧し、選んだものだけを取り出して
+ * 「Unityで開く」の純粋な判断。圧縮ファイルは展開せずに一覧し、選んだものだけを取り出して
  * 設定の既定 Unity に `-openfile` で 1 件ずつ渡す（ダブルクリックと同じ仕組み）。
  */
 
 /** Unity パッケージに包んで渡せる単体のファイル。Rust の `unity_wrap::LOOSE_EXTENSIONS` と同じ並び。 */
-const LOOSE = /.\.(mp3|wav|ogg|aif|aiff|png|jpg|jpeg|psd|tga|fbx|blend)$/i;
+const LOOSE = /.\.(mp3|wav|ogg|aif|aiff|png|jpg|jpeg|psd|tga|fbx|blend|obj|exr|hdr|mp4)$/i;
 
 export function isUnityLooseName(name: string): boolean {
   return LOOSE.test(name.trim());
 }
 
 export function isUnityOpenableName(name: string): boolean {
-  return /\.(zip|unitypackage)$/i.test(name.trim()) || isUnityLooseName(name);
+  return /\.(zip|7z|rar|unitypackage)$/i.test(name.trim()) || isUnityLooseName(name);
 }
 
 /** 設定の既定 Unity が使えるか。 */
@@ -26,7 +26,7 @@ export type UnityOpenPlan =
   | { kind: "none" }
   /** 1 件で、既定の Unity もある。ダイアログを出さずに開く。 */
   | { kind: "direct"; entries: string[] }
-  /** 2 件以上。選ぶダイアログを出す。 */
+  /** 複数のパッケージ、または圧縮ファイル内の素材。選ぶダイアログを出す。 */
   | { kind: "choose" }
   /** 1 件だが既定の Unity が無い。設定への誘導と関連付けで開く案内を出す。 */
   | { kind: "setup"; entries: string[] }
@@ -37,7 +37,7 @@ export function unityOpenPlan(list: Pick<UnityPackageList, "packages"> & { kind?
   const count = list.packages.length;
   if (list.kind === "loose" && count === 1) return { kind: "loose", entries: [list.packages[0]!.entry] };
   if (count === 0) return { kind: "none" };
-  if (count >= 2) return { kind: "choose" };
+  if (count >= 2 || list.kind === "looseZip") return { kind: "choose" };
   const entries = [list.packages[0]!.entry];
   return ready ? { kind: "direct", entries } : { kind: "setup", entries };
 }
@@ -47,7 +47,7 @@ export function selectedEntries(list: Pick<UnityPackageList, "packages">, checke
   return list.packages.filter((item) => checked.has(item.entry)).map((item) => item.entry);
 }
 
-/** 一覧の中の 1 件だけに絞る（zip の中の 1 件を指したとき）。見つからなければ null。 */
+/** 一覧の中の 1 件だけに絞る（圧縮ファイルの中の 1 件を指したとき）。見つからなければ null。 */
 export function onlyEntry<T extends Pick<UnityPackageList, "packages">>(list: T, entry: string): T | null {
   const found = list.packages.filter((item) => item.entry === entry);
   return found.length ? { ...list, packages: found } : null;

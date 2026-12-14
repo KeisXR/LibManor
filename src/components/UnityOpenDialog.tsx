@@ -98,7 +98,7 @@ export interface UnityOpenTarget {
   path: string;
   /** 取り出し先 `unity-import/<商品ID>/` に使う。分からなければ null。 */
   boothId?: string | null;
-  /** zip の中の 1 件だけを開くとき、その zip 内パス。 */
+  /** 圧縮ファイルの中の 1 件だけを開くとき、圧縮ファイル内のパス。 */
   entry?: string;
 }
 
@@ -221,7 +221,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
             return;
           }
         }
-        if (mode === "unity" && list.kind !== "loose" && !checked) {
+        if (mode === "unity" && list.kind !== "loose" && list.kind !== "looseZip" && !checked) {
           // 渡す先のプロジェクトが決まるとき、もう入っている・足りないものがある・要らない同梱版がある、と
           // 分かっていれば知らせる（止めはしない）。前に調べた結果と、いまの vpm-manifest.json から決まる。
           const check = await api.unityPackageCheck(list.path, entries, boothId, target).catch(() => null);
@@ -236,13 +236,13 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           step: "working",
           message:
             list.kind === "zip"
-              ? "zip から取り出しています"
-              : list.kind === "loose"
+              ? "圧縮ファイルから取り出しています"
+              : list.kind === "loose" || list.kind === "looseZip"
                 ? "Unity パッケージにしています"
                 : "Unity に渡しています",
         });
         const prepared = await api.prepareUnityPackages(list.path, entries, boothId);
-        await launchFrom(prepared, 0, mode, target, list.kind === "loose" ? list.destination : undefined);
+        await launchFrom(prepared, 0, mode, target, list.destination);
       } catch (err) {
         const message = errorText(err);
         // Unity が起動していないとき、商品を入れられそうなプロジェクト（対応アバターに結び付けたもの、
@@ -295,7 +295,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           api.unityEditors().catch(() => null),
         ]);
         const list = target.entry != null ? onlyEntry(listed, target.entry) : listed;
-        if (!list) throw new Error("選んだ Unity パッケージが zip の中に見つかりません");
+        if (!list) throw new Error("選んだファイルが圧縮ファイルの中に見つかりません");
         // 選んだ Unity へ直接渡すときは既定の Unity を使わない。既定が無くても Unity が 2 つ以上
         // 開いていれば、関連付けに回さず渡す先を選ばせる。
         const ready =
@@ -304,7 +304,9 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         const boothId = target.boothId ?? null;
         const plan = unityOpenPlan(list, ready);
         if (plan.kind === "none") {
-          fail("この zip には Unity パッケージ（.unitypackage）がありません");
+          fail(list.truncated
+            ? "圧縮ファイルの項目が多く、中身をすべて確認できませんでした。必要な素材をライブラリに展開してから開いてください"
+            : "この圧縮ファイルに Unity パッケージ（.unitypackage）や対応する素材（PNG・PSD・FBX など）が見つかりません");
         } else if (plan.kind === "direct") {
           direct = { list, entries: plan.entries, boothId };
         } else if (plan.kind === "loose") {
@@ -312,7 +314,8 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         } else if (plan.kind === "setup") {
           setDialog({ step: "setup", list, boothId, entries: plan.entries, missing });
         } else {
-          setDialog({ step: "choose", list, boothId, checked: new Set(), mode: ready ? "unity" : "system", missing });
+          const checked = new Set(list.kind === "looseZip" ? list.packages.map((item) => item.entry) : []);
+          setDialog({ step: "choose", list, boothId, checked, mode: ready ? "unity" : "system", missing });
         }
       } catch (err) {
         fail(errorText(err));
@@ -608,7 +611,7 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">Unity が起動していません</h2>
         <p className="meta">
-          Unity でプロジェクトを開いてから渡します。候補のプロジェクトをここから開け、選んだパッケージはそのまま引き継ぎます。
+          ここから候補のプロジェクトを開けます。選んだファイルはそのまま引き継ぎます。
         </p>
         {state.launchError && <p className="meta warn-text" role="alert">{state.launchError}</p>}
         <ul className="file-list unity-open-list">
@@ -649,7 +652,7 @@ function UnityOpenDialog({
             : `${state.project.name} を Unity で開いています。起動したら「Unity に渡す」を押してください。`}
         </p>
         {state.entries.length > 1 && (
-          <p className="meta">選択中のパッケージ: {state.entries.length} 件</p>
+          <p className="meta">{state.entries.length} 件のファイルを選択中です。</p>
         )}
         <div className="row-actions">
           <button className="button primary" type="button" onClick={onSendAfterLaunch}>
@@ -673,7 +676,7 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">どの Unity に渡しますか</h2>
         <p className="meta">
-          Unity が {instances.length} つ開いています。{entries.length > 1 ? `${entries.length} 件のパッケージを` : "パッケージを"}
+          Unity が {instances.length} つ開いています。{entries.length > 1 ? `${entries.length} 件のファイルを` : "ファイルを"}
           渡すプロジェクトを選んでください。
         </p>
         <ul className="file-list unity-open-list" role="radiogroup" aria-label="渡す先の Unity">
@@ -807,6 +810,9 @@ function UnityOpenDialog({
     );
   } else {
     const { list, checked, mode } = state;
+    const materials = list.kind === "looseZip";
+    const label = materials ? "ファイル" : "パッケージ";
+    const searchLabel = materials ? "ファイル名で検索" : "パッケージ名で検索";
     const chosen = selectedEntries(list, checked);
     const needle = packageQuery.trim().toLowerCase();
     const filtered = needle
@@ -821,16 +827,24 @@ function UnityOpenDialog({
     const allFilteredChecked = filteredEntries.length > 0 && filteredCheckedCount === filteredEntries.length;
     body = (
       <>
-        <h2 id="unity-open-title">Unity に渡すパッケージ</h2>
-        <p className="meta">
-          zip の中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
-        </p>
+        <h2 id="unity-open-title">Unity に渡す{label}</h2>
+        {materials ? (
+          <>
+            <p className="meta">選んだファイルを 1 つのパッケージにまとめます。Unity の Import 画面で確認してから取り込めます。</p>
+            <p className="meta unity-open-label">Unity の中で入る場所（圧縮ファイル内のフォルダを保持）</p>
+            <p className="unity-open-destination" title={list.destination}>{list.destination}</p>
+          </>
+        ) : (
+          <p className="meta">
+            圧縮ファイルの中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
+          </p>
+        )}
         <div className="unity-open-toolbar">
           <input
             className="search unity-open-search"
             type="search"
-            aria-label="パッケージ名で検索"
-            placeholder="パッケージ名で検索"
+            aria-label={searchLabel}
+            placeholder={searchLabel}
             value={packageQuery}
             onChange={(event) => setPackageQuery(event.target.value)}
           />
@@ -858,7 +872,7 @@ function UnityOpenDialog({
             {list.packages.length} 件中 {filtered.length} 件を表示
           </p>
         )}
-        <ul className="file-list unity-open-list" aria-label="Unity パッケージ">
+        <ul className="file-list unity-open-list" aria-label={materials ? "圧縮ファイル内のファイル" : "Unity パッケージ"}>
           {filtered.map((item) => (
             <li key={item.entry}>
               <label className="unity-open-choice">
@@ -869,13 +883,13 @@ function UnityOpenDialog({
             </li>
           ))}
         </ul>
-        {filtered.length === 0 && <p className="meta">該当するパッケージはありません。</p>}
+        {filtered.length === 0 && <p className="meta">該当する{label}はありません。</p>}
         {chosen.length > filteredCheckedCount && (
           <p className="meta" role="status">
-            検索で隠れている選択済みのパッケージが {chosen.length - filteredCheckedCount} 件あります。これも Unity に渡します。
+            {materials ? "検索で隠れている選択済みのファイルが" : "検索で隠れている選択済みのパッケージが"} {chosen.length - filteredCheckedCount} 件あります。これも Unity に渡します。
           </p>
         )}
-        {list.truncated && <p className="meta">zip の項目が多いため、先頭の一部だけを表示しています。</p>}
+        {list.truncated && <p className="meta">圧縮ファイルの項目が多いため、先頭の一部だけを表示しています。</p>}
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
@@ -946,7 +960,7 @@ export function UnityOpenButton({
         title={
           isUnityLooseName(target.path)
             ? "Unity パッケージにして Unity に渡します。入る場所は次の画面で確かめられます"
-            : "zip は展開せず、選んだ Unity パッケージだけを取り出して Unity に渡します"
+            : "Unity パッケージを開きます。パッケージのない圧縮ファイルでは PNG などの素材を選んでまとめて渡せます"
         }
         onClick={(event) => {
           event.stopPropagation();

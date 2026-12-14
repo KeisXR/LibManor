@@ -158,7 +158,7 @@ pub(crate) fn inside(path: &str, root: &str) -> bool {
 
 fn is_package_source(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower.ends_with(".unitypackage") || lower.ends_with(".zip")
+    lower.ends_with(".unitypackage") || crate::archive::supported(std::path::Path::new(path))
 }
 
 /// 索引にしてよいファイルの候補。データベースのロックの中で集め、ファイルがあるかはロックの外で確かめる。

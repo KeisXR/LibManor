@@ -6505,10 +6505,11 @@ fn unsupported_browser_files_say_so_before_and_after_the_download() {
     let downloads = root.join("Downloads");
     std::fs::create_dir_all(&library).unwrap();
     std::fs::create_dir_all(&downloads).unwrap();
-    let payload = r#"{"boothId":"434343","title":"架空の衣装","downloads":[{"filename":"howto.mp4","variation":"","downloadableId":"9600001"},{"filename":"manual.PDF","variation":"","downloadableId":"9600002"},{"filename":"9600003","variation":"通常","downloadableId":"9600003"},{"filename":"衣装 v1.0","variation":"","downloadableId":"9600004"}]}"#;
+    let payload = r#"{"boothId":"434343","title":"架空の衣装","downloads":[{"filename":"howto.mp4","variation":"","downloadableId":"9600001"},{"filename":"howto.mkv","variation":"","downloadableId":"9600005"},{"filename":"manual.PDF","variation":"","downloadableId":"9600002"},{"filename":"9600003","variation":"通常","downloadableId":"9600003"},{"filename":"衣装 v1.0","variation":"","downloadableId":"9600004"}]}"#;
     import_products(&mut connection, &parse_export(payload).unwrap()).unwrap();
     browser_settings(&connection, &library, true, true).unwrap();
-    for name in ["howto.mp4", "manual.PDF"] {
+    assert!(plan_browser_download(&connection, "434343", "", "howto.mp4").is_ok());
+    for name in ["howto.mkv", "manual.PDF"] {
         assert_eq!(
             plan_browser_download(&connection, "434343", "", name).unwrap_err(),
             BROWSER_UNSUPPORTED_FILE_MESSAGE,
@@ -6529,8 +6530,8 @@ fn unsupported_browser_files_say_so_before_and_after_the_download() {
     let _clear = ClearDownloads;
     crate::library_files::set_test_downloads(Some(downloads.clone()));
     let staging = crate::library_files::prepare_staging_dir(&downloads, "434343").unwrap();
-    let video = staging.join("howto.mp4");
-    std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let video = staging.join("howto.mkv");
+    std::fs::write(&video, b"\x1a\x45\xdf\xa3").unwrap();
     let refused = commit_browser_download(&mut connection, &plan, &video).unwrap_err();
     assert_eq!(refused, BROWSER_UNSUPPORTED_FILE_MESSAGE);
     assert!(!refused.contains("ログイン"));
@@ -6616,7 +6617,7 @@ fn scan_staged_leftovers_lists_files_without_moving_them() {
             .unwrap()
             .ready
     );
-    assert_eq!(reason("howto.mp4"), BROWSER_UNSUPPORTED_FILE_MESSAGE);
+    assert_eq!(reason("howto.mp4"), STAGED_READY_NOTE);
     assert_eq!(reason("hair.zip"), BROWSER_LOGIN_MESSAGE);
     // Nothing moved, nothing rewritten, no product row created.
     assert_eq!(std::fs::read(&first).unwrap(), b"pkg");

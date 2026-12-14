@@ -10,6 +10,10 @@ const FILE_EXTENSIONS: &[&str] = &[
     "unitypackage",
     "vrm",
     "fbx",
+    "obj",
+    "exr",
+    "hdr",
+    "mp4",
     "pmx",
     "pmd",
     "blend",
@@ -153,7 +157,7 @@ pub fn scan_folder(root: &Path) -> Result<ScanOutcome, String> {
     scan_folder_inner(root, false)
 }
 
-/// Existing-download imports accept only ZIP and Unity packages.
+/// Saved archives, Unity packages and standalone models, lighting and movies.
 pub(crate) fn scan_import_packages(root: &Path) -> Result<ScanOutcome, String> {
     scan_folder_inner(root, true)
 }
@@ -162,7 +166,10 @@ pub(crate) fn is_import_package(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("unitypackage")
+            crate::archive::supported(path)
+                || ["unitypackage", "obj", "exr", "hdr", "mp4"]
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(ext))
         })
 }
 
@@ -317,6 +324,10 @@ mod tests {
             "body.vrm",
             "archive.7z",
             "archive.rar",
+            "map.HDR",
+            "light.exr",
+            "movie.mp4",
+            "mesh.OBJ",
             "pack.zip.part",
             "pack.zip.exe",
             "readme.txt",
@@ -334,7 +345,13 @@ mod tests {
             names,
             [
                 "MODEL.UnityPackage",
+                "archive.7z",
+                "archive.rar",
+                "light.exr",
+                "map.HDR",
+                "mesh.OBJ",
                 "model.unitypackage",
+                "movie.mp4",
                 "pack.zip",
                 "upper.ZIP"
             ]

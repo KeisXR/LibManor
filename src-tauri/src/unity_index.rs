@@ -506,7 +506,12 @@ pub(crate) fn read_source_limited(
         }]));
     }
     if !lower.ends_with(".zip") {
-        return Some(Ok(Vec::new()));
+        if !crate::archive::supported(path) {
+            return Some(Ok(Vec::new()));
+        }
+        let mut budget = Budget::new(limits.zip_timeout, limits, stop);
+        let result = read_solid_packages(path, &mut budget, limits.zip_packages);
+        return (!budget.stopped).then_some(result);
     }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -584,6 +589,52 @@ pub(crate) fn read_source_limited(
     Some(Ok(found))
 }
 
+/// 7z・RAR も展開先を作らず、圧縮ファイル全体で同じ読み取り上限を共有する。
+fn read_solid_packages(
+    path: &Path,
+    budget: &mut Budget,
+    limit: usize,
+) -> Result<Vec<ReadPackage>, String> {
+    let mut archive = crate::archive::Archive::open(path)?;
+    let packages: Vec<_> = archive
+        .entries()?
+        .0
+        .into_iter()
+        .filter(|(_, e)| !e.dir && is_package_name(&e.path))
+        .collect();
+    if packages.len() > limit {
+        return Err("圧縮ファイルの中のパッケージが多すぎます".into());
+    }
+    let indices: Vec<_> = packages.iter().map(|(i, _)| *i).collect();
+    let mut found = Vec::new();
+    archive.visit(&indices, |order, reader| {
+        if budget.halted() || budget.spent() {
+            return Err("圧縮ファイルの読み取り上限を超えました".into());
+        }
+        let index = read_package_within(&mut *reader, budget);
+        // tar の終端の後ろも最後まで読み、圧縮元の検査に失敗した結果は残さない。
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            if budget.halted() || budget.spent() {
+                return Err("圧縮ファイルの読み取り上限を超えました".into());
+            }
+            let n = reader
+                .read(&mut buffer)
+                .map_err(|_| "圧縮ファイルを読めません")?;
+            if n == 0 {
+                break;
+            }
+            budget.unpacked += n as u64;
+        }
+        found.push(ReadPackage {
+            entry: packages[order].1.path.clone(),
+            index,
+        });
+        Ok(())
+    })?;
+    Ok(found)
+}
+
 /// unitypackage の無い zip の中の、Unity がそのまま取り込める単体のファイル（png・fbx・mp3 など、
 /// `unity_wrap::LOOSE_EXTENSIONS`）。利用者が `Assets` へ置くと GUID は新しく付くので、名前と大きさで照らす。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -607,9 +658,7 @@ pub(crate) fn loose_files(path: &Path) -> Result<Vec<LooseFile>, String> {
     let (entries, _) = crate::file_browser::read_zip(path.to_path_buf())?;
     let mut found: Vec<LooseFile> = entries
         .into_iter()
-        .filter(|entry| {
-            !entry.dir && entry.size > 0 && crate::unity_wrap::is_loose_name(&entry.path)
-        })
+        .filter(|entry| entry.unity_loose)
         .map(|entry| LooseFile {
             name: loose_key(&entry.path),
             size: entry.size,
@@ -1022,6 +1071,7 @@ pub(crate) mod tests {
             ("Model/Hair.fbx", &b"fbx"[..]),
             ("readme.txt", &b"hello"[..]),
             ("Tex/empty.png", &b""[..]),
+            ("__MACOSX/Tex/._Body_Main.png", &b"metadata"[..]),
         ] {
             zip.start_file(name, options).unwrap();
             zip.write_all(body).unwrap();

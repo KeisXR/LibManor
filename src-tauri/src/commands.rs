@@ -896,7 +896,7 @@ pub async fn list_zip_entries(
         crate::file_browser::list_zip(&path, &library, &remote)
     })
     .await
-    .map_err(|err| format!("zip を読めません: {err}"))?
+    .map_err(|err| format!("圧縮ファイルを読めません: {err}"))?
 }
 
 fn library_roots(app: &AppHandle) -> Result<(String, String), String> {
@@ -934,17 +934,24 @@ fn unity_loose_destination(
     booth_id: Option<&str>,
     list: &crate::unity_import::UnityPackageList,
 ) -> Result<String, String> {
+    let folder = unity_loose_folder(app, booth_id);
+    if list.kind == "looseZip" {
+        return Ok(crate::unity_wrap::zip_destination(
+            &folder,
+            std::path::Path::new(&list.path),
+        ));
+    }
     let name = list
         .packages
         .first()
         .map(|item| item.name.as_str())
         .unwrap_or("");
-    crate::unity_wrap::destination(&unity_loose_folder(app, booth_id), name)
+    crate::unity_wrap::destination(&folder, name)
         .ok_or_else(|| "Unity に入れられないファイルです".to_string())
 }
 
-/// 「Unityで開く」: zip か .unitypackage の中の Unity パッケージを一覧する。展開しない。
-/// mp3・png などの単体のファイルは "loose" として、Unity の中で入る場所を添えて返す。
+/// 「Unityで開く」: パッケージ、または包んで渡せる素材を展開せずに一覧する。
+/// 素材は単体でも圧縮ファイル内でも、Unity の中で入る場所を添えて返す。
 #[tauri::command]
 pub async fn unity_packages(
     app: AppHandle,
@@ -958,7 +965,7 @@ pub async fn unity_packages(
     })
     .await
     .map_err(|err| format!("Unity パッケージを読めません: {err}"))??;
-    if list.kind == "loose" {
+    if matches!(list.kind, "loose" | "looseZip") {
         list.destination = Some(unity_loose_destination(&app, booth_id.as_deref(), &list)?);
     }
     Ok(list)
@@ -1008,7 +1015,7 @@ pub(crate) fn prepare_packages(
     prepare_packages_taking(app, path, entries, booth_id, &mut Vec::new())
 }
 
-/// `prepare_packages` の中身。`taken` は、続けて取り出すあいだに zip から取り出した名前
+/// `prepare_packages` の中身。`taken` は、続けて取り出すあいだに圧縮ファイルから取り出した名前
 /// （`unity_import::extract_packages_taking`）。複数のファイルを 1 回で取り出すときに共有する。
 pub(crate) fn prepare_packages_taking(
     app: &AppHandle,
@@ -1092,28 +1099,45 @@ pub(crate) fn prepare_packages_in(
                 .collect());
         }
         let dest = crate::unity_import::cache_folder(cache_root, booth_id);
+        let wrap = list.kind == "looseZip";
+        let on_step = |step: usize, total: usize, name: &str| {
+            if let Some(guard) = progress {
+                let current = step as u32;
+                let total_u32 = total as u32;
+                guard.update(
+                    current,
+                    if total_u32 > 1 { total_u32 } else { 0 },
+                    crate::progress::step_message(
+                        if wrap {
+                            "Unity パッケージにしています"
+                        } else {
+                            "圧縮ファイルから取り出しています"
+                        },
+                        current + 1,
+                        total_u32,
+                        name,
+                    ),
+                );
+            }
+        };
+        if wrap {
+            return crate::unity_wrap::wrap_zip(
+                &source,
+                folder,
+                entries,
+                &dest,
+                crate::unity_import::MAX_PACKAGE_BYTES,
+                on_step,
+            )
+            .map(|package| vec![package]);
+        }
         crate::unity_import::extract_packages_with_progress(
             &source,
             entries,
             &dest,
             crate::unity_import::MAX_PACKAGE_BYTES,
             taken,
-            |step, total, name| {
-                if let Some(guard) = progress {
-                    let current = step as u32;
-                    let total_u32 = total as u32;
-                    guard.update(
-                        current,
-                        if total_u32 > 1 { total_u32 } else { 0 },
-                        crate::progress::step_message(
-                            "zip から取り出しています",
-                            current + 1,
-                            total_u32,
-                            name,
-                        ),
-                    );
-                }
-            },
+            on_step,
         )
     }
 }
@@ -1898,7 +1922,7 @@ pub struct PackageNeedView {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BundledPackageView {
-    /// zip の中のパス（単体の .unitypackage は空）。
+    /// 圧縮ファイルの中のパス（単体の .unitypackage は空）。
     pub entry: String,
     /// 入っている VPM パッケージの見せる名前。
     pub name: String,
@@ -2248,17 +2272,21 @@ pub(crate) fn agent_import_to_unity(
     let allowed = crate::unity_import::allowed_source(&source_str, &library, &remote)
         .map_err(|err| (400, err))?;
     let mut list = crate::unity_import::list_packages(&allowed).map_err(|err| (400, err))?;
-    if list.kind == "loose" {
+    if matches!(list.kind, "loose" | "looseZip") {
         list.destination = Some(
             unity_loose_destination(app, Some(&plan.booth_id), &list).map_err(|err| (500, err))?,
         );
     }
     let resolved_entries: Vec<String> = match list.kind {
-        "zip" => {
+        "zip" | "looseZip" => {
             if plan.entries.is_empty() {
                 match list.packages.as_slice() {
                     [] => {
-                        return Err((400, "この zip の中に .unitypackage が見つかりません".into()));
+                        return Err((
+                            400,
+                            "この圧縮ファイルに Unity パッケージや対応する素材が見つかりません"
+                                .into(),
+                        ));
                     }
                     [only] => vec![only.entry.clone()],
                     many => {
@@ -2267,7 +2295,7 @@ pub(crate) fn agent_import_to_unity(
                         return Err((
                             400,
                             format!(
-                                "この zip には複数の .unitypackage があります。entries で渡すものを指定してください（候補: {}）",
+                                "この圧縮ファイルには複数の候補があります。entries で渡すものを指定してください（候補: {}）",
                                 available.join("、")
                             ),
                         ));
@@ -2354,7 +2382,7 @@ pub(crate) fn agent_import_to_unity(
     };
 
     // 渡す先のプロジェクトが分かるときは、足りないシェーダー・ツールや同梱版の知らせも添える（止めない）。
-    let check = if list.kind != "loose" {
+    let check = if !matches!(list.kind, "loose" | "looseZip") {
         receiver.as_ref().and_then(|project| {
             package_check(
                 app,

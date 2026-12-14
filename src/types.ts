@@ -416,6 +416,8 @@ export interface ZipEntry {
   path: string;
   dir: boolean;
   size: number;
+  /** パッケージを含まない圧縮ファイルで、Unity に包んで渡せる素材。 */
+  unityLoose?: boolean;
 }
 
 export interface ZipListing {
@@ -948,10 +950,10 @@ export interface UnityPackageEntry {
 export interface UnityPackageList {
   path: string;
   /** "loose" は mp3・png などの単体のファイル。Unity パッケージに包んで渡す */
-  kind: "zip" | "package" | "loose";
+  kind: "zip" | "package" | "loose" | "looseZip";
   packages: UnityPackageEntry[];
   truncated: boolean;
-  /** "loose" のとき、Unity の中で入る場所（Assets/VRCLibMan/<商品名>/<ファイル名>） */
+  /** 素材が Unity に入る場所。looseZip は末尾が / のフォルダ。 */
   destination?: string;
 }
 

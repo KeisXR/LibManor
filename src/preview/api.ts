@@ -2689,7 +2689,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       // 見本では「以前のファイル」を、作者の差し替えで BOOTH から消えたファイルとして扱う。
       if (row.state === "missing" && row.superseded) throw new Error(FILE_GONE_MESSAGE);
       const number = /^\d{4,12}$/.test(filename);
-      if (!number && !/\.(unitypackage|zip|rar|7z|vrm|fbx|blend|mp3|wav|ogg|flac|m4a|aac|png|jpg|jpeg|webp|psd|clip)$/i.test(filename)) {
+      if (!number && !/\.(unitypackage|zip|rar|7z|vrm|fbx|blend|obj|exr|hdr|mp4|mp3|wav|ogg|flac|m4a|aac|png|jpg|jpeg|webp|psd|clip)$/i.test(filename)) {
         throw new Error("この行にはダウンロード番号がありません。拡張を更新して再インポートしてください");
       }
       await simulatePreviewReceive(boothId, variation, filename, row.sizeBytes || 24 * 1024 * 1024);
