@@ -42,7 +42,12 @@ namespace VRCLibMan.Editor
 
         static ImportQueue()
         {
-            AssetDatabase.importPackageCompleted += Finished;
+            AssetDatabase.importPackageCompleted += name =>
+            {
+                // Unity から直接取り込んだときも、次の表示で実ファイルを照合し直す。
+                if (Load() == null) RequestScan();
+                else Finished(name);
+            };
             AssetDatabase.importPackageCancelled += Finished;
             AssetDatabase.importPackageFailed += (name, _) => Finished(name);
             EditorApplication.update += Poll;
@@ -112,6 +117,13 @@ namespace VRCLibMan.Editor
         public static void Clear()
         {
             SessionState.EraseString(StateKey);
+            RequestScan();
+        }
+
+        static void RequestScan()
+        {
+            SessionState.SetBool(CompletedKey, true);
+            AllCompleted?.Invoke();
         }
 
         /// キューの全件が閉じた印を 1 回だけ消費する（ドメインリロード後も拾える）。
@@ -152,8 +164,6 @@ namespace VRCLibMan.Editor
             if (state.index >= state.paths.Length)
             {
                 Clear();
-                SessionState.SetBool(CompletedKey, true);
-                AllCompleted?.Invoke();
                 return;
             }
             Save(state);

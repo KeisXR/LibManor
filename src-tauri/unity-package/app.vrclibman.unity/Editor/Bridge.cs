@@ -356,7 +356,25 @@ namespace VRCLibMan.Editor
         public string project;
         public string query;
         public string kind;
+        public string category;
+        public string genre;
+        public string avatar;
         public int offset;
+
+        public SearchRequest NextPage(int start)
+        {
+            var page = (SearchRequest)MemberwiseClone();
+            page.offset = start;
+            return page;
+        }
+    }
+
+    [Serializable]
+    internal class SearchOption
+    {
+        public string key;
+        public string label;
+        public string category;
     }
 
     [Serializable]
@@ -387,6 +405,8 @@ namespace VRCLibMan.Editor
         public long total;
         public int offset;
         public SearchItem[] items;
+        public SearchOption[] genres;
+        public SearchOption[] avatars;
     }
 
     [Serializable]

@@ -30,23 +30,36 @@ namespace VRCLibMan.Editor
 
         // 「ライブラリを探す」。
         static readonly string[] Tabs = { "このプロジェクト", "ライブラリを探す" };
-        static readonly string[] KindLabels = { "すべて", "アセット", "ワールド", "アバター" };
-        static readonly string[] KindValues = { "", "asset", "world", "avatar" };
+        // 先頭 4 項目は従来の種類。古いアプリにはこの範囲だけを出す。
+        static readonly string[] KindLabels = { "全カテゴリ", "アセット全体", "ワールド", "アバター" };
+        static readonly string[] CategoryLabels = KindLabels.Concat(new[] {
+            "衣装", "髪", "アクセサリ", "テクスチャ", "ギミック", "その他", "未分類"
+        }).ToArray();
+        static readonly string[] CategoryKeys = {
+            "", "asset", "world", "avatar", "outfit", "hair", "accessory", "texture", "gimmick", "other", "uncategorized"
+        };
         int tab;
         string libraryQuery = "";
-        int libraryKind;
+        int libraryCategory;
+        SearchOption[] allGenres;
+        SearchOption[] genreOptions = Array.Empty<SearchOption>();
+        SearchOption[] avatarOptions = Array.Empty<SearchOption>();
+        string[] genreLabels = { "全ジャンル" };
+        string[] avatarLabels = { "対応アバター" };
+        int libraryGenre;
+        int libraryAvatar;
         readonly List<SearchItem> foundItems = new List<SearchItem>();
         long foundTotal;
-        bool hasFound;
-        string foundFor = "";
-        int foundKind;
+        [NonSerialized] SearchRequest foundRequest;
+        bool hasFound => foundRequest != null;
+        string foundHeading;
         Vector2 libraryScroll;
         // 打つたびに探す。最後に打ってから少し待ち、前の問い合わせが終わってから送る。
         const double SearchDelay = 0.25;
         bool searchDirty;
         double lastEdit;
         // 自動の読み込みは、タブを初めて開いたときの 1 回だけ。失敗したら、本人が押すか打つまで送り直さない。
-        bool searchAutoStarted;
+        [NonSerialized] bool searchAutoStarted;
         bool searchFailed;
 
         // サムネイル。1 枚ずつアプリに頼み、読めたものを覚える（ほかの問い合わせとは別の枠）。
@@ -60,12 +73,13 @@ namespace VRCLibMan.Editor
 
         // 取り込む商品を選んだあと。パッケージは「ファイルのパス + 改行 + zip の中の名前」で覚える。
         // 別のファイルのものも一緒に選べる（確かめと取り出しは、ファイルごとに順に頼む）。
-        string importBoothId;
-        string importTitle;
-        FilesReply files;
+        // 再コンパイル時に選択集合は残らないので、取り込み画面だけを復元しない。
+        [NonSerialized] string importBoothId;
+        [NonSerialized] string importTitle;
+        [NonSerialized] FilesReply files;
         readonly HashSet<string> selected = new HashSet<string>();
         // 確かめたあと。null なら選んでいるところ。
-        CheckReply check;
+        [NonSerialized] CheckReply check;
         // 確かめた時点で選んでいたもの（並びは一覧の順）と、そのうち渡すもの。
         readonly List<string> reviewed = new List<string>();
         readonly HashSet<string> keep = new HashSet<string>();
@@ -107,6 +121,7 @@ namespace VRCLibMan.Editor
 
         void OnImportQueueCompleted()
         {
+            if (reply != null) reply.stale = true;
             Repaint();
         }
 
@@ -128,7 +143,6 @@ namespace VRCLibMan.Editor
             }
             if (searchDirty && pending == null && EditorApplication.timeSinceStartup - lastEdit >= SearchDelay)
             {
-                searchDirty = false;
                 SearchLibrary(false);
             }
             if (pending == null || !pending.IsCompleted) return;
@@ -264,11 +278,13 @@ namespace VRCLibMan.Editor
         {
             scannedOnce = true;
             doneNote = null;
+            if (reply != null) reply.stale = true;
             // これから調べるので、Import 画面がすべて閉じた印は使い終えたことにする（窓を開き直したときに 2 回調べないため）。
             ImportQueue.ConsumeCompleted();
             Run("scan", new ProjectRequest { project = ProjectFolder() }, "照らし合わせています。書き換えません…", body =>
             {
                 reply = JsonUtility.FromJson<ProjectReply>(body);
+                if (hasFound) searchDirty = true;
             });
         }
 
@@ -302,34 +318,75 @@ namespace VRCLibMan.Editor
             });
         }
 
+        void UpdateGenreOptions()
+        {
+            var key = CategoryKeys[libraryCategory];
+            genreOptions = (allGenres ?? Array.Empty<SearchOption>()).Where(g =>
+                key == "" || (key == "asset" ? g.category != "world" : g.category == key)).ToArray();
+            genreLabels = new[] { "全ジャンル" }.Concat(genreOptions.Select(g => g.label)).ToArray();
+            libraryGenre = 0;
+        }
+
+        SearchRequest CurrentSearch()
+        {
+            var kind = libraryCategory < KindLabels.Length;
+            return new SearchRequest
+            {
+                project = ProjectFolder(),
+                query = (libraryQuery ?? "").Trim(),
+                kind = kind ? CategoryKeys[libraryCategory] : "",
+                category = kind ? "" : CategoryKeys[libraryCategory],
+                genre = libraryGenre == 0 ? "" : genreOptions[libraryGenre - 1].key,
+                avatar = libraryAvatar == 0 ? "" : avatarOptions[libraryAvatar - 1].key,
+            };
+        }
+
+        string SearchHeading(string query)
+        {
+            var labels = new List<string>();
+            if (libraryCategory != 0) labels.Add(CategoryLabels[libraryCategory]);
+            if (libraryGenre != 0 && !labels.Contains(genreLabels[libraryGenre])) labels.Add(genreLabels[libraryGenre]);
+            if (libraryAvatar != 0) labels.Add(avatarLabels[libraryAvatar]);
+            if (query.Length > 0) labels.Add("「" + query + "」");
+            return labels.Count == 0 ? "すべて" : string.Join("・", labels);
+        }
+
         void SearchLibrary(bool append)
         {
-            // 続きは、いま表示している結果の検索語と種類で頼む（入力欄を打ち替えた直後でも混ざらないように）。
-            var query = append ? foundFor : (libraryQuery ?? "").Trim();
-            var kindIndex = append ? foundKind : libraryKind;
-            var offset = append ? foundItems.Count : 0;
+            if (pending != null) return;
+            // 続きには表示中の条件一式を使う。通信中の入力で書き換えない。
+            var request = append ? foundRequest.NextPage(foundItems.Count) : CurrentSearch();
+            var heading = append ? foundHeading : SearchHeading(request.query);
+            if (!append) searchDirty = false;
             searchFailed = false;
             // 打つたびに呼ぶので、新規検索時は待っている文を出さない（ちらつくため）。
             Run(
                 "search",
-                new SearchRequest { project = ProjectFolder(), query = query, kind = KindValues[kindIndex], offset = offset },
+                request,
                 append ? "続きを探しています…" : null,
                 body =>
                 {
+                    if (searchDirty) return;
                     var res = JsonUtility.FromJson<SearchReply>(body);
+                    if (res?.items == null) throw new ArgumentException();
                     if (!append)
                     {
+                        allGenres = res.genres;
+                        UpdateGenreOptions();
+                        libraryGenre = Array.FindIndex(genreOptions, g => g.key == request.genre) + 1;
+                        avatarOptions = res.avatars ?? Array.Empty<SearchOption>();
+                        avatarLabels = new[] { "対応アバター" }.Concat(avatarOptions.Select(a => a.label.Replace('/', '／'))).ToArray();
+                        libraryAvatar = Array.FindIndex(avatarOptions, a => a.key == request.avatar) + 1;
                         foundItems.Clear();
                         libraryScroll = Vector2.zero;
                         // 新しい結果の分から頼み直す。
                         thumbQueue.Clear();
                         thumbQueued.Clear();
                     }
-                    if (res?.items != null) foundItems.AddRange(res.items);
-                    foundTotal = res?.total ?? foundItems.Count;
-                    hasFound = true;
-                    foundFor = query;
-                    foundKind = kindIndex;
+                    foundItems.AddRange(res.items);
+                    foundTotal = res.total;
+                    foundRequest = request;
+                    foundHeading = heading;
                 },
                 () => searchFailed = true);
         }
@@ -590,10 +647,20 @@ namespace VRCLibMan.Editor
 
         void DrawHeader()
         {
+            var name = reply?.project?.name ?? Path.GetFileName(ProjectFolder());
+            // LabelField の既定幅で右端の「調べ直す」が隠れないよう、狭い窓では操作を次の行へ。
+            var compact = position.width < 490;
+            if (compact)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label(new GUIContent(name, name), EditorStyles.boldLabel, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true));
+                    if (reply != null) GUILayout.Label(ScannedLabel(), EditorStyles.miniLabel);
+                }
+            }
             using (new EditorGUILayout.HorizontalScope())
             {
-                var name = reply?.project?.name ?? Path.GetFileName(ProjectFolder());
-                EditorGUILayout.LabelField(name, EditorStyles.boldLabel);
+                if (!compact) EditorGUILayout.LabelField(name, EditorStyles.boldLabel);
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
                     if (GUILayout.Button(new GUIContent("サムネイルを撮影", "いまのシーンを撮影してプロジェクトのサムネイルに設定します"), GUILayout.Width(108))) CaptureProjectThumb();
@@ -602,7 +669,7 @@ namespace VRCLibMan.Editor
                 }
             }
             if (reply == null) return;
-            EditorGUILayout.LabelField(ScannedLabel(), EditorStyles.miniLabel);
+            if (!compact) EditorGUILayout.LabelField(ScannedLabel(), EditorStyles.miniLabel);
             if (reply.stale)
             {
                 // 古い結果からは、入っている・入っていないのどちらも言わない（アプリのプロジェクトの詳細と同じ）。
@@ -740,18 +807,47 @@ namespace VRCLibMan.Editor
 
         void DrawLibrary()
         {
+            EditorGUI.BeginChangeCheck();
             using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUI.BeginChangeCheck();
+                EditorGUILayout.LabelField("検索", GUILayout.Width(32));
                 libraryQuery = EditorGUILayout.TextField(libraryQuery);
-                libraryKind = EditorGUILayout.Popup(libraryKind, KindLabels, GUILayout.Width(80));
-                if (EditorGUI.EndChangeCheck())
+                using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(libraryQuery) && libraryCategory == 0 && libraryGenre == 0 && libraryAvatar == 0))
                 {
-                    searchDirty = true;
-                    lastEdit = EditorApplication.timeSinceStartup;
+                    if (GUILayout.Button("クリア", GUILayout.Width(58)))
+                    {
+                        GUI.FocusControl(null);
+                        libraryQuery = "";
+                        libraryCategory = libraryAvatar = 0;
+                        UpdateGenreOptions();
+                        GUI.changed = true;
+                    }
                 }
             }
-            EditorGUILayout.LabelField("空のままでも種類ごとに一覧できます。打つと商品名・ショップ・説明・ジャンルから探します（空白で区切ると、すべての言葉を含むもの）。", EditorStyles.wordWrappedMiniLabel);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                var category = EditorGUILayout.Popup(libraryCategory, allGenres == null ? KindLabels : CategoryLabels, GUILayout.Width(105));
+                if (category != libraryCategory)
+                {
+                    libraryCategory = category;
+                    UpdateGenreOptions();
+                }
+                using (new EditorGUI.DisabledScope(genreOptions.Length == 0))
+                    libraryGenre = EditorGUILayout.Popup(libraryGenre, genreLabels);
+                var world = CategoryKeys[libraryCategory] == "world" ||
+                    (libraryGenre != 0 && genreOptions[libraryGenre - 1].category == "world");
+                if (world) libraryAvatar = 0;
+                using (new EditorGUI.DisabledScope(avatarOptions.Length == 0 || world))
+                    libraryAvatar = EditorGUILayout.Popup(libraryAvatar, avatarLabels);
+            }
+            if (EditorGUI.EndChangeCheck())
+            {
+                searchDirty = true;
+                lastEdit = EditorApplication.timeSinceStartup;
+            }
+            EditorGUILayout.LabelField(hasFound && allGenres == null
+                ? "カテゴリや対応アバターで絞り込むには VRCLibMan 本体を更新してください。"
+                : "商品名・ショップ・説明・ジャンル・商品IDを検索。空白区切りで絞り込めます。", EditorStyles.wordWrappedMiniLabel);
             if (searchFailed && pending == null && !searchDirty)
             {
                 if (string.IsNullOrEmpty(error))
@@ -767,10 +863,9 @@ namespace VRCLibMan.Editor
                 EditorGUILayout.LabelField("読み込んでいます…", EditorStyles.miniLabel);
                 return;
             }
-            var heading = string.IsNullOrEmpty(foundFor) ? KindLabels[foundKind] : "「" + foundFor + "」";
             EditorGUILayout.LabelField(foundTotal > foundItems.Count
-                ? heading + " " + foundTotal + " 件中 " + foundItems.Count + " 件を表示"
-                : heading + " " + foundItems.Count + " 件", EditorStyles.miniLabel);
+                ? foundHeading + " " + foundTotal + " 件中 " + foundItems.Count + " 件を表示"
+                : foundHeading + " " + foundItems.Count + " 件", EditorStyles.wordWrappedMiniLabel);
             libraryScroll = EditorGUILayout.BeginScrollView(libraryScroll);
             if (foundItems.Count == 0)
             {
@@ -812,7 +907,7 @@ namespace VRCLibMan.Editor
             if (foundTotal > foundItems.Count)
             {
                 var rest = foundTotal - foundItems.Count;
-                using (new EditorGUI.DisabledScope(pending != null))
+                using (new EditorGUI.DisabledScope(pending != null || searchDirty))
                 {
                     if (GUILayout.Button("さらに表示（残り " + rest + " 件）"))
                     {

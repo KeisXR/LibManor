@@ -903,6 +903,9 @@ pub(crate) struct PackageInstall {
     pub verdict: Verdict,
     pub unique_total: usize,
     pub unique_matched: usize,
+    /// 共有分も含めた一致数。少数の一致だけで導入済みとは言えないが、未導入の推薦からは外す。
+    #[serde(skip)]
+    pub matched: usize,
     /// 同梱版のとき、その持ち主の VPM パッケージ。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundled_with: Option<String>,
@@ -921,6 +924,17 @@ pub(crate) struct ProductInstall {
     pub booth_id: String,
     pub verdict: Verdict,
     pub packages: Vec<PackageInstall>,
+}
+
+impl ProductInstall {
+    /// 別の対応版だけを取り込んだ場合も、商品単位で未導入とは案内しない。
+    pub(crate) fn missing_candidate(&self) -> bool {
+        self.verdict == Verdict::Missing
+            && self.packages.iter().all(|package| {
+                package.verdict == Verdict::Bundled
+                    || (package.verdict == Verdict::Missing && package.matched == 0)
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -974,7 +988,7 @@ pub(crate) fn project_contents(
     let mut statement = sql(connection.prepare(
         "SELECT p.booth_id, p.source_path, p.entry, p.file_count, r.unique_total, r.unique_matched,
                 r.vpm_owned, r.vpm_owner, r.stable_matched, r.stable_same_size,
-                r.other_matched, r.other_same_size, p.loose
+                r.other_matched, r.other_same_size, p.loose, r.matched
          FROM project_packages r JOIN packages p ON p.id = r.package_id
          WHERE r.project_id = ?1 AND p.booth_id IS NOT NULL AND p.failed = 0 AND p.complete = 1
            AND p.file_count > 0
@@ -1017,6 +1031,7 @@ pub(crate) fn project_contents(
                 verdict,
                 unique_total: unique_total as usize,
                 unique_matched: unique_matched as usize,
+                matched: row.get::<_, i64>(13)? as usize,
                 bundled_with: if verdict == Verdict::Bundled {
                     owner
                 } else {
@@ -1580,6 +1595,8 @@ mod tests {
         // 500 の Eye_A.png は大きさが違い、Common.png は固有でない。
         let other = product("500").unwrap();
         assert_eq!(other.verdict, Verdict::Missing);
+        // 共有の Common.png だけでは導入済みにせず、未導入とも案内しない。
+        assert!(!other.missing_candidate());
         assert_eq!(
             (
                 other.packages[0].unique_matched,
@@ -2086,6 +2103,52 @@ mod tests {
             .find(|p| p.booth_id == "200")
             .unwrap();
         assert_eq!(lil.verdict, Verdict::Bundled);
+    }
+
+    #[test]
+    fn missing_suggestions_require_no_matches_across_all_variants() {
+        let mut f = fixture();
+        let zip = f.library.join("100").join("variants.zip");
+        let large = package(
+            &(20..50)
+                .map(|n| (guid(n), "Assets/model.fbx", Some(&b"model"[..])))
+                .collect::<Vec<_>>(),
+        );
+        let small = package(&[(guid(50), "Assets/extra.png", Some(b"png"))]);
+        write_zip(
+            &zip,
+            &[("A.unitypackage", &large), ("B.unitypackage", &small)],
+        );
+        let sources = [Source {
+            booth_id: "100".into(),
+            path: zip,
+        }];
+        refresh(&mut f.connection, &sources, |_, _| {}, || false).unwrap();
+        let scan = |f: &mut Fixture| {
+            scan_project(&mut f.connection, "p", &f.project, &[]).unwrap();
+            project_contents(&f.connection, "p")
+                .unwrap()
+                .products
+                .remove(0)
+        };
+        assert!(scan(&mut f).missing_candidate());
+        let assets = f.project.join("Assets");
+        write_meta(&assets, "model.fbx", &guid(20), b"model");
+        let trace = scan(&mut f);
+        assert_eq!(trace.verdict, Verdict::Missing); // 1/30 だけでは導入済みと断定できない。
+        assert!(!trace.missing_candidate());
+        write_meta(&assets, "another.fbx", &guid(21), b"model");
+        let partial = scan(&mut f);
+        assert_eq!(partial.verdict, Verdict::Partial);
+        assert!(!partial.missing_candidate());
+        // 別プロジェクトでは B だけを丸ごと取り込み、A には一致が無い。
+        f.project = f._dir.path().join("OnlyB");
+        write_meta(&f.project.join("Assets"), "extra.png", &guid(50), b"png");
+        let installed = scan(&mut f);
+        assert_eq!(installed.packages[0].verdict, Verdict::Missing);
+        assert_eq!(installed.packages[1].verdict, Verdict::Installed);
+        assert_eq!(installed.verdict, Verdict::Installed);
+        assert!(!installed.missing_candidate());
     }
 
     #[test]

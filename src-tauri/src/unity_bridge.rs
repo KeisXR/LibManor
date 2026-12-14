@@ -531,14 +531,8 @@ struct FilesBody {
 #[serde(rename_all = "camelCase")]
 struct SearchBody {
     project: String,
-    #[serde(default)]
-    query: String,
-    /// 空なら絞らない。`asset`・`world`・`avatar`。
-    #[serde(default)]
-    kind: String,
-    /// 先頭から飛ばす件数（50 件超の「さらに表示」用）。
-    #[serde(default)]
-    offset: usize,
+    #[serde(flatten)]
+    filters: mcp_api::UnitySearch,
 }
 
 #[derive(Deserialize)]
@@ -793,6 +787,8 @@ fn project_reply(
         crate::unity_index_store::project_contents(connection, &project.id)
     })
     .map_err(internal)?;
+    // 裏の再走査が挟まっても、導入済みと未導入は同じ結果から組み立てる。
+    let suggestions = crate::commands::project_suggestions(app, project, &contents);
     let view = crate::commands::project_contents_view(app, contents).map_err(internal)?;
     // 年齢制限の商品は、サムネイルの受信口と同じく題を出さない（並びと件数・取り込みは変えない）。
     let adult = {
@@ -828,7 +824,6 @@ fn project_reply(
             })
         })
         .collect();
-    let suggestions = crate::commands::project_suggestions(app, project).map_err(internal)?;
     let missing: Vec<Value> = suggestions
         .items
         .iter()
@@ -1047,6 +1042,8 @@ pub(crate) fn search_items(
     json!({
         "total": found.get("total").and_then(Value::as_u64).unwrap_or(0),
         "offset": found.get("offset").and_then(Value::as_u64).unwrap_or(0),
+        "genres": found["genres"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        "avatars": found["avatars"].as_array().map(Vec::as_slice).unwrap_or_default(),
         "items": items,
     })
 }
@@ -1177,12 +1174,6 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
         Route::Search => {
             let body: SearchBody =
                 serde_json::from_str(body).map_err(|_| bad_request("検索の指定を読めません"))?;
-            let query = body.query.trim();
-            let kind = match body.kind.trim() {
-                "" => None,
-                kind @ ("asset" | "world" | "avatar") => Some(kind),
-                _ => return Err(bad_request("種類を読めません")),
-            };
             // 打つたびに呼ばれるので、プロジェクトの一覧は読み直さない。フォルダから id を決め、
             // 索引の結果を読むだけ（プロジェクトのフォルダは歩かない）。
             if body.project.trim().is_empty() {
@@ -1198,15 +1189,8 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                     .lock()
                     .map_err(|_| internal("データベースをロックできません".into()))?;
                 // 自分の PC の Unity の窓なので、年齢制限の商品もアプリの画面と同じく並べる。
-                mcp_api::search_library_page(
-                    &connection,
-                    query,
-                    kind,
-                    SEARCH_LIMIT,
-                    body.offset,
-                    true,
-                )
-                .map_err(internal)?
+                mcp_api::search_library_page(&connection, &body.filters, SEARCH_LIMIT)
+                    .map_err(internal)?
             };
             let found = match reply {
                 mcp_api::Reply::Json { status: 200, body } => body,
@@ -1568,9 +1552,14 @@ mod tests {
             )
             .unwrap();
         // 空検索で種類別ブラウズと offset ページングができる。
-        let first = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 0, true)
-            .unwrap()
-        {
+        let page = |offset| {
+            let body: SearchBody = serde_json::from_value(json!({
+                "project": "p", "query": "", "kind": "asset", "offset": offset
+            }))
+            .unwrap();
+            mcp_api::search_library_page(&connection, &body.filters, 2).unwrap()
+        };
+        let first = match page(0) {
             mcp_api::Reply::Json { status: 200, body } => body,
             other => panic!("unexpected reply: {other:?}"),
         };
@@ -1578,9 +1567,7 @@ mod tests {
         assert_eq!(first["offset"], 0);
         assert_eq!(first["items"].as_array().unwrap().len(), 2);
 
-        let second = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 2, true)
-            .unwrap()
-        {
+        let second = match page(2) {
             mcp_api::Reply::Json { status: 200, body } => body,
             other => panic!("unexpected reply: {other:?}"),
         };
@@ -1604,9 +1591,7 @@ mod tests {
         all.sort();
         assert_eq!(all, ["1001", "1002", "1003"]);
         // 全件より先を頼むと空（同じ商品を繰り返さない）。
-        let beyond = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 4, true)
-            .unwrap()
-        {
+        let beyond = match page(4) {
             mcp_api::Reply::Json { status: 200, body } => body,
             other => panic!("unexpected reply: {other:?}"),
         };
@@ -1615,6 +1600,74 @@ mod tests {
         assert_eq!(mapped["offset"], 2);
         assert_eq!(mapped["total"], 3);
         assert!(!mapped.to_string().contains("null"));
+    }
+
+    #[test]
+    fn unity_search_combines_filters_before_counting_and_paging() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(&dir.path().join("test.sqlite")).unwrap();
+        db.execute_batch(
+            "INSERT INTO avatars(id,display_name,owned) VALUES
+               ('sample','見本',1),('unowned','未所持',0);
+             INSERT INTO products(booth_id,title,shop,category,genre,imported_at,updated_at) VALUES
+               ('1100','見本本体','店','avatar',NULL,'t','t'),
+               ('1101','白い靴','店','outfit','shoes_socks','t','t'),
+               ('1102','白い服','店','outfit','outfit','t','t'),
+               ('1103','白い靴下','店','outfit','shoes_socks','t','t'),
+               ('1104','白い靴','別店','outfit','shoes_socks','t','t'),
+               ('1105','白い靴の衣装','店','hair','hair','t','t'),
+               ('1106','白い靴','店','outfit','shoes_socks','t','t'),
+               ('1107','空','店','world','skybox','t','t'),
+               ('1108','その他','店',NULL,NULL,'t','t'),
+               ('1109','黒い靴','店','outfit','shoes_socks','t','t');
+             INSERT INTO product_avatars(product_id,avatar_id,source)
+               SELECT booth_id,'sample','rule' FROM products WHERE booth_id != '1104';
+             INSERT INTO product_exclusions(booth_id,excluded_at) VALUES ('1106','t');",
+        )
+        .unwrap();
+        let search = |request: Value| {
+            let body: SearchBody = serde_json::from_value(request).unwrap();
+            match mcp_api::search_library_page(&db, &body.filters, 1).unwrap() {
+                mcp_api::Reply::Json { status: 200, body } => {
+                    search_items(&body, &Default::default())
+                }
+                other => panic!("unexpected reply: {other:?}"),
+            }
+        };
+        let category = search(json!({"project":"p", "category":"outfit"}));
+        assert_eq!(category["total"], 5);
+        assert_eq!(
+            category["avatars"],
+            json!([{"key":"sample","label":"見本"}])
+        );
+        assert!(
+            category["genres"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"category":"world","key":"skybox","label":"Skybox"}))
+        );
+        let page = |offset| {
+            search(json!({
+                "project":"p", "kind":"asset", "category":"outfit", "genre":"shoes_socks",
+                "avatar":"sample", "query":"白い　店", "offset":offset,
+            }))
+        };
+        assert_eq!(page(0)["total"], 2);
+        assert_eq!(page(0)["items"][0]["boothId"], "1101");
+        assert_eq!(page(1)["items"][0]["boothId"], "1103");
+        assert_eq!(page(2)["items"], json!([]));
+        assert_eq!(
+            search(json!({"project":"p", "kind":"world", "genre":"skybox"}))["total"],
+            1
+        );
+        assert_eq!(
+            search(json!({"project":"p", "category":"uncategorized"}))["total"],
+            1
+        );
+        assert_eq!(
+            search(json!({"project":"p", "category":"hair", "genre":"outfit"}))["total"],
+            0
+        );
     }
 
     #[test]
