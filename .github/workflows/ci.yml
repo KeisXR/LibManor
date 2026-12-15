@@ -60,6 +60,9 @@ jobs:
       - name: type check
         run: npx tsc --noEmit
 
+      - name: test Unity VPM package and listing
+        run: python3 -B -m unittest discover -s test -p 'test_vpm.py'
+
       # Some tests drive headless Chrome (preinstalled on ubuntu-latest).
       # CHROME_PATH is pinned so a missing Chrome fails instead of skipping them.
       - name: test

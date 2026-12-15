@@ -5,6 +5,11 @@ VRCLibMan {{APP_VERSION}}（同梱の拡張は {{EXTENSION_VERSION}}）
 - Windows: `VRCLibMan_{{APP_VERSION}}_x64-setup.exe`（未署名の NSIS インストーラ）
 - Mac: `VRCLibMan_{{APP_VERSION}}_aarch64.dmg`（Apple Silicon、macOS 14 以降）
 - Chrome / Edge 拡張: `vrclibman-booth-export-{{EXTENSION_VERSION}}.zip`
+- Unity エディタ拡張は VCC / ALCOM に次のリポジトリ URL を登録し、プロジェクトの管理画面から「VRCLibMan」{{APP_VERSION}} を追加してください。アプリから直接追加したプロジェクトでは重ねて入れる必要はありません。
+
+  ```text
+  https://github.com/KeisXR/VRCLibMan/releases/latest/download/vpm.json
+  ```
 
 ## v{{APP_VERSION}} の変更
 
