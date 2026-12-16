@@ -39,6 +39,7 @@ class VpmTest(unittest.TestCase):
             self.assertEqual(manifest, vpm.read_json(vpm.SOURCE / "package.json"))
             for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
                 self.assertEqual(package.read(name), (vpm.ROOT / name).read_bytes())
+            self.assertIn(b"\nTextScriptImporter:\n  externalObjects: {}", package.read("THIRD_PARTY_NOTICES.md.meta"))
             self.assertIn("Editor/VRCLibMan.Editor.asmdef", package.namelist())
             self.assertIn("Editor/LibraryWindow.cs", package.namelist())
             for path in vpm.SOURCE.rglob("*"):

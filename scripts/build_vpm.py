@@ -63,7 +63,10 @@ def package_files():
         files[meta] = (SOURCE / meta).read_bytes()
     # The desktop bundle carries this notice outside the Unity package.
     files["THIRD_PARTY_NOTICES.md"] = (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()
-    files["THIRD_PARTY_NOTICES.md.meta"] = b"fileFormatVersion: 2\nguid: d74b4e8efb6840cf87f7f53b29071299\n"
+    files["THIRD_PARTY_NOTICES.md.meta"] = (
+        b"fileFormatVersion: 2\nguid: d74b4e8efb6840cf87f7f53b29071299\n"
+        b"TextScriptImporter:\n  externalObjects: {}\n  userData:\n  assetBundleName:\n  assetBundleVariant:\n"
+    )
     return files
 
 
