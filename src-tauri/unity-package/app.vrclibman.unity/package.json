@@ -5,8 +5,12 @@
   "unity": "2022.3",
   "description": "VRCLibMan のライブラリから、このプロジェクトに入っている商品と、まだ入っていない対応アセットを見て、Import 画面で取り込みます。VRCLibMan のアプリが動いていて、「設定 → Unity」の「Unity の中から使う」がオンのときだけ使えます。",
   "author": {
-    "name": "VRCLibMan"
+    "name": "VRCLibMan",
+    "email": "254055564+KeisXR@users.noreply.github.com",
+    "url": "https://github.com/KeisXR/VRCLibMan"
   },
+  "documentationUrl": "https://github.com/KeisXR/VRCLibMan/blob/main/how-to-use.md",
+  "changelogUrl": "https://github.com/KeisXR/VRCLibMan/releases",
   "license": "MPL-2.0",
   "vpmDependencies": {}
 }

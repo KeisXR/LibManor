@@ -1,7 +1,7 @@
 name: release
 
 # Pushing a v* tag builds the Windows NSIS installer and Apple Silicon dmg,
-# signs updater bundles, zips the Chrome extension, and creates a DRAFT GitHub Release.
+# signs updater bundles, packages the Chrome and Unity extensions, and creates a DRAFT GitHub Release.
 # Nothing is published until someone presses "Publish release".
 #
 # workflow_dispatch is a dry run: it runs the same checks and builds on the chosen
@@ -113,9 +113,42 @@ jobs:
           path: dist-artifacts/*.zip
           if-no-files-found: error
 
+  vpm:
+    name: Unity VPM package and listing
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: build and check the VPM repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${IS_RELEASE}" = "true" ]; then
+            # Only the first VPM release starts with an empty history. Never silently
+            # drop versions if listing or downloading published assets fails.
+            previous=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+              jq -sr '[.[][] | select(.draft == false and .prerelease == false)
+                | select(any(.assets[]; .name == "vpm.json"))]
+                | max_by(.published_at) | .assets[]? | select(.name == "vpm.json") | .id')
+            if [ -n "${previous}" ]; then
+              gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${previous}" > "${RUNNER_TEMP}/previous.json"
+              args+=(--previous "${RUNNER_TEMP}/previous.json")
+            fi
+          fi
+          python3 -B -m unittest discover -s test -p 'test_vpm.py'
+          python3 scripts/build_vpm.py "${args[@]}"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: vpm
+          path: dist-artifacts/vpm/*
+          if-no-files-found: error
+
   create-release:
     name: create draft release
-    needs: [verify, extension]
+    needs: [verify, extension, vpm]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -191,6 +224,23 @@ jobs:
             exit 1
           fi
           echo "uploaded ${name}"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: vpm
+          path: dist-artifacts/vpm
+
+      - name: attach the Unity package and VPM listing to the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+          APP_VERSION: ${{ needs.verify.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft' | grep -qx true
+          gh release upload "${GITHUB_REF_NAME}" "dist-artifacts/vpm/app.vrclibman.unity-${APP_VERSION}.zip" \
+            dist-artifacts/vpm/vpm.json --repo "${GITHUB_REPOSITORY}" --clobber
 
   build:
     name: build (${{ matrix.name }})

@@ -230,10 +230,25 @@ Downloads フォルダや別の場所に保存済みの ZIP・7z・RAR・`.unity
 
 ### Unity の中から使う（Unity エディタ拡張）
 
-同梱の Unity エディタ拡張（`app.vrclibman.unity`）をプロジェクトに入れると、Unity のメニュー **`Tools > VRCLibMan`** から VRCLibMan の窓を直接開けます。
+Unity エディタ拡張（`app.vrclibman.unity`）を入れると、Unity の **`Tools > VRCLibMan`** からライブラリを検索し、導入状況や必要なパッケージを確認して Import 画面を開けます。現在のシーンを撮影してプロジェクトのサムネイルにすることもできます。
 
-- **導入方法**: 「プロジェクト」画面上部の案内や各プロジェクトの `⋯` メニューの **「Unity エディタ拡張を追加」** から追加できます（一括追加も可能）。ALCOM のユーザーパッケージから手動で追加したい場合は「設定 → Unity → Unity の中から使う」のフォルダを指定します。
-- **できること**: 導入済み・未導入対応アセットの確認、ライブラリ検索、依存チェック付きの Import 画面起動、「サムネイルを撮影」（現在のシーンをプロジェクトサムネイルとして送信）。
+#### VPM で導入する
+
+1. VRCLibMan の **「設定 → Unity → Unity の中から使う」** をオンにして、アプリを起動したままにします。
+2. [VCC の「Settings → Packages → Add Repository」](https://vcc.docs.vrchat.com/guides/community-repositories/) または ALCOM のリポジトリ追加画面に次の URL を貼り付け、内容を確認して登録します。登録は初回だけです。
+
+   ```text
+   https://github.com/KeisXR/VRCLibMan/releases/latest/download/vpm.json
+   ```
+
+3. 対象プロジェクトの管理画面で **VRCLibMan** を検索し、アプリと同じ版を追加します。アプリを更新したら、拡張もこの画面で更新してください。
+4. Unity でプロジェクトを開き、**Tools → VRCLibMan** を選びます。プロジェクトがアプリの一覧にない場合は、VRCLibMan の「プロジェクト」画面で登録します。
+
+#### 同梱版を使う場合
+
+「プロジェクト」画面上部の案内や各プロジェクトの `⋯` メニューの **「Unity エディタ拡張を追加」** から直接追加できます（一括追加も可能）。ALCOM のユーザーパッケージとして使う場合は「設定 → Unity → Unity の中から使う」に表示されるフォルダを指定します。
+
+同じプロジェクトではどちらか一方を使ってください。直接追加から VPM に切り替える場合は、先に Unity の Package Manager でローカルの VRCLibMan を削除し、Unity を閉じてから VPM で追加します。ALCOM に同梱版のフォルダを登録していた場合は、ユーザーパッケージの登録も外してください。
 
 ![設定画面の Unity カテゴリ](docs/images/how-to-use/19-settings-unity.png)
 
