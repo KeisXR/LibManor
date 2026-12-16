@@ -1033,7 +1033,7 @@ export function ItemCard({
   return (
     <article
       id={selectable || focused ? `product-${item.boothId}` : undefined}
-      className={`${item.unpublished ? "item item-unpublished" : "item"}${selected ? " selected" : ""}${focused ? " focused" : ""}`}
+      className={`item${selected ? " selected" : ""}${focused ? " focused" : ""}`}
       aria-current={selected ? "true" : undefined}
       tabIndex={selectable ? (tabStop ? 0 : -1) : undefined}
       draggable={movable}
