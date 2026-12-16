@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS purchase_item_labels (
 /// 一覧を一度最後まで読んだ印。以後の読み込みは新しい注文の無いページで止める。
 const COMPLETE_KEY: &str = "purchase_history_complete";
 const READ_AT_KEY: &str = "purchase_history_read_at";
+const EXT_CHECKOUT_WALK_ID: &str = "ext-checkout";
 pub(crate) const SHOW_PRICES_KEY: &str = "purchase_show_prices";
 pub const PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 200;
@@ -102,6 +103,14 @@ pub(crate) fn apply_list_page(
     connection: &mut Connection,
     orders: &[ListOrder],
 ) -> Result<ListApplied, String> {
+    apply_list_page_for_account(connection, orders, None)
+}
+
+pub(crate) fn apply_list_page_for_account(
+    connection: &mut Connection,
+    orders: &[ListOrder],
+    account_id: Option<&str>,
+) -> Result<ListApplied, String> {
     let tx = sql(connection.transaction())?;
     let mut applied = ListApplied::default();
     let now = now_iso();
@@ -122,16 +131,17 @@ pub(crate) fn apply_list_page(
                 sql(tx.execute(
                     "UPDATE purchase_orders
                      SET ordered_at = COALESCE(ordered_at, ?2),
-                         list_title = CASE WHEN list_title = '' THEN ?3 ELSE list_title END
+                         list_title = CASE WHEN list_title = '' THEN ?3 ELSE list_title END,
+                         account_id = CASE WHEN ?4 IS NOT NULL THEN COALESCE(account_id, ?4) ELSE account_id END
                      WHERE order_id = ?1",
-                    params![order.order_id, order.ordered_at, order.title],
+                    params![order.order_id, order.ordered_at, order.title, account_id],
                 ))?;
             }
             OrderState::Confirmed => {
                 sql(tx.execute(
-                    "INSERT INTO purchase_orders (order_id, ordered_at, list_title, source, recorded_at, updated_at)
-                     VALUES (?1, ?2, ?3, 'history', ?4, ?5)",
-                    params![order.order_id, order.ordered_at, order.title, recorded, now],
+                    "INSERT INTO purchase_orders (order_id, ordered_at, list_title, source, recorded_at, updated_at, account_id)
+                     VALUES (?1, ?2, ?3, 'history', ?4, ?5, ?6)",
+                    params![order.order_id, order.ordered_at, order.title, recorded, now, account_id],
                 ))?;
                 applied.added += 1;
                 applied.news = true;
@@ -148,12 +158,24 @@ pub(crate) fn apply_detail(
     connection: &mut Connection,
     detail: &OrderDetail,
 ) -> Result<DetailApplied, String> {
+    apply_detail_for_account(connection, detail, None)
+}
+
+pub(crate) fn apply_detail_for_account(
+    connection: &mut Connection,
+    detail: &OrderDetail,
+    account_id: Option<&str>,
+) -> Result<DetailApplied, String> {
     if !is_order_id(&detail.order_id) {
         return Err("注文番号が正しくありません".into());
     }
     let tx = sql(connection.transaction())?;
     if matches!(detail.state, OrderState::Cancelled | OrderState::Pending) {
         let removed = delete_order(&tx, &detail.order_id)?;
+        let _ = tx.execute(
+            "DELETE FROM extension_purchase_walk_orders WHERE order_id = ?1",
+            [&detail.order_id],
+        );
         sql(tx.commit())?;
         return Ok(DetailApplied { removed });
     }
@@ -165,14 +187,15 @@ pub(crate) fn apply_detail(
         .unwrap_or_default();
     sql(tx.execute(
         "INSERT INTO purchase_orders
-            (order_id, ordered_at, total_yen, gift_detected, list_title, detail_read_at, source, recorded_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'history', ?7, ?6)
+            (order_id, ordered_at, total_yen, gift_detected, list_title, detail_read_at, source, recorded_at, updated_at, account_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'history', ?7, ?6, ?8)
          ON CONFLICT(order_id) DO UPDATE SET
             ordered_at = COALESCE(excluded.ordered_at, purchase_orders.ordered_at),
             total_yen = COALESCE(excluded.total_yen, purchase_orders.total_yen),
             gift_detected = excluded.gift_detected,
             list_title = CASE WHEN purchase_orders.list_title = '' THEN excluded.list_title ELSE purchase_orders.list_title END,
             detail_read_at = excluded.detail_read_at,
+            account_id = CASE WHEN excluded.account_id IS NOT NULL THEN COALESCE(purchase_orders.account_id, excluded.account_id) ELSE purchase_orders.account_id END,
             updated_at = excluded.updated_at",
         params![
             detail.order_id,
@@ -181,9 +204,14 @@ pub(crate) fn apply_detail(
             detail.gift,
             title,
             now,
-            jst_now()
+            jst_now(),
+            account_id,
         ],
     ))?;
+    let _ = tx.execute(
+        "DELETE FROM extension_purchase_walk_orders WHERE order_id = ?1",
+        [&detail.order_id],
+    );
     if !detail.items.is_empty() {
         let mut kept: Vec<(i64, String)> = Vec::new();
         for (position, item) in detail.items.iter().enumerate() {
@@ -257,6 +285,15 @@ pub(crate) fn record_checkout(
     order_id: &str,
     products: &[CheckoutProduct],
 ) -> Result<bool, String> {
+    record_checkout_for_account(connection, order_id, products, None)
+}
+
+pub(crate) fn record_checkout_for_account(
+    connection: &mut Connection,
+    order_id: &str,
+    products: &[CheckoutProduct],
+    account_id: Option<&str>,
+) -> Result<bool, String> {
     if !is_order_id(order_id) {
         return Err("注文番号が正しくありません".into());
     }
@@ -273,9 +310,9 @@ pub(crate) fn record_checkout(
     }
     let now = now_iso();
     sql(tx.execute(
-        "INSERT INTO purchase_orders (order_id, list_title, source, recorded_at, updated_at)
-         VALUES (?1, ?2, 'checkout', ?3, ?4)",
-        params![order_id, products[0].title.trim(), jst_now(), now],
+        "INSERT INTO purchase_orders (order_id, list_title, source, recorded_at, updated_at, account_id)
+         VALUES (?1, ?2, 'checkout', ?3, ?4, ?5)",
+        params![order_id, products[0].title.trim(), jst_now(), now, account_id],
     ))?;
     for (position, product) in products.iter().enumerate() {
         sql(tx.execute(
@@ -304,6 +341,169 @@ pub(crate) fn pending_detail_ids(connection: &Connection) -> Result<Vec<String>,
     sql(rows.collect())
 }
 
+/// 指定した内蔵ブラウザ枠に紐付いた未詳細注文のみを返す（未割当 NULL 行は含めない）。
+pub(crate) fn pending_detail_ids_for_account(
+    connection: &Connection,
+    account_id: &str,
+) -> Result<Vec<String>, String> {
+    let mut statement = sql(connection.prepare(
+        "SELECT order_id FROM purchase_orders
+         WHERE detail_read_at IS NULL AND account_id = ?1
+         ORDER BY COALESCE(ordered_at, recorded_at) DESC, order_id DESC",
+    ))?;
+    let rows = sql(statement.query_map([account_id], |row| row.get(0)))?;
+    sql(rows.collect())
+}
+
+pub(crate) fn purchased_product_account_id(
+    connection: &Connection,
+    booth_id: &str,
+) -> Result<Option<String>, String> {
+    let mut statement = sql(connection.prepare(
+        "SELECT o.account_id
+         FROM purchase_items i
+         JOIN purchase_orders o ON o.order_id = i.order_id
+         WHERE i.booth_id = ?1
+           AND o.account_id IS NOT NULL
+           AND (o.detail_read_at IS NOT NULL OR o.gift_override IS NOT NULL)
+           AND COALESCE(o.gift_override, o.gift_detected) = 0
+         ORDER BY COALESCE(o.ordered_at, o.recorded_at) DESC, o.order_id DESC
+         LIMIT 1",
+    ))?;
+    let mut rows = sql(statement.query_map([booth_id], |row| row.get::<_, String>(0)))?;
+    match rows.next() {
+        Some(row) => Ok(Some(sql(row)?)),
+        None => Ok(None),
+    }
+}
+
+/// 拡張の購入履歴巡回で一覧に現れた注文を記録する（手動ページ閲覧と区別するため）。
+pub(crate) fn record_extension_walk_orders(
+    connection: &mut Connection,
+    walk_id: &str,
+    orders: &[ListOrder],
+) -> Result<(), String> {
+    let walk_id = walk_id.trim();
+    if walk_id.is_empty() || walk_id.len() > 64 {
+        return Ok(());
+    }
+    let tx = sql(connection.transaction())?;
+    let now = now_iso();
+    for order in orders {
+        if !is_order_id(&order.order_id) {
+            continue;
+        }
+        match order.state {
+            OrderState::Confirmed => {
+                sql(tx.execute(
+                    "INSERT INTO extension_purchase_walk_orders (walk_id, order_id, seen_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(walk_id, order_id) DO UPDATE SET seen_at = excluded.seen_at",
+                    params![walk_id, order.order_id, now],
+                ))?;
+            }
+            OrderState::Cancelled | OrderState::Pending => {
+                sql(tx.execute(
+                    "DELETE FROM extension_purchase_walk_orders WHERE order_id = ?1",
+                    [&order.order_id],
+                ))?;
+            }
+        }
+    }
+    sql(tx.commit())
+}
+
+pub(crate) fn record_extension_checkout_order(
+    connection: &mut Connection,
+    order_id: &str,
+) -> Result<(), String> {
+    if !is_order_id(order_id) {
+        return Ok(());
+    }
+    sql(connection.execute(
+        "INSERT INTO extension_purchase_walk_orders (walk_id, order_id, seen_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(walk_id, order_id) DO UPDATE SET seen_at = excluded.seen_at",
+        params![EXT_CHECKOUT_WALK_ID, order_id, now_iso()],
+    ))?;
+    Ok(())
+}
+
+/// 拡張の購入履歴巡回の詳細キュー。
+/// `walk_id` 指定時はその巡回の未詳細注文＋拡張チェックアウト注文を返し、
+/// 未指定時は残っている全拡張巡回の未詳細注文＋拡張チェックアウト注文を返す（内蔵アカウントの注文は含めない）。
+pub(crate) fn extension_pending_detail_ids(
+    connection: &Connection,
+    walk_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let scoped = walk_id.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(id) = scoped {
+        let mut statement = sql(connection.prepare(
+            "SELECT DISTINCT o.order_id
+             FROM purchase_orders o
+             JOIN extension_purchase_walk_orders w ON w.order_id = o.order_id
+             WHERE (w.walk_id = ?1 OR w.walk_id = ?2)
+               AND o.detail_read_at IS NULL
+             ORDER BY COALESCE(o.ordered_at, o.recorded_at) DESC, o.order_id DESC",
+        ))?;
+        let rows = sql(statement.query_map(params![id, EXT_CHECKOUT_WALK_ID], |row| row.get(0)))?;
+        sql(rows.collect())
+    } else {
+        let mut statement = sql(connection.prepare(
+            "SELECT DISTINCT o.order_id
+             FROM purchase_orders o
+             JOIN extension_purchase_walk_orders w ON w.order_id = o.order_id
+             WHERE o.detail_read_at IS NULL
+             ORDER BY COALESCE(o.ordered_at, o.recorded_at) DESC, o.order_id DESC",
+        ))?;
+        let rows = sql(statement.query_map([], |row| row.get(0)))?;
+        sql(rows.collect())
+    }
+}
+
+pub(crate) fn extension_has_unfinished_details(connection: &Connection) -> Result<bool, String> {
+    sql(connection.query_row(
+        "SELECT EXISTS(
+            SELECT 1
+            FROM extension_purchase_walk_orders w
+            JOIN purchase_orders o ON o.order_id = w.order_id
+            WHERE o.detail_read_at IS NULL
+        )",
+        [],
+        |row| row.get(0),
+    ))
+}
+
+/// 拡張の `/purchases/state` 用。未完了の詳細が残っている間は早期終了を抑止する（false を返す）。
+pub(crate) fn extension_history_complete(connection: &Connection) -> Result<bool, String> {
+    if extension_has_unfinished_details(connection)? {
+        return Ok(false);
+    }
+    history_complete(connection)
+}
+
+pub(crate) fn finish_extension_walk(
+    connection: &mut Connection,
+    _walk_id: Option<&str>,
+    list_complete: bool,
+) -> Result<(), String> {
+    let tx = sql(connection.transaction())?;
+    sql(tx.execute(
+        "DELETE FROM extension_purchase_walk_orders
+         WHERE NOT EXISTS (
+             SELECT 1 FROM purchase_orders o
+             WHERE o.order_id = extension_purchase_walk_orders.order_id
+               AND o.detail_read_at IS NULL
+         )",
+        [],
+    ))?;
+    if list_complete {
+        set_setting(&tx, COMPLETE_KEY, "1")?;
+    }
+    set_setting(&tx, READ_AT_KEY, &now_iso())?;
+    sql(tx.commit())
+}
+
 pub(crate) fn history_complete(connection: &Connection) -> Result<bool, String> {
     Ok(setting(connection, COMPLETE_KEY)?.as_deref() == Some("1"))
 }
@@ -324,6 +524,15 @@ pub(crate) fn finish_walk(connection: &Connection, list_complete: bool) -> Resul
     if list_complete {
         set_setting(connection, COMPLETE_KEY, "1")?;
     }
+    set_setting(connection, READ_AT_KEY, &now_iso())
+}
+
+pub(crate) fn finish_walk_for_account(
+    connection: &Connection,
+    account_id: &str,
+    list_complete: bool,
+) -> Result<(), String> {
+    crate::db::set_account_purchase_history_complete(connection, account_id, list_complete)?;
     set_setting(connection, READ_AT_KEY, &now_iso())
 }
 
@@ -356,6 +565,7 @@ struct StoredOrder {
     list_title: String,
     detail_read: bool,
     source: String,
+    account_id: Option<String>,
     items: Vec<StoredItem>,
 }
 
@@ -415,7 +625,7 @@ fn load_orders(connection: &Connection) -> Result<Vec<StoredOrder>, String> {
     }
     let mut statement = sql(connection.prepare(
         "SELECT order_id, ordered_at, recorded_at, total_yen, gift_detected, gift_override, list_title,
-                detail_read_at IS NOT NULL, source
+                detail_read_at IS NOT NULL, source, account_id
          FROM purchase_orders",
     ))?;
     let rows = sql(statement.query_map([], |row| {
@@ -429,6 +639,7 @@ fn load_orders(connection: &Connection) -> Result<Vec<StoredOrder>, String> {
             list_title: row.get(6)?,
             detail_read: row.get(7)?,
             source: row.get(8)?,
+            account_id: row.get(9)?,
             items: Vec::new(),
         })
     }))?;
@@ -808,6 +1019,12 @@ pub struct PurchaseOrderView {
     pub gift_override: Option<bool>,
     pub detail_read: bool,
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
     pub title: String,
     pub items: Vec<PurchaseItemView>,
 }
@@ -909,11 +1126,17 @@ pub(crate) fn status(connection: &Connection, running: bool) -> Result<PurchaseS
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ))?;
+    let complete = if crate::db::builtin_browser(connection).unwrap_or(false) {
+        let default_id = crate::db::default_booth_account_id(connection)?;
+        crate::db::account_purchase_history_complete(connection, &default_id)?
+    } else {
+        history_complete(connection)?
+    };
     Ok(PurchaseStatus {
         orders: orders as u32,
         items: items as u32,
         pending_details: pending as u32,
-        complete: history_complete(connection)?,
+        complete,
         last_read_at: setting(connection, READ_AT_KEY)?,
         show_prices: show_prices(connection)?,
         running,
@@ -957,7 +1180,17 @@ fn item_view(library: &Library, item: &StoredItem) -> PurchaseItemView {
     }
 }
 
-fn order_view(library: &Library, order: &StoredOrder) -> PurchaseOrderView {
+fn order_view(
+    library: &Library,
+    order: &StoredOrder,
+    accounts: &HashMap<String, (String, String)>,
+) -> PurchaseOrderView {
+    let (account_color, account_name) = order
+        .account_id
+        .as_deref()
+        .and_then(|id| accounts.get(id))
+        .map(|(color, name)| (Some(color.clone()), Some(name.clone())))
+        .unwrap_or((None, None));
     PurchaseOrderView {
         order_id: order.order_id.clone(),
         ordered_at: order.ordered_at.clone(),
@@ -968,6 +1201,9 @@ fn order_view(library: &Library, order: &StoredOrder) -> PurchaseOrderView {
         gift_override: order.gift_override,
         detail_read: order.detail_read,
         source: order.source.clone(),
+        account_id: order.account_id.clone(),
+        account_color,
+        account_name,
         title: order.list_title.clone(),
         items: order
             .items
@@ -1050,9 +1286,21 @@ pub(crate) fn page(
         .iter()
         .map(|label| (label.id, label.name.clone()))
         .collect();
+    let account_slots = crate::db::list_booth_accounts(connection).unwrap_or_default();
+    let account_badges: HashMap<String, (String, String)> = if account_slots.len() > 1 {
+        account_slots
+            .into_iter()
+            .map(|slot| {
+                let name = slot.effective_name();
+                (slot.id, (slot.color, name))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let views: Vec<PurchaseOrderView> = orders
         .iter()
-        .map(|order| order_view(&library, order))
+        .map(|order| order_view(&library, order, &account_badges))
         .collect();
 
     let mut group_counts: BTreeMap<String, GroupOption> = BTreeMap::new();

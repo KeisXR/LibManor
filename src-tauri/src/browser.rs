@@ -10,11 +10,11 @@ use crate::purchase_walk::{
     PurchaseWalkReport, purchase_block_reason, purchase_settled_stop, same_orders_page,
 };
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::DownloadEvent;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -26,8 +26,8 @@ pub const WINDOW_LABEL: &str = "booth";
 /// ログイン確認とセッション読み取りだけの隠した窓。ダウンロードでは見せない。
 const PROBE_LABEL: &str = "booth-probe";
 pub const LIBRARY_URL: &str = "https://accounts.booth.pm/library";
-#[cfg(any(not(target_os = "macos"), test))]
 const SESSION_DIR_NAME: &str = "booth-browser";
+const ACCOUNTS_DIR_NAME: &str = "booth-browser-accounts";
 /// Fixed WKWebsiteDataStore id so the BOOTH window does not share cookies with the main window.
 /// macOS 14 and later. Windows keeps using a separate WebView2 folder instead.
 #[cfg(any(target_os = "macos", test))]
@@ -37,6 +37,7 @@ const EXTRACT_JS: &str = include_str!("../../extension/extract.js");
 const PURCHASE_JS: &str = include_str!("../../extension/purchase-extract.js");
 /// 購入完了のあと、その注文の詳細だけを読む隠した WebView。タブ一覧には入れない。
 const ORDER_READER_LABEL: &str = "booth-order-reader";
+const WALK_LABEL_PREFIX: &str = "booth-walk-";
 
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn session_dir(local_data: &Path) -> PathBuf {
@@ -48,6 +49,227 @@ pub fn session_dir_is_safe(local_data: &Path, dir: &Path) -> bool {
     dir != local_data
         && dir.file_name().and_then(|name| name.to_str()) == Some(SESSION_DIR_NAME)
         && dir.starts_with(local_data)
+}
+
+pub fn session_dir_for(local_data: &Path, store_id: &str) -> Result<PathBuf, String> {
+    if !db::valid_store_id(store_id) {
+        return Err("セッションの場所が不正です".into());
+    }
+    if store_id == db::DEFAULT_STORE_ID {
+        return Ok(local_data.join(SESSION_DIR_NAME));
+    }
+    Ok(local_data.join(ACCOUNTS_DIR_NAME).join(store_id))
+}
+
+pub fn session_dir_is_safe_for(local_data: &Path, dir: &Path, store_id: &str) -> bool {
+    if !db::valid_store_id(store_id) {
+        return false;
+    }
+    if store_id == db::DEFAULT_STORE_ID {
+        return dir != local_data
+            && dir.file_name().and_then(|name| name.to_str()) == Some(SESSION_DIR_NAME)
+            && dir.starts_with(local_data);
+    }
+    let expected = local_data.join(ACCOUNTS_DIR_NAME).join(store_id);
+    dir == expected
+        && dir.starts_with(local_data)
+        && dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some(ACCOUNTS_DIR_NAME)
+        && dir.file_name().and_then(|n| n.to_str()) == Some(store_id)
+}
+
+pub(crate) fn probe_label_for(account_id: &str) -> String {
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        PROBE_LABEL.to_string()
+    } else {
+        format!("{PROBE_LABEL}-{account_id}")
+    }
+}
+
+pub(crate) fn walk_label_for(account_id: &str) -> String {
+    format!("{WALK_LABEL_PREFIX}{account_id}")
+}
+
+fn account_id_from_probe_label(label: &str) -> Option<String> {
+    if label == PROBE_LABEL {
+        Some(db::DEFAULT_ACCOUNT_ID.to_string())
+    } else {
+        label
+            .strip_prefix(&format!("{PROBE_LABEL}-"))
+            .filter(|rest| db::valid_account_id(rest))
+            .map(str::to_string)
+    }
+}
+
+struct AccountSlotRuntime {
+    generation: u64,
+    clearing: bool,
+    probe_busy: bool,
+    probe_process_dead: bool,
+    probe_load_gen: u64,
+    probe_epoch: u64,
+    probe_finished_epoch: u64,
+    probe_aborted_epoch: u64,
+    probe_listeners: Vec<std::sync::mpsc::SyncSender<()>>,
+    identity_confirmed: bool,
+}
+
+impl Default for AccountSlotRuntime {
+    fn default() -> Self {
+        Self {
+            generation: 1,
+            clearing: false,
+            probe_busy: false,
+            probe_process_dead: false,
+            probe_load_gen: 0,
+            probe_epoch: 0,
+            probe_finished_epoch: 0,
+            probe_aborted_epoch: 0,
+            probe_listeners: Vec::new(),
+            identity_confirmed: false,
+        }
+    }
+}
+
+static ACCOUNT_RUNTIME: OnceLock<Mutex<HashMap<String, AccountSlotRuntime>>> = OnceLock::new();
+static ACCOUNT_META_CACHE: OnceLock<Mutex<Option<db::BoothAccountsState>>> = OnceLock::new();
+
+fn account_runtime() -> std::sync::MutexGuard<'static, HashMap<String, AccountSlotRuntime>> {
+    ACCOUNT_RUNTIME
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn account_meta_cache() -> std::sync::MutexGuard<'static, Option<db::BoothAccountsState>> {
+    ACCOUNT_META_CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn refresh_account_cache(app: &AppHandle) -> Result<db::BoothAccountsState, String> {
+    let loaded = {
+        let state = app.state::<crate::AppState>();
+        let connection = state
+            .db
+            .lock()
+            .map_err(|_| "データベースをロックできません".to_string())?;
+        db::booth_accounts_state(&connection)?
+    };
+    *account_meta_cache() = Some(loaded.clone());
+    crate::browser_surface::notify_accounts_changed(app);
+    let _ = app.emit("booth-accounts-changed", &loaded);
+    Ok(loaded)
+}
+
+pub fn cached_account_badges() -> HashMap<String, (String, String)> {
+    let cache = account_meta_cache();
+    let Some(state) = cache.as_ref() else {
+        return HashMap::new();
+    };
+    if state.accounts.len() <= 1 {
+        return HashMap::new();
+    }
+    state
+        .accounts
+        .iter()
+        .map(|acc| (acc.id.clone(), (acc.color.clone(), acc.name.clone())))
+        .collect()
+}
+
+pub fn default_account_id_cached(app: &AppHandle) -> String {
+    if let Some(state) = account_meta_cache().as_ref() {
+        return state.default_account_id.clone();
+    }
+    if let Ok(loaded) = refresh_account_cache(app) {
+        return loaded.default_account_id;
+    }
+    db::DEFAULT_ACCOUNT_ID.to_string()
+}
+
+pub fn account_display_name(app: &AppHandle, account_id: &str) -> String {
+    if let Some(state) = account_meta_cache().as_ref()
+        && let Some(found) = state.accounts.iter().find(|a| a.id == account_id)
+    {
+        return found.name.clone();
+    }
+    let state = app.state::<crate::AppState>();
+    if let Ok(connection) = state.db.lock()
+        && let Ok(Some(slot)) = db::booth_account_by_id(&connection, account_id)
+    {
+        return slot.effective_name();
+    }
+    "BOOTH アカウント".to_string()
+}
+
+pub fn store_id_for_account(app: &AppHandle, account_id: &str) -> Result<String, String> {
+    let state = app.state::<crate::AppState>();
+    let connection = state
+        .db
+        .lock()
+        .map_err(|_| "データベースをロックできません".to_string())?;
+    let slot = db::booth_account_by_id(&connection, account_id)?
+        .ok_or_else(|| "指定された BOOTH アカウントが見つかりません".to_string())?;
+    if !db::valid_store_id(&slot.store_id) {
+        return Err("セッションの場所が不正です".into());
+    }
+    Ok(slot.store_id)
+}
+
+pub fn account_generation(account_id: &str) -> u64 {
+    account_runtime()
+        .entry(account_id.to_string())
+        .or_default()
+        .generation
+}
+
+pub fn account_generation_matches(account_id: &str, generation: u64) -> bool {
+    let mut map = account_runtime();
+    let slot = map.entry(account_id.to_string()).or_default();
+    !slot.clearing && slot.generation == generation
+}
+
+pub fn bump_account_generation(account_id: &str) -> u64 {
+    let mut map = account_runtime();
+    let slot = map.entry(account_id.to_string()).or_default();
+    slot.generation = slot.generation.saturating_add(1);
+    slot.generation
+}
+
+pub fn account_is_clearing(account_id: &str) -> bool {
+    if account_id == db::DEFAULT_ACCOUNT_ID && SESSION_CLEARING.load(Ordering::SeqCst) {
+        return true;
+    }
+    account_runtime()
+        .get(account_id)
+        .is_some_and(|slot| slot.clearing)
+}
+
+pub fn account_identity_confirmed(account_id: &str) -> bool {
+    account_runtime()
+        .get(account_id)
+        .is_some_and(|slot| slot.identity_confirmed)
+}
+
+pub fn set_account_identity_confirmed(account_id: &str, confirmed: bool) {
+    account_runtime()
+        .entry(account_id.to_string())
+        .or_default()
+        .identity_confirmed = confirmed;
+}
+
+fn account_log_tag(account_id: &str) -> String {
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        "default".to_string()
+    } else if db::valid_account_id(account_id) {
+        account_id.to_string()
+    } else {
+        "slot".to_string()
+    }
 }
 
 pub fn library_page_for_import(href: &str) -> Result<(), String> {
@@ -438,6 +660,7 @@ fn import_current_page_inner(
     }
     browser_log(app, "インポートを開始");
     let tab_id = crate::browser_surface::tab_for_caller(caller, tab_id, None)?;
+    let origin = crate::browser_surface::tab_account_and_generation(&tab_id);
     let window = app
         .get_webview(&tab_id)
         .ok_or_else(|| "選択中のタブが見つかりません".to_string())?;
@@ -468,7 +691,22 @@ fn import_current_page_inner(
         .db
         .lock()
         .map_err(|_| "データベースをロックできません".to_string())?;
-    let report = db::import_export_json(&mut connection, &export_json(products))?;
+    let report = match (kind, origin) {
+        (ImportPageKind::Library, Some((ref acc_id, generation)))
+            if account_generation_matches(acc_id, generation) =>
+        {
+            db::import_export_json_for_origin(
+                &mut connection,
+                &export_json(products),
+                false,
+                db::ImportOrigin::BuiltinAccount(acc_id),
+            )?
+        }
+        (ImportPageKind::Library, Some(_)) => {
+            return Err("アカウントの状態が変わりました。もう一度インポートしてください".into());
+        }
+        _ => db::import_export_json(&mut connection, &export_json(products))?,
+    };
     let _ = crate::integration::record_import(&connection, "browser", &report);
     // 公開情報が未取得の商品は、ロックを放したあとで 1 件ずつ確かめる（`fill_page_details_later`）。
     let detail_ids = db::products_needing_booth_detail(&connection)?
@@ -624,12 +862,26 @@ async fn drain_page_details(app: &AppHandle) {
 pub fn close_browser(app: &AppHandle) -> Result<(), String> {
     request_library_walk_cancel();
     crate::browser_surface::close(app)?;
-    // With the feature off nothing asks for the account again, so the hidden check (kept alive
-    // on macOS) is not left holding a BOOTH page.
-    if browser_enabled(app).is_err()
-        && let Some(probe) = app.get_webview_window(PROBE_LABEL)
-    {
-        let _ = probe.destroy();
+    // With the feature off nothing asks for the account again, so hidden checks (kept alive
+    // on macOS) are not left holding a BOOTH page.
+    if browser_enabled(app).is_err() {
+        let labels: Vec<String> = {
+            let mut list = vec![PROBE_LABEL.to_string()];
+            if let Some(state) = account_meta_cache().as_ref() {
+                for acc in &state.accounts {
+                    let label = probe_label_for(&acc.id);
+                    if !list.contains(&label) {
+                        list.push(label);
+                    }
+                }
+            }
+            list
+        };
+        for label in labels {
+            if let Some(probe) = app.get_webview_window(&label) {
+                let _ = probe.destroy();
+            }
+        }
     }
     Ok(())
 }
@@ -655,54 +907,110 @@ pub fn logout_order(window_label_exists: bool) -> LogoutOrder {
     }
 }
 
-/// 見えている窓と、同じプロファイルの隠した窓を UI スレッドで捨てる。build は呼ばない。
-fn destroy_session_windows(app: &AppHandle) -> bool {
-    let mut closed = crate::browser_surface::host_window(app).is_some();
-    request_library_walk_cancel();
-    let _ = crate::browser_surface::close(app);
-    if let Some(reader) = app.get_webview(ORDER_READER_LABEL) {
+/// 指定枠の見えているタブと、同じ枠の隠した窓だけを UI スレッドで捨てる。他枠のタブは維持する。
+fn destroy_session_windows_for(app: &AppHandle, account_id: &str) -> bool {
+    let mut closed = crate::browser_surface::close_account_tabs(app, account_id).unwrap_or(false);
+    if active_walk_account().as_deref() == Some(account_id) {
+        request_library_walk_cancel();
+    }
+    let reader_belongs_to_account = ORDER_READER_ACCOUNT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_deref()
+        == Some(account_id);
+    if reader_belongs_to_account && let Some(reader) = app.get_webview(ORDER_READER_LABEL) {
         let _ = reader.close();
+        *ORDER_READER_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         closed = true;
     }
-    for label in [WINDOW_LABEL, PROBE_LABEL] {
+    let probe_label = probe_label_for(account_id);
+    let walk_label = walk_label_for(account_id);
+    abort_probe_for(account_id);
+    clear_walk_load(&walk_label);
+    for label in [probe_label.as_str(), walk_label.as_str()] {
         if let Some(window) = app.get_window(label) {
             let _ = window.destroy();
             closed = true;
         }
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.close();
+            closed = true;
+        }
+    }
+    if account_id == db::DEFAULT_ACCOUNT_ID
+        && let Some(window) = app.get_window(WINDOW_LABEL)
+    {
+        let _ = window.destroy();
+        closed = true;
     }
     if closed {
-        browser_log(app, "ログアウトのため窓を閉じます");
+        browser_log(
+            app,
+            &format!(
+                "ログアウトのため窓を閉じます ({})",
+                account_log_tag(account_id)
+            ),
+        );
     }
     closed
 }
 
-struct SessionClearGuard;
+struct AccountClearGuard(String);
 
-impl Drop for SessionClearGuard {
+impl Drop for AccountClearGuard {
     fn drop(&mut self) {
-        SESSION_CLEARING.store(false, Ordering::SeqCst);
+        if self.0 == db::DEFAULT_ACCOUNT_ID {
+            SESSION_CLEARING.store(false, Ordering::SeqCst);
+        }
+        if let Some(slot) = account_runtime().get_mut(&self.0) {
+            slot.clearing = false;
+        }
     }
 }
 
-/// 内蔵ブラウザ専用プロファイルの全サイトのセッションを消す。
-/// 同じユーザーデータに WebView2 が残ったまま次の窓を作ると固まるので、
-/// 先に確認を止めて UI スレッドで窓を壊してから、保存してあるプロファイルを消す。
-/// 消去中は確認用 WebView を作り直さない。
+/// 既定アカウントのセッションを消去する。
 pub async fn clear_session(app: &AppHandle) -> Result<(), String> {
-    if SESSION_CLEARING.swap(true, Ordering::SeqCst) {
-        return Err("ログアウト中です".into());
+    let account_id = default_account_id_cached(app);
+    clear_session_for(app, &account_id).await
+}
+
+/// 指定した BOOTH アカウント枠のセッションだけを消去し、所有記録・完了印・注文紐付けをリセットする。
+/// 他枠のタブ・セッションと `library.sqlite` の商品・手元ファイル・注文自体は残す。
+pub async fn clear_session_for(app: &AppHandle, account_id: &str) -> Result<(), String> {
+    if download_job_armed_for(account_id) {
+        return Err(db::BROWSER_BUSY_MESSAGE.into());
     }
-    let _guard = SessionClearGuard;
-    let _turn = ProbeTurn::acquire().await.map_err(|_| {
+    if library_walk_running() && active_walk_account().as_deref() == Some(account_id) {
+        return Err(walk_busy_message().into());
+    }
+    let store_id = store_id_for_account(app, account_id)?;
+    {
+        let mut map = account_runtime();
+        let slot = map.entry(account_id.to_string()).or_default();
+        if slot.clearing {
+            return Err("ログアウト中です".into());
+        }
+        slot.clearing = true;
+        slot.generation = slot.generation.saturating_add(1);
+        slot.identity_confirmed = false;
+    }
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        SESSION_CLEARING.store(true, Ordering::SeqCst);
+    }
+    let _guard = AccountClearGuard(account_id.to_string());
+    let _turn = ProbeTurn::acquire_for(account_id).await.map_err(|_| {
         "ログイン状態を消せません。しばらくしてからもう一度押してください".to_string()
     })?;
-    browser_log(app, "セッションを消します");
-    let (existed, closed) = dispatch_ui(app.clone(), |handle| {
-        let existed = crate::browser_surface::host_window(handle).is_some();
-        let closed = destroy_session_windows(handle);
-        if existed && logout_may_build_webview(true) {
-            return Err("表示中のブラウザがあるので、別の窓は作りません".into());
-        }
+    browser_log(
+        app,
+        &format!("セッションを消します ({})", account_log_tag(account_id)),
+    );
+    let acc_for_ui = account_id.to_string();
+    let (existed, closed) = dispatch_ui(app.clone(), move |handle| {
+        let existed = crate::browser_surface::has_live_tab_for_account(handle, &acc_for_ui);
+        let closed = destroy_session_windows_for(handle, &acc_for_ui);
         Ok((existed, closed))
     })
     .await?;
@@ -713,12 +1021,68 @@ pub async fn clear_session(app: &AppHandle) -> Result<(), String> {
         .await;
     }
     #[cfg(target_os = "linux")]
-    crate::browser_linux::clear_profile_cache(app).await?;
+    crate::browser_linux::clear_profile_cache(app, account_id).await?;
     match logout_order(existed) {
-        LogoutOrder::DestroyThenClear | LogoutOrder::ClearOnly => clear_stored_profile(app).await,
+        LogoutOrder::DestroyThenClear | LogoutOrder::ClearOnly => {
+            clear_stored_profile_for(app, &store_id).await
+        }
     }?;
+    let acc_for_db = account_id.to_string();
+    with_db(app, move |connection| {
+        db::reset_booth_account_session_data(connection, &acc_for_db)
+    })
+    .await?;
+    let _ = refresh_account_cache(app);
     forget_visited_sites(app);
     Ok(())
+}
+
+/// 登録されている全 BOOTH アカウント枠のセッションを順番に消去する。
+pub async fn clear_all_sessions(app: &AppHandle) -> Result<(), String> {
+    let ids: Vec<String> = with_db(app, |connection| {
+        Ok(db::list_booth_accounts(connection)?
+            .into_iter()
+            .map(|slot| slot.id)
+            .collect())
+    })
+    .await?;
+    for id in ids {
+        clear_session_for(app, &id).await?;
+    }
+    let _ = dispatch_ui(app.clone(), |handle| {
+        if let Some(reader) = handle.get_webview(ORDER_READER_LABEL) {
+            let _ = reader.close();
+        }
+        *ORDER_READER_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        Ok(())
+    })
+    .await;
+    Ok(())
+}
+
+/// 指定したアカウント枠を削除する。セッションを消去してから DB の枠行を外す。
+pub async fn delete_account(
+    app: &AppHandle,
+    account_id: &str,
+) -> Result<db::BoothAccountsState, String> {
+    let count = with_db(app, |connection| {
+        Ok(db::list_booth_accounts(connection)?.len())
+    })
+    .await?;
+    if count <= 1 {
+        return Err("最後の BOOTH アカウントは削除できません。ログアウトを使ってください".into());
+    }
+    clear_session_for(app, account_id).await?;
+    let acc_id = account_id.to_string();
+    with_db(app, move |connection| {
+        let _ = db::delete_booth_account(connection, &acc_id)?;
+        Ok(())
+    })
+    .await?;
+    account_runtime().remove(account_id);
+    refresh_account_cache(app)
 }
 
 /// The log names every site that was opened, so deleting the browsing data drops those lines too.
@@ -743,18 +1107,35 @@ fn log_without_visited_sites(text: &str) -> String {
 /// Whether the built-in browser's profile is on this device. Its data can be deleted while the
 /// feature is off, because turning the feature off keeps the login.
 pub async fn session_stored(app: &AppHandle) -> bool {
+    let store_ids: Vec<String> = with_db(app, |connection| {
+        Ok(db::list_booth_accounts(connection)?
+            .into_iter()
+            .map(|slot| slot.store_id)
+            .collect())
+    })
+    .await
+    .unwrap_or_else(|_| vec![db::DEFAULT_STORE_ID.to_string()]);
     #[cfg(target_os = "macos")]
     {
-        app.fetch_data_store_identifiers()
-            .await
-            .map(|ids| ids.iter().any(|id| id == &BOOTH_DATA_STORE_ID))
-            .unwrap_or(false)
+        let Ok(ids) = app.fetch_data_store_identifiers().await else {
+            return false;
+        };
+        store_ids.iter().any(|store_id| {
+            db::macos_data_store_bytes(store_id)
+                .ok()
+                .is_some_and(|bytes| ids.iter().any(|id| id == &bytes))
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        local_data_dir(app)
-            .map(|root| session_dir(&root).exists())
-            .unwrap_or(false)
+        let Ok(root) = local_data_dir(app) else {
+            return false;
+        };
+        store_ids.iter().any(|store_id| {
+            session_dir_for(&root, store_id)
+                .ok()
+                .is_some_and(|dir| dir.exists())
+        })
     }
 }
 
@@ -771,22 +1152,22 @@ pub(crate) fn create_session_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn clear_stored_profile(app: &AppHandle) -> Result<(), String> {
+async fn clear_stored_profile_for(app: &AppHandle, store_id: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        clear_macos_data_store(app).await
+        clear_macos_data_store_for(app, store_id).await
     }
     #[cfg(not(target_os = "macos"))]
     {
-        clear_folder_session(app).await
+        clear_folder_session_for(app, store_id).await
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn clear_folder_session(app: &AppHandle) -> Result<(), String> {
+async fn clear_folder_session_for(app: &AppHandle, store_id: &str) -> Result<(), String> {
     let root = local_data_dir(app)?;
-    let dir = session_dir(&root);
-    if !session_dir_is_safe(&root, &dir) {
+    let dir = session_dir_for(&root, store_id)?;
+    if !session_dir_is_safe_for(&root, &dir, store_id) {
         return Err("セッションの場所が不正です".into());
     }
     for _ in 0..10 {
@@ -798,7 +1179,7 @@ async fn clear_folder_session(app: &AppHandle) -> Result<(), String> {
             browser_log(app, "セッションを消しました");
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let message =
         "セッションのフォルダを消せませんでした。ブラウザを閉じてからもう一度押してください";
@@ -807,21 +1188,22 @@ async fn clear_folder_session(app: &AppHandle) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-async fn clear_macos_data_store(app: &AppHandle) -> Result<(), String> {
+async fn clear_macos_data_store_for(app: &AppHandle, store_id: &str) -> Result<(), String> {
+    let store_bytes = db::macos_data_store_bytes(store_id)?;
     let ids = app
         .fetch_data_store_identifiers()
         .await
         .map_err(|err| format!("ログイン状態を確認できません: {err}"))?;
-    if !ids.iter().any(|id| id == &BOOTH_DATA_STORE_ID) {
+    if !ids.iter().any(|id| id == &store_bytes) {
         return Ok(());
     }
-    clear_macos_website_data(app).await?;
+    clear_macos_website_data_for(app, store_bytes).await?;
     for _ in 0..8 {
-        match app.remove_data_store(BOOTH_DATA_STORE_ID).await {
+        match app.remove_data_store(store_bytes).await {
             Ok(()) => return Ok(()),
             Err(err) => {
                 if err.to_string().contains("currently opened") {
-                    std::thread::sleep(Duration::from_millis(200));
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
                 return Err(format!("ログイン状態を消せません: {err}"));
@@ -832,7 +1214,10 @@ async fn clear_macos_data_store(app: &AppHandle) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-async fn clear_macos_website_data(app: &AppHandle) -> Result<(), String> {
+async fn clear_macos_website_data_for(
+    app: &AppHandle,
+    store_bytes: [u8; 16],
+) -> Result<(), String> {
     use objc2_foundation::{NSDate, NSUUID};
     use objc2_web_kit::WKWebsiteDataStore;
 
@@ -844,10 +1229,8 @@ async fn clear_macos_website_data(app: &AppHandle) -> Result<(), String> {
             let _ = sender.send(());
         });
         unsafe {
-            let store = WKWebsiteDataStore::dataStoreForIdentifier(
-                &NSUUID::from_bytes(BOOTH_DATA_STORE_ID),
-                mtm,
-            );
+            let store =
+                WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(store_bytes), mtm);
             store.removeDataOfTypes_modifiedSince_completionHandler(
                 &WKWebsiteDataStore::allWebsiteDataTypes(mtm),
                 &NSDate::dateWithTimeIntervalSince1970(0.0),
@@ -895,17 +1278,21 @@ struct BoothFileStatus {
     received: Option<u64>,
     /// 受け取り中で、サーバーが大きさを知らせたときだけ、全体のバイト数。
     total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
 }
 
 /// 同時に受け取るファイルの数。超えた分は押した順に「順番待ち」で待つ。
 pub(crate) const PARALLEL_DOWNLOADS: usize = 3;
 
-/// 受け取り中または順番待ちのファイル（商品・バリエーション・ファイル名）。
-static ACTIVE_DOWNLOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// 受け取り中または順番待ちのファイル（キーと対象枠）。
+static ACTIVE_DOWNLOADS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
 static DOWNLOAD_SLOTS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(PARALLEL_DOWNLOADS);
 
-fn active_downloads() -> std::sync::MutexGuard<'static, Vec<String>> {
+fn active_downloads() -> std::sync::MutexGuard<'static, Vec<(String, Option<String>)>> {
     ACTIVE_DOWNLOADS
         .lock()
         .unwrap_or_else(|err| err.into_inner())
@@ -916,6 +1303,12 @@ pub(crate) fn download_job_armed() -> bool {
     !active_downloads().is_empty()
 }
 
+pub(crate) fn download_job_armed_for(account_id: &str) -> bool {
+    active_downloads()
+        .iter()
+        .any(|(_, acc)| acc.as_deref().is_none() || acc.as_deref() == Some(account_id))
+}
+
 fn download_key(booth_id: &str, variation: &str, filename: &str) -> String {
     format!("{}\u{1f}{}\u{1f}{}", booth_id.trim(), variation, filename)
 }
@@ -923,19 +1316,28 @@ fn download_key(booth_id: &str, variation: &str, filename: &str) -> String {
 /// 受け取り中の印。Drop で外す。
 struct DownloadClaim(String);
 
+impl DownloadClaim {
+    fn set_account(&self, account_id: &str) {
+        let mut active = active_downloads();
+        if let Some((_, slot)) = active.iter_mut().find(|(k, _)| *k == self.0) {
+            *slot = Some(account_id.to_string());
+        }
+    }
+}
+
 impl Drop for DownloadClaim {
     fn drop(&mut self) {
-        active_downloads().retain(|key| *key != self.0);
+        active_downloads().retain(|(key, _)| *key != self.0);
     }
 }
 
 /// 同じファイルの二重の受け取りだけを断る。別のファイルは並行してよい。
 fn claim_download(key: String) -> Result<DownloadClaim, String> {
     let mut active = active_downloads();
-    if active.contains(&key) {
+    if active.iter().any(|(existing, _)| *existing == key) {
         return Err(db::BROWSER_SAME_FILE_MESSAGE.into());
     }
-    active.push(key.clone());
+    active.push((key.clone(), None));
     Ok(DownloadClaim(key))
 }
 
@@ -1026,6 +1428,7 @@ struct FileReport {
     booth_id: String,
     variation: String,
     filename: String,
+    account: Mutex<Option<(String, u64)>>,
     finished: AtomicBool,
 }
 
@@ -1036,7 +1439,25 @@ impl FileReport {
             booth_id: booth_id.to_string(),
             variation: variation.to_string(),
             filename: filename.to_string(),
+            account: Mutex::new(None),
             finished: AtomicBool::new(false),
+        }
+    }
+
+    fn set_account(&self, account_id: &str, generation: u64) {
+        *self.account.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((account_id.to_string(), generation));
+    }
+
+    fn attach_account(&self, status: &mut BoothFileStatus) {
+        if let Some((acc, generation)) = self
+            .account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            status.account_id = Some(acc);
+            status.generation = Some(generation);
         }
     }
 
@@ -1052,6 +1473,7 @@ impl FileReport {
             message,
             None,
         );
+        self.attach_account(&mut status);
         if let Some((received, total)) = bytes {
             status.received = Some(received);
             status.total = total;
@@ -1063,17 +1485,16 @@ impl FileReport {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.app.emit(
-            FILE_EVENT,
-            file_status(
-                &self.booth_id,
-                &self.variation,
-                &self.filename,
-                phase,
-                message,
-                path,
-            ),
+        let mut status = file_status(
+            &self.booth_id,
+            &self.variation,
+            &self.filename,
+            phase,
+            message,
+            path,
         );
+        self.attach_account(&mut status);
+        let _ = self.app.emit(FILE_EVENT, status);
     }
 }
 
@@ -1100,17 +1521,32 @@ fn file_status(
         path: path.map(|path| path.display().to_string()),
         received: None,
         total: None,
+        account_id: None,
+        generation: None,
     }
 }
 
-struct ProbeTurn;
+struct ProbeTurn(String);
 
 impl ProbeTurn {
-    async fn acquire() -> Result<Self, ()> {
+    async fn acquire_for(account_id: &str) -> Result<Self, ()> {
         let started = std::time::Instant::now();
         loop {
-            if !PROBE_BUSY.swap(true, Ordering::SeqCst) {
-                return Ok(Self);
+            let claimed = {
+                let mut map = account_runtime();
+                let slot = map.entry(account_id.to_string()).or_default();
+                if !slot.probe_busy {
+                    slot.probe_busy = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if claimed {
+                if account_id == db::DEFAULT_ACCOUNT_ID {
+                    PROBE_BUSY.store(true, Ordering::SeqCst);
+                }
+                return Ok(Self(account_id.to_string()));
             }
             if started.elapsed() > Duration::from_secs(20) {
                 return Err(());
@@ -1125,7 +1561,12 @@ impl ProbeTurn {
 
 impl Drop for ProbeTurn {
     fn drop(&mut self) {
-        PROBE_BUSY.store(false, Ordering::SeqCst);
+        if self.0 == db::DEFAULT_ACCOUNT_ID {
+            PROBE_BUSY.store(false, Ordering::SeqCst);
+        }
+        if let Some(slot) = account_runtime().get_mut(&self.0) {
+            slot.probe_busy = false;
+        }
     }
 }
 
@@ -1149,8 +1590,31 @@ fn account_probe_is_resident() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// macOS は WKWebView のデータストアを共有できるため、表示中タブと並行して隠した確認用を作れる。
+fn account_probe_can_run_alongside_visible() -> bool {
+    cfg!(target_os = "macos")
+}
+
 fn plan_account_probe(
     resident: bool,
+    clearing: bool,
+    host_open: bool,
+    probe_present: bool,
+    process_dead: bool,
+) -> AccountProbePlan {
+    plan_account_probe_for(
+        resident,
+        resident,
+        clearing,
+        host_open,
+        probe_present,
+        process_dead,
+    )
+}
+
+fn plan_account_probe_for(
+    can_probe_alongside_visible: bool,
+    keep_resident: bool,
     clearing: bool,
     host_open: bool,
     probe_present: bool,
@@ -1159,10 +1623,17 @@ fn plan_account_probe(
     if clearing {
         return AccountProbePlan::Blocked;
     }
-    if !resident {
+    if !can_probe_alongside_visible {
         return if host_open {
             AccountProbePlan::Visible
         } else if probe_present {
+            AccountProbePlan::Recreate
+        } else {
+            AccountProbePlan::Create
+        };
+    }
+    if !keep_resident {
+        return if probe_present {
             AccountProbePlan::Recreate
         } else {
             AccountProbePlan::Create
@@ -1189,22 +1660,47 @@ fn drop_probe_after_account_read(resident: bool) -> bool {
     !resident
 }
 
+/// macOS では既定枠だけ確認用を常駐させ、他枠は必要時のみ作って捨てる。
+fn account_probe_is_resident_for(app: &AppHandle, account_id: &str) -> bool {
+    account_probe_is_resident() && default_account_id_cached(app) == account_id
+}
+
 fn probe_process_is_dead() -> bool {
-    PROBE_PROCESS_DEAD.load(Ordering::SeqCst)
+    probe_process_is_dead_for(db::DEFAULT_ACCOUNT_ID)
+}
+
+fn probe_process_is_dead_for(account_id: &str) -> bool {
+    if account_id == db::DEFAULT_ACCOUNT_ID && PROBE_PROCESS_DEAD.load(Ordering::SeqCst) {
+        return true;
+    }
+    account_runtime()
+        .get(account_id)
+        .is_some_and(|slot| slot.probe_process_dead)
 }
 
 /// The global macOS termination hook replaces Tauri's default reload handler.
 /// Only the probe waits for the next account check; every other view must reload.
 pub fn recover_web_content_process(label: &str, reload: impl FnOnce()) {
-    if label == PROBE_LABEL {
-        PROBE_PROCESS_DEAD.store(true, Ordering::SeqCst);
+    if let Some(account_id) = account_id_from_probe_label(label) {
+        if account_id == db::DEFAULT_ACCOUNT_ID {
+            PROBE_PROCESS_DEAD.store(true, Ordering::SeqCst);
+        }
+        account_runtime()
+            .entry(account_id)
+            .or_default()
+            .probe_process_dead = true;
+    } else if label.starts_with(WALK_LABEL_PREFIX) {
+        // Hidden walk view handles termination via eval/timeout and aborts safely.
     } else {
         reload();
     }
 }
 
-fn current_probe_load() -> u64 {
-    PROBE_LOAD_GEN.load(Ordering::SeqCst)
+fn current_probe_load_for(account_id: &str) -> u64 {
+    account_runtime()
+        .get(account_id)
+        .map(|slot| slot.probe_load_gen)
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Copy)]
@@ -1215,33 +1711,123 @@ enum ProbeLoadWait {
     Epoch(u64),
 }
 
-fn probe_load_arrived(wait: ProbeLoadWait) -> bool {
+fn probe_load_arrived_for(account_id: &str, wait: ProbeLoadWait) -> bool {
+    let map = account_runtime();
+    let Some(slot) = map.get(account_id) else {
+        return false;
+    };
     match wait {
-        ProbeLoadWait::NewerThan(after) => current_probe_load() > after,
-        ProbeLoadWait::Epoch(epoch) => PROBE_FINISHED_EPOCH.load(Ordering::SeqCst) == epoch,
+        ProbeLoadWait::NewerThan(after) => slot.probe_load_gen > after,
+        ProbeLoadWait::Epoch(epoch) => slot.probe_finished_epoch == epoch,
     }
 }
 
-fn publish_probe_load() {
-    PROBE_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
-    let mut hub = PROBE_LOADS.lock().unwrap_or_else(|err| err.into_inner());
-    hub.listeners.retain(|sender| sender.try_send(()).is_ok());
+fn publish_probe_load_for(account_id: &str) {
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        PROBE_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+    let mut map = account_runtime();
+    let slot = map.entry(account_id.to_string()).or_default();
+    slot.probe_load_gen = slot.probe_load_gen.saturating_add(1);
+    slot.probe_listeners
+        .retain(|sender| sender.try_send(()).is_ok());
 }
 
-fn subscribe_probe_load() -> std::sync::mpsc::Receiver<()> {
+fn probe_load_aborted_for(account_id: &str, wait: ProbeLoadWait) -> bool {
+    let map = account_runtime();
+    let Some(slot) = map.get(account_id) else {
+        return false;
+    };
+    match wait {
+        ProbeLoadWait::Epoch(epoch) => slot.probe_aborted_epoch >= epoch,
+        ProbeLoadWait::NewerThan(_) => {
+            slot.probe_epoch > 0 && slot.probe_aborted_epoch >= slot.probe_epoch
+        }
+    }
+}
+
+fn abort_probe_for(account_id: &str) {
+    if let Some(slot) = account_runtime().get_mut(account_id) {
+        slot.probe_aborted_epoch = slot.probe_aborted_epoch.max(slot.probe_epoch);
+        slot.probe_listeners.clear();
+    }
+}
+
+fn subscribe_probe_load_for(account_id: &str) -> std::sync::mpsc::Receiver<()> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(16);
-    let mut hub = PROBE_LOADS.lock().unwrap_or_else(|err| err.into_inner());
-    hub.listeners.push(sender);
+    let mut map = account_runtime();
+    map.entry(account_id.to_string())
+        .or_default()
+        .probe_listeners
+        .push(sender);
     receiver
 }
 
 /// 表示用の窓を開く直前。macOS の確認用は残し、それ以外はデータフォルダのロックを避けるため捨てる。
 pub fn release_probe_for_displayed_browser(app: &AppHandle) {
-    if !drop_probe_before_visible_browser(account_probe_is_resident()) {
+    let default_id = default_account_id_cached(app);
+    release_probe_for_account(app, &default_id);
+}
+
+pub fn release_probe_for_account(app: &AppHandle, account_id: &str) {
+    if !drop_probe_before_visible_browser(account_probe_is_resident_for(app, account_id)) {
         return;
     }
-    if let Some(probe) = app.get_webview_window(PROBE_LABEL) {
+    let label = probe_label_for(account_id);
+    if let Some(probe) = app.get_webview_window(&label) {
         let _ = probe.destroy();
+    }
+    abort_probe_for(account_id);
+}
+
+/// 巡回を始める直前に、同じアカウント枠の非同期確認用 WebView を安全に解放する。
+async fn release_probe_for_walk(app: &AppHandle, account_id: &str) {
+    if !drop_probe_before_visible_browser(account_probe_is_resident_for(app, account_id)) {
+        return;
+    }
+    let _turn = ProbeTurn::acquire_for(account_id).await;
+    let label = probe_label_for(account_id);
+    let acc = account_id.to_string();
+    let existed = dispatch_ui(app.clone(), move |handle| {
+        let existed = handle.get_webview_window(&label).is_some();
+        release_probe_for_account(handle, &acc);
+        Ok(existed)
+    })
+    .await
+    .unwrap_or(false);
+    if existed {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// 既定アカウントを切り替えたあと、既定ではなくなった枠の常駐確認用 WebView を閉じる。
+pub(crate) async fn release_non_default_probes(app: &AppHandle, current_default_id: &str) {
+    let candidates: Vec<String> = {
+        let mut ids = vec![db::DEFAULT_ACCOUNT_ID.to_string()];
+        if let Some(state) = account_meta_cache().as_ref() {
+            for acc in &state.accounts {
+                if !ids.iter().any(|existing| existing == &acc.id) {
+                    ids.push(acc.id.clone());
+                }
+            }
+        }
+        ids.into_iter()
+            .filter(|id| id != current_default_id)
+            .collect()
+    };
+    for id in candidates {
+        let label = probe_label_for(&id);
+        let exists = {
+            let label_check = label.clone();
+            dispatch_ui(app.clone(), move |handle| {
+                Ok(handle.get_webview_window(&label_check).is_some())
+            })
+            .await
+            .unwrap_or(false)
+        };
+        if exists && let Ok(_turn) = ProbeTurn::acquire_for(&id).await {
+            destroy_probe_for(app, &id).await;
+        }
     }
 }
 
@@ -1265,23 +1851,48 @@ fn probe_load_url_counts(url: &Url) -> bool {
 /// 隠した窓。visible は false、タスクバーに出さない、フォーカスしない。タブ一覧には入れない。
 /// macOS では既に生きている確認用を二本目として作り直さない。
 /// 新しく作ったときは、その世代の読み込み完了だけを区別する番号を返す。
-fn open_profile_probe(app: &AppHandle, url: Url) -> Result<Option<u64>, String> {
-    if SESSION_CLEARING.load(Ordering::SeqCst) {
+fn open_profile_probe(
+    app: &AppHandle,
+    account_id: &str,
+    store_id: &str,
+    url: Url,
+) -> Result<Option<u64>, String> {
+    if SESSION_CLEARING.load(Ordering::SeqCst) && account_id == db::DEFAULT_ACCOUNT_ID {
         return Err(ACCOUNT_UNCONFIRMED.into());
     }
-    let host_open = crate::browser_surface::host_window(app).is_some();
-    if !account_probe_alongside_browser(account_probe_is_resident(), host_open) {
+    if account_is_clearing(account_id) {
+        return Err(ACCOUNT_UNCONFIRMED.into());
+    }
+    let alongside = account_probe_can_run_alongside_visible();
+    if !alongside && active_walk_account().as_deref() == Some(account_id) {
+        return Err("巡回中のため確認を保留しました".into());
+    }
+    let resident = account_probe_is_resident_for(app, account_id);
+    // Windows の二本目抑止は同一枠の表示中タブだけを判定する（別枠 A の窓があっても B は作れる）。
+    let host_open = crate::browser_surface::has_live_tab_for_account(app, account_id);
+    if !account_probe_alongside_browser(alongside, host_open) {
         return Err("表示中のブラウザがあるので、別の窓は作りません".into());
     }
-    if let Some(window) = app.get_webview_window(PROBE_LABEL) {
-        let resident_live = account_probe_is_resident() && !probe_process_is_dead();
+    let label = probe_label_for(account_id);
+    if let Some(window) = app.get_webview_window(&label) {
+        let resident_live = resident && !probe_process_is_dead_for(account_id);
         if resident_live {
             return Ok(None);
         }
         let _ = window.destroy();
     }
-    let epoch = PROBE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    let mut builder = WebviewWindowBuilder::new(app, PROBE_LABEL, WebviewUrl::External(url))
+    let epoch = {
+        let mut map = account_runtime();
+        let slot = map.entry(account_id.to_string()).or_default();
+        slot.probe_epoch = slot.probe_epoch.saturating_add(1);
+        slot.probe_listeners.clear();
+        slot.probe_epoch
+    };
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        PROBE_EPOCH.store(epoch, Ordering::SeqCst);
+    }
+    let acc_for_load = account_id.to_string();
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title("BOOTH")
         .inner_size(16.0, 16.0)
         .position(-20000.0, -20000.0)
@@ -1294,23 +1905,29 @@ fn open_profile_probe(app: &AppHandle, url: Url) -> Result<Option<u64>, String> 
         .on_download(|_, _| false)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_page_load(move |_window, payload| {
-            if PROBE_EPOCH.load(Ordering::SeqCst) != epoch {
+            let matches_epoch = account_runtime()
+                .get(&acc_for_load)
+                .is_some_and(|slot| slot.probe_epoch == epoch);
+            if !matches_epoch {
                 return;
             }
-            // 退避先の about:blank の完了は BOOTH 読み込み完了に数えない。
-            // booth_cookie_header の Created で about:blank を開く経路は読み込み完了を待たないため影響がない。
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
                 && probe_load_url_counts(payload.url())
             {
-                PROBE_FINISHED_EPOCH.store(epoch, Ordering::SeqCst);
-                publish_probe_load();
+                if acc_for_load == db::DEFAULT_ACCOUNT_ID {
+                    PROBE_FINISHED_EPOCH.store(epoch, Ordering::SeqCst);
+                }
+                if let Some(slot) = account_runtime().get_mut(&acc_for_load) {
+                    slot.probe_finished_epoch = epoch;
+                }
+                publish_probe_load_for(&acc_for_load);
             }
         });
     #[cfg(not(target_os = "macos"))]
     {
         let root = local_data_dir(app)?;
-        let dir = session_dir(&root);
-        if !session_dir_is_safe(&root, &dir) {
+        let dir = session_dir_for(&root, store_id)?;
+        if !session_dir_is_safe_for(&root, &dir, store_id) {
             return Err("セッションの場所が不正です".into());
         }
         create_session_dir(&dir).map_err(|_| "ログイン状態を確認できません".to_string())?;
@@ -1318,34 +1935,48 @@ fn open_profile_probe(app: &AppHandle, url: Url) -> Result<Option<u64>, String> 
     }
     #[cfg(target_os = "macos")]
     {
-        // 隠した WebView は既定だと停止まで進むことがある。確認用だけ処理を絞り、完全には止めない。
-        // https://developer.apple.com/documentation/webkit/wkpreferences/inactiveschedulingpolicy-swift.enum
+        let store_bytes = db::macos_data_store_bytes(store_id)?;
         builder = builder
-            .data_store_identifier(BOOTH_DATA_STORE_ID)
+            .data_store_identifier(store_bytes)
             .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
     }
     let window = builder
         .build()
         .map_err(|_| "ログイン状態を確認できません".to_string())?;
-    PROBE_PROCESS_DEAD.store(false, Ordering::SeqCst);
+    if account_id == db::DEFAULT_ACCOUNT_ID {
+        PROBE_PROCESS_DEAD.store(false, Ordering::SeqCst);
+    }
+    if let Some(slot) = account_runtime().get_mut(account_id) {
+        slot.probe_process_dead = false;
+    }
     #[cfg(target_os = "linux")]
-    crate::browser_linux::remember_profile(window.as_ref())?;
+    crate::browser_linux::remember_profile(account_id, window.as_ref())?;
     let _ = window.hide();
     Ok(Some(epoch))
 }
 
-async fn destroy_probe(app: &AppHandle) {
+async fn destroy_probe_for(app: &AppHandle, account_id: &str) {
     let app = app.clone();
-    let _ = dispatch_ui(app, |handle| {
-        if let Some(window) = handle.get_webview_window(PROBE_LABEL) {
+    let label = probe_label_for(account_id);
+    let acc = account_id.to_string();
+    let existed = dispatch_ui(app, move |handle| {
+        let existed = if let Some(window) = handle.get_webview_window(&label) {
             let _ = window.destroy();
-        }
-        Ok(())
+            true
+        } else {
+            false
+        };
+        abort_probe_for(&acc);
+        Ok(existed)
     })
-    .await;
-    // 同じデータフォルダをすぐ開き直すと、WebView2 がまだロックしていることがある。
-    let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
-        .await;
+    .await
+    .unwrap_or(false);
+    if existed {
+        // 同じデータフォルダをすぐ開き直すと、WebView2 がまだロックしていることがある。
+        let _ =
+            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+                .await;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1355,54 +1986,65 @@ enum ProbeCookieWindow {
     Visible,
 }
 
-/// 見えている窓があればそれを使い、無ければ隠した窓を作る。
-/// macOS の確認用は読み取り後も残す。クッキーの読み取りは dispatch_ui の外、ワーカーで行う。
+/// 対象枠の見えているタブがあればそれを使い、無ければ対象枠の隠した窓を作る。
+/// 他枠の表示タブからは絶対に Cookie を読まない。クッキーの読み取りは dispatch_ui の外、ワーカーで行う。
 async fn booth_cookie_header(
     app: &AppHandle,
+    account_id: &str,
     url: Url,
 ) -> Result<String, crate::quiet::QuietError> {
-    let _turn = ProbeTurn::acquire()
+    let _turn = ProbeTurn::acquire_for(account_id)
         .await
         .map_err(|_| crate::quiet::QuietError::Failed)?;
-    if SESSION_CLEARING.load(Ordering::SeqCst) {
+    if account_is_clearing(account_id) {
         return Err(crate::quiet::QuietError::Failed);
     }
+    let store_id =
+        store_id_for_account(app, account_id).map_err(|_| crate::quiet::QuietError::Failed)?;
+    let acc_for_ui = account_id.to_string();
+    let store_for_ui = store_id.clone();
+    let probe_label = probe_label_for(account_id);
+    let probe_for_ui = probe_label.clone();
+    let resident = account_probe_is_resident_for(app, account_id);
     let kind = dispatch_ui(app.clone(), move |handle| {
-        if SESSION_CLEARING.load(Ordering::SeqCst) {
+        if account_is_clearing(&acc_for_ui) {
             return Err(ACCOUNT_UNCONFIRMED.into());
         }
-        if crate::browser_surface::host_window(handle).is_some() {
+        if crate::browser_surface::has_live_tab_for_account(handle, &acc_for_ui) {
             return Ok(ProbeCookieWindow::Visible);
         }
-        if account_probe_is_resident()
-            && handle.get_webview(PROBE_LABEL).is_some()
-            && !probe_process_is_dead()
+        if resident
+            && handle.get_webview(&probe_for_ui).is_some()
+            && !probe_process_is_dead_for(&acc_for_ui)
         {
             return Ok(ProbeCookieWindow::Existing);
         }
         let blank =
             Url::parse("about:blank").map_err(|_| "ログイン状態を確認できません".to_string())?;
-        let _ = open_profile_probe(handle, blank)?;
+        let _ = open_profile_probe(handle, &acc_for_ui, &store_for_ui, blank)?;
         Ok(ProbeCookieWindow::Created)
     })
     .await
     .map_err(|_| crate::quiet::QuietError::Failed)?;
     let app_for_cookies = app.clone();
     let url_for_cookies = url.clone();
+    let acc_for_cookies = account_id.to_string();
+    let probe_for_cookies = probe_label.clone();
     let header = tauri::async_runtime::spawn_blocking(move || {
         let window = match kind {
             ProbeCookieWindow::Created | ProbeCookieWindow::Existing => app_for_cookies
-                .get_webview(PROBE_LABEL)
+                .get_webview(&probe_for_cookies)
                 .ok_or_else(|| "ログイン状態を確認できません".to_string())?,
-            ProbeCookieWindow::Visible => crate::browser_surface::active_view(&app_for_cookies)?,
+            ProbeCookieWindow::Visible => {
+                crate::browser_surface::live_tab_for_account(&app_for_cookies, &acc_for_cookies)
+                    .ok_or_else(|| "ログイン状態を確認できません".to_string())?
+            }
         };
         crate::quiet::session_header(&window, &url_for_cookies)
     })
     .await;
-    if matches!(kind, ProbeCookieWindow::Created)
-        && drop_probe_after_account_read(account_probe_is_resident())
-    {
-        destroy_probe(app).await;
+    if matches!(kind, ProbeCookieWindow::Created) && drop_probe_after_account_read(resident) {
+        destroy_probe_for(app, account_id).await;
     }
     header
         .map_err(|_| crate::quiet::QuietError::Failed)?
@@ -1411,12 +2053,13 @@ async fn booth_cookie_header(
 
 async fn receive_without_window<F: FnMut(u64, Option<u64>) + Send>(
     app: &AppHandle,
+    account_id: &str,
     download_url: Url,
     dir: PathBuf,
     row_filename: String,
     on_progress: F,
 ) -> Result<PathBuf, crate::quiet::QuietError> {
-    let header = booth_cookie_header(app, download_url.clone()).await?;
+    let header = booth_cookie_header(app, account_id, download_url.clone()).await?;
     if header.is_empty() {
         return Err(crate::quiet::QuietError::Login);
     }
@@ -1451,45 +2094,83 @@ pub async fn download_one_file(
     variation: String,
     filename: String,
 ) -> Result<String, String> {
+    download_one_file_for(app, booth_id, variation, filename, None, None, None).await
+}
+
+pub async fn download_one_file_for(
+    app: AppHandle,
+    booth_id: String,
+    variation: String,
+    filename: String,
+    explicit_account_id: Option<String>,
+    expected_generation: Option<u64>,
+    expected_downloadable_id: Option<String>,
+) -> Result<String, String> {
     if library_walk_running() {
         return Err("ライブラリのインポート中です。終わってからダウンロードしてください".into());
     }
     // 別のファイルとは並行して受け取る。同じファイルの二重の押下だけを断る。
-    let _claim = claim_download(download_key(&booth_id, &variation, &filename))?;
+    let claim = claim_download(download_key(&booth_id, &variation, &filename))?;
     let report = FileReport::new(app.clone(), &booth_id, &variation, &filename);
+    let mut login_account: Option<String> = None;
     let outcome: Result<PathBuf, String> = async {
         let app_for_plan = app.clone();
         let booth_for_plan = booth_id.clone();
         let variation_for_plan = variation.clone();
         let filename_for_plan = filename.clone();
+        let explicit_for_plan = explicit_account_id.clone();
+        let expected_dl_for_plan = expected_downloadable_id.clone();
         let prepare = async move {
-            let (request, dir) = tauri::async_runtime::spawn_blocking(move || {
+            let (request, dir, generation) = tauri::async_runtime::spawn_blocking(move || {
                 let request = {
                     let state = app_for_plan.state::<crate::AppState>();
                     let connection = state
                         .db
                         .lock()
                         .map_err(|_| "データベースをロックできません".to_string())?;
-                    db::plan_browser_download(
+                    db::plan_browser_download_for_account(
                         &connection,
                         &booth_for_plan,
                         &variation_for_plan,
                         &filename_for_plan,
+                        explicit_for_plan.as_deref(),
                     )?
                 };
+                if let Some(expected_dl) = expected_dl_for_plan
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    && request.downloadable_id != expected_dl
+                {
+                    return Err(
+                        "対象のファイル情報が更新されました。ライブラリを再確認してからもう一度お試しください"
+                            .to_string(),
+                    );
+                }
+                let generation = account_generation(&request.account_id);
+                if let Some(expected_gen) = expected_generation
+                    && !account_generation_matches(&request.account_id, expected_gen)
+                {
+                    return Err(
+                        "アカウントのログイン状態が変わりました。もう一度お試しください"
+                            .to_string(),
+                    );
+                }
                 let downloads = crate::library_files::downloads_folder()?;
                 let dir = crate::library_files::prepare_staging_dir(&downloads, &request.booth_id)?;
-                Ok::<_, String>((request, dir))
+                Ok::<_, String>((request, dir, generation))
             })
             .await
             .map_err(|err| format!("ダウンロードを準備できません: {err}"))??;
             let url = downloadable_url(&request.downloadable_id)?;
-            Ok::<_, String>((request, dir, url))
+            Ok::<_, String>((request, dir, url, generation))
         };
-        let ((request, dir, url), slot) = prepare_in_line(&DOWNLOAD_SLOTS, prepare, || {
+        let ((request, dir, url, generation), slot) = prepare_in_line(&DOWNLOAD_SLOTS, prepare, || {
             report.running("queued", "順番待ち", None)
         })
         .await?;
+        claim.set_account(&request.account_id);
+        report.set_account(&request.account_id, generation);
         report.running("receiving", "ダウンロード中", Some((0, None)));
         if let Some(line) = receipt_log(&request.booth_id, &request.downloadable_id) {
             browser_log(&app, &line);
@@ -1497,6 +2178,7 @@ pub async fn download_one_file(
         let mut last_sent: Option<std::time::Instant> = None;
         let received = receive_without_window(
             &app,
+            &request.account_id,
             url,
             dir,
             request.filename.clone(),
@@ -1514,22 +2196,36 @@ pub async fn download_one_file(
         let source = match received {
             Ok(path) => path,
             Err(err) => {
-                let message = login_message(err);
-                if err == crate::quiet::QuietError::Login {
-                    let _ = dispatch_ui(app.clone(), open_browser).await;
+                let message = if err == crate::quiet::QuietError::Login {
+                    login_account = Some(request.account_id.clone());
                     browser_log(&app, "ログインが必要です");
-                } else if err == crate::quiet::QuietError::AgeGate {
-                    browser_log(&app, "年齢確認は自動では通過しません");
-                } else if err == crate::quiet::QuietError::Gone {
-                    browser_log(&app, "BOOTH にファイルがありません");
+                    let multi = account_meta_cache()
+                        .as_ref()
+                        .is_some_and(|s| s.accounts.len() > 1);
+                    if multi {
+                        let name = account_display_name(&app, &request.account_id);
+                        format!(
+                            "「{name}」のログインの期限が切れています。内蔵ブラウザでログインしてから、もう一度押してください"
+                        )
+                    } else {
+                        login_message(err)
+                    }
                 } else {
-                    browser_log(&app, "ダウンロードに失敗しました");
-                }
+                    if err == crate::quiet::QuietError::AgeGate {
+                        browser_log(&app, "年齢確認は自動では通過しません");
+                    } else if err == crate::quiet::QuietError::Gone {
+                        browser_log(&app, "BOOTH にファイルがありません");
+                    } else {
+                        browser_log(&app, "ダウンロードに失敗しました");
+                    }
+                    login_message(err)
+                };
                 return Err(message);
             }
         };
         report.running("moving", "ライブラリに移しています", None);
         let app_for_commit = app.clone();
+        let acc_for_login = request.account_id.clone();
         let committed = tauri::async_runtime::spawn_blocking(move || {
             let state = app_for_commit.state::<crate::AppState>();
             let mut connection = state
@@ -1542,7 +2238,7 @@ pub async fn download_one_file(
         .map_err(|err| format!("ファイルを移動できません: {err}"))?;
         if let Err(err) = &committed {
             if err == db::BROWSER_LOGIN_MESSAGE {
-                let _ = dispatch_ui(app.clone(), open_browser).await;
+                login_account = Some(acc_for_login);
                 browser_log(&app, "ログインが必要です");
             } else {
                 browser_log(&app, "ダウンロードに失敗しました");
@@ -1551,6 +2247,8 @@ pub async fn download_one_file(
         committed
     }
     .await;
+    // ログイン切れ時に対象枠タブを開く前に、ダウンロード排他を解放する（mutable() で弾かれないため）。
+    drop(claim);
     match outcome {
         Ok(placed) => {
             report.finish("done", "ライブラリに移しました", Some(&placed));
@@ -1561,6 +2259,12 @@ pub async fn download_one_file(
         }
         Err(err) => {
             report.finish("error", &err, None);
+            if let Some(acc_id) = login_account {
+                let _ = dispatch_ui(app.clone(), move |handle| {
+                    crate::browser_surface::open_for_account(handle, &acc_id, Some(LIBRARY_URL))
+                })
+                .await;
+            }
             Err(err)
         }
     }
@@ -1574,6 +2278,7 @@ static WALK_RUNNING: AtomicBool = AtomicBool::new(false);
 /// `WALK_RUNNING` を購入履歴の読み込みが持っている間だけ立てる。
 static WALK_PURCHASES: AtomicBool = AtomicBool::new(false);
 static ORDER_READER_BUSY: AtomicBool = AtomicBool::new(false);
+static ORDER_READER_ACCOUNT: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn library_walk_running() -> bool {
     WALK_RUNNING.load(Ordering::SeqCst)
@@ -1613,11 +2318,22 @@ impl Drop for WalkRunningGuard {
     fn drop(&mut self) {
         WALK_RUNNING.store(false, Ordering::SeqCst);
         clear_walk_tab();
+        *WALK_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 }
 
-/// The page the library walk is reading. Later tab changes do not move the walk.
+/// The hidden walk webview label and owning account slot for the active walk.
 static WALK_TAB: Mutex<Option<String>> = Mutex::new(None);
+static WALK_ACCOUNT: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) fn active_walk_account() -> Option<String> {
+    WALK_ACCOUNT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
 
 pub(crate) fn walk_uses_tab(id: &str) -> bool {
     WALK_TAB
@@ -1627,21 +2343,295 @@ pub(crate) fn walk_uses_tab(id: &str) -> bool {
         == Some(id)
 }
 
-fn pinned_walk_tab(app: &AppHandle) -> Result<String, String> {
-    let mut slot = WALK_TAB.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(id) = slot.clone()
-        && app.get_webview(&id).is_some()
-    {
-        return Ok(id);
+#[derive(Clone, Debug)]
+struct WalkTarget {
+    account_id: String,
+    store_id: String,
+    generation: u64,
+    webview_label: String,
+}
+
+impl WalkTarget {
+    fn ensure_valid(&self) -> Result<(), String> {
+        if walk_cancel_requested() || !account_generation_matches(&self.account_id, self.generation)
+        {
+            return Err(WALK_CANCELLED.into());
+        }
+        Ok(())
     }
-    let view = crate::browser_surface::active_view(app)?;
-    let id = view.label().to_string();
-    *slot = Some(id.clone());
-    Ok(id)
 }
 
 fn clear_walk_tab() {
     *WALK_TAB.lock().unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+struct WalkLoadHub {
+    epoch: u64,
+    finished_epoch: u64,
+    listeners: Vec<std::sync::mpsc::SyncSender<()>>,
+}
+
+static WALK_LOADS: OnceLock<Mutex<HashMap<String, WalkLoadHub>>> = OnceLock::new();
+
+fn walk_loads() -> std::sync::MutexGuard<'static, HashMap<String, WalkLoadHub>> {
+    WALK_LOADS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn begin_walk_load(label: &str) -> u64 {
+    let mut map = walk_loads();
+    let hub = map.entry(label.to_string()).or_insert_with(|| WalkLoadHub {
+        epoch: 0,
+        finished_epoch: 0,
+        listeners: Vec::new(),
+    });
+    hub.epoch = hub.epoch.saturating_add(1);
+    hub.listeners.clear();
+    hub.epoch
+}
+
+fn publish_walk_load(label: &str, epoch: u64) {
+    let mut map = walk_loads();
+    let Some(hub) = map.get_mut(label) else {
+        return;
+    };
+    if hub.epoch != epoch {
+        return;
+    }
+    hub.finished_epoch = epoch;
+    hub.listeners.retain(|sender| sender.try_send(()).is_ok());
+}
+
+fn clear_walk_load(label: &str) {
+    let mut map = walk_loads();
+    if let Some(mut hub) = map.remove(label) {
+        hub.listeners.clear();
+    }
+}
+
+fn walk_load_finished(label: &str, epoch: u64) -> bool {
+    walk_loads()
+        .get(label)
+        .is_some_and(|hub| hub.epoch == epoch && hub.finished_epoch == epoch)
+}
+
+fn subscribe_walk_load(label: &str, epoch: u64) -> Option<std::sync::mpsc::Receiver<()>> {
+    let mut map = walk_loads();
+    let hub = map.get_mut(label)?;
+    if hub.epoch != epoch || hub.finished_epoch == epoch {
+        return None;
+    }
+    let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+    hub.listeners.push(sender);
+    Some(receiver)
+}
+
+async fn wait_for_walk_load(
+    target: &WalkTarget,
+    epoch: u64,
+    timeout: Duration,
+) -> Result<(), String> {
+    target.ensure_valid()?;
+    if walk_load_finished(&target.webview_label, epoch) {
+        return Ok(());
+    }
+    let receiver = subscribe_walk_load(&target.webview_label, epoch);
+    if walk_load_finished(&target.webview_label, epoch) {
+        return Ok(());
+    }
+    let Some(receiver) = receiver else {
+        target.ensure_valid()?;
+        return Err("読み込み用のブラウザが閉じられました".into());
+    };
+    let target_clone = target.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let slice = Duration::from_millis(100);
+        loop {
+            target_clone.ensure_valid()?;
+            if walk_load_finished(&target_clone.webview_label, epoch) {
+                return Ok(());
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(
+                    "ページの読み込みがタイムアウトしました。もう一度お試しください".into(),
+                );
+            }
+            match receiver.recv_timeout(remaining.min(slice)) {
+                Ok(()) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    target_clone.ensure_valid()?;
+                    if walk_load_finished(&target_clone.webview_label, epoch) {
+                        return Ok(());
+                    }
+                    return Err("読み込み用のブラウザが閉じられました".into());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| "ページの読み込みを確認できませんでした".to_string())?
+}
+
+/// Creates a dedicated hidden WebView bound to `target.account_id`'s data store for manual walks.
+/// Works with 0 visible tabs or while browsing another account's container tab.
+/// Denies permissions, downloads, new windows, and non-https navigation.
+/// Returns the walk load epoch so callers can wait for the initial `PageLoadEvent::Finished`
+/// before calling `eval_with_callback` (required on macOS WKWebView / wry 0.57.0).
+fn open_walk_view(app: &AppHandle, target: &WalkTarget, url: Url) -> Result<u64, String> {
+    target.ensure_valid()?;
+    if account_is_clearing(&target.account_id) {
+        return Err("ログアウト中です".into());
+    }
+    release_probe_for_account(app, &target.account_id);
+    if let Some(win) = app.get_webview_window(&target.webview_label) {
+        let _ = win.destroy();
+    } else if let Some(view) = app.get_webview(&target.webview_label) {
+        let _ = view.close();
+    }
+    let epoch = begin_walk_load(&target.webview_label);
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(main) = app.get_window("main") {
+            let root = local_data_dir(app)?;
+            let dir = session_dir_for(&root, &target.store_id)?;
+            if !session_dir_is_safe_for(&root, &dir, &target.store_id) {
+                clear_walk_load(&target.webview_label);
+                return Err("セッションの場所が不正です".into());
+            }
+            if create_session_dir(&dir).is_err() {
+                clear_walk_load(&target.webview_label);
+                return Err("読み込みの準備ができません".to_string());
+            }
+            let label_for_load = target.webview_label.clone();
+            let builder = tauri::webview::WebviewBuilder::new(
+                &target.webview_label,
+                WebviewUrl::External(url),
+            )
+            .on_navigation(|url| url.scheme() == "https" || url.as_str() == "about:blank")
+            .on_page_load(move |_view, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                    && probe_load_url_counts(payload.url())
+                {
+                    publish_walk_load(&label_for_load, epoch);
+                }
+            })
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_download(|_, _| false)
+            .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
+            .data_directory(dir);
+            let view = match main.add_child(
+                builder,
+                tauri::LogicalPosition::new(0.0, 0.0),
+                tauri::LogicalSize::new(1.0, 1.0),
+            ) {
+                Ok(view) => view,
+                Err(_) => {
+                    clear_walk_load(&target.webview_label);
+                    return Err("読み込み用のブラウザを開けません".to_string());
+                }
+            };
+            let _ = view.hide();
+            return Ok(epoch);
+        }
+    }
+    let label_for_load = target.webview_label.clone();
+    let mut builder =
+        WebviewWindowBuilder::new(app, &target.webview_label, WebviewUrl::External(url))
+            .title("BOOTH")
+            .inner_size(800.0, 600.0)
+            .position(-20000.0, -20000.0)
+            .visible(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .decorations(false)
+            .always_on_bottom(true)
+            .on_navigation(|url| url.scheme() == "https" || url.as_str() == "about:blank")
+            .on_page_load(move |_window, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                    && probe_load_url_counts(payload.url())
+                {
+                    publish_walk_load(&label_for_load, epoch);
+                }
+            })
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_download(|_, _| false)
+            .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let root = match local_data_dir(app) {
+            Ok(root) => root,
+            Err(err) => {
+                clear_walk_load(&target.webview_label);
+                return Err(err);
+            }
+        };
+        let dir = match session_dir_for(&root, &target.store_id) {
+            Ok(dir) => dir,
+            Err(err) => {
+                clear_walk_load(&target.webview_label);
+                return Err(err);
+            }
+        };
+        if !session_dir_is_safe_for(&root, &dir, &target.store_id) {
+            clear_walk_load(&target.webview_label);
+            return Err("セッションの場所が不正です".into());
+        }
+        if create_session_dir(&dir).is_err() {
+            clear_walk_load(&target.webview_label);
+            return Err("読み込みの準備ができません".to_string());
+        }
+        builder = builder.data_directory(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let store_bytes = match db::macos_data_store_bytes(&target.store_id) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                clear_walk_load(&target.webview_label);
+                return Err(err);
+            }
+        };
+        builder = builder
+            .data_store_identifier(store_bytes)
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
+    }
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(_) => {
+            clear_walk_load(&target.webview_label);
+            return Err("読み込み用のブラウザを開けません".to_string());
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Err(err) = crate::browser_linux::remember_profile(&target.account_id, window.as_ref()) {
+        clear_walk_load(&target.webview_label);
+        return Err(err);
+    }
+    let _ = window.hide();
+    Ok(epoch)
+}
+
+async fn destroy_walk_view(app: &AppHandle, label: &str) {
+    clear_walk_load(label);
+    let label_owned = label.to_string();
+    let _ = dispatch_ui(app.clone(), move |handle| {
+        if let Some(window) = handle.get_webview_window(&label_owned) {
+            let _ = window.destroy();
+        } else if let Some(view) = handle.get_webview(&label_owned) {
+            let _ = view.close();
+        }
+        Ok(())
+    })
+    .await;
+    clear_walk_load(label);
+    #[cfg(not(target_os = "macos"))]
+    let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)))
+        .await;
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1770,13 +2760,13 @@ fn arrived_href(
 }
 
 /// 移動を頼む直前に、今の文書へ印を付ける。読めないページなら印は付けずに進める。
-async fn mark_walk_page_left(app: &AppHandle) {
-    let Ok(label) = pinned_walk_tab(app) else {
+async fn mark_walk_page_left(app: &AppHandle, target: &WalkTarget) {
+    if target.ensure_valid().is_err() {
         return;
-    };
+    }
     let _ = eval_label_within(
         app,
-        &label,
+        &target.webview_label,
         LEAVE_MARK_JS.to_string(),
         Duration::from_secs(3),
     )
@@ -1806,12 +2796,13 @@ async fn pause_for(total: Duration) {
 /// if it still cannot be read the page is not read: an unconfirmed page is never trusted.
 async fn confirm_walk_page(
     app: &AppHandle,
+    walk_target: &WalkTarget,
     href: &str,
     target: &Url,
     same: fn(&str, &Url) -> bool,
 ) -> Result<(), String> {
-    let label = pinned_walk_tab(app)?;
-    confirm_native_page(app, label, href, target, same).await
+    walk_target.ensure_valid()?;
+    confirm_native_page(app, walk_target.webview_label.clone(), href, target, same).await
 }
 
 const NATIVE_URL_UNREAD: &str =
@@ -1827,7 +2818,7 @@ async fn native_url_of(app: &AppHandle, label: String) -> Result<Option<Url>, St
         } else {
             handle
                 .get_webview(&label)
-                .ok_or("ブラウザが開いていません")?
+                .ok_or("読み込み用のブラウザが閉じられました")?
         };
         Ok(crate::browser_url::current_url(&view).ok())
     })
@@ -1885,9 +2876,13 @@ fn native_page_matches(
         && same(href, target)
 }
 
-async fn eval_booth(app: &AppHandle, script: String) -> Result<String, String> {
-    let label = pinned_walk_tab(app)?;
-    eval_label(app, &label, script).await
+async fn eval_booth(
+    app: &AppHandle,
+    target: &WalkTarget,
+    script: String,
+) -> Result<String, String> {
+    target.ensure_valid()?;
+    eval_label(app, &target.webview_label, script).await
 }
 
 async fn eval_label(app: &AppHandle, label: &str, script: String) -> Result<String, String> {
@@ -1940,53 +2935,135 @@ fn account_budget(started: std::time::Instant) -> Duration {
 /// https://github.com/tauri-apps/wry/blob/wry-v0.57.0/src/wkwebview/mod.rs#L723
 /// macOS 以外は読み終わったら隠した窓を捨てる。クッキーは読まない。
 pub async fn read_booth_account(app: AppHandle) -> Result<crate::quiet::BoothAccount, String> {
+    let default_id = default_account_id_cached(&app);
+    read_booth_account_for(app, default_id).await
+}
+
+pub async fn read_booth_account_for(
+    app: AppHandle,
+    account_id: String,
+) -> Result<crate::quiet::BoothAccount, String> {
     browser_enabled(&app)?;
-    let _turn = ProbeTurn::acquire()
+    let _turn = ProbeTurn::acquire_for(&account_id)
         .await
         .map_err(|_| ACCOUNT_UNCONFIRMED.to_string())?;
-    if SESSION_CLEARING.load(Ordering::SeqCst) {
+    if account_is_clearing(&account_id) {
         return Err(ACCOUNT_UNCONFIRMED.into());
     }
+    let store_id = store_id_for_account(&app, &account_id)?;
     let started = std::time::Instant::now();
-    let resident = account_probe_is_resident();
+    let alongside = account_probe_can_run_alongside_visible();
+    let resident = account_probe_is_resident_for(&app, &account_id);
+    let probe_label = probe_label_for(&account_id);
+    let acc_for_plan = account_id.clone();
+    let label_for_plan = probe_label.clone();
     let plan = dispatch_ui(app.clone(), move |handle| {
-        Ok(plan_account_probe(
+        Ok(plan_account_probe_for(
+            alongside,
             resident,
-            SESSION_CLEARING.load(Ordering::SeqCst),
-            crate::browser_surface::host_window(handle).is_some(),
-            handle.get_webview(PROBE_LABEL).is_some(),
-            probe_process_is_dead(),
+            account_is_clearing(&acc_for_plan),
+            crate::browser_surface::has_live_tab_for_account(handle, &acc_for_plan),
+            handle.get_webview(&label_for_plan).is_some(),
+            probe_process_is_dead_for(&acc_for_plan),
         ))
     })
     .await?;
+    let walk_deferred = !alongside
+        && active_walk_account().as_deref() == Some(account_id.as_str())
+        && matches!(plan, AccountProbePlan::Create | AccountProbePlan::Recreate);
     let result = match plan {
         AccountProbePlan::Blocked => Err(ACCOUNT_UNCONFIRMED.into()),
-        AccountProbePlan::Visible => read_visible_account(&app, started).await,
-        AccountProbePlan::Create => read_created_probe(&app, started).await,
-        AccountProbePlan::Reuse => read_reused_probe(&app, started).await,
-        AccountProbePlan::Recreate => rebuild_probe_and_read(&app, started).await,
+        AccountProbePlan::Visible => read_visible_account(&app, &account_id, started).await,
+        AccountProbePlan::Create | AccountProbePlan::Recreate if walk_deferred => {
+            Err("巡回中のため確認を保留しました".into())
+        }
+        AccountProbePlan::Create => read_created_probe(&app, &account_id, &store_id, started).await,
+        AccountProbePlan::Reuse => read_reused_probe(&app, &account_id, &store_id, started).await,
+        AccountProbePlan::Recreate => {
+            rebuild_probe_and_read(&app, &account_id, &store_id, started).await
+        }
     };
-    if drop_probe_after_account_read(resident)
+    if !walk_deferred
+        && drop_probe_after_account_read(resident)
         && matches!(plan, AccountProbePlan::Create | AccountProbePlan::Recreate)
     {
-        destroy_probe(&app).await;
+        destroy_probe_for(&app, &account_id).await;
     }
     if resident && !matches!(plan, AccountProbePlan::Blocked) {
-        park_resident_probe(&app).await;
+        park_resident_probe(&app, &account_id).await;
     }
     match &result {
-        Ok(_) => browser_log(&app, "アカウントを確認しました"),
-        Err(_) => browser_log(&app, "アカウントを確認できません"),
+        Ok(account) => {
+            if account.logged_in {
+                let acc_for_db = account_id.clone();
+                let acct_clone = account.clone();
+                match with_db(&app, move |connection| {
+                    db::record_booth_account_identity(connection, &acc_for_db, &acct_clone)
+                })
+                .await
+                {
+                    Ok((change, dup_name)) => {
+                        let different_user =
+                            matches!(change, db::AccountIdentityChange::DifferentUser { .. });
+                        if different_user {
+                            let new_gen = bump_account_generation(&account_id);
+                            crate::browser_surface::rebind_account_tabs_generation(
+                                &account_id,
+                                new_gen,
+                            );
+                            set_account_identity_confirmed(&account_id, false);
+                            let _ = app.emit(
+                                "booth-account-notice",
+                                "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
+                            );
+                        } else {
+                            set_account_identity_confirmed(&account_id, true);
+                        }
+                        if let Some(dup) = dup_name {
+                            let _ = app.emit(
+                                "booth-account-notice",
+                                format!("すでに登録されている「{dup}」と同じ BOOTH アカウントでログインしています"),
+                            );
+                        }
+                        if !matches!(change, db::AccountIdentityChange::Unchanged) {
+                            let _ = refresh_account_cache(&app);
+                        }
+                    }
+                    Err(_) => {
+                        set_account_identity_confirmed(&account_id, false);
+                    }
+                }
+            } else {
+                // Site-side logout: suspend incremental trust until re-confirmed.
+                set_account_identity_confirmed(&account_id, false);
+            }
+            browser_log(
+                &app,
+                &format!(
+                    "アカウントを確認しました ({})",
+                    account_log_tag(&account_id)
+                ),
+            );
+        }
+        Err(_) => browser_log(
+            &app,
+            &format!(
+                "アカウントを確認できません ({})",
+                account_log_tag(&account_id)
+            ),
+        ),
     }
     result
 }
 
 async fn read_visible_account(
     app: &AppHandle,
+    account_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
-    let label = dispatch_ui(app.clone(), |handle| {
-        crate::browser_surface::booth_view(handle)
+    let acc = account_id.to_string();
+    let label = dispatch_ui(app.clone(), move |handle| {
+        crate::browser_surface::booth_view_for_account(handle, &acc)
             .map(|view| view.label().to_string())
             .ok_or_else(|| ACCOUNT_UNCONFIRMED.to_string())
     })
@@ -1996,55 +3073,76 @@ async fn read_visible_account(
 
 async fn read_created_probe(
     app: &AppHandle,
+    account_id: &str,
+    store_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
-    let result = open_and_read_once(app, started).await;
-    if result.is_err() && account_probe_is_resident() && probe_process_is_dead() {
+    let result = open_and_read_once(app, account_id, store_id, started).await;
+    if result.is_err()
+        && account_probe_is_resident_for(app, account_id)
+        && probe_process_is_dead_for(account_id)
+    {
         browser_log(app, "確認用のプロセスが終了したので作り直します");
-        return rebuild_probe_and_read(app, started).await;
+        return rebuild_probe_and_read(app, account_id, store_id, started).await;
     }
     result
 }
 
 async fn open_and_read_once(
     app: &AppHandle,
+    account_id: &str,
+    store_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
-    if SESSION_CLEARING.load(Ordering::SeqCst) {
+    if account_is_clearing(account_id) {
         return Err(ACCOUNT_UNCONFIRMED.into());
     }
     let library = Url::parse(LIBRARY_URL).map_err(|_| "ページのURLを読めません".to_string())?;
+    let acc_for_ui = account_id.to_string();
+    let store_for_ui = store_id.to_string();
     let opened = dispatch_ui(app.clone(), move |handle| {
-        open_profile_probe(handle, library)
+        open_profile_probe(handle, &acc_for_ui, &store_for_ui, library)
     })
     .await?;
     let Some(epoch) = opened else {
         return Err(ACCOUNT_UNCONFIRMED.into());
     };
-    wait_for_probe_load(ProbeLoadWait::Epoch(epoch), account_budget(started)).await?;
-    read_settled_account(app, PROBE_LABEL, started, false).await
+    wait_for_probe_load(
+        account_id,
+        ProbeLoadWait::Epoch(epoch),
+        account_budget(started),
+    )
+    .await?;
+    let label = probe_label_for(account_id);
+    read_settled_account(app, &label, started, false).await
 }
 
 async fn read_reused_probe(
     app: &AppHandle,
+    account_id: &str,
+    store_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
-    let result = reload_resident_probe(app, started).await;
-    if result.is_err() && (probe_process_is_dead() || probe_window_is_gone(app).await) {
+    let result = reload_resident_probe(app, account_id, started).await;
+    if result.is_err()
+        && (probe_process_is_dead_for(account_id) || probe_window_is_gone(app, account_id).await)
+    {
         browser_log(app, "確認用のプロセスが終了したので作り直します");
-        return rebuild_probe_and_read(app, started).await;
+        return rebuild_probe_and_read(app, account_id, store_id, started).await;
     }
     result
 }
 
 async fn reload_resident_probe(
     app: &AppHandle,
+    account_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
     let budget = account_budget(started);
+    let label = probe_label_for(account_id);
     let marked = eval_label_within(
         app,
-        PROBE_LABEL,
+        &label,
         PROBE_MARK_JS.to_string(),
         budget.min(Duration::from_secs(3)),
     )
@@ -2052,36 +3150,47 @@ async fn reload_resident_probe(
     if !matches!(marked, Ok(ref value) if value.contains("true")) {
         return Err(ACCOUNT_UNCONFIRMED.into());
     }
-    let after = current_probe_load();
+    let after = current_probe_load_for(account_id);
     let script = probe_reload_script();
+    let label_for_ui = label.clone();
     dispatch_ui(app.clone(), move |handle| {
         let window = handle
-            .get_webview(PROBE_LABEL)
+            .get_webview(&label_for_ui)
             .ok_or_else(|| "ブラウザが開いていません".to_string())?;
         window
             .eval(script)
             .map_err(|err| format!("ページを開けません: {err}"))
     })
     .await?;
-    wait_for_probe_load(ProbeLoadWait::NewerThan(after), account_budget(started)).await?;
-    read_settled_account(app, PROBE_LABEL, started, true).await
+    wait_for_probe_load(
+        account_id,
+        ProbeLoadWait::NewerThan(after),
+        account_budget(started),
+    )
+    .await?;
+    read_settled_account(app, &label, started, true).await
 }
 
 async fn rebuild_probe_and_read(
     app: &AppHandle,
+    account_id: &str,
+    store_id: &str,
     started: std::time::Instant,
 ) -> Result<crate::quiet::BoothAccount, String> {
-    destroy_probe(app).await;
-    open_and_read_once(app, started).await
+    destroy_probe_for(app, account_id).await;
+    open_and_read_once(app, account_id, store_id, started).await
 }
 
-/// 読み終えた常駐 `booth-probe` を `about:blank` へ移し、ページ側のメモリを解放する。
+/// 読み終えた常駐確認用 WebView を `about:blank` へ移し、ページ側のメモリを解放する。
 /// 確認の成否は変えず、消去中やプロセス終了後は触らない。
-async fn park_resident_probe(app: &AppHandle) {
-    let _ = dispatch_ui(app.clone(), |handle| {
-        if !SESSION_CLEARING.load(Ordering::SeqCst)
-            && !probe_process_is_dead()
-            && let Some(window) = handle.get_webview(PROBE_LABEL)
+async fn park_resident_probe(app: &AppHandle, account_id: &str) {
+    let acc = account_id.to_string();
+    let label = probe_label_for(account_id);
+    let _ = dispatch_ui(app.clone(), move |handle| {
+        if !(SESSION_CLEARING.load(Ordering::SeqCst) && acc == db::DEFAULT_ACCOUNT_ID)
+            && !account_is_clearing(&acc)
+            && !probe_process_is_dead_for(&acc)
+            && let Some(window) = handle.get_webview(&label)
         {
             let _ = window.eval(probe_park_script());
         }
@@ -2090,9 +3199,10 @@ async fn park_resident_probe(app: &AppHandle) {
     .await;
 }
 
-async fn probe_window_is_gone(app: &AppHandle) -> bool {
-    dispatch_ui(app.clone(), |handle| {
-        Ok(handle.get_webview(PROBE_LABEL).is_none())
+async fn probe_window_is_gone(app: &AppHandle, account_id: &str) -> bool {
+    let label = probe_label_for(account_id);
+    dispatch_ui(app.clone(), move |handle| {
+        Ok(handle.get_webview(&label).is_none())
     })
     .await
     .unwrap_or(true)
@@ -2100,22 +3210,36 @@ async fn probe_window_is_gone(app: &AppHandle) -> bool {
 
 /// 読み込み完了まで待つ。UI スレッドでは待たない。URL はログに残さない。
 /// 新しく作った窓は、その世代の完了だけを見る。古い窓の完了ではスクリプトを走らせない。
-async fn wait_for_probe_load(wait: ProbeLoadWait, timeout: Duration) -> Result<(), String> {
+async fn wait_for_probe_load(
+    account_id: &str,
+    wait: ProbeLoadWait,
+    timeout: Duration,
+) -> Result<(), String> {
     if timeout.is_zero() {
         return Err(ACCOUNT_UNCONFIRMED.into());
     }
-    if probe_load_arrived(wait) {
+    if probe_load_arrived_for(account_id, wait) {
         return Ok(());
     }
-    let receiver = subscribe_probe_load();
-    if probe_load_arrived(wait) {
+    if probe_load_aborted_for(account_id, wait) {
+        return Err(ACCOUNT_UNCONFIRMED.into());
+    }
+    let receiver = subscribe_probe_load_for(account_id);
+    if probe_load_arrived_for(account_id, wait) {
         return Ok(());
     }
+    if probe_load_aborted_for(account_id, wait) {
+        return Err(ACCOUNT_UNCONFIRMED.into());
+    }
+    let acc = account_id.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let started = std::time::Instant::now();
         loop {
-            if probe_load_arrived(wait) {
+            if probe_load_arrived_for(&acc, wait) {
                 return Ok(());
+            }
+            if probe_load_aborted_for(&acc, wait) {
+                return Err(ACCOUNT_UNCONFIRMED.to_string());
             }
             let remaining = timeout.saturating_sub(started.elapsed());
             if remaining.is_zero() {
@@ -2125,7 +3249,7 @@ async fn wait_for_probe_load(wait: ProbeLoadWait, timeout: Duration) -> Result<(
                 Ok(()) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    if probe_load_arrived(wait) {
+                    if probe_load_arrived_for(&acc, wait) {
                         return Ok(());
                     }
                     return Err(ACCOUNT_UNCONFIRMED.to_string());
@@ -2177,53 +3301,251 @@ async fn read_settled_account(
     }
 }
 
+const WALK_DIFFERENT_USER_NOTICE: &str = "別の BOOTH アカウントでログインされていたため、この枠の取り込み履歴をリセットしました。もう一度やり直してください";
+const WALK_IDENTITY_UNVERIFIED_NOTICE: &str = "ログイン中の BOOTH アカウントを確認できなかったため、保存せずに中止しました。時間をおいてもう一度お試しください";
+const WALK_INCOMPLETE_GAP_NOTICE: &str = "一部のページを読み取れなかったため、既存の所有情報は維持しました。時間をおいてもう一度お試しください";
+const WALK_SKIPPED_PRODUCTS_NOTICE: &str =
+    "一部の商品を保存できなかったため、既存の所有情報は維持しました";
+const WALK_GENERATION_MISMATCH_ERROR: &str =
+    "アカウントの状態が変わったため、ライブラリの読み直しを中止しました。もう一度お試しください";
+const WALK_IDENTITY_ATTEMPTS: usize = 10;
+const WALK_IDENTITY_POLL: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WalkIdentityCheck {
+    Confirmed,
+    LoggedOut,
+    Unverified(String),
+    DifferentUser(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WalkIdentityPollStep {
+    LoggedIn(crate::quiet::BoothAccount),
+    LoggedOut,
+    Retry,
+    StopUnverified,
+}
+
+fn advance_walk_identity_poll(
+    reading: Result<crate::quiet::AccountReading, String>,
+    logged_out_streak: &mut u8,
+) -> WalkIdentityPollStep {
+    match reading {
+        Ok(crate::quiet::AccountReading::Account(account)) if account.logged_in => {
+            *logged_out_streak = 0;
+            WalkIdentityPollStep::LoggedIn(account)
+        }
+        Ok(crate::quiet::AccountReading::Account(_))
+        | Ok(crate::quiet::AccountReading::LoginPage) => {
+            *logged_out_streak = logged_out_streak.saturating_add(1);
+            if *logged_out_streak >= 2 {
+                WalkIdentityPollStep::LoggedOut
+            } else {
+                WalkIdentityPollStep::Retry
+            }
+        }
+        Ok(crate::quiet::AccountReading::Blocked) => {
+            *logged_out_streak = 0;
+            WalkIdentityPollStep::StopUnverified
+        }
+        Ok(crate::quiet::AccountReading::Pending) | Err(_) => {
+            *logged_out_streak = 0;
+            WalkIdentityPollStep::Retry
+        }
+    }
+}
+
+fn check_expected_generation(
+    expected_generation: Option<u64>,
+    current_generation: u64,
+) -> Result<(), String> {
+    if let Some(expected) = expected_generation
+        && expected != current_generation
+    {
+        return Err(WALK_GENERATION_MISMATCH_ERROR.to_string());
+    }
+    Ok(())
+}
+
+async fn pause_walk_for(target: &WalkTarget, total: Duration) {
+    let slice = Duration::from_millis(50);
+    let mut waited = Duration::ZERO;
+    while waited < total {
+        if target.ensure_valid().is_err() {
+            return;
+        }
+        let step = slice.min(total - waited);
+        let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(step)).await;
+        waited += step;
+    }
+}
+
+/// 巡回の初回ページで、`accounts.booth.pm` のヘッダからログイン中のアカウントを確認する。
+/// 確認できたときだけ `WalkIdentityCheck::Confirmed` を返し、未ログイン・別ユーザー・確認失敗を明示的に区別する。
+async fn verify_walk_identity(
+    app: &AppHandle,
+    walk_target: &WalkTarget,
+    href: &str,
+) -> WalkIdentityCheck {
+    if walk_target.ensure_valid().is_err() {
+        return WalkIdentityCheck::Unverified(WALK_CANCELLED.to_string());
+    }
+    let is_accounts_booth = Url::parse(href)
+        .ok()
+        .is_some_and(|url| url.scheme() == "https" && url.host_str() == Some("accounts.booth.pm"));
+    if !is_accounts_booth {
+        set_account_identity_confirmed(&walk_target.account_id, false);
+        return WalkIdentityCheck::Unverified(WALK_IDENTITY_UNVERIFIED_NOTICE.to_string());
+    }
+    let mut logged_out_streak = 0u8;
+    let mut found_account: Option<crate::quiet::BoothAccount> = None;
+    for attempt in 0..WALK_IDENTITY_ATTEMPTS {
+        if walk_target.ensure_valid().is_err() {
+            return WalkIdentityCheck::Unverified(WALK_CANCELLED.to_string());
+        }
+        let reading = match eval_label_within(
+            app,
+            &walk_target.webview_label,
+            crate::quiet::account_script().to_string(),
+            Duration::from_secs(5),
+        )
+        .await
+        {
+            Ok(raw) => crate::quiet::classify_account_eval(&raw),
+            Err(err) => Err(err),
+        };
+        match advance_walk_identity_poll(reading, &mut logged_out_streak) {
+            WalkIdentityPollStep::LoggedIn(account) => {
+                found_account = Some(account);
+                break;
+            }
+            WalkIdentityPollStep::LoggedOut => {
+                set_account_identity_confirmed(&walk_target.account_id, false);
+                return WalkIdentityCheck::LoggedOut;
+            }
+            WalkIdentityPollStep::StopUnverified => {
+                break;
+            }
+            WalkIdentityPollStep::Retry => {
+                if attempt + 1 < WALK_IDENTITY_ATTEMPTS {
+                    pause_walk_for(walk_target, WALK_IDENTITY_POLL).await;
+                }
+            }
+        }
+    }
+    if walk_target.ensure_valid().is_err() {
+        return WalkIdentityCheck::Unverified(WALK_CANCELLED.to_string());
+    }
+    let Some(account) = found_account else {
+        set_account_identity_confirmed(&walk_target.account_id, false);
+        return WalkIdentityCheck::Unverified(WALK_IDENTITY_UNVERIFIED_NOTICE.to_string());
+    };
+    let acc_for_db = walk_target.account_id.clone();
+    let acct_clone = account.clone();
+    let generation = walk_target.generation;
+    match with_db(app, move |connection| {
+        if !account_generation_matches(&acc_for_db, generation) {
+            return Err(WALK_CANCELLED.to_string());
+        }
+        db::record_booth_account_identity(connection, &acc_for_db, &acct_clone)
+    })
+    .await
+    {
+        Ok((change, dup_name)) => {
+            if matches!(change, db::AccountIdentityChange::DifferentUser { .. }) {
+                let new_gen = bump_account_generation(&walk_target.account_id);
+                crate::browser_surface::rebind_account_tabs_generation(
+                    &walk_target.account_id,
+                    new_gen,
+                );
+                set_account_identity_confirmed(&walk_target.account_id, false);
+                let _ = app.emit(
+                    "booth-account-notice",
+                    "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
+                );
+                let _ = refresh_account_cache(app);
+                return WalkIdentityCheck::DifferentUser(WALK_DIFFERENT_USER_NOTICE.to_string());
+            }
+            if let Some(dup) = dup_name {
+                let _ = app.emit(
+                    "booth-account-notice",
+                    format!(
+                        "すでに登録されている「{dup}」と同じ BOOTH アカウントでログインしています"
+                    ),
+                );
+            }
+            if !matches!(change, db::AccountIdentityChange::Unchanged) {
+                let _ = refresh_account_cache(app);
+            }
+            set_account_identity_confirmed(&walk_target.account_id, true);
+            WalkIdentityCheck::Confirmed
+        }
+        Err(err) => {
+            if walk_target.ensure_valid().is_err() || err == WALK_CANCELLED {
+                return WalkIdentityCheck::Unverified(WALK_CANCELLED.to_string());
+            }
+            set_account_identity_confirmed(&walk_target.account_id, false);
+            WalkIdentityCheck::Unverified(WALK_IDENTITY_UNVERIFIED_NOTICE.to_string())
+        }
+    }
+}
+
 async fn navigate_booth(
     app: &AppHandle,
+    target: &WalkTarget,
     url: url::Url,
     section: WalkSection,
     page: u32,
-) -> Result<(), String> {
+    allow_create: bool,
+) -> Result<Option<u64>, String> {
+    target.ensure_valid()?;
     let label = section_label(section);
+    let target_clone = target.clone();
     dispatch_ui(app.clone(), move |handle| {
-        if crate::browser_surface::host_window(handle).is_none() {
-            open_browser(handle)?;
-        }
         browser_enabled(handle)?;
-        let id = pinned_walk_tab(handle)?;
-        let window = handle
-            .get_webview(&id)
-            .ok_or_else(|| "ブラウザが開いていません".to_string())?;
+        target_clone.ensure_valid()?;
         browser_log(
             handle,
             &format!("{label} の {page} ページ目を開きます {}", public_url(&url)),
         );
-        window
-            .navigate(url)
-            .map_err(|err| format!("ページを開けません: {err}"))
+        if let Some(window) = handle.get_webview(&target_clone.webview_label) {
+            window
+                .navigate(url)
+                .map_err(|err| format!("ページを開けません: {err}"))?;
+            Ok(None)
+        } else if allow_create {
+            open_walk_view(handle, &target_clone, url).map(Some)
+        } else {
+            Err("読み込み用のブラウザが閉じられました".to_string())
+        }
     })
     .await
 }
 
-async fn wait_until_settled(app: &AppHandle, target: &url::Url) -> Result<String, String> {
-    wait_until_page(app, target, same_library_page, settled_stop).await
+async fn wait_until_settled(
+    app: &AppHandle,
+    walk_target: &WalkTarget,
+    target: &url::Url,
+) -> Result<String, String> {
+    wait_until_page(app, walk_target, target, same_library_page, settled_stop).await
 }
 
 /// 移動先に着いて読み込みが終わるか、止めるべきページ（ログイン、年齢確認）に着くまで待つ。
 async fn wait_until_page(
     app: &AppHandle,
+    walk_target: &WalkTarget,
     target: &url::Url,
     same: fn(&str, &url::Url) -> bool,
     stop: fn(&str) -> Option<WalkStop>,
 ) -> Result<String, String> {
     let started = std::time::Instant::now();
     loop {
-        if walk_cancel_requested() {
-            return Err(WALK_CANCELLED.into());
-        }
+        walk_target.ensure_valid()?;
         if started.elapsed() > Duration::from_secs(20) {
             return Err("ページの読み込みがタイムアウトしました。もう一度お試しください".into());
         }
-        let raw = eval_booth(app, PROBE_JS.to_string()).await?;
+        let raw = eval_booth(app, walk_target, PROBE_JS.to_string()).await?;
         if let Some(href) = arrived_href(parse_probe(&raw)?, target, same, stop) {
             return Ok(href);
         }
@@ -2233,17 +3555,26 @@ async fn wait_until_page(
 
 async fn read_library_page(
     app: &AppHandle,
+    walk_target: &WalkTarget,
     planned: &library_walk::PlannedPage,
+    allow_create: bool,
 ) -> Result<PageSnapshot, String> {
-    if walk_cancel_requested() {
-        return Err(WALK_CANCELLED.into());
+    walk_target.ensure_valid()?;
+    mark_walk_page_left(app, walk_target).await;
+    if let Some(epoch) = navigate_booth(
+        app,
+        walk_target,
+        planned.url.clone(),
+        planned.section,
+        planned.page,
+        allow_create,
+    )
+    .await?
+    {
+        wait_for_walk_load(walk_target, epoch, Duration::from_secs(15)).await?;
     }
-    mark_walk_page_left(app).await;
-    navigate_booth(app, planned.url.clone(), planned.section, planned.page).await?;
-    let href = wait_until_settled(app, &planned.url).await?;
-    if walk_cancel_requested() {
-        return Err(WALK_CANCELLED.into());
-    }
+    let href = wait_until_settled(app, walk_target, &planned.url).await?;
+    walk_target.ensure_valid()?;
     if walk_block_reason(&href).is_some() {
         return Ok(PageSnapshot {
             href,
@@ -2252,8 +3583,8 @@ async fn read_library_page(
             truncated: false,
         });
     }
-    confirm_walk_page(app, &href, &planned.url, same_library_page).await?;
-    let raw = eval_booth(app, walk_page_script()).await?;
+    confirm_walk_page(app, walk_target, &href, &planned.url, same_library_page).await?;
+    let raw = eval_booth(app, walk_target, walk_page_script()).await?;
     let mut snapshot = parse_walk_snapshot(&raw)?;
     if snapshot.href.is_empty() {
         snapshot.href = href;
@@ -2274,14 +3605,51 @@ pub async fn import_library_with_mode(
     app: AppHandle,
     incremental: bool,
 ) -> Result<LibraryWalkReport, String> {
+    import_library_with_mode_for(app, incremental, None).await
+}
+
+pub async fn import_library_with_mode_for(
+    app: AppHandle,
+    incremental: bool,
+    explicit_account_id: Option<String>,
+) -> Result<LibraryWalkReport, String> {
+    import_library_with_mode_for_generation(app, incremental, explicit_account_id, None).await
+}
+
+pub async fn import_library_with_mode_for_generation(
+    app: AppHandle,
+    incremental: bool,
+    explicit_account_id: Option<String>,
+    expected_generation: Option<u64>,
+) -> Result<LibraryWalkReport, String> {
     browser_enabled(&app)?;
     if download_job_armed() {
         return Err(db::BROWSER_BUSY_MESSAGE.into());
     }
+    let account_id = explicit_account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_account_id_cached(&app));
+    if account_is_clearing(&account_id) {
+        return Err("ログアウト中です".into());
+    }
+    let store_id = store_id_for_account(&app, &account_id)?;
+    let generation = account_generation(&account_id);
+    check_expected_generation(expected_generation, generation)?;
     if WALK_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(walk_busy_message().into());
     }
-    let _guard = WalkRunningGuard;
+    *WALK_ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = Some(account_id.clone());
+    let walk_target = WalkTarget {
+        account_id: account_id.clone(),
+        store_id,
+        generation,
+        webview_label: walk_label_for(&account_id),
+    };
+    *WALK_TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some(walk_target.webview_label.clone());
+    let guard = WalkRunningGuard;
     let progress = ProgressGuard::new(app.clone(), "browser-library");
     let page_delay = {
         let state = app.state::<crate::AppState>();
@@ -2291,26 +3659,115 @@ pub async fn import_library_with_mode(
             .map_err(|_| "データベースをロックできません".to_string())?;
         Duration::from_millis(db::booth_page_interval_ms(&connection)?)
     };
-    let known = if incremental {
-        with_db(&app, |connection| db::known_library_files(connection)).await?
-    } else {
-        std::collections::HashMap::new()
+    WALK_CANCEL.store(false, Ordering::SeqCst);
+    release_probe_for_walk(&app, &account_id).await;
+    browser_log(
+        &app,
+        &format!(
+            "ライブラリの読み込みを開始 ({})",
+            account_log_tag(&account_id)
+        ),
+    );
+    let mut effective_incremental = false;
+    let mut identity_confirmed = false;
+    let mut machine = WalkMachine::new();
+    let mut walk_view_created = false;
+    let first_planned = library_walk::PlannedPage {
+        url: library_walk::library_walk_url(WalkSection::Library, 1)?,
+        pause: false,
+        section: WalkSection::Library,
+        page: 1,
+        last_page: 1,
     };
-    let effective_incremental = incremental && !known.is_empty();
+    emit_walk_progress(
+        &progress,
+        0,
+        0,
+        &library_walk::progress_line(WalkSection::Library, 1, 1, 0, 0, 0, 0),
+    );
+    if walk_target.ensure_valid().is_err() {
+        machine.cancel();
+    } else if let Some(reason) = walk_block_reason(first_planned.url.as_str()) {
+        machine.stop_for(reason);
+    } else {
+        match read_library_page(&app, &walk_target, &first_planned, true).await {
+            Ok(first_snapshot) => {
+                walk_view_created = true;
+                if let Some(reason) = walk_block_reason(&first_snapshot.href) {
+                    machine.stop_for(reason);
+                } else {
+                    match verify_walk_identity(&app, &walk_target, &first_snapshot.href).await {
+                        WalkIdentityCheck::Confirmed => {
+                            identity_confirmed = true;
+                            let acc_for_mode = account_id.clone();
+                            let mode_result = with_db(&app, move |connection| {
+                                if !account_generation_matches(&acc_for_mode, generation) {
+                                    return Err(WALK_CANCELLED.into());
+                                }
+                                let walk_complete =
+                                    db::account_library_walk_complete(connection, &acc_for_mode)?;
+                                let known = if incremental && walk_complete {
+                                    db::known_library_files_for_account(connection, &acc_for_mode)?
+                                } else {
+                                    HashMap::new()
+                                };
+                                Ok((walk_complete, known))
+                            })
+                            .await;
+                            match mode_result {
+                                Ok((walk_complete, known)) => {
+                                    effective_incremental =
+                                        incremental && walk_complete && !known.is_empty();
+                                    machine = if effective_incremental {
+                                        WalkMachine::new_incremental(known)
+                                    } else {
+                                        WalkMachine::new()
+                                    };
+                                    let _ = machine.plan();
+                                    machine.accept(first_snapshot);
+                                }
+                                Err(err)
+                                    if err == WALK_CANCELLED
+                                        || walk_target.ensure_valid().is_err() =>
+                                {
+                                    machine.cancel();
+                                }
+                                Err(err) => {
+                                    machine.fail(err);
+                                }
+                            }
+                        }
+                        WalkIdentityCheck::LoggedOut => {
+                            machine.stop_for(WalkStop::Login);
+                        }
+                        WalkIdentityCheck::DifferentUser(msg) => {
+                            machine.fail(msg);
+                        }
+                        WalkIdentityCheck::Unverified(msg) => {
+                            if walk_target.ensure_valid().is_err() {
+                                machine.cancel();
+                            } else {
+                                machine.fail(msg);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() => {
+                machine.cancel();
+            }
+            Err(err) => {
+                machine.fail(err);
+            }
+        }
+    }
     let mode_label = if effective_incremental {
         "ライブラリの新着確認"
     } else {
         "ライブラリ全取得"
     };
-    WALK_CANCEL.store(false, Ordering::SeqCst);
-    browser_log(&app, &format!("{mode_label}を開始"));
-    let mut machine = if effective_incremental {
-        WalkMachine::new_incremental(known)
-    } else {
-        WalkMachine::new()
-    };
-    loop {
-        if walk_cancel_requested() {
+    while !machine.stopped() {
+        if !identity_confirmed || walk_target.ensure_valid().is_err() {
             machine.cancel();
             break;
         }
@@ -2320,12 +3777,12 @@ pub async fn import_library_with_mode(
         let line = machine.progress_line_for(&planned);
         emit_walk_progress(&progress, 0, 0, &line);
         if planned.pause {
-            if walk_cancel_requested() {
+            if walk_target.ensure_valid().is_err() {
                 machine.cancel();
                 break;
             }
-            pause_for(page_delay).await;
-            if walk_cancel_requested() {
+            pause_walk_for(&walk_target, page_delay).await;
+            if walk_target.ensure_valid().is_err() {
                 machine.cancel();
                 break;
             }
@@ -2334,9 +3791,13 @@ pub async fn import_library_with_mode(
             machine.stop_for(reason);
             break;
         }
-        match read_library_page(&app, &planned).await {
-            Ok(snapshot) => machine.accept(snapshot),
-            Err(err) if err == WALK_CANCELLED || walk_cancel_requested() => {
+        let allow_create = !walk_view_created;
+        match read_library_page(&app, &walk_target, &planned, allow_create).await {
+            Ok(snapshot) => {
+                walk_view_created = true;
+                machine.accept(snapshot);
+            }
+            Err(err) if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() => {
                 machine.cancel();
                 break;
             }
@@ -2345,11 +3806,10 @@ pub async fn import_library_with_mode(
                 break;
             }
         }
-        if machine.stopped() {
-            break;
-        }
     }
+    destroy_walk_view(&app, &walk_target.webview_label).await;
     let collected = machine.collected();
+    let needs_login_open = matches!(collected.stop, WalkStop::Login);
     let mut report = LibraryWalkReport {
         products: collected.product_count(),
         files: collected.files,
@@ -2358,7 +3818,19 @@ pub async fn import_library_with_mode(
         pages: collected.pages,
         cancelled: collected.stop == WalkStop::Cancelled,
         notice: match collected.stop {
-            WalkStop::Login => WALK_LOGIN_NOTICE.to_string(),
+            WalkStop::Login => {
+                let multi = account_meta_cache()
+                    .as_ref()
+                    .is_some_and(|s| s.accounts.len() > 1);
+                if multi {
+                    let name = account_display_name(&app, &account_id);
+                    format!(
+                        "「{name}」のログインの期限が切れているか、ライブラリのページではありません。内蔵ブラウザでログインしてから、もう一度実行してください"
+                    )
+                } else {
+                    WALK_LOGIN_NOTICE.to_string()
+                }
+            }
             WalkStop::AgeGate => db::BROWSER_AGE_MESSAGE.to_string(),
             WalkStop::Failed => collected.error,
             WalkStop::Finished if collected.truncated => library_walk::TRUNCATED_NOTICE.to_string(),
@@ -2373,34 +3845,65 @@ pub async fn import_library_with_mode(
         scanned_files: 0,
         linked_files: 0,
     };
-    let authoritative =
-        !effective_incremental && collected.stop == WalkStop::Finished && !collected.truncated;
+    if collected.incomplete_gap && report.notice.is_empty() {
+        report.notice = WALK_INCOMPLETE_GAP_NOTICE.to_string();
+    }
+    let authoritative = identity_confirmed
+        && collected.authoritative_complete
+        && !collected.truncated
+        && account_generation_matches(&account_id, generation);
     let finished_walk_stop = collected.stop.clone();
-    if !collected.products.is_empty() {
+    if identity_confirmed
+        && (!collected.products.is_empty() || authoritative)
+        && account_generation_matches(&account_id, generation)
+    {
         let json = export_json(serde_json::Value::Array(collected.products));
         let app_for_db = app.clone();
+        let acc_for_db = account_id.clone();
         let imported = tauri::async_runtime::spawn_blocking(move || {
             let state = app_for_db.state::<crate::AppState>();
             let mut connection = state
                 .db
                 .lock()
                 .map_err(|_| "データベースをロックできません".to_string())?;
-            let report = db::import_export_json_with_mode(&mut connection, &json, authoritative)?;
+            if !account_generation_matches(&acc_for_db, generation) {
+                return Ok(None);
+            }
+            let report = db::import_export_json_for_origin(
+                &mut connection,
+                &json,
+                authoritative,
+                db::ImportOrigin::BuiltinAccount(&acc_for_db),
+            )?;
             let _ = crate::integration::record_import(&connection, "browser", &report);
-            if authoritative {
+            if authoritative && report.skipped == 0 {
                 let _ = crate::integration::mark_library_complete(&connection);
             } else if finished_walk_stop != WalkStop::Finished {
                 let _ = crate::integration::clear_library_complete(&connection);
             }
-            Ok::<_, String>(report)
+            Ok::<_, String>(Some(report))
         })
         .await
         .map_err(|err| format!("インポートを実行できません: {err}"))??;
-        report.inserted = imported.inserted;
-        report.updated = imported.updated;
-        report.unchanged = imported.unchanged;
-    } else if effective_incremental && collected.stop == WalkStop::Finished {
-        let _ = with_db(&app, |connection| {
+        if let Some(imported) = imported {
+            report.inserted = imported.inserted;
+            report.updated = imported.updated;
+            report.unchanged = imported.unchanged;
+            if imported.skipped > 0 && report.notice.is_empty() {
+                report.notice = WALK_SKIPPED_PRODUCTS_NOTICE.to_string();
+            }
+            let _ = refresh_account_cache(&app);
+        }
+    } else if identity_confirmed
+        && collected.stop == WalkStop::Finished
+        && account_generation_matches(&account_id, generation)
+    {
+        let acc_for_db = account_id.clone();
+        let _ = with_db(&app, move |connection| {
+            if !account_generation_matches(&acc_for_db, generation) {
+                return Ok(());
+            }
+            db::touch_account_library_import_at(connection, &acc_for_db)?;
             let empty = crate::model::ImportReport {
                 inserted: 0,
                 updated: 0,
@@ -2414,6 +3917,7 @@ pub async fn import_library_with_mode(
             crate::integration::record_import(connection, "browser", &empty)
         })
         .await;
+        let _ = refresh_account_cache(&app);
     }
     let summary = final_counts_line(
         report.products,
@@ -2424,7 +3928,7 @@ pub async fn import_library_with_mode(
     browser_log(&app, &format!("{mode_label} {summary}"));
     if report.cancelled {
         browser_log(&app, &format!("{mode_label}を中止しました"));
-    } else if report.notice == WALK_LOGIN_NOTICE {
+    } else if needs_login_open {
         browser_log(
             &app,
             &format!("ログインが必要なので、{mode_label}を止めました"),
@@ -2437,7 +3941,10 @@ pub async fn import_library_with_mode(
     } else if !report.notice.is_empty() {
         browser_log(&app, &format!("{mode_label}を止めました"));
     }
-    let skip_detail = report.cancelled || report.notice == db::BROWSER_AGE_MESSAGE;
+    let skip_detail = !identity_confirmed
+        || report.cancelled
+        || report.notice == db::BROWSER_AGE_MESSAGE
+        || !account_generation_matches(&account_id, generation);
     if !skip_detail {
         match fill_public_details(&app, &progress).await? {
             DetailFill::Done => {}
@@ -2451,6 +3958,15 @@ pub async fn import_library_with_mode(
                 }
             }
         }
+    }
+    // 排他ガードを解放してからログイン切れ時の対象枠タブを開く。
+    drop(guard);
+    if needs_login_open {
+        let acc_open = account_id.clone();
+        let _ = dispatch_ui(app.clone(), move |handle| {
+            crate::browser_surface::open_for_account(handle, &acc_open, Some(LIBRARY_URL))
+        })
+        .await;
     }
     if report.cancelled {
         progress.cancel(summary);
@@ -2573,20 +4089,29 @@ pub(crate) fn parse_purchase_detail(raw: &str) -> Result<DetailSnapshot, String>
     })
 }
 
-async fn navigate_walk_tab(app: &AppHandle, url: Url, label: String) -> Result<(), String> {
+async fn navigate_walk_tab(
+    app: &AppHandle,
+    target: &WalkTarget,
+    url: Url,
+    label: String,
+    allow_create: bool,
+) -> Result<Option<u64>, String> {
+    target.ensure_valid()?;
+    let target_clone = target.clone();
     dispatch_ui(app.clone(), move |handle| {
-        if crate::browser_surface::host_window(handle).is_none() {
-            open_browser(handle)?;
-        }
         browser_enabled(handle)?;
-        let id = pinned_walk_tab(handle)?;
-        let window = handle
-            .get_webview(&id)
-            .ok_or_else(|| "ブラウザが開いていません".to_string())?;
+        target_clone.ensure_valid()?;
         browser_log(handle, &format!("{label}を開きます {}", public_url(&url)));
-        window
-            .navigate(url)
-            .map_err(|err| format!("ページを開けません: {err}"))
+        if let Some(window) = handle.get_webview(&target_clone.webview_label) {
+            window
+                .navigate(url)
+                .map_err(|err| format!("ページを開けません: {err}"))?;
+            Ok(None)
+        } else if allow_create {
+            open_walk_view(handle, &target_clone, url).map(Some)
+        } else {
+            Err("読み込み用のブラウザが閉じられました".to_string())
+        }
     })
     .await
 }
@@ -2594,174 +4119,483 @@ async fn navigate_walk_tab(app: &AppHandle, url: Url, label: String) -> Result<(
 /// 購入履歴か注文詳細へ移動して読む。止めるべきページに着いたら、読まずにその URL だけ返す。
 async fn read_purchase_page(
     app: &AppHandle,
+    walk_target: &WalkTarget,
     url: &Url,
     label: String,
     script: String,
+    allow_create: bool,
 ) -> Result<(String, Option<String>), String> {
-    if walk_cancel_requested() {
-        return Err(WALK_CANCELLED.into());
+    walk_target.ensure_valid()?;
+    mark_walk_page_left(app, walk_target).await;
+    if let Some(epoch) =
+        navigate_walk_tab(app, walk_target, url.clone(), label, allow_create).await?
+    {
+        wait_for_walk_load(walk_target, epoch, Duration::from_secs(15)).await?;
     }
-    mark_walk_page_left(app).await;
-    navigate_walk_tab(app, url.clone(), label).await?;
-    let href = wait_until_page(app, url, same_orders_page, purchase_settled_stop).await?;
-    if walk_cancel_requested() {
-        return Err(WALK_CANCELLED.into());
-    }
+    let href = wait_until_page(
+        app,
+        walk_target,
+        url,
+        same_orders_page,
+        purchase_settled_stop,
+    )
+    .await?;
+    walk_target.ensure_valid()?;
     if purchase_block_reason(&href).is_some() {
         return Ok((href, None));
     }
-    confirm_walk_page(app, &href, url, same_orders_page).await?;
-    let raw = eval_booth(app, script).await?;
+    confirm_walk_page(app, walk_target, &href, url, same_orders_page).await?;
+    let raw = eval_booth(app, walk_target, script).await?;
     Ok((href, Some(raw)))
 }
 
 /// 購入履歴を 1 ページずつ読み、そのあと詳細が未取得の注文を 1 件ずつ読む。
 /// ギフトの印は詳細にしか出ないことがあるので、詳細は全注文で一度ずつ読む。移動と eval は IPC の外で行う。
 /// `force_full` のときは、前回最後まで読んだ印があっても一覧を最後のページまで読み直す。
+#[allow(dead_code)]
 pub async fn import_purchases(
     app: AppHandle,
     force_full: bool,
+) -> Result<PurchaseWalkReport, String> {
+    import_purchases_for(app, force_full, None).await
+}
+
+pub async fn import_purchases_for(
+    app: AppHandle,
+    force_full: bool,
+    explicit_account_id: Option<String>,
 ) -> Result<PurchaseWalkReport, String> {
     browser_enabled(&app)?;
     if download_job_armed() {
         return Err(db::BROWSER_BUSY_MESSAGE.into());
     }
+    let account_id = explicit_account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_account_id_cached(&app));
+    if account_is_clearing(&account_id) {
+        return Err("ログアウト中です".into());
+    }
+    let store_id = store_id_for_account(&app, &account_id)?;
+    let generation = account_generation(&account_id);
     if WALK_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(walk_busy_message().into());
     }
+    *WALK_ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = Some(account_id.clone());
+    let walk_target = WalkTarget {
+        account_id: account_id.clone(),
+        store_id,
+        generation,
+        webview_label: walk_label_for(&account_id),
+    };
+    *WALK_TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some(walk_target.webview_label.clone());
+    // 早期終了やパニック時も必ず `PurchaseWalkGuard` が先に落ちて `WALK_RUNNING` が false のまま
+    // `WALK_PURCHASES` が true に残らないよう、`guard` を先に宣言する。
+    let guard = WalkRunningGuard;
     WALK_PURCHASES.store(true, Ordering::SeqCst);
-    let _purchases = PurchaseWalkGuard;
-    let _guard = WalkRunningGuard;
+    let purchases_guard = PurchaseWalkGuard;
     let progress = ProgressGuard::new(app.clone(), "browser-purchases");
-    let (page_delay, known_complete) = with_db(&app, |connection| {
-        Ok((
-            Duration::from_millis(db::booth_page_interval_ms(connection)?),
-            crate::purchases::history_complete(connection)?,
-        ))
+    let page_delay = with_db(&app, move |connection| {
+        Ok(Duration::from_millis(db::booth_page_interval_ms(
+            connection,
+        )?))
     })
     .await?;
     WALK_CANCEL.store(false, Ordering::SeqCst);
-    browser_log(&app, "購入履歴の読み込みを開始");
-    let mut walk = PurchaseWalk::new(known_complete && !force_full);
-    loop {
-        if walk_cancel_requested() {
+    release_probe_for_walk(&app, &account_id).await;
+    browser_log(
+        &app,
+        &format!(
+            "購入履歴の読み込みを開始 ({})",
+            account_log_tag(&account_id)
+        ),
+    );
+    let mut walk = PurchaseWalk::new(false);
+    let mut walk_view_created = false;
+    let mut identity_confirmed = false;
+    let loop_result: Result<(), String> = async {
+        let first_url = purchase_walk::orders_page_url(1)?;
+        progress.update(0, 0, "購入履歴 1/1 ページ（新しい注文 0 件）");
+        if walk_target.ensure_valid().is_err() {
             walk.cancel();
-            break;
-        }
-        if walk.needs_detail_queue() {
-            let queue = with_db(&app, |connection| {
-                crate::purchases::pending_detail_ids(connection)
-            })
-            .await?;
-            walk.start_details(queue);
-            continue;
-        }
-        let Some(planned) = walk.plan() else {
-            break;
-        };
-        let line = walk.progress_line(&planned);
-        match &planned.read {
-            PlannedRead::Detail { index, total, .. } => progress.update(*index, *total, line),
-            PlannedRead::List { .. } => progress.update(0, 0, line),
-        }
-        if planned.pause {
-            pause_for(page_delay).await;
-            if walk_cancel_requested() {
-                walk.cancel();
-                break;
-            }
-        }
-        match planned.read.clone() {
-            PlannedRead::List { url, page, .. } => {
-                let label = format!("購入履歴の {page} ページ目");
-                match read_purchase_page(&app, &url, label, purchase_list_script()).await {
-                    Ok((href, None)) => walk.accept_list(
+        } else {
+            match read_purchase_page(
+                &app,
+                &walk_target,
+                &first_url,
+                "購入履歴の 1 ページ目".to_string(),
+                purchase_list_script(),
+                true,
+            )
+            .await
+            {
+                Ok((href, None)) => {
+                    walk_view_created = true;
+                    walk.accept_list(
                         &ListSnapshot {
                             href,
                             ..ListSnapshot::default()
                         },
                         ListApplied::default(),
-                    ),
-                    Ok((href, Some(raw))) => match parse_purchase_list(&raw) {
-                        Ok(mut snapshot) => {
-                            if snapshot.href.is_empty() {
-                                snapshot.href = href;
-                            }
-                            let applied = if purchase_block_reason(&snapshot.href).is_some() {
-                                ListApplied::default()
-                            } else {
-                                let orders = snapshot.orders.clone();
-                                with_db(&app, move |connection| {
-                                    crate::purchases::apply_list_page(connection, &orders)
+                    );
+                }
+                Ok((href, Some(raw))) => {
+                    walk_view_created = true;
+                    if let Some(reason) = purchase_block_reason(&href) {
+                        walk.stop_for(reason);
+                    } else {
+                        match verify_walk_identity(&app, &walk_target, &href).await {
+                            WalkIdentityCheck::Confirmed => {
+                                identity_confirmed = true;
+                                let acc_for_init = account_id.clone();
+                                let known_complete = with_db(&app, move |connection| {
+                                    if !account_generation_matches(&acc_for_init, generation) {
+                                        return Err(WALK_CANCELLED.into());
+                                    }
+                                    db::account_purchase_history_complete(connection, &acc_for_init)
                                 })
-                                .await?
-                            };
-                            walk.accept_list(&snapshot, applied);
-                            let _ = app.emit("purchases-changed", ());
+                                .await;
+                                match known_complete {
+                                    Ok(known_complete) => {
+                                        walk = PurchaseWalk::new(known_complete && !force_full);
+                                        match parse_purchase_list(&raw) {
+                                            Ok(mut snapshot) => {
+                                                if snapshot.href.is_empty() {
+                                                    snapshot.href = href;
+                                                }
+                                                if let Some(reason) =
+                                                    purchase_block_reason(&snapshot.href)
+                                                {
+                                                    walk.stop_for(reason);
+                                                } else if !account_generation_matches(
+                                                    &account_id,
+                                                    generation,
+                                                ) {
+                                                    walk.cancel();
+                                                } else {
+                                                    let orders = snapshot.orders.clone();
+                                                    let acc_for_list = account_id.clone();
+                                                    let applied =
+                                                        with_db(&app, move |connection| {
+                                                            if !account_generation_matches(
+                                                                &acc_for_list,
+                                                                generation,
+                                                            ) {
+                                                                return Err(WALK_CANCELLED.into());
+                                                            }
+                                                            crate::purchases::apply_list_page_for_account(
+                                                                connection,
+                                                                &orders,
+                                                                Some(&acc_for_list),
+                                                            )
+                                                        })
+                                                        .await;
+                                                    match applied {
+                                                        Ok(applied) => {
+                                                            walk.accept_list(&snapshot, applied);
+                                                            let _ =
+                                                                app.emit("purchases-changed", ());
+                                                        }
+                                                        Err(err)
+                                                            if err == WALK_CANCELLED
+                                                                || walk_target
+                                                                    .ensure_valid()
+                                                                    .is_err() =>
+                                                        {
+                                                            walk.cancel();
+                                                        }
+                                                        Err(err) => return Err(err),
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => walk.fail(err),
+                                        }
+                                    }
+                                    Err(err)
+                                        if err == WALK_CANCELLED
+                                            || walk_target.ensure_valid().is_err() =>
+                                    {
+                                        walk.cancel();
+                                    }
+                                    Err(err) => return Err(err),
+                                }
+                            }
+                            WalkIdentityCheck::LoggedOut => {
+                                walk.stop_for(WalkStop::Login);
+                            }
+                            WalkIdentityCheck::DifferentUser(msg) => {
+                                walk.fail(msg);
+                            }
+                            WalkIdentityCheck::Unverified(msg) => {
+                                if walk_target.ensure_valid().is_err() {
+                                    walk.cancel();
+                                } else {
+                                    walk.fail(msg);
+                                }
+                            }
                         }
-                        Err(err) => walk.fail(err),
-                    },
-                    Err(err) if err == WALK_CANCELLED || walk_cancel_requested() => walk.cancel(),
-                    Err(err) => walk.fail(err),
+                    }
+                }
+                Err(err) if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() => {
+                    walk.cancel();
+                }
+                Err(err) => walk.fail(err),
+            }
+        }
+        while !walk.stopped() {
+            if !identity_confirmed || walk_target.ensure_valid().is_err() {
+                walk.cancel();
+                break;
+            }
+            if walk.needs_detail_queue() {
+                let acc_for_queue = account_id.clone();
+                let queue = with_db(&app, move |connection| {
+                    if !account_generation_matches(&acc_for_queue, generation) {
+                        return Err(WALK_CANCELLED.into());
+                    }
+                    crate::purchases::pending_detail_ids_for_account(connection, &acc_for_queue)
+                })
+                .await;
+                match queue {
+                    Ok(queue) => {
+                        walk.start_details(queue);
+                        continue;
+                    }
+                    Err(err) if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() => {
+                        walk.cancel();
+                        break;
+                    }
+                    Err(err) => return Err(err),
                 }
             }
-            PlannedRead::Detail { url, order_id, .. } => {
-                let label = "注文の詳細".to_string();
-                match read_purchase_page(&app, &url, label, purchase_detail_script()).await {
-                    Ok((href, None)) => walk.accept_detail(
-                        &DetailSnapshot {
-                            href,
-                            detail: None,
-                            ..DetailSnapshot::default()
-                        },
-                        DetailApplied::default(),
-                    ),
-                    Ok((href, Some(raw))) => match parse_purchase_detail(&raw) {
-                        Ok(mut snapshot) => {
-                            if snapshot.href.is_empty() {
-                                snapshot.href = href;
-                            }
-                            match snapshot.detail.clone() {
-                                Some(detail) if detail.order_id == order_id => {
-                                    let applied = with_db(&app, move |connection| {
-                                        crate::purchases::apply_detail(connection, &detail)
-                                    })
-                                    .await?;
-                                    walk.accept_detail(&snapshot, applied);
-                                    let _ = app.emit("purchases-changed", ());
+            let Some(planned) = walk.plan() else {
+                break;
+            };
+            let line = walk.progress_line(&planned);
+            match &planned.read {
+                PlannedRead::Detail { index, total, .. } => progress.update(*index, *total, line),
+                PlannedRead::List { .. } => progress.update(0, 0, line),
+            }
+            if planned.pause {
+                pause_walk_for(&walk_target, page_delay).await;
+                if walk_target.ensure_valid().is_err() {
+                    walk.cancel();
+                    break;
+                }
+            }
+            let allow_create = !walk_view_created;
+            match planned.read.clone() {
+                PlannedRead::List { url, page, .. } => {
+                    let label = format!("購入履歴の {page} ページ目");
+                    match read_purchase_page(
+                        &app,
+                        &walk_target,
+                        &url,
+                        label,
+                        purchase_list_script(),
+                        allow_create,
+                    )
+                    .await
+                    {
+                        Ok((href, None)) => {
+                            walk_view_created = true;
+                            walk.accept_list(
+                                &ListSnapshot {
+                                    href,
+                                    ..ListSnapshot::default()
+                                },
+                                ListApplied::default(),
+                            );
+                        }
+                        Ok((href, Some(raw))) => {
+                            walk_view_created = true;
+                            match parse_purchase_list(&raw) {
+                                Ok(mut snapshot) => {
+                                    if snapshot.href.is_empty() {
+                                        snapshot.href = href;
+                                    }
+                                    if let Some(reason) = purchase_block_reason(&snapshot.href) {
+                                        walk.stop_for(reason);
+                                    } else if !account_generation_matches(&account_id, generation) {
+                                        walk.cancel();
+                                    } else {
+                                        let orders = snapshot.orders.clone();
+                                        let acc_for_list = account_id.clone();
+                                        let applied = with_db(&app, move |connection| {
+                                            if !account_generation_matches(
+                                                &acc_for_list,
+                                                generation,
+                                            ) {
+                                                return Err(WALK_CANCELLED.into());
+                                            }
+                                            crate::purchases::apply_list_page_for_account(
+                                                connection,
+                                                &orders,
+                                                Some(&acc_for_list),
+                                            )
+                                        })
+                                        .await;
+                                        match applied {
+                                            Ok(applied) => {
+                                                walk.accept_list(&snapshot, applied);
+                                                let _ = app.emit("purchases-changed", ());
+                                            }
+                                            Err(err)
+                                                if err == WALK_CANCELLED
+                                                    || walk_target.ensure_valid().is_err() =>
+                                            {
+                                                walk.cancel();
+                                            }
+                                            Err(err) => return Err(err),
+                                        }
+                                    }
                                 }
-                                _ if purchase_block_reason(&snapshot.href).is_some() => {
-                                    walk.accept_detail(&snapshot, DetailApplied::default())
-                                }
-                                // 頼んだ注文のページに着き、かつ注文ページの枠があるのに読めないときだけ飛ばす。
-                                // 429 / 503 やメンテナンス画面のように枠が無いページは飛ばさず止める。
-                                _ if snapshot.has_container
-                                    && same_orders_page(&snapshot.href, &url) =>
-                                {
-                                    browser_log(&app, "読めない注文の詳細を飛ばしました");
-                                    walk.skip_detail();
-                                }
-                                _ => walk.fail(purchase_walk::DETAIL_UNREADABLE),
+                                Err(err) => walk.fail(err),
                             }
                         }
+                        Err(err)
+                            if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() =>
+                        {
+                            walk.cancel()
+                        }
                         Err(err) => walk.fail(err),
-                    },
-                    Err(err) if err == WALK_CANCELLED || walk_cancel_requested() => walk.cancel(),
-                    Err(err) => walk.fail(err),
+                    }
+                }
+                PlannedRead::Detail { url, order_id, .. } => {
+                    let label = "注文の詳細".to_string();
+                    match read_purchase_page(
+                        &app,
+                        &walk_target,
+                        &url,
+                        label,
+                        purchase_detail_script(),
+                        allow_create,
+                    )
+                    .await
+                    {
+                        Ok((href, None)) => {
+                            walk_view_created = true;
+                            walk.accept_detail(
+                                &DetailSnapshot {
+                                    href,
+                                    detail: None,
+                                    ..DetailSnapshot::default()
+                                },
+                                DetailApplied::default(),
+                            );
+                        }
+                        Ok((href, Some(raw))) => {
+                            walk_view_created = true;
+                            match parse_purchase_detail(&raw) {
+                                Ok(mut snapshot) => {
+                                    if snapshot.href.is_empty() {
+                                        snapshot.href = href;
+                                    }
+                                    match snapshot.detail.clone() {
+                                        Some(detail)
+                                            if detail.order_id == order_id
+                                                && account_generation_matches(
+                                                    &account_id,
+                                                    generation,
+                                                ) =>
+                                        {
+                                            let acc_for_detail = account_id.clone();
+                                            let applied = with_db(&app, move |connection| {
+                                                if !account_generation_matches(
+                                                    &acc_for_detail,
+                                                    generation,
+                                                ) {
+                                                    return Err(WALK_CANCELLED.into());
+                                                }
+                                                crate::purchases::apply_detail_for_account(
+                                                    connection,
+                                                    &detail,
+                                                    Some(&acc_for_detail),
+                                                )
+                                            })
+                                            .await;
+                                            match applied {
+                                                Ok(applied) => {
+                                                    walk.accept_detail(&snapshot, applied);
+                                                    let _ = app.emit("purchases-changed", ());
+                                                }
+                                                Err(err)
+                                                    if err == WALK_CANCELLED
+                                                        || walk_target.ensure_valid().is_err() =>
+                                                {
+                                                    walk.cancel();
+                                                }
+                                                Err(err) => return Err(err),
+                                            }
+                                        }
+                                        _ if purchase_block_reason(&snapshot.href).is_some() => {
+                                            walk.accept_detail(&snapshot, DetailApplied::default())
+                                        }
+                                        _ if !account_generation_matches(
+                                            &account_id,
+                                            generation,
+                                        ) =>
+                                        {
+                                            walk.cancel()
+                                        }
+                                        // 頼んだ注文のページに着き、かつ注文ページの枠があるのに読めないときだけ飛ばす。
+                                        // 429 / 503 やメンテナンス画面のように枠が無いページは飛ばさず止める。
+                                        _ if snapshot.has_container
+                                            && same_orders_page(&snapshot.href, &url) =>
+                                        {
+                                            browser_log(&app, "読めない注文の詳細を飛ばしました");
+                                            walk.skip_detail();
+                                        }
+                                        _ => walk.fail(purchase_walk::DETAIL_UNREADABLE),
+                                    }
+                                }
+                                Err(err) => walk.fail(err),
+                            }
+                        }
+                        Err(err)
+                            if err == WALK_CANCELLED || walk_target.ensure_valid().is_err() =>
+                        {
+                            walk.cancel()
+                        }
+                        Err(err) => walk.fail(err),
+                    }
                 }
             }
         }
-        if walk.stopped() {
-            break;
+        Ok(())
+    }
+    .await;
+    destroy_walk_view(&app, &walk_target.webview_label).await;
+    loop_result?;
+    let mut report = walk.report(db::BROWSER_AGE_MESSAGE);
+    let needs_login_open = report.notice == purchase_walk::LOGIN_NOTICE;
+    if needs_login_open {
+        let multi = account_meta_cache()
+            .as_ref()
+            .is_some_and(|s| s.accounts.len() > 1);
+        if multi {
+            let name = account_display_name(&app, &account_id);
+            report.notice = format!(
+                "「{name}」のログインの期限が切れているか、購入履歴のページではありません。内蔵ブラウザでログインしてから、もう一度実行してください"
+            );
         }
     }
-    let report = walk.report(db::BROWSER_AGE_MESSAGE);
     let list_complete = walk.list_complete();
-    if list_complete || report.pages > 0 || report.details > 0 {
+    if identity_confirmed
+        && (list_complete || report.pages > 0 || report.details > 0)
+        && account_generation_matches(&account_id, generation)
+    {
+        let acc_for_finish = account_id.clone();
         with_db(&app, move |connection| {
-            crate::purchases::finish_walk(connection, list_complete)
+            if !account_generation_matches(&acc_for_finish, generation) {
+                return Ok(());
+            }
+            crate::purchases::finish_walk_for_account(connection, &acc_for_finish, list_complete)
         })
         .await?;
+        let _ = refresh_account_cache(&app);
     }
     let summary = purchase_walk::summary_line(&report);
     browser_log(&app, &summary);
@@ -2775,6 +4609,19 @@ pub async fn import_purchases(
         progress.done_with(1, summary);
     }
     let _ = app.emit("purchases-changed", ());
+    drop(purchases_guard);
+    drop(guard);
+    if needs_login_open {
+        let acc_open = account_id.clone();
+        let _ = dispatch_ui(app.clone(), move |handle| {
+            crate::browser_surface::open_for_account(
+                handle,
+                &acc_open,
+                Some("https://accounts.booth.pm/orders"),
+            )
+        })
+        .await;
+    }
     Ok(report)
 }
 
@@ -2782,6 +4629,9 @@ struct OrderReaderTurn;
 
 impl Drop for OrderReaderTurn {
     fn drop(&mut self) {
+        *ORDER_READER_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         ORDER_READER_BUSY.store(false, Ordering::SeqCst);
     }
 }
@@ -2794,29 +4644,48 @@ impl Drop for OrderReaderTurn {
 pub(crate) fn read_order_later(
     app: &AppHandle,
     source_label: &str,
+    account_id: &str,
+    generation: u64,
     order_id: &str,
     products: Vec<String>,
 ) {
     let app = app.clone();
     let source = source_label.to_string();
+    let account_id = account_id.to_string();
     let order_id = order_id.to_string();
     tauri::async_runtime::spawn(async move {
-        match read_order_in_background(&app, &source, &order_id).await {
+        if !account_generation_matches(&account_id, generation) {
+            return;
+        }
+        match read_order_in_background(&app, &source, &account_id, generation, &order_id).await {
             Ok(()) => browser_log(&app, "購入した注文の詳細を読みました"),
             Err(_) => browser_log(
                 &app,
                 "購入した注文の詳細は、次に購入履歴を読み込むときに取得します",
             ),
         }
-        if products.is_empty() {
+        if products.is_empty() || !account_generation_matches(&account_id, generation) {
             return;
         }
         // 注文の詳細を読んだ直後にライブラリを開かない。ページの間と同じ設定の間隔をあける。
         let pause = order_then_library_pause(&app).await;
         let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause)).await;
-        let read = match read_purchased_files(&app, &source, &products, PURCHASED_FILE_PAGES).await
+        if !account_generation_matches(&account_id, generation) {
+            return;
+        }
+        let read = match read_purchased_files_for_account(
+            &app,
+            &source,
+            &account_id,
+            generation,
+            &products,
+            PURCHASED_FILE_PAGES,
+        )
+        .await
         {
-            Ok(found) => store_purchased_files(&app, found).await,
+            Ok(found) => {
+                store_purchased_files_for_account(&app, &account_id, generation, found).await
+            }
             Err(error) => Err(error),
         };
         match read {
@@ -2852,22 +4721,65 @@ pub(crate) const PURCHASED_FILE_PAGES: u32 = 3;
 pub(crate) const PURCHASED_FILES_UNSUPPORTED: &str =
     "この OS では、インポート画面から BOOTH のライブラリを取り込んでください";
 
-/// 購入した商品のファイル一覧を、隠した子 WebView で BOOTH のライブラリから読む。表示中のタブは動かさない。
-/// ライブラリを 1 ページ目から順に、探す商品がそろうか `max_pages` まで読み、並列にしない。
-/// 読むのは `extractPage` がライブラリの全取得と同じに返す商品のうち、探している商品だけ。
-/// ダウンロード・購入はしない。ログイン切れと年齢確認では止まり、年齢確認は通過しない。
+pub(crate) async fn resolve_purchased_product_account(
+    app: &AppHandle,
+    booth_id: &str,
+) -> (String, u64) {
+    let id = booth_id.to_string();
+    let account_id = with_db(app, move |connection| {
+        crate::purchases::purchased_product_account_id(connection, &id)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| default_account_id_cached(app));
+    let generation = account_generation(&account_id);
+    (account_id, generation)
+}
+
+#[allow(dead_code)]
 pub(crate) async fn read_purchased_files(
     app: &AppHandle,
     source_label: &str,
     wanted: &[String],
     max_pages: u32,
 ) -> Result<Vec<serde_json::Value>, String> {
+    let (account_id, generation) = if let Some(first_booth) = wanted.first() {
+        resolve_purchased_product_account(app, first_booth).await
+    } else {
+        let acc = default_account_id_cached(app);
+        let generation = account_generation(&acc);
+        (acc, generation)
+    };
+    read_purchased_files_for_account(
+        app,
+        source_label,
+        &account_id,
+        generation,
+        wanted,
+        max_pages,
+    )
+    .await
+}
+
+pub(crate) async fn read_purchased_files_for_account(
+    app: &AppHandle,
+    source_label: &str,
+    account_id: &str,
+    generation: u64,
+    wanted: &[String],
+    max_pages: u32,
+) -> Result<Vec<serde_json::Value>, String> {
     if !order_reader_supported() {
         return Err(PURCHASED_FILES_UNSUPPORTED.into());
     }
-    if library_walk_running() || SESSION_CLEARING.load(Ordering::SeqCst) {
+    if library_walk_running() || account_is_clearing(account_id) {
         return Err(walk_busy_message().into());
     }
+    if !account_generation_matches(account_id, generation) {
+        return Err("ログアウト中です".into());
+    }
+    let store_id = store_id_for_account(app, account_id)?;
     if ORDER_READER_BUSY.swap(true, Ordering::SeqCst) {
         return Err("購入した注文を読んでいます。少し待ってから、もう一度押してください".into());
     }
@@ -2883,16 +4795,19 @@ pub(crate) async fn read_purchased_files(
                 let _ =
                     tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause)).await;
             }
-            // ページの間にログアウトが始まったら、次のページは開かない（`open_order_reader` も拒む）。
-            if SESSION_CLEARING.load(Ordering::SeqCst) {
+            if account_is_clearing(account_id)
+                || !account_generation_matches(account_id, generation)
+            {
                 return Err("ログアウト中です".to_string());
             }
             let url = library_walk::library_walk_url(WalkSection::Library, page)?;
             let (loaded, arrived) = std::sync::mpsc::channel::<()>();
             let source = source_label.to_string();
+            let acc_for_ui = account_id.to_string();
+            let store_for_ui = store_id.clone();
             let target = url.clone();
             dispatch_ui(app.clone(), move |handle| {
-                open_order_reader(handle, &source, target, loaded)
+                open_order_reader(handle, &source, &acc_for_ui, &store_for_ui, target, loaded)
             })
             .await?;
             let snapshot = read_library_reader_page(app, &url, arrived).await?;
@@ -3010,19 +4925,36 @@ async fn read_library_reader_page(
 
 /// ライブラリから読んだ商品のファイル行とバリエーションだけを保存する。題・説明・分類は書かない。
 /// 除外中の商品とライブラリに無い商品は飛ばす。保存できた商品の数を返す。
+#[allow(dead_code)]
 pub(crate) async fn store_purchased_files(
     app: &AppHandle,
     products: Vec<serde_json::Value>,
 ) -> Result<usize, String> {
-    if products.is_empty() {
+    let default_id = default_account_id_cached(app);
+    let generation = account_generation(&default_id);
+    store_purchased_files_for_account(app, &default_id, generation, products).await
+}
+
+pub(crate) async fn store_purchased_files_for_account(
+    app: &AppHandle,
+    account_id: &str,
+    generation: u64,
+    products: Vec<serde_json::Value>,
+) -> Result<usize, String> {
+    if products.is_empty() || !account_generation_matches(account_id, generation) {
         return Ok(0);
     }
+    let acc_for_db = account_id.to_string();
     let stored = with_db(app, move |connection| {
+        if !account_generation_matches(&acc_for_db, generation) {
+            return Ok(0);
+        }
         let text = serde_json::Value::Array(products).to_string();
         let parsed = crate::import_data::parse_export(&text)?;
         let mut stored = 0;
         for product in &parsed.products {
-            if db::store_purchased_files(connection, product).is_ok() {
+            if db::store_purchased_files_for_account(connection, product, Some(&acc_for_db)).is_ok()
+            {
                 stored += 1;
             }
         }
@@ -3036,14 +4968,20 @@ pub(crate) async fn store_purchased_files(
 async fn read_order_in_background(
     app: &AppHandle,
     source_label: &str,
+    account_id: &str,
+    generation: u64,
     order_id: &str,
 ) -> Result<(), String> {
     if !order_reader_supported() {
         return Err("この OS では裏で読みません".into());
     }
-    if library_walk_running() || SESSION_CLEARING.load(Ordering::SeqCst) {
+    if library_walk_running() || account_is_clearing(account_id) {
         return Err(walk_busy_message().into());
     }
+    if !account_generation_matches(account_id, generation) {
+        return Err("ログアウト中です".into());
+    }
+    let store_id = store_id_for_account(app, account_id)?;
     if ORDER_READER_BUSY.swap(true, Ordering::SeqCst) {
         return Err("別の注文を読んでいます".into());
     }
@@ -3051,12 +4989,14 @@ async fn read_order_in_background(
     let url = purchase_walk::order_detail_url(order_id)?;
     let (loaded, arrived) = std::sync::mpsc::channel::<()>();
     let source = source_label.to_string();
+    let acc_for_ui = account_id.to_string();
+    let store_for_ui = store_id.clone();
     let target = url.clone();
     dispatch_ui(app.clone(), move |handle| {
-        open_order_reader(handle, &source, target, loaded)
+        open_order_reader(handle, &source, &acc_for_ui, &store_for_ui, target, loaded)
     })
     .await?;
-    let result = read_order_reader(app, &url, order_id, arrived).await;
+    let result = read_order_reader(app, account_id, generation, &url, order_id, arrived).await;
     let _ = dispatch_ui(app.clone(), |handle| {
         if let Some(view) = handle.get_webview(ORDER_READER_LABEL) {
             let _ = view.close();
@@ -3077,15 +5017,14 @@ const fn order_reader_supported() -> bool {
 fn open_order_reader(
     app: &AppHandle,
     source_label: &str,
+    account_id: &str,
+    store_id: &str,
     url: Url,
     loaded: std::sync::mpsc::Sender<()>,
 ) -> Result<(), String> {
-    // ログアウトは UI スレッドで窓を壊してからプロファイルを消す。UI スレッドで確かめ、
-    // 消している最中のプロファイルに WebView を作り直さない。
-    if SESSION_CLEARING.load(Ordering::SeqCst) {
+    if account_is_clearing(account_id) {
         return Err("ログアウト中です".into());
     }
-    // 元のタブが閉じられていたら、メイン窓に置く。1px で隠すので見た目は変わらない。
     let window = match app.get_webview(source_label) {
         Some(source) => source.window(),
         None => app
@@ -3094,6 +5033,9 @@ fn open_order_reader(
     };
     if let Some(old) = app.get_webview(ORDER_READER_LABEL) {
         let _ = old.close();
+        *ORDER_READER_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
     let loaded = Mutex::new(loaded);
     #[allow(unused_mut)]
@@ -3112,17 +5054,19 @@ fn open_order_reader(
     #[cfg(not(target_os = "macos"))]
     {
         let root = local_data_dir(app)?;
-        let dir = session_dir(&root);
-        if !session_dir_is_safe(&root, &dir) {
+        let dir = session_dir_for(&root, store_id)?;
+        if !session_dir_is_safe_for(&root, &dir, store_id) {
             return Err("セッションの場所が不正です".into());
         }
+        create_session_dir(&dir).map_err(|_| "注文を読む準備ができません".to_string())?;
         builder = builder.data_directory(dir);
     }
     #[cfg(target_os = "macos")]
     {
+        let store_bytes = db::macos_data_store_bytes(store_id)?;
         // 1px で隠した子 WebView も、見えない間に止められないよう、プローブと同じく抑制だけにする。
         builder = builder
-            .data_store_identifier(BOOTH_DATA_STORE_ID)
+            .data_store_identifier(store_bytes)
             .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
     }
     let view = window
@@ -3132,12 +5076,17 @@ fn open_order_reader(
             tauri::LogicalSize::new(1.0, 1.0),
         )
         .map_err(|_| "注文を読む準備ができません".to_string())?;
+    *ORDER_READER_ACCOUNT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(account_id.to_string());
     let _ = view.hide();
     Ok(())
 }
 
 async fn read_order_reader(
     app: &AppHandle,
+    account_id: &str,
+    generation: u64,
     url: &Url,
     order_id: &str,
     arrived: std::sync::mpsc::Receiver<()>,
@@ -3151,6 +5100,9 @@ async fn read_order_reader(
     }
     let started = std::time::Instant::now();
     let href = loop {
+        if !account_generation_matches(account_id, generation) {
+            return Err("ログアウト中です".into());
+        }
         if started.elapsed() > Duration::from_secs(20) {
             return Err("ページの読み込みがタイムアウトしました".into());
         }
@@ -3188,8 +5140,12 @@ async fn read_order_reader(
         .detail
         .filter(|detail| detail.order_id == order_id)
         .ok_or_else(|| purchase_walk::DETAIL_UNREADABLE.to_string())?;
+    if !account_generation_matches(account_id, generation) {
+        return Err("ログアウト中です".into());
+    }
+    let acc_for_db = account_id.to_string();
     with_db(app, move |connection| {
-        crate::purchases::apply_detail(connection, &detail)
+        crate::purchases::apply_detail_for_account(connection, &detail, Some(&acc_for_db))
     })
     .await?;
     let _ = app.emit("purchases-changed", ());
@@ -3376,7 +5332,9 @@ mod tests {
             .unwrap();
         for reader in ["async fn read_library_page", "async fn read_purchase_page"] {
             let body = &production[production.find(reader).expect(reader)..];
-            let mark = body.find("mark_walk_page_left(app).await").expect("mark");
+            let mark = body
+                .find("mark_walk_page_left(app, walk_target).await")
+                .expect("mark");
             let navigate = body.find("navigate_").expect("navigate");
             assert!(
                 mark < navigate,
@@ -4067,7 +6025,7 @@ mod tests {
     fn quiet_download_does_not_show_or_focus_a_window() {
         let browser = include_str!("browser.rs");
         let production = browser.split("mod tests").next().unwrap();
-        let download = function_body(production, "fn download_one_file");
+        let download = function_body(production, "fn download_one_file_for");
         let receive = function_body(production, "fn receive_without_window");
         let cookies = function_body(production, "fn booth_cookie_header");
         let probe = function_body(production, "fn open_profile_probe");
@@ -4079,7 +6037,7 @@ mod tests {
         assert!(!download.contains(".navigate("));
         assert!(!receive.contains(".navigate("));
         assert!(download.contains("receive_without_window"));
-        assert!(download.contains("open_browser"));
+        assert!(download.contains("open_for_account"));
         assert!(cookies.contains("spawn_blocking"));
         assert!(cookies.contains("session_header"));
         assert!(cookies.contains("dispatch_ui"));
@@ -4098,8 +6056,8 @@ mod tests {
         let commands = include_str!("commands.rs");
         assert!(commands.contains("async fn booth_account"));
         assert!(commands.contains("async fn download_booth_file"));
-        assert!(!commands.contains("pub fn download_booth_file"));
-        assert!(!commands.contains("pub fn booth_account"));
+        assert!(!commands.contains("pub fn download_booth_file("));
+        assert!(!commands.contains("pub fn booth_account("));
     }
 
     #[test]
@@ -4118,12 +6076,12 @@ mod tests {
             .find("static PROBE_BUSY")
             .expect("logout region");
         let logout = &production[start..start + end];
-        let clear = function_body(logout, "fn clear_session");
+        let clear = function_body(logout, "fn clear_session_for");
         let destroy_call = clear
-            .find("destroy_session_windows")
+            .find("destroy_session_windows_for")
             .expect("destroy on the UI thread");
         let profile = clear
-            .find("clear_stored_profile")
+            .find("clear_stored_profile_for")
             .expect("clear after destroy");
         assert!(destroy_call < profile);
         assert!(clear.contains("dispatch_ui"));
@@ -4136,32 +6094,32 @@ mod tests {
         assert!(!logout.contains("cookies_for_url"));
         assert!(!logout.contains("\"main\""));
 
-        let destroy = function_body(logout, "fn destroy_session_windows");
+        let destroy = function_body(logout, "fn destroy_session_windows_for");
         assert!(destroy.contains(".destroy()"));
         assert!(destroy.contains("WINDOW_LABEL"));
-        assert!(destroy.contains("PROBE_LABEL"));
+        assert!(destroy.contains("probe_label_for"));
         assert!(destroy.find(".build(").is_none());
 
-        let folder = function_body(logout, "fn clear_folder_session");
-        assert!(folder.contains("session_dir"));
-        assert!(folder.contains("session_dir_is_safe"));
+        let folder = function_body(logout, "fn clear_folder_session_for");
+        assert!(folder.contains("session_dir_for"));
+        assert!(folder.contains("session_dir_is_safe_for"));
         assert!(folder.contains("remove_dir_all"));
         assert!(!folder.contains(".build("));
         assert!(!folder.contains(".destroy()"));
         assert!(!folder.contains("dispatch_ui"));
 
-        let macos = function_body(logout, "fn clear_macos_data_store");
+        let macos = function_body(logout, "fn clear_macos_data_store_for");
         let clear_website = macos
-            .find("clear_macos_website_data")
+            .find("clear_macos_website_data_for")
             .expect("clear website data before removing store");
         let remove_store = macos.find("remove_data_store").expect("remove data store");
         assert!(clear_website < remove_store);
-        assert!(macos.contains("BOOTH_DATA_STORE_ID"));
+        assert!(macos.contains("macos_data_store_bytes"));
         assert!(!macos.contains(".build("));
         assert!(!macos.contains(".destroy()"));
         assert!(!macos.contains(".cookies("));
 
-        let macos_website = function_body(logout, "fn clear_macos_website_data");
+        let macos_website = function_body(logout, "fn clear_macos_website_data_for");
         assert!(macos_website.contains("removeDataOfTypes_modifiedSince_completionHandler"));
         assert!(macos_website.contains("allWebsiteDataTypes"));
         assert!(macos_website.contains("recv_timeout"));
@@ -4190,11 +6148,13 @@ mod tests {
         assert!(!created.contains("eval_with_callback"));
         assert!(!created.contains("account_script"));
         assert!(!created.contains("thread::sleep"));
-        let read = bounded_function(production, "fn read_booth_account");
+        let read = bounded_function(production, "fn read_booth_account_for");
         assert!(read.contains("open_and_read_once") || read.contains("read_created_probe"));
         assert!(!read.contains("wait_for_account_markup"));
         assert!(!read.contains("thread::sleep"));
-        assert!(read.find("SESSION_CLEARING").unwrap() < read.find("plan_account_probe").unwrap());
+        assert!(
+            read.find("account_is_clearing").unwrap() < read.find("plan_account_probe").unwrap()
+        );
         let probe = bounded_function(production, "fn open_profile_probe");
         assert!(probe.contains("PageLoadEvent::Finished"));
         assert!(probe.contains("on_page_load"));
@@ -4268,7 +6228,7 @@ mod tests {
             .next()
             .unwrap();
         let reused = bounded_function(production, "fn reload_resident_probe");
-        assert!(reused.contains("PROBE_LABEL"));
+        assert!(reused.contains("probe_label_for"));
         assert!(reused.contains("probe_reload_script"));
         assert!(reused.contains("wait_for_probe_load"));
         assert!(reused.contains("read_settled_account"));
@@ -4285,7 +6245,7 @@ mod tests {
             "location.replace(\"https://accounts.booth.pm/library\")"
         );
 
-        let release = bounded_function(production, "fn release_probe_for_displayed_browser");
+        let release = bounded_function(production, "fn release_probe_for_account");
         assert!(release.find("return").unwrap() < release.find("destroy()").unwrap());
         assert!(release.contains("drop_probe_before_visible_browser"));
         let surface = include_str!("browser_surface.rs");
@@ -4294,7 +6254,7 @@ mod tests {
         let opened = bounded_function(surface, "fn build_browser_window");
         assert!(opened.contains("release_probe_for_displayed_browser"));
         assert!(!opened.contains("booth-probe"));
-        let panel = bounded_function(surface, "fn open_panel");
+        let panel = bounded_function(surface, "fn open_panel_for_account");
         assert!(panel.contains("release_probe_for_displayed_browser"));
         let close = bounded_function(surface, "pub fn close");
         assert!(!close.contains("booth-probe"));
@@ -4342,6 +6302,9 @@ mod tests {
         assert_eq!(reloads.last(), Some(&"main"));
         assert!(probe_process_is_dead());
         PROBE_PROCESS_DEAD.store(false, Ordering::SeqCst);
+        if let Some(slot) = account_runtime().get_mut(db::DEFAULT_ACCOUNT_ID) {
+            slot.probe_process_dead = false;
+        }
     }
 
     #[test]
@@ -4364,8 +6327,8 @@ mod tests {
         let park = bounded_function(production, "async fn park_resident_probe");
         assert!(park.contains("dispatch_ui"));
         assert!(park.contains("SESSION_CLEARING"));
-        assert!(park.contains("probe_process_is_dead"));
-        assert!(park.contains("PROBE_LABEL"));
+        assert!(park.contains("probe_process_is_dead_for"));
+        assert!(park.contains("probe_label_for"));
         assert!(park.contains("probe_park_script"));
         assert!(park.contains("window.eval("));
         for forbidden in [
@@ -4380,12 +6343,14 @@ mod tests {
             assert!(!park.contains(forbidden), "{forbidden} in {park}");
         }
 
-        let read = bounded_function(production, "pub async fn read_booth_account");
+        let read = bounded_function(production, "pub async fn read_booth_account_for");
         let result_at = read.find("let result = match plan").expect("result");
         let drop_at = read
             .find("drop_probe_after_account_read")
             .expect("non-resident drop");
-        let park_at = read.find("park_resident_probe(&app).await").expect("park");
+        let park_at = read
+            .find("park_resident_probe(&app, &account_id).await")
+            .expect("park");
         assert!(result_at < park_at);
         assert!(drop_at < park_at);
         assert!(read.contains("resident && !matches!(plan, AccountProbePlan::Blocked)"));
@@ -4497,7 +6462,10 @@ mod tests {
     fn purchased_files_are_read_after_the_checkout_is_registered_and_never_download() {
         let source = include_str!("browser.rs");
         let production = &source[..source.find("#[cfg(test)]").unwrap()];
-        let read = function_body(production, "pub(crate) async fn read_purchased_files");
+        let read = function_body(
+            production,
+            "pub(crate) async fn read_purchased_files_for_account",
+        );
         assert!(read.contains("ORDER_READER_BUSY.swap(true"));
         assert!(read.contains("library_walk_running()"));
         assert!(read.contains("WalkSection::Library"));
@@ -4505,11 +6473,11 @@ mod tests {
         // ページの間のログアウトでは次のページを開かない。
         let loop_start = read.find("for page in").unwrap();
         assert!(
-            read[loop_start..].find("SESSION_CLEARING").unwrap()
+            read[loop_start..].find("account_is_clearing").unwrap()
                 < read[loop_start..].find("open_order_reader(").unwrap()
         );
         let opener = function_body(production, "fn open_order_reader");
-        assert!(opener.find("SESSION_CLEARING").unwrap() < opener.find("add_child").unwrap());
+        assert!(opener.find("account_is_clearing").unwrap() < opener.find("add_child").unwrap());
         let page = function_body(production, "async fn read_library_reader_page");
         assert!(page.contains("settled_stop"));
         assert!(page.contains("BROWSER_AGE_MESSAGE"));
@@ -4533,7 +6501,7 @@ mod tests {
         let detail = later.find("read_order_in_background(").unwrap();
         let pause = later.find("order_then_library_pause(").unwrap();
         let sleep = later.find("std::thread::sleep(pause)").unwrap();
-        let library = later.find("read_purchased_files(").unwrap();
+        let library = later.find("read_purchased_files_for_account(").unwrap();
         assert!(detail < pause && pause < sleep && sleep < library);
         let interval = bounded_function(production, "async fn order_then_library_pause");
         assert!(interval.contains("booth_page_interval_ms"));
@@ -4549,10 +6517,320 @@ mod tests {
         assert!(reader.contains("NewWindowResponse::Deny"));
         assert!(reader.contains(".hide()"));
         assert!(reader.contains("BackgroundThrottlingPolicy::Throttle"));
-        let walk = function_body(production, "pub async fn import_purchases");
+        let walk = function_body(production, "pub async fn import_purchases_for");
         assert!(walk.contains("WALK_RUNNING.swap(true"));
         assert!(walk.contains("download_job_armed()"));
         assert!(walk.contains("known_complete && !force_full"));
         assert!(walk.contains("walk.skip_detail()"));
+    }
+
+    #[test]
+    fn macos_non_default_probe_runs_temporarily_alongside_visible_tab() {
+        // macOS non-default: can_probe_alongside_visible = true, keep_resident = false
+        assert_eq!(
+            plan_account_probe_for(true, false, false, true, false, false),
+            AccountProbePlan::Create
+        );
+        assert_eq!(
+            plan_account_probe_for(true, false, false, true, true, false),
+            AccountProbePlan::Recreate
+        );
+        assert_eq!(
+            plan_account_probe_for(true, false, true, true, false, false),
+            AccountProbePlan::Blocked
+        );
+        // Windows/Linux: can_probe_alongside_visible = false, keep_resident = false
+        assert_eq!(
+            plan_account_probe_for(false, false, false, true, false, false),
+            AccountProbePlan::Visible
+        );
+        assert!(drop_probe_after_account_read(false));
+    }
+
+    #[test]
+    fn walk_load_hub_wakes_on_finish_and_clear() {
+        let label = "booth-walk-unit-test";
+        let epoch = begin_walk_load(label);
+        assert!(!walk_load_finished(label, epoch));
+        let rx = subscribe_walk_load(label, epoch).expect("subscriber");
+        publish_walk_load(label, epoch);
+        assert!(walk_load_finished(label, epoch));
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        // Stale epoch does not overwrite a newer epoch.
+        let epoch2 = begin_walk_load(label);
+        assert!(!walk_load_finished(label, epoch2));
+        publish_walk_load(label, epoch);
+        assert!(!walk_load_finished(label, epoch2));
+        // Clearing unblocks any active waiter immediately.
+        let rx2 = subscribe_walk_load(label, epoch2).expect("subscriber 2");
+        clear_walk_load(label);
+        assert!(matches!(
+            rx2.recv_timeout(Duration::from_secs(1)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn hidden_walk_waits_for_initial_load_and_guards_drop_in_safe_order() {
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        let open_walk = bounded_function(production, "fn open_walk_view");
+        assert!(open_walk.matches("on_page_load").count() >= 2);
+        assert!(open_walk.contains("PageLoadEvent::Finished"));
+        let lib_page = bounded_function(production, "async fn read_library_page");
+        assert!(
+            lib_page.find("wait_for_walk_load").unwrap()
+                < lib_page.find("wait_until_settled").unwrap()
+        );
+        let pur_page = bounded_function(production, "async fn read_purchase_page");
+        assert!(
+            pur_page.find("wait_for_walk_load").unwrap()
+                < pur_page.find("wait_until_page").unwrap()
+        );
+        let download = bounded_function(production, "pub async fn download_one_file_for");
+        assert!(
+            download.find("drop(claim);").unwrap() < download.find("open_for_account").unwrap()
+        );
+        let purchases = bounded_function(production, "pub async fn import_purchases_for");
+        assert!(
+            purchases.find("let guard = WalkRunningGuard;").unwrap()
+                < purchases
+                    .find("let purchases_guard = PurchaseWalkGuard;")
+                    .unwrap()
+        );
+        assert!(
+            purchases.find("drop(purchases_guard);").unwrap()
+                < purchases.find("drop(guard);").unwrap()
+        );
+    }
+
+    #[test]
+    fn walk_identity_poll_distinguishes_confirmed_logged_out_and_unverified() {
+        let mut streak = 0u8;
+        // Pending DOM retries without flagging logged out.
+        assert_eq!(
+            advance_walk_identity_poll(Ok(crate::quiet::AccountReading::Pending), &mut streak),
+            WalkIdentityPollStep::Retry
+        );
+        assert_eq!(streak, 0);
+
+        // Single logged-out reading retries once in case DOM is still settling.
+        let logged_out = crate::quiet::BoothAccount {
+            logged_in: false,
+            display_name: String::new(),
+            pixiv_id: String::new(),
+            avatar_url: String::new(),
+        };
+        assert_eq!(
+            advance_walk_identity_poll(
+                Ok(crate::quiet::AccountReading::Account(logged_out.clone())),
+                &mut streak,
+            ),
+            WalkIdentityPollStep::Retry
+        );
+        assert_eq!(streak, 1);
+
+        // Logged-in reading with empty pixiv_id is valid and resets streak.
+        let logged_in_no_pixiv = crate::quiet::BoothAccount {
+            logged_in: true,
+            display_name: "ユーザーA".into(),
+            pixiv_id: String::new(),
+            avatar_url: String::new(),
+        };
+        assert_eq!(
+            advance_walk_identity_poll(
+                Ok(crate::quiet::AccountReading::Account(
+                    logged_in_no_pixiv.clone(),
+                )),
+                &mut streak,
+            ),
+            WalkIdentityPollStep::LoggedIn(logged_in_no_pixiv)
+        );
+        assert_eq!(streak, 0);
+
+        // Two consecutive explicit logged-out readings confirm LoggedOut.
+        assert_eq!(
+            advance_walk_identity_poll(
+                Ok(crate::quiet::AccountReading::Account(logged_out.clone())),
+                &mut streak,
+            ),
+            WalkIdentityPollStep::Retry
+        );
+        assert_eq!(
+            advance_walk_identity_poll(
+                Ok(crate::quiet::AccountReading::Account(logged_out)),
+                &mut streak,
+            ),
+            WalkIdentityPollStep::LoggedOut
+        );
+
+        // Age-gate stops immediately as unverified, and eval errors reset streak & retry.
+        streak = 1;
+        assert_eq!(
+            advance_walk_identity_poll(Err("timeout".into()), &mut streak),
+            WalkIdentityPollStep::Retry
+        );
+        assert_eq!(streak, 0);
+        assert_eq!(
+            advance_walk_identity_poll(Ok(crate::quiet::AccountReading::Blocked), &mut streak),
+            WalkIdentityPollStep::StopUnverified
+        );
+
+        // All WalkIdentityCheck variants are distinct.
+        assert_ne!(WalkIdentityCheck::Confirmed, WalkIdentityCheck::LoggedOut);
+        assert_ne!(
+            WalkIdentityCheck::Unverified("a".into()),
+            WalkIdentityCheck::DifferentUser("a".into())
+        );
+    }
+
+    #[test]
+    fn expected_generation_guard_rejects_stale_library_walk_and_enforces_identity_ordering() {
+        assert!(check_expected_generation(None, 3).is_ok());
+        assert!(check_expected_generation(Some(3), 3).is_ok());
+        assert_eq!(
+            check_expected_generation(Some(2), 3).unwrap_err(),
+            WALK_GENERATION_MISMATCH_ERROR
+        );
+
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+
+        // Both DifferentUser generation bumps immediately rebind live account tabs.
+        let account_probe = bounded_function(production, "pub async fn read_booth_account_for");
+        assert!(account_probe.contains("rebind_account_tabs_generation"));
+        let verify = bounded_function(production, "async fn verify_walk_identity");
+        assert!(verify.contains("rebind_account_tabs_generation"));
+
+        // Library walk checks expected_generation before acquiring WALK_RUNNING, and verifies
+        // identity BEFORE deciding incremental mode or reading known files.
+        let lib_walk = bounded_function(
+            production,
+            "pub async fn import_library_with_mode_for_generation",
+        );
+        assert!(
+            lib_walk.find("check_expected_generation").unwrap()
+                < lib_walk.find("WALK_RUNNING.swap(true").unwrap()
+        );
+        assert!(
+            lib_walk.find("verify_walk_identity").unwrap()
+                < lib_walk.find("account_library_walk_complete").unwrap()
+        );
+        assert!(
+            lib_walk.find("verify_walk_identity").unwrap()
+                < lib_walk.find("known_library_files_for_account").unwrap()
+        );
+        assert!(lib_walk.contains("collected.incomplete_gap"));
+        assert!(lib_walk.contains("imported.skipped > 0"));
+
+        // Purchase walk verifies identity BEFORE reading completion flag, applying list pages,
+        // or querying pending detail IDs.
+        let pur_walk = bounded_function(production, "pub async fn import_purchases_for");
+        assert!(
+            pur_walk.find("verify_walk_identity").unwrap()
+                < pur_walk.find("account_purchase_history_complete").unwrap()
+        );
+        assert!(
+            pur_walk.find("verify_walk_identity").unwrap()
+                < pur_walk.find("apply_list_page_for_account").unwrap()
+        );
+        assert!(
+            pur_walk.find("verify_walk_identity").unwrap()
+                < pur_walk.find("pending_detail_ids_for_account").unwrap()
+        );
+
+        // Command passes expected_generation through to import_library_with_mode_for_generation.
+        let commands = include_str!("commands.rs");
+        let cmd = bounded_function(commands, "pub async fn import_booth_library");
+        assert!(cmd.contains("expected_generation: Option<u64>"));
+        assert!(cmd.contains("import_library_with_mode_for_generation"));
+    }
+
+    #[test]
+    fn abort_probe_wakes_wait_for_probe_load_immediately_and_blocks_post_abort_wait() {
+        let acc = "acc_probe_abort_unit_test";
+        {
+            let mut map = account_runtime();
+            let slot = map.entry(acc.to_string()).or_default();
+            slot.probe_epoch = 1;
+            slot.probe_finished_epoch = 0;
+            slot.probe_aborted_epoch = 0;
+            slot.probe_listeners.clear();
+        }
+        // 1. Concurrent release while wait_for_probe_load is blocked wakes immediately.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let aborter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            abort_probe_for(acc);
+        });
+        let concurrent_result = runtime.block_on(wait_for_probe_load(
+            acc,
+            ProbeLoadWait::Epoch(1),
+            Duration::from_secs(5),
+        ));
+        aborter.join().unwrap();
+        assert_eq!(concurrent_result.unwrap_err(), ACCOUNT_UNCONFIRMED);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "expected immediate wake on probe abort, took {:?}",
+            started.elapsed()
+        );
+
+        // 2. Abort before wait_for_probe_load subscribes also returns immediately.
+        {
+            let mut map = account_runtime();
+            let slot = map.entry(acc.to_string()).or_default();
+            slot.probe_epoch = 2;
+            slot.probe_listeners.clear();
+        }
+        abort_probe_for(acc);
+        let started_post = std::time::Instant::now();
+        let post_result = runtime.block_on(wait_for_probe_load(
+            acc,
+            ProbeLoadWait::Epoch(2),
+            Duration::from_secs(5),
+        ));
+        assert_eq!(post_result.unwrap_err(), ACCOUNT_UNCONFIRMED);
+        assert!(started_post.elapsed() < Duration::from_millis(500));
+
+        // 3. A newer probe epoch is unaffected by an earlier abort and completes normally.
+        {
+            let mut map = account_runtime();
+            let slot = map.entry(acc.to_string()).or_default();
+            slot.probe_epoch = 3;
+            slot.probe_finished_epoch = 3;
+            slot.probe_listeners.clear();
+        }
+        assert!(!probe_load_aborted_for(acc, ProbeLoadWait::Epoch(3)));
+        assert!(
+            runtime
+                .block_on(wait_for_probe_load(
+                    acc,
+                    ProbeLoadWait::Epoch(3),
+                    Duration::from_secs(1),
+                ))
+                .is_ok()
+        );
+
+        account_runtime().remove(acc);
+
+        // 4. Probe destruction entrypoints all abort waiting listeners.
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        assert!(
+            bounded_function(production, "pub fn release_probe_for_account")
+                .contains("abort_probe_for")
+        );
+        assert!(
+            bounded_function(production, "async fn destroy_probe_for").contains("abort_probe_for")
+        );
+        assert!(
+            bounded_function(production, "fn destroy_session_windows_for")
+                .contains("abort_probe_for")
+        );
     }
 }

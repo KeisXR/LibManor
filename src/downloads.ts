@@ -32,6 +32,9 @@ export interface DownloadEntry {
   filename: string;
   /** 商品名。再試行後の 404 更新案内などで引き継ぐ。 */
   title?: string;
+  accountId?: string | null;
+  generation?: number | null;
+  downloadableId?: string | null;
   phase: DownloadPhase;
   message: string;
   received: number | null;
@@ -53,6 +56,10 @@ export interface DownloadTarget {
   filename: string;
   /** 商品名。BOOTH にファイルが無かったときの確認に出す。分からなければ省く。 */
   title?: string;
+  /** 受け取りに使う BOOTH アカウント枠・世代・配布 ID。指定があれば Rust 側で照合する。 */
+  accountId?: string | null;
+  generation?: number | null;
+  downloadableId?: string | null;
 }
 
 export const EMPTY_DOWNLOADS: DownloadBoard = { entries: [], seq: 0 };
@@ -94,6 +101,9 @@ export function startDownload(board: DownloadBoard, target: DownloadTarget): Dow
       variation: target.variation,
       filename: target.filename,
       title: target.title ?? previous?.title,
+      accountId: target.accountId ?? previous?.accountId ?? null,
+      generation: target.generation ?? null,
+      downloadableId: target.downloadableId ?? previous?.downloadableId ?? null,
       phase: "starting",
       message: "ダウンロード中",
       received: null,
@@ -118,6 +128,9 @@ export function applyFileStatus(board: DownloadBoard, status: BoothFileStatus): 
       variation: status.variation,
       filename: status.filename,
       title: previous?.title,
+      accountId: status.accountId ?? previous?.accountId ?? null,
+      generation: status.generation ?? previous?.generation ?? null,
+      downloadableId: previous?.downloadableId ?? null,
       phase,
       message: status.message,
       received: status.received ?? (phase === "receiving" ? previous?.received ?? null : null),
@@ -145,6 +158,9 @@ export function finishDownload(
       variation: target.variation,
       filename: target.filename,
       title: target.title ?? previous?.title,
+      accountId: target.accountId ?? previous?.accountId ?? null,
+      generation: target.generation ?? null,
+      downloadableId: target.downloadableId ?? previous?.downloadableId ?? null,
       phase: result.ok ? "done" : "error",
       message: result.ok ? "ライブラリに移しました" : result.message,
       received: null,
@@ -190,12 +206,69 @@ export interface VanishedFile extends DownloadTarget {
   at: number;
 }
 
-/** 同じファイルは 1 件にまとめ、商品名が後から分かれば埋める。 */
+/** 消失ファイルの識別子。別アカウント・別世代の同名ファイルが互いを上書きしないよう枠 ID と世代を含める。 */
+export function vanishedKey(
+  file: Pick<VanishedFile, "boothId" | "variation" | "filename" | "accountId" | "generation">,
+): string {
+  return [
+    file.accountId ?? "",
+    file.generation !== undefined && file.generation !== null ? String(file.generation) : "",
+    file.boothId.trim(),
+    file.variation,
+    file.filename,
+  ].join("\u001f");
+}
+
+/** 同じファイルは 1 件にまとめ、商品名や所有アカウントが後から分かれば埋める。 */
 export function addVanished(list: VanishedFile[], file: VanishedFile): VanishedFile[] {
-  const key = downloadKey(file);
-  const previous = list.find((item) => downloadKey(item) === key);
+  const key = vanishedKey(file);
+  const previous = list.find((item) => vanishedKey(item) === key);
   if (!previous) return [...list, file];
-  return list.map((item) => (item === previous ? { ...file, title: file.title || previous.title } : item));
+  return list.map((item) =>
+    item === previous
+      ? {
+          ...file,
+          title: file.title || previous.title,
+          accountId: file.accountId ?? previous.accountId ?? null,
+          generation: file.generation ?? previous.generation ?? null,
+          downloadableId: file.downloadableId ?? previous.downloadableId ?? null,
+        }
+      : item,
+  );
+}
+
+/**
+ * 消失したファイル一覧から、今回の 1 回の更新で扱う分だけを選ぶ。
+ * `all` が真でも、複数アカウントやセッション世代が混在しているときは先頭と同じ `(accountId, generation)` に限り、
+ * 別の枠・世代の分は残して次の確認へ回す（自動連続巡回や世代跨ぎをしない）。
+ */
+export function pickVanishedBatch(
+  list: VanishedFile[],
+  all: boolean,
+): { chosen: VanishedFile[]; remaining: VanishedFile[]; accountId: string | null; generation: number | null } {
+  if (list.length === 0) return { chosen: [], remaining: [], accountId: null, generation: null };
+  const headAccount = list[0].accountId ?? null;
+  const headGeneration = list[0].generation ?? null;
+  if (!all) {
+    return {
+      chosen: list.slice(0, 1),
+      remaining: list.slice(1),
+      accountId: headAccount,
+      generation: headGeneration,
+    };
+  }
+  const sameBatch = (item: VanishedFile) =>
+    (item.accountId ?? null) === headAccount && (item.generation ?? null) === headGeneration;
+  const chosen = list.filter(sameBatch);
+  const remaining = list.filter((item) => !sameBatch(item));
+  return { chosen, remaining, accountId: headAccount, generation: headGeneration };
+}
+
+/** ライブラリ読み直し時刻のキャッシュキー。同じアカウント枠でもセッション世代が変われば別キーにする。 */
+export function rereadCacheKey(accountId: string | null | undefined, generation: number | null | undefined): string | null {
+  const acc = accountId?.trim();
+  if (!acc) return null;
+  return `${acc}\u001f${generation ?? ""}`;
 }
 
 /** ライブラリを読み直す必要があるか。どれかが最後の読み直しより後に失敗していれば読み直す。 */

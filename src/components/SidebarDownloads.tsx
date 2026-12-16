@@ -121,6 +121,11 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
                             variation: entry.variation,
                             filename: entry.filename,
                             title: entry.title,
+                            ...(entry.accountId ? { accountId: entry.accountId } : {}),
+                            ...(entry.generation !== undefined && entry.generation !== null
+                              ? { generation: entry.generation }
+                              : {}),
+                            ...(entry.downloadableId ? { downloadableId: entry.downloadableId } : {}),
                           })
                         }
                       >

@@ -3,7 +3,7 @@ use crate::db::{self, ExtractJob};
 use crate::model::{
     AvatarInput, BaseBodyInput, CatalogInfo, CatalogRefresh, Category, ClassificationSnapshot,
     ExtractReport, ImportReport, Knowledge, LibraryStats, ProductUpdate, RegisterOwnedBodyResult,
-    ScanReport, Settings, SettingsInput, SetupStatus, StagedLeftover,
+    ScanReport, Settings, SetupStatus, StagedLeftover,
 };
 use crate::scan;
 use crate::view::{
@@ -2690,8 +2690,23 @@ pub async fn push_remote_file(
 }
 
 #[tauri::command]
-pub async fn open_booth_browser(app: tauri::AppHandle) -> Result<(), String> {
-    crate::browser::dispatch_ui(app, crate::browser::open_browser).await
+pub async fn open_booth_browser(
+    app: tauri::AppHandle,
+    account_id: Option<String>,
+) -> Result<(), String> {
+    if let Some(acc) = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+    {
+        crate::browser::dispatch_ui(app, move |handle| {
+            crate::browser_surface::open_for_account(handle, &acc, None)
+        })
+        .await
+    } else {
+        crate::browser::dispatch_ui(app, crate::browser::open_browser).await
+    }
 }
 
 #[tauri::command]
@@ -2740,10 +2755,18 @@ pub async fn import_booth_page(
 pub async fn import_booth_library(
     app: tauri::AppHandle,
     incremental: Option<bool>,
+    account_id: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<crate::browser::LibraryWalkReport, String> {
     let incremental = incremental.unwrap_or(false);
-    // 移動と eval は import_library_with_mode の中で dispatch_ui に渡す。
-    let mut report = crate::browser::import_library_with_mode(app.clone(), incremental).await?;
+    // 移動と eval は import_library_with_mode_for_generation の中で dispatch_ui に渡す。
+    let mut report = crate::browser::import_library_with_mode_for_generation(
+        app.clone(),
+        incremental,
+        account_id,
+        expected_generation,
+    )
+    .await?;
     let _ = app.emit("library-changed", ());
     // 最後まで読めたときだけ、続けて未分類を分類する。中止・途中停止では公開情報が揃っていない。
     if crate::auto_classify::after_walk(report.cancelled, &report.notice) {
@@ -2783,10 +2806,11 @@ pub fn cancel_booth_library() {
 pub async fn import_booth_purchases(
     app: tauri::AppHandle,
     force_full: Option<bool>,
+    account_id: Option<String>,
 ) -> Result<crate::purchase_walk::PurchaseWalkReport, String> {
-    // 移動と eval は import_purchases の中で dispatch_ui に渡す。
+    // 移動と eval は import_purchases_for の中で dispatch_ui に渡す。
     // `force_full` は「最初から読み直す」。前回の完了印があっても一覧を最後まで読む。
-    crate::browser::import_purchases(app, force_full.unwrap_or(false)).await
+    crate::browser::import_purchases_for(app, force_full.unwrap_or(false), account_id).await
 }
 
 #[tauri::command]
@@ -2888,9 +2912,107 @@ pub fn set_purchase_gift(
 pub async fn clear_booth_session(
     view: tauri::Webview,
     app: tauri::AppHandle,
+    account_id: Option<String>,
+    all: Option<bool>,
 ) -> Result<(), String> {
     main_view_only(&view)?;
-    crate::browser::clear_session(&app).await
+    if all == Some(true) {
+        crate::browser::clear_all_sessions(&app).await
+    } else if let Some(acc) = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        crate::browser::clear_session_for(&app, acc).await
+    } else {
+        crate::browser::clear_session(&app).await
+    }
+}
+
+#[tauri::command(async)]
+pub fn booth_accounts(app: tauri::AppHandle) -> Result<db::BoothAccountsState, String> {
+    crate::browser::refresh_account_cache(&app)
+}
+
+#[tauri::command]
+pub async fn create_booth_account(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+    label: Option<String>,
+    color: Option<String>,
+) -> Result<db::BoothAccountsState, String> {
+    main_view_only(&view)?;
+    let label = label.unwrap_or_default();
+    let app_for_db = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_db.state::<AppState>();
+        let mut connection = db(&state)?;
+        let slot = db::create_booth_account(&mut connection, &label, color.as_deref())?;
+        let _ = db::set_default_booth_account(&mut connection, &slot.id)?;
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    let state = crate::browser::refresh_account_cache(&app)?;
+    crate::browser::release_non_default_probes(&app, &state.default_account_id).await;
+    Ok(state)
+}
+
+#[tauri::command]
+pub async fn update_booth_account(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+    account_id: String,
+    label: Option<String>,
+    color: Option<String>,
+) -> Result<db::BoothAccountsState, String> {
+    main_view_only(&view)?;
+    let app_for_db = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_db.state::<AppState>();
+        let mut connection = db(&state)?;
+        let _ = db::update_booth_account_profile(
+            &mut connection,
+            &account_id,
+            label.as_deref(),
+            color.as_deref(),
+        )?;
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    crate::browser::refresh_account_cache(&app)
+}
+
+#[tauri::command]
+pub async fn set_default_booth_account(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+    account_id: String,
+) -> Result<db::BoothAccountsState, String> {
+    main_view_only(&view)?;
+    let app_for_db = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_db.state::<AppState>();
+        let mut connection = db(&state)?;
+        let _ = db::set_default_booth_account(&mut connection, &account_id)?;
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    let state = crate::browser::refresh_account_cache(&app)?;
+    crate::browser::release_non_default_probes(&app, &state.default_account_id).await;
+    Ok(state)
+}
+
+#[tauri::command]
+pub async fn delete_booth_account(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+    account_id: String,
+) -> Result<db::BoothAccountsState, String> {
+    main_view_only(&view)?;
+    crate::browser::delete_account(&app, &account_id).await
 }
 
 /// Whether the built-in browser left a profile on this device. The settings screen offers to
@@ -2913,8 +3035,20 @@ pub fn booth_browser_log(
 }
 
 #[tauri::command]
-pub async fn booth_account(app: tauri::AppHandle) -> Result<crate::quiet::BoothAccount, String> {
-    crate::browser::read_booth_account(app).await
+pub async fn booth_account(
+    app: tauri::AppHandle,
+    account_id: Option<String>,
+) -> Result<crate::quiet::BoothAccount, String> {
+    if let Some(acc) = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+    {
+        crate::browser::read_booth_account_for(app, acc).await
+    } else {
+        crate::browser::read_booth_account(app).await
+    }
 }
 
 #[tauri::command]
@@ -2923,8 +3057,20 @@ pub async fn download_booth_file(
     booth_id: String,
     variation: String,
     filename: String,
+    account_id: Option<String>,
+    generation: Option<u64>,
+    downloadable_id: Option<String>,
 ) -> Result<String, String> {
-    crate::browser::download_one_file(app, booth_id, variation, filename).await
+    crate::browser::download_one_file_for(
+        app,
+        booth_id,
+        variation,
+        filename,
+        account_id,
+        generation,
+        downloadable_id,
+    )
+    .await
 }
 
 /// 「このアセットを更新しますか？」で更新するとき、ライブラリを読み直したあとに受け取るファイル。
@@ -2945,6 +3091,20 @@ pub fn asset_update_downloads(
             ..request
         })
         .collect();
+    for request in &requests {
+        if let Some(acc) = request
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            && let Some(expected_gen) = request.generation
+            && !crate::browser::account_generation_matches(acc, expected_gen)
+        {
+            return Err(
+                "アカウントの状態が変わったため、更新を中止しました。もう一度お試しください".into(),
+            );
+        }
+    }
     let (mut snapshot, remote) = {
         let connection = db(&state)?;
         let snapshot = db::load_snapshot(&connection)?;
@@ -2959,7 +3119,35 @@ pub fn asset_update_downloads(
     ids.sort();
     ids.dedup();
     crate::library_files::probe_remote_for_products(&mut snapshot, &remote, &ids);
-    Ok(view::update_download_targets(&snapshot, &requests))
+    let mut targets = view::update_download_targets(&snapshot, &requests);
+    let connection = db(&state)?;
+    for target in &mut targets {
+        if let Some(ref acc) = target.account_id {
+            if let Ok(keys) = db::account_file_keys_for_product(&connection, acc, &target.booth_id)
+                && let Some(dl_id) = keys.get(&(target.variation.clone(), target.filename.clone()))
+                && !dl_id.trim().is_empty()
+            {
+                target.downloadable_id = Some(dl_id.trim().to_string());
+            }
+            let current_gen = crate::browser::account_generation(acc);
+            if requests.iter().any(|request| {
+                request
+                    .account_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    == Some(acc.as_str())
+                    && request.generation.is_some_and(|g| g != current_gen)
+            }) {
+                return Err(
+                    "アカウントの状態が変わったため、更新を中止しました。もう一度お試しください"
+                        .into(),
+                );
+            }
+            target.generation = Some(current_gen);
+        }
+    }
+    Ok(targets)
 }
 
 #[derive(serde::Serialize)]
@@ -3056,10 +3244,14 @@ pub async fn fetch_purchased_files(
     let source = crate::browser_surface::active_view(&app)
         .map(|view| view.label().to_string())
         .unwrap_or_default();
+    let (account_id, generation) =
+        crate::browser::resolve_purchased_product_account(&app, &booth_id).await;
     let wanted = vec![booth_id.clone()];
-    let found = crate::browser::read_purchased_files(
+    let found = crate::browser::read_purchased_files_for_account(
         &app,
         &source,
+        &account_id,
+        generation,
         &wanted,
         crate::browser::PURCHASED_FILE_PAGES,
     )
@@ -3082,7 +3274,7 @@ pub async fn fetch_purchased_files(
             notice: Some(PURCHASED_FILES_NOT_FOUND.to_string()),
         });
     }
-    crate::browser::store_purchased_files(&app, found).await?;
+    crate::browser::store_purchased_files_for_account(&app, &account_id, generation, found).await?;
     let id_for_count = booth_id.clone();
     let app_for_count = app.clone();
     let files = tauri::async_runtime::spawn_blocking(move || {

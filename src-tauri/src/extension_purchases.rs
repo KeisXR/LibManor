@@ -20,7 +20,7 @@ pub(crate) enum Route {
 
 impl Route {
     pub(crate) fn reads_body(self) -> bool {
-        !matches!(self, Route::State | Route::Pending)
+        !matches!(self, Route::State)
     }
 }
 
@@ -74,6 +74,10 @@ struct ListBody {
     href: String,
     #[serde(default)]
     orders: Value,
+    #[serde(default)]
+    walk_id: String,
+    #[serde(default)]
+    passive: bool,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +94,8 @@ struct DetailBody {
 struct FinishBody {
     #[serde(default)]
     list_complete: bool,
+    #[serde(default)]
+    walk_id: String,
 }
 
 #[derive(Deserialize)]
@@ -117,11 +123,20 @@ pub(crate) fn handle(
 ) -> Result<Outcome, String> {
     match route {
         Route::State => Ok(Outcome::ok(json!({
-            "complete": purchases::history_complete(connection)?,
+            "complete": purchases::extension_history_complete(connection)?,
         }))),
-        Route::Pending => Ok(Outcome::ok(json!({
-            "ids": purchases::pending_detail_ids(connection)?,
-        }))),
+        Route::Pending => {
+            let walk_id = if body.trim().is_empty() {
+                None
+            } else {
+                serde_json::from_str::<Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("walkId").and_then(|s| s.as_str()).map(str::to_string))
+            };
+            Ok(Outcome::ok(json!({
+                "ids": purchases::extension_pending_detail_ids(connection, walk_id.as_deref())?,
+            })))
+        }
         Route::List => {
             let Ok(body) = serde_json::from_str::<ListBody>(body) else {
                 return Ok(Outcome::bad("購入履歴を読めません"));
@@ -131,6 +146,14 @@ pub(crate) fn handle(
             }
             let orders = purchase_walk::parse_list_orders(&body.orders);
             let applied = purchases::apply_list_page(connection, &orders)?;
+            if !body.passive {
+                let walk_id = if body.walk_id.trim().is_empty() {
+                    "ext-legacy"
+                } else {
+                    body.walk_id.trim()
+                };
+                purchases::record_extension_walk_orders(connection, walk_id, &orders)?;
+            }
             Ok(Outcome {
                 purchases_changed: true,
                 ..Outcome::ok(json!({
@@ -163,7 +186,12 @@ pub(crate) fn handle(
             let Ok(body) = serde_json::from_str::<FinishBody>(body) else {
                 return Ok(Outcome::bad("購入履歴の読み込み結果を読めません"));
             };
-            purchases::finish_walk(connection, body.list_complete)?;
+            let walk_id = body.walk_id.trim();
+            purchases::finish_extension_walk(
+                connection,
+                (!walk_id.is_empty()).then_some(walk_id),
+                body.list_complete,
+            )?;
             Ok(Outcome {
                 purchases_changed: true,
                 ..Outcome::ok(json!({ "ok": true }))
@@ -222,6 +250,9 @@ fn checkout(connection: &mut Connection, body: &str) -> Result<Outcome, String> 
         .filter_map(|product| serde_json::from_value(product.clone()).ok())
         .collect();
     let recorded = purchases::record_checkout(connection, path_id, &checkout_products)?;
+    if recorded {
+        purchases::record_extension_checkout_order(connection, path_id)?;
+    }
     let before = crate::db::browser_auto_pending(connection)?.len();
     let mut registered = 0u32;
     for product in &products {
@@ -266,7 +297,8 @@ mod tests {
         assert_eq!(route("DELETE", "/purchases/state"), None);
         assert_eq!(route("POST", "/purchases/checkout"), Some(Route::Checkout));
         assert_eq!(route("POST", "/purchases/../import"), None);
-        assert!(!Route::Pending.reads_body());
+        assert!(!Route::State.reads_body());
+        assert!(Route::Pending.reads_body());
         assert!(Route::Detail.reads_body());
     }
 
@@ -404,5 +436,213 @@ mod tests {
             .unwrap();
             assert_eq!(outcome.status, 400, "{href}");
         }
+    }
+
+    #[test]
+    fn passive_list_is_excluded_from_pending_and_unfinished_walk_detail_holds_complete_false() {
+        let (_dir, mut c) = db();
+        // Passive page visit (e.g. user browsed /orders manually with extension active) must not pollute pending queue.
+        let passive = json!({
+            "href": "https://accounts.booth.pm/orders",
+            "passive": true,
+            "orders": [{"orderId": "95000001", "state": "confirmed", "title": "手動閲覧注文"}],
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::List, &passive).unwrap().status, 200);
+        assert_eq!(
+            json_of(&handle(&mut c, Route::Pending, "").unwrap())["ids"],
+            json!([])
+        );
+
+        // Extension walk #1 sees 2 orders across 2 pages; detail for page 2 fails so only order 1 completes.
+        let walk1 = "walk-1";
+        let page1 = json!({
+            "href": "https://accounts.booth.pm/orders",
+            "walkId": walk1,
+            "orders": [{"orderId": "95000010", "state": "confirmed", "title": "注文1"}],
+        })
+        .to_string();
+        let page2 = json!({
+            "href": "https://accounts.booth.pm/orders?page=2",
+            "walkId": walk1,
+            "orders": [{"orderId": "95000011", "state": "confirmed", "title": "注文2"}],
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::List, &page1).unwrap().status, 200);
+        assert_eq!(handle(&mut c, Route::List, &page2).unwrap().status, 200);
+        assert_eq!(
+            json_of(&handle(&mut c, Route::Pending, "").unwrap())["ids"],
+            json!(["95000011", "95000010"])
+        );
+
+        // Only 95000010 detail succeeds; 95000011 fails before finish.
+        let detail1 = json!({
+            "href": "https://accounts.booth.pm/orders/95000010",
+            "detail": {
+                "orderId": "95000010",
+                "state": "confirmed",
+                "items": [{"boothId": "30001", "name": "商品1"}],
+            },
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::Detail, &detail1).unwrap().status, 200);
+        let finish1 = json!({ "listComplete": true, "walkId": walk1 }).to_string();
+        assert_eq!(handle(&mut c, Route::Finish, &finish1).unwrap().status, 200);
+
+        // Because 95000011 detail is still missing, /purchases/state MUST return complete: false
+        // so the next run does not early-stop on page 1.
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            false
+        );
+
+        // Second walk recovers 95000011 detail and marks complete: true.
+        let walk2 = "walk-2";
+        let page2_again = json!({
+            "href": "https://accounts.booth.pm/orders?page=2",
+            "walkId": walk2,
+            "orders": [{"orderId": "95000011", "state": "confirmed", "title": "注文2"}],
+        })
+        .to_string();
+        assert_eq!(
+            handle(&mut c, Route::List, &page2_again).unwrap().status,
+            200
+        );
+        let detail2 = json!({
+            "href": "https://accounts.booth.pm/orders/95000011",
+            "detail": {
+                "orderId": "95000011",
+                "state": "confirmed",
+                "items": [{"boothId": "30002", "name": "商品2"}],
+            },
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::Detail, &detail2).unwrap().status, 200);
+        let finish2 = json!({ "listComplete": true, "walkId": walk2 }).to_string();
+        assert_eq!(handle(&mut c, Route::Finish, &finish2).unwrap().status, 200);
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            true
+        );
+    }
+
+    #[test]
+    fn interleaved_extension_walks_preserve_other_walks_pending_queue_and_hold_complete_false() {
+        let (_dir, mut c) = db();
+
+        // Walk A sees order 96000001; Walk B starts interleaved and sees order 96000002.
+        let list_a = json!({
+            "href": "https://accounts.booth.pm/orders",
+            "walkId": "walk-a",
+            "orders": [{"orderId": "96000001", "state": "confirmed", "title": "Aの注文"}],
+        })
+        .to_string();
+        let list_b = json!({
+            "href": "https://accounts.booth.pm/orders?page=2",
+            "walkId": "walk-b",
+            "orders": [{"orderId": "96000002", "state": "confirmed", "title": "Bの注文"}],
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::List, &list_a).unwrap().status, 200);
+        assert_eq!(handle(&mut c, Route::List, &list_b).unwrap().status, 200);
+
+        // Also record an extension checkout order 96000003.
+        let checkout_body = json!({
+            "href": "https://checkout.booth.pm/orders/96000003",
+            "orderId": "96000003",
+            "products": [{"boothId": "44001", "title": "チェックアウト商品"}],
+        })
+        .to_string();
+        assert_eq!(
+            handle(&mut c, Route::Checkout, &checkout_body)
+                .unwrap()
+                .status,
+            200
+        );
+
+        // Walk A finishes its own order detail and marks listComplete=true while Walk B is still pending.
+        let detail_a = json!({
+            "href": "https://accounts.booth.pm/orders/96000001",
+            "detail": {
+                "orderId": "96000001",
+                "state": "confirmed",
+                "items": [{"boothId": "44002", "name": "商品A"}],
+            },
+        })
+        .to_string();
+        assert_eq!(
+            handle(&mut c, Route::Detail, &detail_a).unwrap().status,
+            200
+        );
+        let finish_a = json!({ "listComplete": true, "walkId": "walk-a" }).to_string();
+        assert_eq!(
+            handle(&mut c, Route::Finish, &finish_a).unwrap().status,
+            200
+        );
+
+        // Walk B's pending queue MUST remain intact (including checkout order) and State MUST stay false.
+        let pending_b = json_of(
+            &handle(
+                &mut c,
+                Route::Pending,
+                &json!({ "walkId": "walk-b" }).to_string(),
+            )
+            .unwrap(),
+        );
+        let ids_b: Vec<String> = serde_json::from_value(pending_b["ids"].clone()).unwrap();
+        assert!(ids_b.contains(&"96000002".to_string()));
+        assert!(ids_b.contains(&"96000003".to_string()));
+        assert!(!ids_b.contains(&"96000001".to_string()));
+
+        // Pending without walkId returns all remaining unfinished walk & checkout orders.
+        let pending_all = json_of(&handle(&mut c, Route::Pending, "").unwrap());
+        let ids_all: Vec<String> = serde_json::from_value(pending_all["ids"].clone()).unwrap();
+        assert!(ids_all.contains(&"96000002".to_string()));
+        assert!(ids_all.contains(&"96000003".to_string()));
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            false
+        );
+
+        // Completing Walk B's detail and the checkout order clears all pending rows and flips complete to true.
+        let detail_b = json!({
+            "href": "https://accounts.booth.pm/orders/96000002",
+            "detail": {
+                "orderId": "96000002",
+                "state": "confirmed",
+                "items": [{"boothId": "44003", "name": "商品B"}],
+            },
+        })
+        .to_string();
+        let detail_c = json!({
+            "href": "https://accounts.booth.pm/orders/96000003",
+            "detail": {
+                "orderId": "96000003",
+                "state": "confirmed",
+                "items": [{"boothId": "44001", "name": "チェックアウト商品"}],
+            },
+        })
+        .to_string();
+        assert_eq!(
+            handle(&mut c, Route::Detail, &detail_b).unwrap().status,
+            200
+        );
+        assert_eq!(
+            handle(&mut c, Route::Detail, &detail_c).unwrap().status,
+            200
+        );
+        let finish_b = json!({ "listComplete": true, "walkId": "walk-b" }).to_string();
+        assert_eq!(
+            handle(&mut c, Route::Finish, &finish_b).unwrap().status,
+            200
+        );
+        assert_eq!(
+            json_of(&handle(&mut c, Route::Pending, "").unwrap())["ids"],
+            json!([])
+        );
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            true
+        );
     }
 }

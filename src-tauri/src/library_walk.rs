@@ -117,6 +117,10 @@ pub struct CollectedWalk {
     /// 200 ページの上限で読み残しがある。最後まで読めたことにはしない。
     pub truncated: bool,
     pub stopped_early: bool,
+    pub incomplete_gap: bool,
+    /// True only when a full (non-incremental) walk finished all sections without unexpected
+    /// gaps, URL/page mismatches, malformed items, or pagination cap truncation (> MAX_PAGE).
+    pub authoritative_complete: bool,
 }
 
 impl CollectedWalk {
@@ -242,6 +246,13 @@ fn page_number(url: &Url) -> u32 {
         .and_then(|(_, value)| value.parse::<u32>().ok())
         .filter(|page| (1..=MAX_PAGE).contains(page))
         .unwrap_or(1)
+}
+
+fn landed_page_number(url: &Url) -> Option<u32> {
+    match url.query_pairs().find(|(key, _)| key == "page") {
+        None => Some(1),
+        Some((_, value)) => value.parse::<u32>().ok().filter(|&page| page >= 1),
+    }
 }
 
 /// ライブラリ、ギフト、無料ダウンロードのホストは `accounts.booth.pm` だけ。出品者のサブドメイン
@@ -544,6 +555,7 @@ pub struct WalkMachine {
     seen: HashMap<String, usize>,
     known: Option<HashMap<String, HashSet<String>>>,
     stopped_early: bool,
+    incomplete_gap: bool,
     pages: u32,
     files: u32,
     named_files: u32,
@@ -571,6 +583,7 @@ impl WalkMachine {
             seen: HashMap::new(),
             known,
             stopped_early: false,
+            incomplete_gap: false,
             pages: 0,
             files: 0,
             named_files: 0,
@@ -627,8 +640,26 @@ impl WalkMachine {
             self.stop = Some(reason);
             return;
         }
+        let Some(&expected_section) = WALK_SECTIONS.get(self.section_index) else {
+            return;
+        };
+        let landed_matches = Url::parse(&snapshot.href).ok().is_some_and(|url| {
+            section_from_library_path(url.path()) == Some(expected_section)
+                && landed_page_number(&url) == Some(self.page)
+        });
+        if !landed_matches {
+            self.incomplete_gap = true;
+            self.advance_section();
+            return;
+        }
         let incoming = snapshot.products;
+        if self.page == 1 && incoming.is_empty() && snapshot.last_page >= 2 {
+            self.incomplete_gap = true;
+        }
         if self.page >= 2 && incoming.is_empty() {
+            // An empty page 2+ after page 1 advertised more pages signals a possible read gap,
+            // so do not treat this walk as safe for authoritative full replacement.
+            self.incomplete_gap = true;
             self.advance_section();
             return;
         }
@@ -650,6 +681,7 @@ impl WalkMachine {
             }
             let id = booth_id_of(&product);
             if id.is_empty() {
+                self.incomplete_gap = true;
                 continue;
             }
             if let Some(&at) = self.seen.get(&id) {
@@ -677,9 +709,15 @@ impl WalkMachine {
         }
         if snapshot.truncated || snapshot.last_page > MAX_PAGE {
             self.truncated = true;
+            self.incomplete_gap = true;
         }
         // 2 ページ目以降でページ送りが伸びたときも追う（読んでいる間に増えた分）。
-        self.last_page = self.last_page.max(snapshot.last_page.clamp(1, MAX_PAGE));
+        let clamped_last = snapshot.last_page.clamp(1, MAX_PAGE);
+        if self.page == 1 {
+            self.last_page = clamped_last;
+        } else {
+            self.last_page = self.last_page.max(clamped_last);
+        }
         if self.page >= self.last_page {
             self.advance_section();
         } else {
@@ -719,6 +757,12 @@ impl WalkMachine {
             error: self.error.clone(),
             truncated: self.truncated,
             stopped_early: self.stopped_early,
+            incomplete_gap: self.incomplete_gap,
+            authoritative_complete: self.known.is_none()
+                && !self.stopped_early
+                && !self.truncated
+                && !self.incomplete_gap
+                && self.stop == Some(WalkStop::Finished),
         }
     }
 
@@ -1402,7 +1446,7 @@ mod tests {
         drive_library_walk(
             |url| {
                 opened.push(url.to_string());
-                let href = url.as_str().split('?').next().unwrap_or("").to_string();
+                let href = url.as_str().to_string();
                 let last = if url.as_str().contains("/library?page=1") {
                     2
                 } else if url.as_str().contains("/library?page=2") {
@@ -1678,5 +1722,215 @@ process.stdout.write(JSON.stringify({ products, lastPage }));
         assert_eq!(collected.pages, 3);
         assert_eq!(opened.len(), 3);
         assert!(collected.products.is_empty());
+    }
+
+    #[test]
+    fn full_walk_marks_authoritative_false_on_unexpected_empty_page_2_or_over_200_cap() {
+        // Normal empty page 1 on all sections -> authoritative_complete = true.
+        let (empty_ok, _) = drive_with_machine(WalkMachine::new(), |url| {
+            Ok(PageSnapshot {
+                href: url.to_string(),
+                products: Vec::new(),
+                last_page: 1,
+                truncated: false,
+            })
+        });
+        assert_eq!(empty_ok.stop, WalkStop::Finished);
+        assert!(empty_ok.authoritative_complete);
+
+        // Unexpected empty page 2 when last_page >= 2 -> authoritative_complete = false.
+        let (gap_walk, _) = drive_with_machine(WalkMachine::new(), |url| {
+            if url.path() == "/library" && url.query() == Some("page=2") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else if url.path() == "/library" {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "101", "title": "商品1"})],
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(gap_walk.stop, WalkStop::Finished);
+        assert!(
+            !gap_walk.authoritative_complete,
+            "unexpected empty page 2+ must prevent destructive full-walk replacement"
+        );
+
+        // Pagination exceeding 200-page cap (last_page > MAX_PAGE) -> authoritative_complete = false.
+        let (capped_walk, _) = drive_with_machine(WalkMachine::new(), |url| {
+            let page_num = url
+                .query()
+                .and_then(|q| q.strip_prefix("page="))
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(1);
+            if url.path() == "/library" {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![
+                        serde_json::json!({"boothId": format!("{}", 1000 + page_num), "title": "商品"}),
+                    ],
+                    last_page: if page_num == 1 {
+                        MAX_PAGE + 1
+                    } else {
+                        MAX_PAGE
+                    },
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(capped_walk.stop, WalkStop::Finished);
+        assert!(capped_walk.incomplete_gap);
+        assert!(capped_walk.truncated);
+        assert!(
+            !capped_walk.authoritative_complete,
+            "last_page > 200 cap must prevent destructive full-walk replacement"
+        );
+    }
+
+    #[test]
+    fn full_walk_detects_url_bounce_empty_page1_missing_id_and_dynamic_last_page() {
+        // 1. Page 2 bounced back to page 1 -> incomplete_gap = true, authoritative_complete = false.
+        let (bounced, _) = drive_with_machine(WalkMachine::new(), |url| {
+            if url.path() == "/library" && url.query() == Some("page=2") {
+                Ok(PageSnapshot {
+                    href: LIBRARY_PAGE.to_string(),
+                    products: vec![serde_json::json!({"boothId": "101", "title": "商品1"})],
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else if url.path() == "/library" {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "101", "title": "商品1"})],
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(bounced.stop, WalkStop::Finished);
+        assert!(bounced.incomplete_gap);
+        assert!(!bounced.authoritative_complete);
+
+        // 2. Empty page 1 when last_page >= 2 -> incomplete_gap = true, still visits page 2.
+        let (empty_p1, opened_p1) = drive_with_machine(WalkMachine::new(), |url| {
+            if url.path() == "/library" && url.query() == Some("page=1") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else if url.path() == "/library" && url.query() == Some("page=2") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "202", "title": "商品2"})],
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(empty_p1.stop, WalkStop::Finished);
+        assert!(empty_p1.incomplete_gap);
+        assert!(!empty_p1.authoritative_complete);
+        assert_eq!(empty_p1.product_count(), 1);
+        assert!(opened_p1.iter().any(|u| u.ends_with("/library?page=2")));
+
+        // 3. Malformed item with missing boothId -> incomplete_gap = true, authoritative_complete = false.
+        let (bad_item, _) = drive_with_machine(WalkMachine::new(), |url| {
+            if url.path() == "/library" {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![
+                        serde_json::json!({"boothId": "301", "title": "正常"}),
+                        serde_json::json!({"title": "IDなし"}),
+                    ],
+                    last_page: 1,
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(bad_item.stop, WalkStop::Finished);
+        assert!(bad_item.incomplete_gap);
+        assert!(!bad_item.authoritative_complete);
+        assert_eq!(bad_item.product_count(), 1);
+
+        // 4. Dynamic last_page discovery: page 1 says last_page = 2, page 2 reveals last_page = 3.
+        let (dynamic, opened_dyn) = drive_with_machine(WalkMachine::new(), |url| {
+            if url.path() == "/library" && url.query() == Some("page=1") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "401", "title": "1"})],
+                    last_page: 2,
+                    truncated: false,
+                })
+            } else if url.path() == "/library" && url.query() == Some("page=2") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "402", "title": "2"})],
+                    last_page: 3,
+                    truncated: false,
+                })
+            } else if url.path() == "/library" && url.query() == Some("page=3") {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: vec![serde_json::json!({"boothId": "403", "title": "3"})],
+                    last_page: 3,
+                    truncated: false,
+                })
+            } else {
+                Ok(PageSnapshot {
+                    href: url.to_string(),
+                    products: Vec::new(),
+                    last_page: 1,
+                    truncated: false,
+                })
+            }
+        });
+        assert_eq!(dynamic.stop, WalkStop::Finished);
+        assert!(!dynamic.incomplete_gap);
+        assert!(dynamic.authoritative_complete);
+        assert_eq!(dynamic.product_count(), 3);
+        assert!(opened_dyn.iter().any(|u| u.ends_with("/library?page=3")));
     }
 }

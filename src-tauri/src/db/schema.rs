@@ -3,7 +3,7 @@ use super::*;
 
 /// The `user_version` of a library after every migration below has run. Raise it together with
 /// a new `if version < N` block in `migrate`; tests compare against this.
-pub(crate) const SCHEMA_VERSION: i64 = 18;
+pub(crate) const SCHEMA_VERSION: i64 = 19;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE products (
@@ -401,6 +401,27 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         .sql()?;
         tx.commit().sql()?;
     }
+    // v19 adds multi-BOOTH-account slots, per-account ownership tables, extension isolation tables,
+    // and nullable `purchase_orders.account_id`. Existing products/files/orders stay unassigned and
+    // completion markers are not guessed on migration.
+    if version < 19 {
+        let tx = connection.unchecked_transaction().sql()?;
+        tx.execute_batch(super::booth_accounts::BOOTH_ACCOUNT_TABLES)
+            .sql()?;
+        ensure_column(
+            &tx,
+            "purchase_orders",
+            "account_id",
+            "ALTER TABLE purchase_orders ADD COLUMN account_id TEXT",
+        )?;
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_purchase_orders_account ON purchase_orders(account_id);",
+        )
+        .sql()?;
+        super::booth_accounts::ensure_default_account(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 19;").sql()?;
+        tx.commit().sql()?;
+    }
     debug_assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
@@ -495,6 +516,10 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
         ("check_update_on_startup", "0"),
         ("ui_update_dismissed_version", ""),
         (crate::purchases::SHOW_PRICES_KEY, "0"),
+        (
+            super::booth_accounts::DEFAULT_ACCOUNT_KEY,
+            super::booth_accounts::DEFAULT_ACCOUNT_ID,
+        ),
     ] {
         connection
             .execute(
@@ -523,6 +548,7 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
         &seed_file()?.revision.to_string(),
     )?;
     close_unavailable_products(connection)?;
+    super::booth_accounts::ensure_default_account(connection)?;
     skip_setup_for_existing_use(connection)?;
     Ok(seeded)
 }

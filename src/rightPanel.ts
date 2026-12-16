@@ -1,4 +1,5 @@
 import { PREVIEW_PANE_WIDTH, clampStoredPreviewPaneWidth } from "./previewPane";
+import type { BoothAccountColor } from "./types";
 
 /**
  * Right panel tab kinds. A kind is enabled by flipping `available`
@@ -44,6 +45,9 @@ export interface RightPanelTab {
   title?: string;
   /** Whether a web tab is currently loading. Not stored. */
   loading?: boolean;
+  /** Container account indicator shown when multiple BOOTH accounts exist. Not stored. */
+  accountColor?: BoothAccountColor | null;
+  accountName?: string | null;
 }
 
 export interface RightPanelTabs {
@@ -235,6 +239,8 @@ export interface PanelPage {
   tabId: string;
   title: string;
   loading?: boolean;
+  accountColor?: BoothAccountColor | null;
+  accountName?: string | null;
 }
 
 /**
@@ -244,7 +250,15 @@ export interface PanelPage {
  */
 export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): RightPanelTabs {
   const pageInfo = new Map(
-    pages.map((page) => [page.tabId, { title: page.title.trim() || "ページ", loading: Boolean(page.loading) }]),
+    pages.map((page) => [
+      page.tabId,
+      {
+        title: page.title.trim() || "ページ",
+        loading: Boolean(page.loading),
+        accountColor: page.accountColor ?? null,
+        accountName: page.accountName ?? null,
+      },
+    ]),
   );
   let changed = false;
   const tabs: RightPanelTab[] = [];
@@ -258,9 +272,20 @@ export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): Ri
       changed = true;
       continue;
     }
-    if (tab.title !== info.title || Boolean(tab.loading) !== info.loading) {
+    if (
+      tab.title !== info.title ||
+      Boolean(tab.loading) !== info.loading ||
+      (tab.accountColor ?? null) !== info.accountColor ||
+      (tab.accountName ?? null) !== info.accountName
+    ) {
       changed = true;
-      tabs.push({ ...tab, title: info.title, loading: info.loading });
+      tabs.push({
+        ...tab,
+        title: info.title,
+        loading: info.loading,
+        accountColor: info.accountColor,
+        accountName: info.accountName,
+      });
     } else {
       tabs.push(tab);
     }
@@ -269,7 +294,15 @@ export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): Ri
     if (tabs.some((tab) => tab.kind === "web" && tab.tabId === page.tabId)) continue;
     const info = pageInfo.get(page.tabId)!;
     changed = true;
-    tabs.push({ id: `web-${page.tabId}`, kind: "web", tabId: page.tabId, title: info.title, loading: info.loading });
+    tabs.push({
+      id: `web-${page.tabId}`,
+      kind: "web",
+      tabId: page.tabId,
+      title: info.title,
+      loading: info.loading,
+      accountColor: info.accountColor,
+      accountName: info.accountName,
+    });
   }
   let activeId = state.activeId;
   if (activeId && !tabs.some((tab) => tab.id === activeId)) {

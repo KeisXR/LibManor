@@ -168,6 +168,7 @@ pub fn run() {
                 staged_left: Mutex::new(Vec::new()),
                 extension_route: Mutex::new(None),
             });
+            let _ = browser::refresh_account_cache(app.handle());
             arrival_notice::init(app.handle());
             project_sync::setup(app);
             if let Some(state) = app.try_state::<AppState>()
@@ -393,6 +394,11 @@ pub fn run() {
             commands::set_purchase_item_labels,
             commands::set_purchase_gift,
             commands::clear_booth_session,
+            commands::booth_accounts,
+            commands::create_booth_account,
+            commands::update_booth_account,
+            commands::set_default_booth_account,
+            commands::delete_booth_account,
             commands::booth_session_stored,
             commands::close_booth_browser,
             commands::booth_browser_log,

@@ -52,6 +52,21 @@
     }
   }
 
+  function landedMatchesSectionPage(landed, sectionUrl, expectedPage) {
+    try {
+      const actual = new URL(landed);
+      const expected = new URL(sectionUrl);
+      if (actual.pathname.replace(/\/+$/, "") !== expected.pathname.replace(/\/+$/, "")) {
+        return false;
+      }
+      const rawPage = actual.searchParams.get("page");
+      const actualPage = rawPage === null ? 1 : Number(rawPage);
+      return Number.isInteger(actualPage) && actualPage === expectedPage;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * deps: { fetch, DOMParser, extract, purchases, policy, shared, intervalMs, progress(info), isCancelled(),
    *         sleep?(ms), now?(), app?(path, body) }
@@ -124,16 +139,47 @@
         const landed = landedOn(response, url);
         if (!libraryPage(landed)) throw stop(LOGIN_NOTICE);
         if (!response.ok) throw stop(`${section.label}の ${page} ページ目を読めませんでした（エラー ${response.status}）`);
+        if (!landedMatchesSectionPage(landed, section.url, page)) {
+          collected.incompleteGap = true;
+          return;
+        }
         const doc = parse(await response.text(), landed);
         const found = extract.extractPage(doc, landed);
         collected.pages += 1;
+        if (typeof extract.libraryHasMorePages === "function" && extract.libraryHasMorePages(doc, landed)) {
+          collected.incompleteGap = true;
+        }
         // 前後数ページだけを並べるページ送りもあるので、2 ページ目以降でも最後のページを読み直す。
         const info = extract.libraryLastPageInfo
           ? extract.libraryLastPageInfo(doc, landed)
           : { lastPage: extract.libraryLastPage(doc, landed), truncated: false };
-        lastPage = Math.min(MAX_PAGE, Math.max(lastPage, Number(info.lastPage) || 1));
-        if (info.truncated) collected.truncated = true;
-        if (found.length === 0) return;
+        const rawPageLast = Math.max(1, Number(info.lastPage) || 1);
+        if (info.truncated || rawPageLast > MAX_PAGE) {
+          collected.truncated = true;
+          collected.incompleteGap = true;
+        }
+        const pageLast = Math.min(MAX_PAGE, rawPageLast);
+        if (page === 1) {
+          lastPage = pageLast;
+        } else {
+          lastPage = Math.max(lastPage, pageLast);
+        }
+        if (found.length === 0) {
+          if (page === 1 && pageLast >= 2) {
+            collected.incompleteGap = true;
+            continue;
+          }
+          if (page >= 2) {
+            collected.incompleteGap = true;
+          }
+          return;
+        }
+        for (const item of found) {
+          const id = item && item.boothId != null ? String(item.boothId).trim() : "";
+          if (!/^\d{4,12}$/.test(id)) {
+            collected.incompleteGap = true;
+          }
+        }
         const taken = extract.takeUntilKnown(found, knownIds);
         collected.products = extract.dedupeProducts(collected.products.concat(taken.products));
         if (taken.stopped) {
@@ -145,14 +191,16 @@
 
     // knownIds があれば、各一覧で登録済みの商品に出会うまで読む（新しい購入だけ）。
     async function walkLibrary({ knownIds = null } = {}) {
-      const collected = { products: [], pages: 0, stopped: false, truncated: false };
+      const collected = { products: [], pages: 0, stopped: false, truncated: false, incompleteGap: false };
       try {
         for (const section of shared.LIBRARY_SECTIONS) {
           await readLibrarySection(section, knownIds, collected);
         }
         // 3 つの一覧を最後まで読めたときだけ、ファイル一覧の比較に使える。200 ページで切ったときは最後まで読めていない。
-        if (collected.truncated) return { ...collected, complete: false, notice: TRUNCATED_NOTICE };
-        return { ...collected, complete: !knownIds };
+        if (collected.truncated) {
+          return { ...collected, complete: false, notice: TRUNCATED_NOTICE };
+        }
+        return { ...collected, complete: !knownIds && !collected.incompleteGap };
       } catch (error) {
         return {
           ...collected,
@@ -228,6 +276,7 @@
     async function walkPurchases({ complete = false, forceFull = false } = {}) {
       const report = { pages: 0, added: 0, removed: 0, details: 0, skippedDetails: 0, listComplete: false, truncated: false, notice: "", cancelled: false };
       const stopEarly = complete && !forceFull;
+      const walkId = `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       try {
         let lastPage = 1;
         for (let page = 1; page <= lastPage; page += 1) {
@@ -244,7 +293,7 @@
           if (listed.orders.length === 0 && listed.hasContainer === false) {
             throw stop(LIST_UNREADABLE);
           }
-          const applied = await deps.app("/purchases/list", { href: landed, orders: listed.orders });
+          const applied = await deps.app("/purchases/list", { href: landed, orders: listed.orders, walkId });
           report.pages += 1;
           report.added += Number(applied.added) || 0;
           report.removed += Number(applied.removed) || 0;
@@ -256,7 +305,7 @@
             break;
           }
         }
-        const pending = await deps.app("/purchases/pending");
+        const pending = await deps.app("/purchases/pending", { walkId });
         const ids = (Array.isArray(pending.ids) ? pending.ids : []).filter((id) => /^\d{4,12}$/.test(String(id)));
         let consecutiveSkips = 0;
         for (let index = 0; index < ids.length; index += 1) {
@@ -294,7 +343,7 @@
       report.notice = notes.filter(Boolean).join("。");
       if (report.listComplete || report.pages > 0 || report.details > 0) {
         try {
-          await deps.app("/purchases/finish", { listComplete: report.listComplete });
+          await deps.app("/purchases/finish", { listComplete: report.listComplete, walkId });
         } catch {
           // 完了印を書けなくても、読んだ注文は保存済み。次は最初から一覧を読む。
         }

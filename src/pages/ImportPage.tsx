@@ -13,7 +13,6 @@ import { useShell } from "../App";
 import { activeJob } from "../progress";
 import type {
   AssetUpdateStatus,
-  BoothAccount,
   ExtractReport,
   ImportReport,
   IntegrationStatus,
@@ -134,7 +133,13 @@ export function ImportPage({
   /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
   focusRequest?: number;
 } = {}) {
-  const { revision, refresh, notify, fail, builtinBrowser, progressBoard, refreshAccount } = useShell();
+  const { revision, refresh, notify, fail, builtinBrowser, progressBoard, refreshAccount, boothAccounts, accountView } = useShell();
+  const multiAccounts = (boothAccounts?.accounts.length ?? 0) > 1;
+  const activeAccount =
+    boothAccounts?.accounts.find((slot) => slot.id === boothAccounts.defaultAccountId) ??
+    boothAccounts?.accounts[0] ??
+    null;
+  const activeAccountId = activeAccount?.id ?? null;
   const assetUpdate = useImportAssetUpdate();
 
   const [stats, setStats] = useState<LibraryStats | null>(null);
@@ -155,7 +160,6 @@ export function ImportPage({
   const [freeUrlOpen, setFreeUrlOpen] = useState(false);
   const [confirmFullOpen, setConfirmFullOpen] = useState(false);
   const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
-  const [boothAccount, setBoothAccount] = useState<BoothAccount | null>(null);
   const [extractProgress, setExtractProgress] = useState<JobProgress | null>(null);
   const [walkProgress, setWalkProgress] = useState<JobProgress | null>(null);
   const [walking, setWalking] = useState(false);
@@ -307,16 +311,6 @@ export function ImportPage({
               ? "ペアリング済み"
               : "未接続（ペアリングすると拡張機能から送れます）",
         );
-        if (next.mode !== "extension") {
-          void api.boothAccount().then(
-            (account) => {
-              if (!cancelled) setBoothAccount(account);
-            },
-            () => undefined,
-          );
-        } else {
-          setBoothAccount(null);
-        }
       },
       (err: unknown) => {
         if (!cancelled) fail(errorText(err));
@@ -381,7 +375,7 @@ export function ImportPage({
     setWalkProgress(null);
     setConfirmFullOpen(false);
     try {
-      const result = await api.importBoothLibrary(incremental);
+      const result = await api.importBoothLibrary(incremental, activeAccountId);
       setWalkReport(result);
       const message = walkResultSummary(result);
       if (result.notice) fail(message);
@@ -621,10 +615,13 @@ export function ImportPage({
   const pendingUpdates = assetStatus?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
   const assetProgress = assetStatus?.progress;
   const hasClassifyWork = (unextracted ?? 0) > 0 || staleCount > 0 || extractRunning;
-  const canIncrementalWalk = Boolean(integration?.libraryComplete) && (stats?.products ?? 0) > 0;
+  const canIncrementalWalk =
+    builtinBrowser && activeAccount
+      ? activeAccount.libraryWalkComplete && (stats?.products ?? 0) > 0
+      : Boolean(integration?.libraryComplete) && (stats?.products ?? 0) > 0;
   const step1Done = (stats?.products ?? 0) > 0;
   const step2Done = (stats?.registeredFiles ?? 0) > 0;
-  const loggedIn = boothAccount?.loggedIn === true;
+  const loggedIn = accountView?.account?.loggedIn === true && accountView.phase !== "checking";
 
   const existingPreviewNode = existingPreview ? (
     <ExistingImportPanel
@@ -834,7 +831,7 @@ export function ImportPage({
                               className="button primary"
                               type="button"
                               disabled={busy}
-                              onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                              onClick={() => void runBrowserAction(() => api.openBoothBrowser(activeAccountId))}
                             >
                               ブラウザを開いてログイン
                             </button>
@@ -861,7 +858,7 @@ export function ImportPage({
                               className="button secondary"
                               type="button"
                               disabled={busy}
-                              onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                              onClick={() => void runBrowserAction(() => api.openBoothBrowser(activeAccountId))}
                             >
                               ブラウザを開く
                             </button>
@@ -1120,6 +1117,12 @@ export function ImportPage({
                 {integration?.paired ? "ペアリング済み" : "未接続"}
               </span>
             )}
+            {mode !== "extension" && multiAccounts && activeAccount && (
+              <span className="account-tag" title="読み込み対象のアカウント（左下のメニューから切り替えられます）">
+                <span className="account-color-dot" data-account-color={activeAccount.color} aria-hidden="true" />
+                <span>{activeAccount.name}</span>
+              </span>
+            )}
           </div>
 
           <div className="row-actions" id="import-library-walk">
@@ -1138,7 +1141,7 @@ export function ImportPage({
                   className="button secondary"
                   type="button"
                   disabled={!builtinBrowser || busy}
-                  onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                  onClick={() => void runBrowserAction(() => api.openBoothBrowser(activeAccountId))}
                 >
                   ブラウザを開く
                 </button>

@@ -3,31 +3,40 @@ use crate::{
     browser,
     browser_surface::{self, SurfaceArea},
 };
+use std::collections::HashMap;
 use tauri::{AppHandle, Manager, Webview};
 use webkit2gtk::{WebContextExt, WebViewExt, WebsiteDataManagerExtManual};
 
 thread_local! {
-    // WebKit keeps its context alive after the last view closes. Retain only the
-    // dedicated browser manager so logout also clears its cached session cookies.
-    static PROFILE: std::cell::RefCell<Option<webkit2gtk::WebsiteDataManager>> = const { std::cell::RefCell::new(None) };
+    // WebKit keeps its context alive after the last view closes. Retain each
+    // dedicated browser manager keyed by account id so logout clears only that slot's session cookies.
+    static PROFILES: std::cell::RefCell<HashMap<String, webkit2gtk::WebsiteDataManager>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
-pub fn remember_profile(view: &Webview) -> Result<(), String> {
-    view.with_webview(|native| {
-        let manager = native
+pub fn remember_profile(account_id: &str, view: &Webview) -> Result<(), String> {
+    let key = account_id.to_string();
+    view.with_webview(move |native| {
+        if let Some(manager) = native
             .inner()
             .context()
-            .and_then(|context| context.website_data_manager());
-        PROFILE.with(|slot| *slot.borrow_mut() = manager);
+            .and_then(|context| context.website_data_manager())
+        {
+            PROFILES.with(|slot| {
+                slot.borrow_mut().insert(key, manager);
+            });
+        }
     })
     .map_err(|e| e.to_string())
 }
 
-pub async fn clear_profile_cache(app: &AppHandle) -> Result<(), String> {
+pub async fn clear_profile_cache(app: &AppHandle, account_id: &str) -> Result<(), String> {
+    let key = account_id.to_string();
     let (sender, receiver) = std::sync::mpsc::channel();
     browser::dispatch_ui(app.clone(), move |_| {
-        PROFILE.with(|slot| {
-            if let Some(manager) = slot.borrow().as_ref() {
+        PROFILES.with(|slot| {
+            let manager = slot.borrow_mut().remove(&key);
+            if let Some(manager) = manager {
                 manager.clear(
                     webkit2gtk::WebsiteDataTypes::ALL,
                     gtk::glib::TimeSpan::from_seconds(0),

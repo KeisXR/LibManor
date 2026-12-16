@@ -98,10 +98,17 @@ pub(crate) fn page_loaded(view: &Webview, url: &Url) {
         .to_string();
     let app = view.app_handle().clone();
     let tab = view.label().to_string();
+    let Some((account_id, generation)) = crate::browser_surface::tab_account_and_generation(&tab)
+    else {
+        return;
+    };
     let script = format!(
         "(function() {{ {SCRIPT} return {{ href: location.href, products: VrcLibManAuto.checkout(document, location.href) }}; }})()"
     );
     let _ = view.eval_with_callback(script, move |raw| {
+        if !browser::account_generation_matches(&account_id, generation) {
+            return;
+        }
         let Ok(value) = decoded(&raw) else {
             return;
         };
@@ -120,7 +127,11 @@ pub(crate) fn page_loaded(view: &Webview, url: &Url) {
         let app = app.clone();
         let tab = tab.clone();
         let order_id = order_id.clone();
+        let account_id = account_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            if !browser::account_generation_matches(&account_id, generation) {
+                return;
+            }
             let products: Vec<crate::purchases::CheckoutProduct> = value
                 .get("products")
                 .cloned()
@@ -133,18 +144,33 @@ pub(crate) fn page_loaded(view: &Webview, url: &Url) {
                 .lock()
                 .ok()
                 .and_then(|mut c| {
-                    crate::purchases::record_checkout(&mut c, &order_id, &products).ok()
+                    if !browser::account_generation_matches(&account_id, generation) {
+                        return None;
+                    }
+                    crate::purchases::record_checkout_for_account(
+                        &mut c,
+                        &order_id,
+                        &products,
+                        Some(&account_id),
+                    )
+                    .ok()
                 })
                 .unwrap_or(false);
             if recorded {
                 let _ = app.emit("purchases-changed", ());
             }
             let result = (|| {
+                if !browser::account_generation_matches(&account_id, generation) {
+                    return Ok(false);
+                }
                 let state = app.state::<AppState>();
                 let mut c = state
                     .db
                     .lock()
                     .map_err(|_| "データベースをロックできません")?;
+                if !browser::account_generation_matches(&account_id, generation) {
+                    return Ok(false);
+                }
                 let before = db::browser_auto_pending(&c)?.len();
                 for product in value
                     .get("products")
@@ -165,12 +191,12 @@ pub(crate) fn page_loaded(view: &Webview, url: &Url) {
             }
             // 登録のあとで、注文の詳細と、買った商品のファイル一覧をライブラリから読む。
             // 購入完了ページにはファイルが無いので、読まないとカードにダウンロードの行が出ない。
-            if recorded {
+            if recorded && browser::account_generation_matches(&account_id, generation) {
                 let ids: Vec<String> = products
                     .iter()
                     .map(|product| product.booth_id.clone())
                     .collect();
-                browser::read_order_later(&app, &tab, &order_id, ids);
+                browser::read_order_later(&app, &tab, &account_id, generation, &order_id, ids);
             }
         });
     });
@@ -195,7 +221,14 @@ fn orders_page_loaded(view: &Webview, url: &Url) {
     let href = url.as_str().to_string();
     let app = view.app_handle().clone();
     let tab = view.label().to_string();
+    let Some((account_id, generation)) = crate::browser_surface::tab_account_and_generation(&tab)
+    else {
+        return;
+    };
     let _ = view.eval_with_callback(script, move |raw| {
+        if !browser::account_generation_matches(&account_id, generation) {
+            return;
+        }
         if app
             .get_webview(&tab)
             .and_then(|v| crate::browser_url::current_url(&v).ok())
@@ -207,21 +240,40 @@ fn orders_page_loaded(view: &Webview, url: &Url) {
         }
         let app = app.clone();
         let detail_id = detail_id.clone();
+        let account_id = account_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            if !browser::account_generation_matches(&account_id, generation) {
+                return;
+            }
             let state = app.state::<AppState>();
             let Ok(mut c) = state.db.lock() else {
                 return;
             };
+            if !browser::account_generation_matches(&account_id, generation) {
+                return;
+            }
             let stored = match &detail_id {
                 Some(id) => browser::parse_purchase_detail(&raw)
                     .ok()
                     .and_then(|snapshot| snapshot.detail)
                     .filter(|detail| &detail.order_id == id)
-                    .is_some_and(|detail| crate::purchases::apply_detail(&mut c, &detail).is_ok()),
+                    .is_some_and(|detail| {
+                        crate::purchases::apply_detail_for_account(
+                            &mut c,
+                            &detail,
+                            Some(&account_id),
+                        )
+                        .is_ok()
+                    }),
                 None => browser::parse_purchase_list(&raw)
                     .ok()
                     .is_some_and(|snapshot| {
-                        crate::purchases::apply_list_page(&mut c, &snapshot.orders).is_ok()
+                        crate::purchases::apply_list_page_for_account(
+                            &mut c,
+                            &snapshot.orders,
+                            Some(&account_id),
+                        )
+                        .is_ok()
                     }),
             };
             drop(c);
@@ -323,6 +375,7 @@ pub(crate) fn handle_download(view: &Webview, event: &mut DownloadEvent<'_>) {
                 let _ = snapshot_tx.send(raw);
             });
             let app = view.app_handle().clone();
+            let origin_slot = crate::browser_surface::tab_account_and_generation(view.label());
 
             tauri::async_runtime::spawn_blocking(move || {
                 let result = (|| {
@@ -342,13 +395,29 @@ pub(crate) fn handle_download(view: &Webview, event: &mut DownloadEvent<'_>) {
                     if path != expected {
                         return Err("保存先が変わりました".into());
                     }
+                    if let Some((ref acc_id, generation)) = origin_slot
+                        && !browser::account_generation_matches(acc_id, generation)
+                    {
+                        return Err("アカウントの状態が変わりました".into());
+                    }
                     let prompt = {
                         let state = app.state::<AppState>();
                         let mut c = state
                             .db
                             .lock()
                             .map_err(|_| "データベースをロックできません")?;
-                        complete_download(&mut c, &choice, &path, token)?
+                        if let Some((ref acc_id, generation)) = origin_slot
+                            && !browser::account_generation_matches(acc_id, generation)
+                        {
+                            return Err("アカウントの状態が変わりました".into());
+                        }
+                        complete_download(
+                            &mut c,
+                            &choice,
+                            &path,
+                            token,
+                            origin_slot.as_ref().map(|(acc, _)| acc.as_str()),
+                        )?
                     };
                     changed(&app, prompt);
                     Ok::<_, String>(())
@@ -394,6 +463,7 @@ fn complete_download(
     choice: &Choice,
     path: &PathBuf,
     token: u64,
+    account_id: Option<&str>,
 ) -> Result<bool, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| "保存ファイルを確認できません")?;
     if !meta.file_type().is_file()
@@ -439,17 +509,74 @@ fn complete_download(
     } else {
         path.clone()
     };
+    let disk_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let placed_name = placed.file_name().and_then(|s| s.to_str()).unwrap_or("");
     db::adopt_download_filename(
         c,
         &id,
         &choice.variation,
         &choice.filename,
-        placed.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        if !disk_name.is_empty() {
+            disk_name
+        } else {
+            placed_name
+        },
         &choice.downloadable_id,
     )?;
     db::record_placed_download(c, &id, &choice.variation, &placed, Some(meta.len()))?;
+    let _ = crate::asset_updates::clear_new_file_on_download(
+        c,
+        &id,
+        Some(choice.downloadable_id.as_str()).filter(|v| !v.is_empty()),
+        placed_name,
+    );
     c.execute("UPDATE product_files SET downloadable_id = ?1 WHERE booth_id = ?2 AND variation = ?3 AND local_path = ?4",
     rusqlite::params![choice.downloadable_id, id, choice.variation, placed.display().to_string()]).map_err(|_| "ファイル番号を保存できません")?;
+    if let Some(acc) = account_id {
+        let variation =
+            crate::library_files::clean_variation(&choice.variation).unwrap_or_default();
+        let downloadable_id = choice.downloadable_id.trim();
+        let logical_name = crate::library_files::safe_filename(&choice.filename)
+            .filter(|name| {
+                !crate::library_files::filename_is_number(name)
+                    && (downloadable_id.is_empty() || name != downloadable_id)
+            })
+            .or_else(|| {
+                if downloadable_id.is_empty() {
+                    return None;
+                }
+                c.query_row(
+                    "SELECT filename FROM product_files
+                     WHERE booth_id = ?1 AND variation = ?2 AND downloadable_id = ?3
+                       AND (local_path IS NULL OR local_path <> ?4)
+                     LIMIT 1",
+                    rusqlite::params![id, variation, downloadable_id, placed.display().to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|name| crate::library_files::safe_filename(&name))
+            })
+            .or_else(|| crate::library_files::safe_filename(disk_name))
+            .or_else(|| crate::library_files::safe_filename(placed_name));
+        if let Some(fname) = logical_name {
+            let now = crate::model::now_iso();
+            let _ = c.execute(
+                "INSERT INTO booth_account_products (account_id, booth_id, received_gift, seen_at)
+                 VALUES (?1, ?2, NULL, ?3)
+                 ON CONFLICT(account_id, booth_id) DO UPDATE SET seen_at = excluded.seen_at",
+                rusqlite::params![acc, id, now],
+            );
+            let _ = c.execute(
+                "INSERT INTO booth_account_files (account_id, booth_id, variation, filename, downloadable_id, size_bytes, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_id, booth_id, variation, filename) DO UPDATE SET
+                   downloadable_id = CASE WHEN excluded.downloadable_id <> '' THEN excluded.downloadable_id ELSE booth_account_files.downloadable_id END,
+                   size_bytes = COALESCE(excluded.size_bytes, booth_account_files.size_bytes),
+                   seen_at = excluded.seen_at",
+                rusqlite::params![acc, id, variation, fname, downloadable_id, meta.len() as i64, now],
+            );
+        }
+    }
     if routed && placed != *path {
         let _ = std::fs::remove_file(path);
     }
@@ -587,11 +714,11 @@ process.stdout.write(JSON.stringify(log));
             filename: "sample.zip".into(),
             downloadable_id: "345678".into(),
         };
-        assert!(complete_download(&mut c, &choice, &file, 1).unwrap());
+        assert!(complete_download(&mut c, &choice, &file, 1, None).unwrap());
         assert!(file.exists(), "routing is off, so keep the original file");
         let row: (String, String, i64) = c.query_row("SELECT local_path, downloadable_id, downloaded FROM product_files WHERE booth_id = '123456' AND variation = '通常'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(row, (file.display().to_string(), "345678".into(), 1));
-        assert!(!complete_download(&mut c, &choice, &file, 2).unwrap());
+        assert!(!complete_download(&mut c, &choice, &file, 2, None).unwrap());
         assert_eq!(db::browser_auto_pending(&c).unwrap().len(), 1);
         db::update_settings(
             &mut c,
@@ -605,7 +732,7 @@ process.stdout.write(JSON.stringify(log));
             product: serde_json::json!({"boothId":"234567", "title":"未登録の見本"}),
             ..choice
         };
-        assert!(!complete_download(&mut c, &other, &file, 3).unwrap());
+        assert!(!complete_download(&mut c, &other, &file, 3, None).unwrap());
         assert!(file.exists());
         let count: i64 = c
             .query_row(
@@ -637,8 +764,41 @@ process.stdout.write(JSON.stringify(log));
             filename: "login.zip".into(),
             downloadable_id: "345678".into(),
         };
-        assert!(complete_download(&mut c, &choice, &file, 1).is_err());
+        assert!(complete_download(&mut c, &choice, &file, 1, None).is_err());
         assert!(db::browser_auto_pending(&c).unwrap().is_empty());
         assert!(file.exists());
+    }
+    #[test]
+    fn booth_account_files_stores_logical_filename_not_uniquified_disk_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = db::open(&dir.path().join("test.sqlite")).unwrap();
+        db::update_settings(
+            &mut c,
+            &crate::model::SettingsPatch {
+                builtin_browser: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let file = dir.path().join("outfit (2).zip");
+        std::fs::write(&file, b"PK\x03\x04example").unwrap();
+        let choice = Choice {
+            product: serde_json::json!({"boothId":"123456", "title":"見本の衣装"}),
+            href: "https://booth.pm/ja/items/123456".into(),
+            variation: "通常".into(),
+            filename: "outfit.zip".into(),
+            downloadable_id: "345678".into(),
+        };
+        assert!(
+            complete_download(&mut c, &choice, &file, 1, Some(db::DEFAULT_ACCOUNT_ID)).unwrap()
+        );
+        let stored_name: String = c
+            .query_row(
+                "SELECT filename FROM booth_account_files WHERE account_id = ?1 AND booth_id = '123456'",
+                rusqlite::params![db::DEFAULT_ACCOUNT_ID],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_name, "outfit.zip");
     }
 }

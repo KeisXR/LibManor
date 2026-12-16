@@ -26,6 +26,8 @@ import type {
   ExtensionPackage,
   BrowserDiagnostic,
   BoothAccount,
+  BoothAccountColor,
+  BoothAccountsState,
   ImportReport,
   LibraryWalkReport,
   PurchaseLabel,
@@ -213,11 +215,35 @@ export const reportBrowserPanel = createPanelReporter((report) =>
   call<BrowserState>("browser_action", { action: { kind: "panelArea", ...report } }),
 );
 
-export function listenBoothUsed(onUsed: () => void): Promise<() => void> {
+export function listenBoothUsed(onUsed: (accountId?: string) => void): Promise<() => void> {
   if (!isTauri()) {
     return Promise.resolve(() => undefined);
   }
-  return import("@tauri-apps/api/event").then(({ listen }) => listen("booth-browser-used", () => onUsed()));
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<unknown>("booth-browser-used", (event) => {
+      const accountId =
+        typeof event.payload === "string" && event.payload.trim() ? event.payload.trim() : undefined;
+      onUsed(accountId);
+    }),
+  );
+}
+
+export function listenBoothAccountsChanged(onChanged: (state: BoothAccountsState) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return import("./preview/api").then((preview) => preview.listenPreviewBoothAccountsChanged(onChanged));
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<BoothAccountsState>("booth-accounts-changed", (event) => onChanged(event.payload)),
+  );
+}
+
+export function listenBoothAccountNotice(onNotice: (message: string) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return Promise.resolve(() => undefined);
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<string>("booth-account-notice", (event) => onNotice(event.payload)),
+  );
 }
 
 /** 購入履歴が変わった（読み込みの途中、購入完了の記録、注文詳細の取得）。 */
@@ -405,15 +431,41 @@ export const api = {
   browserAction: (action: BrowserAction) => call<BrowserState>("browser_action", { action }),
   saveBrowserBookmark: (originalUrl: string | null, title: string, url: string) => call<BrowserState>("save_browser_bookmark", { originalUrl, title, url }),
   deleteBrowserBookmark: (url: string) => call<BrowserState>("delete_browser_bookmark", { url }),
-  openBoothBrowser: () => call<void>("open_booth_browser"),
-  boothAccount: () => call<BoothAccount>("booth_account"),
+  openBoothBrowser: (accountId?: string | null) =>
+    call<void>("open_booth_browser", accountId ? { accountId } : {}),
+  boothAccount: (accountId?: string | null) =>
+    call<BoothAccount>("booth_account", accountId ? { accountId } : {}),
+  boothAccounts: () => call<BoothAccountsState>("booth_accounts"),
+  createBoothAccount: (label?: string, color?: BoothAccountColor) =>
+    call<BoothAccountsState>("create_booth_account", {
+      ...(label !== undefined ? { label } : {}),
+      ...(color !== undefined ? { color } : {}),
+    }),
+  updateBoothAccount: (accountId: string, label?: string, color?: BoothAccountColor) =>
+    call<BoothAccountsState>("update_booth_account", {
+      accountId,
+      ...(label !== undefined ? { label } : {}),
+      ...(color !== undefined ? { color } : {}),
+    }),
+  setDefaultBoothAccount: (accountId: string) =>
+    call<BoothAccountsState>("set_default_booth_account", { accountId }),
+  deleteBoothAccount: (accountId: string) =>
+    call<BoothAccountsState>("delete_booth_account", { accountId }),
   showBoothLibrary: () => call<void>("show_booth_library"),
   browseBoothHistory: (forward: boolean) => call<void>("browse_booth_history", { forward }),
   importBoothPage: () => call<ImportReport>("import_booth_page"),
-  importBoothLibrary: (incremental = false) => call<LibraryWalkReport>("import_booth_library", { incremental }),
+  importBoothLibrary: (incremental = false, accountId?: string | null, expectedGeneration?: number | null) =>
+    call<LibraryWalkReport>("import_booth_library", {
+      incremental,
+      ...(accountId ? { accountId } : {}),
+      ...(expectedGeneration !== undefined && expectedGeneration !== null ? { expectedGeneration } : {}),
+    }),
   cancelBoothLibrary: () => call<void>("cancel_booth_library"),
-  importBoothPurchases: (options?: { forceFull?: boolean }) =>
-    call<PurchaseWalkReport>("import_booth_purchases", { forceFull: options?.forceFull ?? false }),
+  importBoothPurchases: (options?: { forceFull?: boolean; accountId?: string | null }) =>
+    call<PurchaseWalkReport>("import_booth_purchases", {
+      forceFull: options?.forceFull ?? false,
+      ...(options?.accountId ? { accountId: options.accountId } : {}),
+    }),
   cancelBoothPurchases: () => call<void>("cancel_booth_purchases"),
   purchaseHistory: (query: PurchaseQuery) =>
     readWithTimeout(() => call<PurchasePage>("purchase_history", { query }), "購入履歴"),
@@ -428,7 +480,11 @@ export const api = {
   setPurchaseItemLabels: (itemId: number, labelIds: number[]) =>
     call<void>("set_purchase_item_labels", { itemId, labelIds }),
   setPurchaseGift: (orderId: string, gift: boolean | null) => call<void>("set_purchase_gift", { orderId, gift }),
-  clearBoothSession: () => call<void>("clear_booth_session"),
+  clearBoothSession: (accountId?: string | null, all = false) =>
+    call<void>("clear_booth_session", {
+      ...(accountId ? { accountId } : {}),
+      ...(all ? { all: true } : {}),
+    }),
   boothSessionStored: () => call<boolean>("booth_session_stored"),
   closeBoothBrowser: () => call<void>("close_booth_browser"),
   boothBrowserLog: () => call<BrowserDiagnostic>("booth_browser_log"),
@@ -574,11 +630,24 @@ export const api = {
   addFreeProduct: (url: string) => call<string>("add_free_product", { url }),
   pullRemoteFile: (boothId: string, variation: string, filename: string, overwrite = false) =>
     call<CopyResult>("pull_remote_file", { boothId, variation, filename, overwrite }),
-  downloadBoothFile: (boothId: string, variation: string, filename: string) =>
-    call<string>("download_booth_file", { boothId, variation, filename }),
+  downloadBoothFile: (
+    boothId: string,
+    variation: string,
+    filename: string,
+    options?: { accountId?: string | null; generation?: number | null; downloadableId?: string | null },
+  ) =>
+    call<string>("download_booth_file", {
+      boothId,
+      variation,
+      filename,
+      ...(options?.accountId ? { accountId: options.accountId } : {}),
+      ...(options?.generation !== undefined && options?.generation !== null ? { generation: options.generation } : {}),
+      ...(options?.downloadableId ? { downloadableId: options.downloadableId } : {}),
+    }),
   /** BOOTH に無かったファイルの代わりに受け取る、新しく見つかったファイル。読むだけ。 */
-  assetUpdateDownloads: (requests: { boothId: string; variation: string }[]) =>
-    call<AssetUpdateTarget[]>("asset_update_downloads", { requests }),
+  assetUpdateDownloads: (
+    requests: { boothId: string; variation: string; accountId?: string | null; generation?: number | null }[],
+  ) => call<AssetUpdateTarget[]>("asset_update_downloads", { requests }),
   fetchFreeFiles: (boothId: string) => call<FreeFilesReport>("fetch_free_files", { boothId }),
   fetchPurchasedFiles: (boothId: string) => call<FreeFilesReport>("fetch_purchased_files", { boothId }),
   pushRemoteFile: (boothId: string, variation: string, filename: string, overwrite = false) =>
