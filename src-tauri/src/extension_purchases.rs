@@ -645,4 +645,61 @@ mod tests {
             true
         );
     }
+
+    #[test]
+    fn passive_list_page_does_not_queue_walk_orders_or_break_complete_state() {
+        let (_dir, mut c) = db();
+
+        // Complete an explicit walk first so extension_history_complete becomes true.
+        let list_walk = json!({
+            "href": "https://accounts.booth.pm/orders",
+            "walkId": "walk-initial",
+            "orders": [{"orderId": "97000001", "state": "confirmed", "title": "初回注文"}],
+        })
+        .to_string();
+        assert_eq!(handle(&mut c, Route::List, &list_walk).unwrap().status, 200);
+        let detail_walk = json!({
+            "href": "https://accounts.booth.pm/orders/97000001",
+            "detail": {
+                "orderId": "97000001",
+                "state": "confirmed",
+                "items": [{"boothId": "55001", "name": "初回商品"}],
+            },
+        })
+        .to_string();
+        assert_eq!(
+            handle(&mut c, Route::Detail, &detail_walk).unwrap().status,
+            200
+        );
+        let finish_walk = json!({ "listComplete": true, "walkId": "walk-initial" }).to_string();
+        assert_eq!(
+            handle(&mut c, Route::Finish, &finish_walk).unwrap().status,
+            200
+        );
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            true
+        );
+
+        // Passively browsing /orders later sends passive: true with an unread order.
+        let passive_list = json!({
+            "href": "https://accounts.booth.pm/orders",
+            "passive": true,
+            "orders": [{"orderId": "97000002", "state": "confirmed", "title": "手動閲覧で見た注文"}],
+        })
+        .to_string();
+        let outcome = handle(&mut c, Route::List, &passive_list).unwrap();
+        assert_eq!(outcome.status, 200);
+        assert_eq!(json_of(&outcome)["added"], 1);
+
+        // Passive browsing must NOT enqueue into extension_purchase_walk_orders or flip complete to false.
+        assert_eq!(
+            json_of(&handle(&mut c, Route::Pending, "").unwrap())["ids"],
+            json!([])
+        );
+        assert_eq!(
+            json_of(&handle(&mut c, Route::State, "").unwrap())["complete"],
+            true
+        );
+    }
 }

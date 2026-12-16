@@ -168,6 +168,7 @@ async fn exercise(app: AppHandle, address: String) -> Check {
         PANEL_HOST_ID,
         &window,
         Url::parse(&format!("{address}/one")).unwrap(),
+        crate::db::DEFAULT_ACCOUNT_ID,
     )?;
     let page = view_for(&app, &id)?;
     wait_page(&page, "hit").await?;
@@ -236,6 +237,7 @@ async fn exercise(app: AppHandle, address: String) -> Check {
         PANEL_HOST_ID,
         &window,
         Url::parse(&format!("{address}/two")).unwrap(),
+        crate::db::DEFAULT_ACCOUNT_ID,
     )?;
     let other = view_for(&app, &second)?;
     wait_page(&other, "hit").await?;
@@ -435,6 +437,7 @@ fn linux_browser_panel_native() {
                 staged_left: Mutex::new(Vec::new()),
                 extension_route: Mutex::new(None),
             });
+            let _ = crate::browser::refresh_account_cache(app.handle());
             tauri::WebviewWindowBuilder::new(
                 app,
                 PANEL_WINDOW_LABEL,
