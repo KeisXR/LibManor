@@ -418,7 +418,12 @@ mod tests {
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].size, 7);
         let package = PathBuf::from(&packages[0].path);
-        assert!(package.starts_with(cache.join(crate::unity_import::CACHE_DIR)));
+        // 一時ディレクトリの表記（大文字小文字やリンク先）が異なっても、実際の保存先で比較する。
+        let root = cache
+            .join(crate::unity_import::CACHE_DIR)
+            .canonicalize()
+            .unwrap();
+        assert!(package.canonicalize().unwrap().starts_with(&root));
         let contents = entries(&package);
         assert_eq!(contents.len(), 6);
         for (index, (color, body)) in [("青", "blue"), ("赤", "red")].iter().enumerate() {
