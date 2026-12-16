@@ -277,8 +277,9 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
 
         const unityDialogSrc = readFileSync("src/components/UnityOpenDialog.tsx", "utf8");
         assert.match(unityDialogSrc, /<ProgressTrack/);
-        const commandsRs = readFileSync("src-tauri/src/commands.rs", "utf8");
-        assert.match(commandsRs, /ProgressGuard::new\(app\.clone\(\), "unity-prepare"\)/);
+        const handoffRs = readFileSync("src-tauri/src/unity_handoff.rs", "utf8");
+        assert.match(handoffRs, /ProgressGuard::new\(\s*app\.clone\(\),\s*if desktop \{\s*"unity-prepare"/);
+        assert.match(unityDialogSrc, /progress\.job !== "unity-prepare"/);
       } finally {
         await act(async () => root.unmount());
       }

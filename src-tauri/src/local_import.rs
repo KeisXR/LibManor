@@ -1093,6 +1093,8 @@ const MCP_GUARD_KEY: &str = "mcp";
 
 /// Unity のエディタ拡張の問い合わせに答えている間。同時に 1 件だけ。
 static UNITY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// 検査中でも中止は受け付ける。Origin・認証と要求数の制限は共通。
+static UNITY_CANCEL_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Unity の窓のサムネイルに答えている間。同時に 1 件だけ（ほかの問い合わせとは別）。
 static UNITY_THUMB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1118,6 +1120,11 @@ fn busy_slot(path: &str) -> Option<BusySlot> {
             flag: &MCP_IMPORTING,
             thread: "vrclibman-agent-import",
             message: "別のパッケージを Unity に渡しています。終わってからもう一度お試しください",
+        }),
+        "/unity/cancel" => Some(BusySlot {
+            flag: &UNITY_CANCEL_BUSY,
+            thread: "vrclibman-unity-cancel",
+            message: "別の検査を中止しています。少し待ってからもう一度お試しください",
         }),
         // サムネイルはほかの問い合わせ（打つたびの検索）を待たせないよう、別の枠で 1 件ずつ答える。
         "/unity/thumb" | "/unity/project-thumb" => Some(BusySlot {
@@ -1367,10 +1374,11 @@ fn hello_reply(
         HelloSurface::Extension => EXTENSION_PROOF_LABEL,
     };
     let proof = mcp_api::server_proof(label, key, &nonce);
-    plain_json(
-        200,
-        serde_json::json!({ "proof": mcp_api::hex(&proof) }).to_string(),
-    )
+    let mut reply = serde_json::json!({ "proof": mcp_api::hex(&proof) });
+    if surface == HelloSurface::Unity {
+        reply["importProtocol"] = serde_json::json!(crate::unity_bridge::IMPORT_PROTOCOL);
+    }
+    plain_json(200, reply.to_string())
 }
 
 fn serve_hello(app: &AppHandle, mut request: Request, surface: HelloSurface) {
@@ -1646,6 +1654,11 @@ fn serve_mcp(
             }
         }
         // 「Unityで開く」と同じ検査・取り出し・受け渡し。データベースのロックの外で行う。
+        Ok(mcp_api::Reply::CancelUnityImport(id)) => {
+            app.state::<crate::unity_handoff::Registry>()
+                .cancel_mcp_request(&id);
+            plain_json(200, "{}".into())
+        }
         Ok(mcp_api::Reply::ImportToUnity(plan)) => {
             match crate::commands::agent_import_to_unity(app, plan) {
                 Ok(value) => plain_json(200, value.to_string()),
@@ -3659,6 +3672,15 @@ mod tests {
             server_proof(crate::unity_bridge::PROOF_LABEL, AGENT_TOKEN, &first)
         );
         assert_ne!(proof_of(&unity), proof_of(&body));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&unity).unwrap()["importProtocol"],
+            crate::unity_bridge::IMPORT_PROTOCOL
+        );
+        assert!(!body.contains("importProtocol"));
+        assert!(!std::ptr::eq(
+            busy_slot("/unity/inspect").unwrap().flag,
+            busy_slot("/unity/cancel").unwrap().flag
+        ));
         // コードが保存されていなくても同じ形で答え、有無を漏らさない（どのコードの証明とも合わない）。
         let (status, unset) = reply_parts(hello_reply(
             HelloSurface::Mcp,

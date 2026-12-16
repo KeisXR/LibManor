@@ -13,6 +13,7 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [
   { id: "settings-library", label: "ライブラリ", icon: "library" },
   { id: "settings-booth", label: "BOOTH", icon: "booth" },
   { id: "settings-unity", label: "Unity", icon: "unity" },
+  { id: "settings-security", label: "セキュリティ", icon: "security" },
   { id: "settings-ai-agent", label: "AI エージェント", icon: "aiAgent" },
   { id: "settings-knowledge", label: "対応表", icon: "knowledge" },
   { id: "settings-data", label: "アプリ情報", icon: "data" },
@@ -41,6 +42,9 @@ const TARGET_CATEGORY_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["settings-auto-register", "settings-booth"],
   ["settings-clear-browser-data", "settings-booth"],
   ["settings-ai-agent", "settings-ai-agent"],
+  ["settings-security", "settings-security"],
+  // 追加検査への既存の移動先は Unity より先に判定する。
+  ["settings-unity-av-", "settings-security"],
   ["settings-unity", "settings-unity"],
   ["settings-knowledge", "settings-knowledge"],
   ["settings-catalog", "settings-knowledge"],

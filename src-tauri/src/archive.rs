@@ -1,7 +1,7 @@
 //! ライブラリ内の圧縮ファイルを読み取り専用で開く。内部の名前を OS に渡さない。
 use crate::file_browser::{self, MAX_ZIP_ENTRIES, ZipEntryView};
 use sevenz_rust2::{BlockDecoder, Password};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
@@ -13,6 +13,8 @@ const TOO_LARGE: &str = "圧縮ファイルの項目数か展開サイズが上�
 const FAILED: &str = "圧縮ファイルを読めません。壊れているか、未対応の形式です";
 // ソリッド圧縮では選んだ素材より前のデータも復号するため、全体を制限する。
 const MAX_SOLID_BYTES: u64 = 16 << 30;
+const MEMORY_KIB: usize = 256 * 1024;
+const STOPPED: &str = "圧縮ファイルの読み取りを中止しました";
 
 pub(crate) fn supported(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
@@ -23,7 +25,7 @@ pub(crate) fn supported(path: &Path) -> bool {
 }
 
 pub(crate) enum Archive {
-    Zip(zip::ZipArchive<Input>),
+    Zip(zip::ZipArchive<file_browser::ZipInput>),
     Seven(sevenz_rust2::Archive, Input),
     Rar(rar_reader::Archive<Input>),
 }
@@ -72,7 +74,7 @@ impl Archive {
                 let info = sevenz_rust2::Archive::read_with_memory_limit(
                     &mut file,
                     &Password::empty(),
-                    256 * 1024,
+                    MEMORY_KIB,
                 )
                 .map_err(seven_error)?;
                 if info.files.len() > MAX_ZIP_ENTRIES {
@@ -87,6 +89,7 @@ impl Archive {
                 let mut limits = rar_reader::Limits::default();
                 limits.max_entries = MAX_ZIP_ENTRIES as u32;
                 limits.max_total_size = MAX_SOLID_BYTES;
+                limits.max_memory = (MEMORY_KIB * 1024) as u64;
                 limits.sfx_search = 0;
                 let rar = rar_reader::Archive::with_limits(input()?, limits).map_err(rar_error)?;
                 if rar.is_multi_volume() {
@@ -102,6 +105,26 @@ impl Archive {
     }
 
     pub(crate) fn entries(&mut self) -> Result<Listing, String> {
+        let (entries, truncated) = self.read_entries()?;
+        let mut paths = HashSet::new();
+        if entries
+            .iter()
+            .any(|(_, e)| !e.dir && !paths.insert(&e.path))
+        {
+            return Err("圧縮ファイル内に同じ名前の項目があり、区別できません".into());
+        }
+        Ok((entries, truncated))
+    }
+
+    pub(crate) fn complete_entries(&mut self) -> Result<Vec<(usize, ZipEntryView)>, String> {
+        let (entries, truncated) = self.entries()?;
+        if truncated {
+            return Err("圧縮ファイルの一覧を最後まで確認できないため、取り出せません".into());
+        }
+        Ok(entries)
+    }
+
+    fn read_entries(&mut self) -> Result<Listing, String> {
         let mut entries = Vec::new();
         let mut bytes = 0;
         let mut has_package = false;
@@ -122,7 +145,6 @@ impl Archive {
                 return Ok(());
             }
             has_package |= !dir && path.to_ascii_lowercase().ends_with(".unitypackage");
-            let path = file_browser::display_zip_path(path);
             let unity_loose = !dir && size != 0 && crate::unity_wrap::is_loose_entry(&path);
             entries.push((
                 index,
@@ -162,8 +184,30 @@ impl Archive {
     pub(crate) fn visit(
         &mut self,
         indices: &[usize],
+        stop: &dyn Fn() -> bool,
         mut consume: impl FnMut(usize, &mut dyn Read) -> Result<(), String>,
     ) -> Result<(), String> {
+        if stop() {
+            return Err(STOPPED.into());
+        }
+        // ソリッド書庫では選択外の項目も自分で読み切る。ライブラリ内部の
+        // スキップに任せると、前の大きな項目を復号している間に中断できない。
+        let mut read_member = |order: Option<usize>, reader: &mut dyn Read| -> Result<(), String> {
+            let cancelled = std::cell::Cell::new(false);
+            let check = || {
+                cancelled.set(cancelled.get() || stop());
+                cancelled.get()
+            };
+            let mut reader = crate::unity_handoff::Interruptible(reader, &check);
+            let result = order
+                .map_or(Ok(()), |order| consume(order, &mut reader))
+                .and_then(|_| {
+                    io::copy(&mut reader, &mut io::sink())
+                        .map(|_| ())
+                        .map_err(|_| FAILED.to_owned())
+                });
+            if check() { Err(STOPPED.into()) } else { result }
+        };
         let mut selected: HashMap<usize, usize> = indices
             .iter()
             .copied()
@@ -176,8 +220,15 @@ impl Archive {
         match self {
             Self::Zip(zip) => {
                 for (order, &index) in indices.iter().enumerate() {
+                    if stop() {
+                        return Err(STOPPED.into());
+                    }
                     let mut entry = zip.by_index(index).map_err(|_| FAILED)?;
-                    consume(order, &mut entry)?;
+                    // ZIP の展開量は呼び出し側が宣言サイズ + 1 で制限する。
+                    consume(
+                        order,
+                        &mut crate::unity_handoff::Interruptible(&mut entry, stop),
+                    )?;
                 }
             }
             Self::Seven(info, file) => {
@@ -186,25 +237,33 @@ impl Archive {
                     if let Some(block) = info.stream_map.file_block_index[index] {
                         blocks.insert(block);
                     } else {
-                        consume(order, &mut io::empty())?;
+                        read_member(Some(order), &mut io::empty())?;
                         selected.remove(&index);
                     }
                 }
                 for block in blocks {
+                    if stop() {
+                        return Err(STOPPED.into());
+                    }
                     let mut index = info.stream_map.block_first_file_index[block];
                     let mut failure = None;
-                    BlockDecoder::new(1, block, info, &Password::empty(), file)
-                        .for_each_entries(&mut |_, reader| {
-                            if let Some(order) = selected.remove(&index)
-                                && let Err(err) = consume(order, reader)
-                            {
-                                failure = Some(err);
-                                return Ok(false);
-                            }
-                            index += 1;
-                            Ok(true)
-                        })
-                        .map_err(seven_error)?;
+                    BlockDecoder::new_with_memory_limit(
+                        1,
+                        MEMORY_KIB,
+                        block,
+                        info,
+                        &Password::empty(),
+                        file,
+                    )
+                    .for_each_entries(&mut |_, reader| {
+                        if let Err(err) = read_member(selected.remove(&index), reader) {
+                            failure = Some(err);
+                            return Ok(false);
+                        }
+                        index += 1;
+                        Ok(true)
+                    })
+                    .map_err(seven_error)?;
                     if let Some(err) = failure {
                         return Err(err);
                     }
@@ -214,9 +273,16 @@ impl Archive {
                 }
             }
             Self::Rar(rar) => {
-                let mut ordered = selected.into_iter().collect::<Vec<_>>();
-                ordered.sort_unstable();
-                for (index, order) in ordered {
+                let mut ordered: BTreeSet<usize> = selected.keys().copied().collect();
+                if rar.is_solid()
+                    && let Some(&last) = ordered.last()
+                {
+                    ordered.extend((0..last).filter(|&i| rar.entries()[i].is_file()));
+                }
+                for index in ordered {
+                    if stop() {
+                        return Err(STOPPED.into());
+                    }
                     // RAR は Write に出力する。パイプでつなぎ、ファイル全体をメモリやディスクに置かない。
                     let archive = &mut *rar;
                     std::thread::scope(|scope| -> Result<(), String> {
@@ -224,7 +290,7 @@ impl Archive {
                         let worker = std::thread::Builder::new()
                             .spawn_scoped(scope, move || archive.extract(index, &mut writer))
                             .map_err(|_| FAILED)?;
-                        let result = consume(order, &mut reader);
+                        let result = read_member(selected.get(&index).copied(), &mut reader);
                         drop(reader);
                         let extracted = worker.join().map_err(|_| FAILED)?;
                         result?;
@@ -294,6 +360,47 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_gate_is_identical_for_direct_zip_seven_and_rar() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let name = "check.unitypackage";
+        let body = unity_index::tests::package(&[(
+            unity_index::tests::guid(1),
+            "Assets/Check.cs",
+            Some(b"class C { void M(){Process/*comment*/.Start(x);} }"),
+        )]);
+        std::fs::write(root.join(name), &body).unwrap();
+        let mut writer =
+            zip::ZipWriter::new(std::fs::File::create(root.join("check.zip")).unwrap());
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&body).unwrap();
+        writer.finish().unwrap();
+        rar(&root.join("check.rar"), &[(name, &body)]);
+        seven(&root.join("check.7z"), &[(name, &body)]);
+        for source in [name, "check.zip", "check.7z", "check.rar"] {
+            let entries = if source == name {
+                vec![]
+            } else {
+                vec![name.to_owned()]
+            };
+            let result = crate::unity_handoff::prepare_for_test(
+                root.to_str().unwrap(),
+                &root.join("cache"),
+                "",
+                root.join(source).to_str().unwrap(),
+                &entries,
+            );
+            assert!(
+                result.is_err_and(|s| s.contains("パッケージに確認が必要")),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn materials_and_packages_work_in_both_formats() {
         let dir = tempfile::tempdir().unwrap();
         let library = dir.path().to_str().unwrap();
@@ -336,7 +443,7 @@ mod tests {
                 &["sub/demo.MP4".into(), "mesh.obj".into()],
                 &cache,
                 200_000,
-                |_, _, _| {},
+                &|| false,
             )
             .unwrap();
             assert_eq!(wrapped.size, 160_007);
@@ -351,7 +458,7 @@ mod tests {
                     &["../bad.png".into()],
                     &cache,
                     100,
-                    |_, _, _| {}
+                    &|| false
                 )
                 .is_err()
             );
@@ -369,10 +476,119 @@ mod tests {
             let found = unity_index::read_source(&path, &|| false).unwrap().unwrap();
             assert_eq!(found[1].index.as_ref().unwrap().assets[0].ext, "hdr");
             let selected = vec!["b/p.unitypackage".into(), "a/p.unitypackage".into()];
-            let output = unity_import::extract_packages(&path, &selected, &cache, 1 << 20).unwrap();
+            let output =
+                unity_import::extract_packages(&path, &selected, &cache.join(name), 1 << 20)
+                    .unwrap();
             assert_eq!(std::fs::read(&output[0].path).unwrap(), b);
             assert_eq!(std::fs::read(&output[1].path).unwrap(), a);
+            let checked = crate::unity_handoff::prepare_for_test(
+                library,
+                &cache,
+                "衣装",
+                path.to_str().unwrap(),
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(&checked[0].path).unwrap(), b);
+            assert_eq!(std::fs::read(&checked[1].path).unwrap(), a);
         }
+    }
+
+    #[test]
+    fn long_names_keep_their_identity_and_normalized_collisions_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, write) in [
+            ("a.7z", seven as fn(&Path, &[(&str, &[u8])])),
+            ("a.rar", rar),
+        ] {
+            let path = dir.path().join(name);
+            let prefix = "日本語".repeat(150);
+            let first = format!("{prefix}一.unitypackage");
+            let second = format!("{prefix}二.unitypackage");
+            write(&path, &[(&first, b"one"), (&second, b"two")]);
+            let list = unity_import::list_packages(&path).unwrap();
+            assert_eq!(list.packages.len(), 2);
+            assert_eq!(list.packages[0].name, list.packages[1].name);
+            assert_eq!(list.packages[1].entry, second);
+            let dest = dir.path().join(format!("out-{name}"));
+            let chosen = unity_import::extract_packages(&path, &[second], &dest, 10).unwrap();
+            assert_eq!(std::fs::read(&chosen[0].path).unwrap(), b"two");
+            write(
+                &path,
+                &[("a.unitypackage", b"one"), ("./a.unitypackage", b"two")],
+            );
+            assert!(unity_import::list_packages(&path).is_err());
+            assert!(
+                unity_import::extract_packages(&path, &["a.unitypackage".into()], &dest, 10)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_and_partial_index_are_distinct_from_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = unity_index::tests::package(&[(
+            unity_index::tests::guid(7),
+            "Assets/file.fbx",
+            Some(b"x"),
+        )]);
+        for (name, write) in [
+            ("a.7z", seven as fn(&Path, &[(&str, &[u8])])),
+            ("a.rar", rar),
+        ] {
+            let path = dir.path().join(name);
+            write(
+                &path,
+                &[("a.unitypackage", &data), ("b.unitypackage", &data)],
+            );
+            let limits = unity_index::Limits {
+                zip_packages: 1,
+                ..unity_index::Limits::DEFAULT
+            };
+            let found = unity_index::read_source_limited(&path, &limits, &|| false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert!(!found[0].index.as_ref().unwrap().complete);
+            assert!(unity_index::read_source(&path, &|| true).is_none());
+
+            let big = vec![1_u8; 256 * 1024];
+            write(&path, &[("a.bin", &big), ("b.unitypackage", &big)]);
+            let checks = std::cell::Cell::new(0);
+            let stop = || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 6
+            };
+            let mut consumed = false;
+            let result = Archive::open(&path).unwrap().visit(&[1], &stop, |_, _| {
+                consumed = true;
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err(), STOPPED);
+            if name.ends_with(".7z") {
+                assert!(!consumed, "前の項目をスキップ中に中止");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_seven_block_does_not_publish_a_selected_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.7z");
+        seven(&path, &[("a.unitypackage", b"hello"), ("b.bin", b"world")]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[32] ^= 0x55;
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            unity_import::list_packages(&path).unwrap().packages.len(),
+            1
+        );
+        let dest = dir.path().join("cache");
+        assert!(
+            unity_import::extract_packages(&path, &["a.unitypackage".into()], &dest, 100).is_err()
+        );
+        assert_eq!(std::fs::read_dir(dest).unwrap().count(), 0);
     }
 
     #[test]

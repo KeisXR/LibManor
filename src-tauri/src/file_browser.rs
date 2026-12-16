@@ -9,10 +9,11 @@
 
 use crate::library_files::{same_path, valid_booth_id, wait_for, without_verbatim_prefix};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 /// Entries shown for one folder. More than this is reported as `truncated`.
@@ -380,7 +381,7 @@ pub(crate) fn decode_zip_name(raw: &[u8], fallback: &str) -> String {
     }
 }
 
-/// `\` to `/`, no leading `/`, no empty or `.` segments. Only for display; nothing is extracted.
+/// 一覧・選択・索引で共有する書庫内の識別子。OS のパスには直接使わない。
 pub(crate) fn clean_zip_path(name: &str) -> String {
     name.replace('\\', "/")
         .split('/')
@@ -409,11 +410,15 @@ fn read_at<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> std::io::
     reader.read_exact(buf)
 }
 
-/// Read the end-of-central-directory record (and the ZIP64 one it points to) and refuse an
-/// archive that declares an absurd number of entries or central directory size, before the
-/// zip reader parses that directory. Reads at most the last 64 KiB and two small records.
-/// Use before `zip::ZipArchive::new` on any zip a person or a download handed in.
-pub(crate) fn zip_directory_ok<R: Read + Seek>(reader: &mut R) -> Result<(), String> {
+#[derive(Debug)]
+struct ZipDirectory {
+    offset: u64,
+    bytes: Vec<u8>,
+    entries: usize,
+}
+
+/// 目次と終端を同じスナップショットで検証する。分割・自己展開・末尾の余剰データは扱わない。
+fn zip_directory_ok<R: Read + Seek>(reader: &mut R) -> Result<ZipDirectory, String> {
     const EOCD: u32 = 0x0605_4b50;
     const LOCATOR: u32 = 0x0706_4b50;
     const EOCD64: u32 = 0x0606_4b50;
@@ -428,44 +433,101 @@ pub(crate) fn zip_directory_ok<R: Read + Seek>(reader: &mut R) -> Result<(), Str
     let tail_start = len - tail_len;
     let mut tail = vec![0u8; tail_len as usize];
     read_at(reader, tail_start, &mut tail).map_err(io)?;
-    // The record nearest the end is the one the zip reader tries first.
-    let at = (0..=tail.len() - EOCD_LEN)
-        .rev()
-        .find(|&at| le32(&tail, at) == u64::from(EOCD))
-        .ok_or_else(|| NOT_A_ZIP.to_string())?;
+    let mut candidates = (0..=tail.len() - EOCD_LEN).filter(|&at| {
+        le32(&tail, at) == u64::from(EOCD)
+            && at + EOCD_LEN + le16(&tail, at + 20) as usize == tail.len()
+    });
+    let at = candidates.next().ok_or(NOT_A_ZIP)?;
     let record = &tail[at..at + EOCD_LEN];
+    if candidates.next().is_some() || le32(record, 4) != 0 || le16(record, 8) != le16(record, 10) {
+        return Err(NOT_A_ZIP.into());
+    }
     let eocd_pos = tail_start + at as u64;
-    let mut entries = le16(record, 10).max(le16(record, 8));
+    let mut end = eocd_pos;
+    let mut entries = le16(record, 10);
     let mut size = le32(record, 12);
-    if entries == 0xFFFF || size == 0xFFFF_FFFF || le32(record, 16) == 0xFFFF_FFFF {
+    let mut offset = le32(record, 16);
+    let mut footer = Vec::new();
+    if entries == 0xFFFF || offset == 0xFFFF_FFFF {
         let mut locator = [0u8; 20];
         if eocd_pos >= 20
             && read_at(reader, eocd_pos - 20, &mut locator).is_ok()
             && le32(&locator, 0) == u64::from(LOCATOR)
         {
-            let offset = le64(&locator, 8);
+            end = le64(&locator, 8);
             let mut zip64 = [0u8; 56];
-            if offset >= eocd_pos - 20 {
+            if end.checked_add(76) != Some(eocd_pos)
+                || le32(&locator, 4) != 0
+                || le32(&locator, 16) != 1
+            {
                 return Err(NOT_A_ZIP.into());
             }
-            read_at(reader, offset, &mut zip64).map_err(io)?;
-            if le32(&zip64, 0) != u64::from(EOCD64) {
+            read_at(reader, end, &mut zip64).map_err(io)?;
+            if le32(&zip64, 0) != u64::from(EOCD64)
+                || le64(&zip64, 4) != 44
+                || le64(&zip64, 16) != 0
+                || le64(&zip64, 24) != le64(&zip64, 32)
+                || (entries != 0xFFFF && entries != le64(&zip64, 32))
+                || (size != 0xFFFF_FFFF && size != le64(&zip64, 40))
+                || (offset != 0xFFFF_FFFF && offset != le64(&zip64, 48))
+            {
                 return Err(NOT_A_ZIP.into());
             }
-            entries = le64(&zip64, 32).max(le64(&zip64, 24));
+            entries = le64(&zip64, 32);
             size = le64(&zip64, 40);
+            offset = le64(&zip64, 48);
+            footer.extend(zip64);
+            footer.extend(locator);
         }
     }
     if entries > MAX_ZIP_DECLARED_ENTRIES || size > MAX_ZIP_DIRECTORY_BYTES {
         return Err(ZIP_TOO_LARGE.into());
     }
-    if size > len || entries.saturating_mul(CENTRAL_HEADER_LEN) > size {
+    if offset.checked_add(size) != Some(end) || entries * CENTRAL_HEADER_LEN > size {
         return Err(NOT_A_ZIP.into());
     }
-    Ok(())
+    let mut bytes = Vec::with_capacity(size as usize + footer.len() + tail.len() - at);
+    bytes.resize(size as usize, 0);
+    read_at(reader, offset, &mut bytes).map_err(io)?;
+    if footer.is_empty()
+        && entries == 0xFFFF
+        && bytes.len() >= 20
+        && le32(&bytes, bytes.len() - 20) == u64::from(LOCATOR)
+    {
+        return Err(NOT_A_ZIP.into());
+    }
+    // zip は同名を IndexMap に上書きしてしまうため、生の名前でも検査する。
+    let mut names = HashSet::new();
+    let mut pos = 0;
+    for _ in 0..entries {
+        let header = bytes.get(pos..pos + 46).ok_or(NOT_A_ZIP)?;
+        if !header.starts_with(b"PK\x01\x02") || le16(header, 34) != 0 {
+            return Err(NOT_A_ZIP.into());
+        }
+        let start = pos + 46;
+        let next = start + le16(header, 28) as usize;
+        if !names.insert(bytes.get(start..next).ok_or(NOT_A_ZIP)?) {
+            return Err("zip 内に同名の項目があり、区別できません".into());
+        }
+        pos = next + (le16(header, 30) + le16(header, 32)) as usize;
+    }
+    if pos != bytes.len() {
+        return Err(NOT_A_ZIP.into());
+    }
+    bytes.extend(footer);
+    bytes.extend_from_slice(&tail[at..]);
+    // zip 4 は目次が壊れていると、コメント・目次内も含め別の終端を探し直す。
+    if bytes.windows(4).filter(|w| *w == b"PK\x05\x06").count() != 1 {
+        return Err(NOT_A_ZIP.into());
+    }
+    Ok(ZipDirectory {
+        offset,
+        bytes,
+        entries: entries as usize,
+    })
 }
 
-/// Very long names are cut for display; nothing is extracted, so the full name is not needed.
+/// 表示専用。選択・取り出し・索引には必ず省略前の path を使う。
 pub(crate) fn display_zip_path(path: String) -> String {
     if path.chars().count() <= MAX_ZIP_NAME_CHARS {
         return path;
@@ -475,25 +537,79 @@ pub(crate) fn display_zip_path(path: String) -> String {
     cut
 }
 
-pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<BufReader<File>>, String> {
+/// ZipArchive::new の間だけ検証済みの目次を見せ、本文中の別の終端への後戻りを防ぐ。
+/// 構築後はスナップショットを破棄し、同じハンドルから選んだ項目だけを読む。
+pub(crate) struct ZipInput {
+    file: BufReader<File>,
+    directory: Weak<ZipDirectory>,
+    position: u64,
+}
+
+impl Seek for ZipInput {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let Some(dir) = self.directory.upgrade() else {
+            return self.file.seek(from);
+        };
+        let pos = match from {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(n) => (dir.offset + dir.bytes.len() as u64).checked_add_signed(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+        };
+        self.position = pos.ok_or_else(|| std::io::Error::other(NOT_A_ZIP))?;
+        Ok(self.position)
+    }
+}
+
+impl Read for ZipInput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(dir) = self.directory.upgrade() else {
+            return self.file.read(buf);
+        };
+        let n = if self.position < dir.offset {
+            // 終端検索の先読み範囲にはゼロだけを返す。
+            let pad = dir.offset - self.position;
+            if pad > 65536 {
+                return Err(std::io::Error::other(NOT_A_ZIP));
+            }
+            let n = (pad as usize).min(buf.len());
+            buf[..n].fill(0);
+            n
+        } else {
+            let at = (self.position - dir.offset).min(dir.bytes.len() as u64) as usize;
+            (&dir.bytes[at..]).read(buf)?
+        };
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<ZipInput>, String> {
     let file = File::open(path).map_err(|_| "zip を開けません".to_string())?;
     let mut reader = BufReader::new(file);
-    zip_directory_ok(&mut reader)?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|_| "zip を開けません".to_string())?;
-    zip::ZipArchive::new(reader).map_err(|_| NOT_A_ZIP.to_string())
+    let dir = Arc::new(zip_directory_ok(&mut reader)?);
+    let archive = zip::ZipArchive::new(ZipInput {
+        file: reader,
+        directory: Arc::downgrade(&dir),
+        position: 0,
+    })
+    .map_err(|_| NOT_A_ZIP)?;
+    if archive.len() != dir.entries {
+        return Err("zip 内に同じ名前に復号される項目があり、区別できません".into());
+    }
+    Ok(archive)
 }
 
 /// 一覧と取り出しで同じ項目を指すよう、目次の番号を保つ。
 pub(crate) fn zip_entries(
-    archive: &mut zip::ZipArchive<BufReader<File>>,
+    archive: &mut zip::ZipArchive<ZipInput>,
 ) -> (Vec<(usize, ZipEntryView)>, bool) {
     let total = archive.len();
+    let mut truncated = total > MAX_ZIP_ENTRIES;
     let mut entries = Vec::new();
     let mut has_package = false;
     for index in 0..total.min(MAX_ZIP_ENTRIES) {
         let Ok(entry) = archive.by_index_raw(index) else {
+            truncated = true;
             continue;
         };
         let name = decode_zip_name(entry.name_raw(), entry.name());
@@ -507,19 +623,17 @@ pub(crate) fn zip_entries(
             && entry.size() > 0
             && !entry.is_symlink()
             && !name.starts_with(['/', '\\'])
-            && path.chars().count() <= MAX_ZIP_NAME_CHARS
             && crate::unity_wrap::is_loose_entry(&path);
         entries.push((
             index,
             ZipEntryView {
-                path: display_zip_path(path),
+                path,
                 dir,
                 size: if dir { 0 } else { entry.size() },
                 unity_loose,
             },
         ));
     }
-    let truncated = total > MAX_ZIP_ENTRIES;
     // 後ろにパッケージがあるか分からない場合も、素材だけの zip とは扱わない。
     if has_package || truncated {
         for (_, entry) in &mut entries {
@@ -1057,6 +1171,117 @@ mod tests {
     }
 
     #[test]
+    fn zip64_directory_and_ordinary_comment_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.zip");
+        write_zip(&path, &[(b"p.unitypackage", true, b"pkg")]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.len() - 22;
+        let size = le32(&bytes, at + 12);
+        let start = le32(&bytes, at + 16);
+        bytes.truncate(at);
+        bytes.extend(b"PK\x06\x06");
+        bytes.extend(44_u64.to_le_bytes());
+        bytes.extend([45, 0, 45, 0]);
+        for value in [0_u64, 1, 1, size, start] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(b"PK\x06\x07");
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend((at as u64).to_le_bytes());
+        bytes.extend(1_u32.to_le_bytes());
+        let mut end = eocd(u16::MAX, u32::MAX, u32::MAX);
+        end[20..].copy_from_slice(&5_u16.to_le_bytes());
+        bytes.extend(end);
+        bytes.extend(b"hello");
+        std::fs::write(&path, bytes).unwrap();
+        let out = crate::unity_import::extract_packages(
+            &path,
+            &["p.unitypackage".into()],
+            &dir.path().join("out"),
+            10,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out[0].path).unwrap(), b"pkg");
+    }
+
+    #[test]
+    fn rejects_ambiguous_zip_directories_on_all_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.zip");
+        let dest = dir.path().join("out");
+        let rejected = || {
+            assert!(read_zip(path.clone()).is_err());
+            assert!(
+                crate::unity_import::extract_packages(
+                    &path,
+                    &["a.unitypackage".into()],
+                    &dest,
+                    1024
+                )
+                .is_err()
+            );
+            assert!(
+                crate::unity_wrap::wrap_zip(&path, "x", &["a.png".into()], &dest, 1024, &|| false)
+                    .is_err()
+            );
+            assert!(
+                crate::unity_index::read_source(&path, &|| false)
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(!dest.exists());
+        };
+        write_zip(
+            &path,
+            &[
+                (b"a.unitypackage", true, b"a"),
+                (b"a.unitypackage", true, b"b"),
+            ],
+        );
+        rejected();
+        write_zip(&path, &[(b"a.png", true, b"a"), (b"./a.png", true, b"b")]);
+        rejected();
+        write_zip(&path, &[(b"a.unitypackage", true, b"a")]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let n = bytes.len();
+        let nested = eocd(1, 46, 0);
+        bytes[n - 2..].copy_from_slice(&(nested.len() as u16).to_le_bytes());
+        bytes.extend(nested);
+        std::fs::write(&path, bytes).unwrap();
+        rejected();
+    }
+
+    #[test]
+    fn unreadable_member_prevents_guessing_a_single_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("incomplete.zip");
+        write_zip(
+            &path,
+            &[
+                (b"a.unitypackage", true, b"a"),
+                (b"b.unitypackage", true, b"b"),
+            ],
+        );
+        let mut bytes = std::fs::read(&path).unwrap();
+        let local = bytes.windows(4).rposition(|w| w == b"PK\x03\x04").unwrap();
+        bytes[local] = 0;
+        std::fs::write(&path, bytes).unwrap();
+        let list = crate::unity_import::list_packages(&path).unwrap();
+        assert!(list.truncated);
+        assert_eq!(list.packages.len(), 1);
+        assert!(
+            crate::unity_import::extract_packages(
+                &path,
+                &["a.unitypackage".into()],
+                &dir.path().join("out"),
+                1024
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn over_long_zip_names_are_cut_for_display() {
         let root = temp_root("zip-long");
         let archive = root.join("long.zip");
@@ -1064,11 +1289,10 @@ mod tests {
         write_zip(&archive, &[(name.as_bytes(), false, b"x")]);
         let listing = list_zip(&archive.display().to_string(), "", "").unwrap();
         assert_eq!(listing.entries.len(), 1);
-        assert_eq!(
-            listing.entries[0].path.chars().count(),
-            MAX_ZIP_NAME_CHARS + 1
-        );
-        assert!(listing.entries[0].path.ends_with('…'));
+        assert_eq!(listing.entries[0].path, name);
+        let display = display_zip_path(name);
+        assert_eq!(display.chars().count(), MAX_ZIP_NAME_CHARS + 1);
+        assert!(display.ends_with('…'));
         std::fs::remove_dir_all(root).unwrap();
     }
 

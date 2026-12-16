@@ -59,6 +59,8 @@ rar-reader = "0.1"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # Zip entry names without the UTF-8 flag are usually Shift_JIS on Japanese Windows.
 encoding_rs = "0.8"
+tree-sitter = "=0.26.10"
+tree-sitter-c-sharp = "=0.23.5"
 # Avatar hero images: validate by decoding and shrink wide ones. Only the accepted formats.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Notifies what the browser delivers while the app is not in front (arrival_notice.rs).
@@ -76,6 +78,7 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 # Windows toasts that open vrclibman://open when clicked, also from the Action Center
 # (arrival_notice.rs). The same version tauri-winrt-notification already brings in.
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_IO"] }
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
 
 

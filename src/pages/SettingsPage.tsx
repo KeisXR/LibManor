@@ -4,6 +4,7 @@ import { useShell } from "../App";
 import type { CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
 import { KnowledgeEditor } from "../components/KnowledgeEditor";
 import { errorText } from "../ui";
+import { AV_SCAN_PRIVACY, CONFIRMATION_LIMITS, ImportConfirmation } from "../components/ImportConfirmation";
 import { SettingRow } from "../components/SettingRow";
 import { BoothImportSettings } from "../components/BoothImportSettings";
 import { BuiltinBrowserAccessSettings } from "../components/BuiltinBrowserControls";
@@ -27,6 +28,7 @@ import { settingsCategoryForTarget } from "../settingsNav";
 import { useSettingsNavOrLocal } from "../settingsNavContext";
 import {
   APP_SEARCH_ENTRIES,
+  WINDOWS_AV_SCAN_LABEL,
   appEntryNote,
   appEntryTargets,
   filterAppEntries,
@@ -721,6 +723,71 @@ export function SettingsPage() {
 
             <section
               className="settings-section"
+              id="settings-security"
+              data-settings-category="settings-security"
+              hidden={isHidden("settings-security")}
+            >
+              <header>
+                <h2>セキュリティ</h2>
+                <p>VRCLibMan から Unity に渡す前に、選んだパッケージを検査します。</p>
+              </header>
+              <SettingRow
+                id="settings-security-inspection"
+                label="アセットの事前検査"
+                help="パッケージの構造や配置先を確認します。C# のコードを実行せずに調べる「静的解析」で、外部通信やアプリの起動に使う処理などを探します。"
+              >
+                <span className="badge">常時有効</span>
+              </SettingRow>
+              <SettingRow id="settings-security-confirmation" label="インポート時の確認レベル"
+                help={CONFIRMATION_LIMITS} stacked>
+                <ImportConfirmation windows={settings.windowsAvScanSupported} value={settings.importConfirmation}
+                  onChange={(importConfirmation) => changeSettings({ importConfirmation })} />
+              </SettingRow>
+              {settings.windowsAvScanSupported && (
+                <SettingRow
+                  id="settings-unity-av-scan"
+                  label={WINDOWS_AV_SCAN_LABEL}
+                  badge={<span className="badge">推奨</span>}
+                  help={
+                    <span id="settings-unity-av-help">
+                      AMSI は、Microsoft Defender などに検査を依頼する Windows の仕組みです。<br />
+                      オンにすると、パッケージからスクリプトや DLL などを取り出して中身を検査します。マルウェアを検出すると Unity への受け渡しを止めます。既定はオフです。
+                    </span>
+                  }
+                  note={<span id="settings-unity-av-privacy">{AV_SCAN_PRIVACY} 購入した素材の利用規約や製品の設定を確認してください。</span>}
+                >
+                  <label className="switch-label">
+                    <input
+                      aria-label={WINDOWS_AV_SCAN_LABEL}
+                      aria-describedby="settings-unity-av-help settings-unity-av-privacy"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.windowsAvScan}
+                      onChange={(e) => changeSettings({ windowsAvScan: e.target.checked })}
+                    />
+                  </label>
+                </SettingRow>
+              )}
+              <SettingRow
+                id="settings-security-prefetch"
+                label="バックグラウンドでの先読み"
+                help="登録した商品のパッケージを端末内で順番に静的検査します。商品の「ファイル」タブで検査結果の確認、再検査、以前の版との比較ができます。"
+              >
+                <span className="badge">自動</span>
+              </SettingRow>
+              <details className="settings-details">
+                <summary>検査の範囲と保存する情報</summary>
+                <p>確認レベルはアプリと Unity 拡張で共通です。AI エージェント連携（MCP）では、要確認の項目が 1 件でもあれば全件の受け渡しを中止します。</p>
+                <p>DLL などの内部処理は C# の静的解析の対象外です。検査で問題が見つからなくても、安全性は保証できません。</p>
+                <p>静的検査の記録はファイルごとに今回と前回の分を端末に保存します。記録にコードの本文や確認画面での選択は含めません。</p>
+                {settings.windowsAvScanSupported && (
+                  <p>Windows の追加検査は Unity に渡すときだけ行い、結果は保存しません。検査用のファイル名は匿名にしますが、ファイルの中身はそのままセキュリティ製品に渡します。</p>
+                )}
+              </details>
+            </section>
+
+            <section
+              className="settings-section"
               id="settings-ai-agent"
               data-settings-category="settings-ai-agent"
               hidden={isHidden("settings-ai-agent")}
@@ -843,6 +910,9 @@ export function SettingsPage() {
                 <summary>プライバシー</summary>
                 <p>本アプリには、利用者の情報を開発者へ送信する機能はありません。</p>
                 <p>アカウント情報・購入情報・設定は端末内で扱います。分類は端末内の規則だけで行い、商品情報を外部へ送りません。</p>
+                {settings.windowsAvScanSupported && (
+                  <p>「セキュリティ」で追加検査をオンにすると、スクリプトや DLL などの内容を Windows のセキュリティ製品に渡します。{AV_SCAN_PRIVACY}</p>
+                )}
                 <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
                 <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
                 <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>

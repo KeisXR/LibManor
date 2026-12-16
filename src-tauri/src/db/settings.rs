@@ -1,6 +1,25 @@
 //! Settings rows: the settings screen, bookmarks, the pairing code, and small state values.
 use super::*;
 
+use crate::model::ImportConfirmation;
+
+const IMPORT_CONFIRMATION: &str = "import_confirmation";
+
+pub(crate) fn import_confirmation(connection: &Connection) -> Result<ImportConfirmation, String> {
+    Ok(match setting(connection, IMPORT_CONFIRMATION)?.as_deref() {
+        None | Some("standard") => ImportConfirmation::Standard,
+        Some("minimal") => ImportConfirmation::Minimal,
+        _ => ImportConfirmation::Strict,
+    })
+}
+
+const WINDOWS_AV_SCAN: &str = "windows_av_scan";
+
+/// 既定はオフ。未設定や壊れた設定を追加検査への同意として扱わない。
+pub(crate) fn windows_av_scan(connection: &Connection) -> Result<bool, String> {
+    Ok(cfg!(windows) && setting(connection, WINDOWS_AV_SCAN)?.as_deref() == Some("1"))
+}
+
 pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
     let threshold = setting(connection, "confidence_threshold")?
         .and_then(|value| value.parse::<f64>().ok())
@@ -11,6 +30,7 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         setting(connection, "launch_at_login")?.as_deref() == Some("1"),
     );
     Ok(Settings {
+        import_confirmation: import_confirmation(connection)?,
         confidence_threshold: threshold,
         library_folder: setting(connection, "library_folder")?.unwrap_or_default(),
         builtin_browser: setting(connection, "builtin_browser")?.as_deref() == Some("1"),
@@ -24,6 +44,8 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         remote_auto_sync: setting(connection, "remote_auto_sync")?.as_deref() == Some("1"),
         route_downloads: setting(connection, "route_downloads")?.as_deref() == Some("1"),
         background_supported: crate::presence::background_supported(),
+        windows_av_scan_supported: cfg!(windows),
+        windows_av_scan: windows_av_scan(connection)?,
         background_mode,
         launch_at_login,
         classification_dismissed_version: setting(connection, "classification_dismissed_version")?
@@ -121,7 +143,7 @@ pub(super) fn normalize_booth_link_target(value: &str) -> String {
 }
 
 pub(crate) fn save_settings(connection: &Connection, input: &SettingsInput) -> Result<(), String> {
-    save_settings_values(connection, input, true)
+    save_settings_values(connection, input, true, None)
 }
 
 pub(crate) fn update_settings(
@@ -133,6 +155,7 @@ pub(crate) fn update_settings(
         connection,
         &input,
         patch.library_folder.is_some() || patch.route_downloads == Some(true),
+        Some(patch),
     )?;
     settings(connection)
 }
@@ -141,7 +164,12 @@ pub(super) fn save_settings_values(
     connection: &Connection,
     input: &SettingsInput,
     validate_library: bool,
+    patch: Option<&SettingsPatch>,
 ) -> Result<(), String> {
+    let windows_av_scan_patch = patch.and_then(|p| p.windows_av_scan);
+    if !cfg!(windows) && windows_av_scan_patch == Some(true) {
+        return Err("セキュリティ製品による追加検査は Windows 専用です".into());
+    }
     let (background_mode, launch_at_login) =
         crate::presence::normalize_presence(input.background_mode, input.launch_at_login);
     let library = input.library_folder.trim();
@@ -187,6 +215,17 @@ pub(super) fn save_settings_values(
     }
     let tx = connection.unchecked_transaction().sql()?;
     let connection = &tx;
+    if let Some(level) = patch.and_then(|p| p.import_confirmation) {
+        let value = match level {
+            ImportConfirmation::Strict => "strict",
+            ImportConfirmation::Standard => "standard",
+            ImportConfirmation::Minimal => "minimal",
+        };
+        set_setting(connection, IMPORT_CONFIRMATION, value)?;
+    }
+    if let Some(enabled) = windows_av_scan_patch {
+        set_setting(connection, WINDOWS_AV_SCAN, if enabled { "1" } else { "0" })?;
+    }
     set_setting(
         connection,
         "confidence_threshold",
@@ -506,6 +545,62 @@ pub(crate) fn set_setting(connection: &Connection, key: &str, value: &str) -> Re
 mod tests {
     use crate::db::{open_memory, update_settings};
     use crate::model::SettingsPatch;
+
+    #[test]
+    fn import_confirmation_is_independent_of_antivirus_consent() {
+        use super::ImportConfirmation::*;
+        let db = open_memory().unwrap();
+        assert_eq!(super::import_confirmation(&db).unwrap(), Standard);
+        for level in [Minimal, Strict, Standard] {
+            let patch: SettingsPatch =
+                serde_json::from_value(serde_json::json!({"importConfirmation": level})).unwrap();
+            let saved = update_settings(&db, &patch).unwrap();
+            assert_eq!(saved.import_confirmation, level);
+            assert!(!saved.windows_av_scan);
+            assert_eq!(
+                update_settings(&db, &Default::default())
+                    .unwrap()
+                    .import_confirmation,
+                level
+            );
+        }
+        assert!(
+            serde_json::from_str::<SettingsPatch>(r#"{"importConfirmation":"never"}"#).is_err()
+        );
+        super::set_setting(&db, super::IMPORT_CONFIRMATION, "invalid").unwrap();
+        assert_eq!(super::import_confirmation(&db).unwrap(), Strict);
+    }
+
+    #[test]
+    fn windows_av_scan_only_changes_by_explicit_opt_in() {
+        let connection = open_memory().unwrap();
+        let initial = super::settings(&connection).unwrap();
+        assert_eq!(initial.windows_av_scan_supported, cfg!(windows));
+        assert!(!initial.windows_av_scan);
+        super::set_setting(&connection, super::WINDOWS_AV_SCAN, "invalid").unwrap();
+        assert!(!super::windows_av_scan(&connection).unwrap());
+        let patch: SettingsPatch = serde_json::from_str(r#"{"windowsAvScan":true}"#).unwrap();
+        let result = update_settings(&connection, &patch);
+        if !cfg!(windows) {
+            assert!(result.is_err());
+            assert!(!super::windows_av_scan(&connection).unwrap());
+            return;
+        }
+        assert!(result.unwrap().windows_av_scan);
+        let unrelated = SettingsPatch {
+            ui_rail_collapsed: Some(true),
+            ..Default::default()
+        };
+        let current = update_settings(&connection, &unrelated).unwrap();
+        assert!(current.windows_av_scan);
+        super::save_settings(&connection, &unrelated.apply(current)).unwrap();
+        assert!(super::windows_av_scan(&connection).unwrap());
+        let off = SettingsPatch {
+            windows_av_scan: Some(false),
+            ..Default::default()
+        };
+        assert!(!update_settings(&connection, &off).unwrap().windows_av_scan);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

@@ -6,6 +6,7 @@ use crate::model::{
     ScanReport, Settings, SettingsInput, SetupStatus, StagedLeftover,
 };
 use crate::scan;
+use crate::unity_handoff::{self, Owner, Registry};
 use crate::view::{
     self, AvatarCard, AvatarDetail, GenreProducts, ItemView, ProductEditView, ProductOption,
     UnlinkedFilesPage,
@@ -154,7 +155,11 @@ pub fn set_mcp_settings(
         .app_data_dir()
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
     let mut connection = db(&state)?;
+    let revoked_adult = !permissions.include_adult && crate::mcp_api::include_adult(&connection)?;
     crate::mcp_api::save(&mut connection, &directory, enabled, &permissions)?;
+    if !enabled || !permissions.allow_unity_import || revoked_adult {
+        app.state::<Registry>().cancel_mcp();
+    }
     crate::mcp_api::status(&connection)
 }
 
@@ -173,6 +178,7 @@ pub fn regenerate_mcp_token(
         .app_data_dir()
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
     let connection = db(&state)?;
+    app.state::<Registry>().cancel_mcp();
     crate::mcp_api::regenerate(&connection, &directory)
 }
 
@@ -792,6 +798,20 @@ fn apply_presence_on_ui(
         .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
 }
 
+pub(crate) fn import_confirmation(
+    app: &AppHandle,
+) -> Result<crate::model::ImportConfirmation, String> {
+    let state = app.state::<AppState>();
+    let connection = db(&state)?;
+    db::import_confirmation(&connection)
+}
+
+pub(crate) fn windows_av_enabled(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let connection = db(&state)?;
+    db::windows_av_scan(&connection)
+}
+
 /// Off the UI thread: a save waits for the database and the disk, and the native pages in the
 /// right panel are placed on the UI thread. The frontend keeps settings calls in order
 /// (`inSettingsOrder`). The right panel saves its tabs and width here.
@@ -814,6 +834,11 @@ pub fn update_settings(
             db::update_settings(&connection, &patch)?,
         )
     };
+    if before.windows_av_scan != saved.windows_av_scan
+        || before.import_confirmation != saved.import_confirmation
+    {
+        app.state::<Registry>().invalidate_scans();
+    }
     if before.browser_force_dark != saved.browser_force_dark {
         crate::browser_surface::sync_force_dark(&app, saved.browser_force_dark);
     }
@@ -899,14 +924,14 @@ pub async fn list_zip_entries(
     .map_err(|err| format!("圧縮ファイルを読めません: {err}"))?
 }
 
-fn library_roots(app: &AppHandle) -> Result<(String, String), String> {
+pub(crate) fn library_roots(app: &AppHandle) -> Result<(String, String), String> {
     let state = app.state::<AppState>();
     let connection = db(&state)?;
     let settings = db::settings(&connection)?;
     Ok((settings.library_folder, settings.remote_library_folder))
 }
 
-fn unity_cache_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn unity_cache_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     app.path()
         .app_cache_dir()
         .map_err(|_| "アプリのキャッシュフォルダが見つかりません".to_string())
@@ -914,7 +939,7 @@ fn unity_cache_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 
 /// 単体のファイルを Unity パッケージに包むときの、`Assets/VRCLibMan/` の下のフォルダ名。
 /// 商品名はローカルの DB からだけ読む。読めなければ商品 ID。
-fn unity_loose_folder(app: &AppHandle, booth_id: Option<&str>) -> String {
+pub(crate) fn unity_loose_folder(app: &AppHandle, booth_id: Option<&str>) -> String {
     let booth_id = booth_id
         .map(str::trim)
         .filter(|id| crate::library_files::valid_booth_id(id));
@@ -951,7 +976,7 @@ fn unity_loose_destination(
 }
 
 /// 「Unityで開く」: パッケージ、または包んで渡せる素材を展開せずに一覧する。
-/// 素材は単体でも圧縮ファイル内でも、Unity の中で入る場所を添えて返す。
+/// 素材は単体でも 圧縮ファイル内でも、Unity の中で入る場所を添えて返す。
 #[tauri::command]
 pub async fn unity_packages(
     app: AppHandle,
@@ -971,9 +996,47 @@ pub async fn unity_packages(
     Ok(list)
 }
 
-/// 選んだ Unity パッケージを、アプリのキャッシュ `unity-import/<商品ID>/` に取り出す。
-/// 単体の .unitypackage は取り出さず、そのまま返す。mp3・png などは同じ場所で Unity パッケージに包む。
-/// メイン画面からだけ受け付ける。
+#[tauri::command]
+pub async fn inspection_summaries(
+    view: tauri::Webview,
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    main_view_only(&view)?;
+    tauri::async_runtime::spawn_blocking(move || unity_handoff::cache::summaries(&app, paths))
+        .await
+        .map_err(|_| "静的検査の要約を取得できません".to_string())?
+}
+
+#[tauri::command]
+pub async fn inspection_details(
+    view: tauri::Webview,
+    app: AppHandle,
+    path: String,
+    request_id: Option<String>,
+    baseline: Option<String>,
+) -> Result<unity_handoff::cache::Page, String> {
+    main_view_only(&view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        unity_handoff::cache::details(&app, path, request_id, baseline)
+    })
+    .await
+    .map_err(|_| "静的検査の結果を取得できません".to_string())?
+}
+
+#[tauri::command]
+pub async fn cancel_inspection(
+    view: tauri::Webview,
+    app: AppHandle,
+    request_id: String,
+) -> Result<(), String> {
+    main_view_only(&view)?;
+    app.state::<unity_handoff::cache::Manual>()
+        .cancel(&request_id);
+    Ok(())
+}
+
+/// 検査済みのファイルは Rust に保管し、画面には結果と選択用の番号だけを返す。
 #[tauri::command]
 pub async fn prepare_unity_packages(
     view: tauri::Webview,
@@ -981,165 +1044,37 @@ pub async fn prepare_unity_packages(
     path: String,
     entries: Vec<String>,
     booth_id: Option<String>,
-) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
-    if view.label() != "main" {
-        return Err("この画面から Unity パッケージは開けません".into());
-    }
+    mode: String,
+    target: Option<crate::unity_import::UnityTarget>,
+    request_id: String,
+) -> Result<unity_handoff::Review, String> {
+    require_main(&view)?;
+    let owner = Owner::Desktop(crate::unity_import::LaunchMode::parse(&mode)?, target);
     tauri::async_runtime::spawn_blocking(move || {
-        let progress = ProgressGuard::new(app.clone(), "unity-prepare").background();
-        let result = prepare_packages_taking_progress(
+        unity_handoff::review(
             &app,
-            &path,
-            &entries,
+            owner,
+            Some(request_id),
+            &[(path, entries)],
             booth_id.as_deref(),
-            &mut Vec::new(),
-            Some(&progress),
-        );
-        match &result {
-            Ok(prepared) => progress.done_with(prepared.len() as u32, "取り出しが完了しました"),
-            Err(err) => progress.fail(err.clone()),
-        }
-        result
+        )
     })
     .await
-    .map_err(|err| format!("Unity パッケージを取り出せません: {err}"))?
+    .map_err(|_| "Unity パッケージを検査できません".to_string())?
 }
 
-/// `prepare_unity_packages` の中身。Unity のエディタ拡張（`unity_bridge`）も同じ場所と検査で取り出す。
-pub(crate) fn prepare_packages(
-    app: &AppHandle,
-    path: &str,
-    entries: &[String],
-    booth_id: Option<&str>,
-) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
-    prepare_packages_taking(app, path, entries, booth_id, &mut Vec::new())
-}
-
-/// `prepare_packages` の中身。`taken` は、続けて取り出すあいだに圧縮ファイルから取り出した名前
-/// （`unity_import::extract_packages_taking`）。複数のファイルを 1 回で取り出すときに共有する。
-pub(crate) fn prepare_packages_taking(
-    app: &AppHandle,
-    path: &str,
-    entries: &[String],
-    booth_id: Option<&str>,
-    taken: &mut Vec<String>,
-) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
-    prepare_packages_taking_progress(app, path, entries, booth_id, taken, None)
-}
-
-fn prepare_packages_taking_progress(
-    app: &AppHandle,
-    path: &str,
-    entries: &[String],
-    booth_id: Option<&str>,
-    taken: &mut Vec<String>,
-    progress: Option<&ProgressGuard>,
-) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
-    let (library, remote) = library_roots(app)?;
-    let cache_root = unity_cache_root(app)?;
-    let folder = unity_loose_folder(app, booth_id);
-    prepare_packages_in(
-        &library,
-        &remote,
-        &cache_root,
-        &folder,
-        path,
-        entries,
-        booth_id,
-        taken,
-        progress,
-    )
-}
-
-/// `prepare_packages_taking` の中身。ライブラリ・リモート・取り出し先・単体のファイルを入れるフォルダを受け取る。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_packages_in(
-    library: &str,
-    remote: &str,
-    cache_root: &std::path::Path,
-    folder: &str,
-    path: &str,
-    entries: &[String],
-    booth_id: Option<&str>,
-    taken: &mut Vec<String>,
-    progress: Option<&ProgressGuard>,
-) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
-    {
-        let source = crate::unity_import::allowed_source(path, library, remote)?;
-        let list = crate::unity_import::list_packages(&source)?;
-        if list.kind == "loose" {
-            // 一覧で見せた場所と同じ場所に入るよう、同じ規則で決める。
-            let name = list
-                .packages
-                .first()
-                .map(|item| item.name.as_str())
-                .unwrap_or("");
-            if let Some(guard) = progress {
-                guard.update(
-                    0,
-                    0,
-                    crate::progress::step_message("Unity パッケージにしています", 1, 1, name),
-                );
-            }
-            let place = crate::unity_wrap::destination(folder, name)
-                .ok_or_else(|| "Unity に入れられないファイルです".to_string())?;
-            let dest = crate::unity_import::cache_folder(cache_root, booth_id);
-            return crate::unity_wrap::wrap_file(&source, &place, &dest)
-                .map(|package| vec![package]);
-        }
-        if list.kind == "package" {
-            return Ok(list
-                .packages
-                .into_iter()
-                .map(|package| crate::unity_import::PreparedPackage {
-                    name: package.name,
-                    path: list.path.clone(),
-                    size: package.size,
-                })
-                .collect());
-        }
-        let dest = crate::unity_import::cache_folder(cache_root, booth_id);
-        let wrap = list.kind == "looseZip";
-        let on_step = |step: usize, total: usize, name: &str| {
-            if let Some(guard) = progress {
-                let current = step as u32;
-                let total_u32 = total as u32;
-                guard.update(
-                    current,
-                    if total_u32 > 1 { total_u32 } else { 0 },
-                    crate::progress::step_message(
-                        if wrap {
-                            "Unity パッケージにしています"
-                        } else {
-                            "圧縮ファイルから取り出しています"
-                        },
-                        current + 1,
-                        total_u32,
-                        name,
-                    ),
-                );
-            }
-        };
-        if wrap {
-            return crate::unity_wrap::wrap_zip(
-                &source,
-                folder,
-                entries,
-                &dest,
-                crate::unity_import::MAX_PACKAGE_BYTES,
-                on_step,
-            )
-            .map(|package| vec![package]);
-        }
-        crate::unity_import::extract_packages_with_progress(
-            &source,
-            entries,
-            &dest,
-            crate::unity_import::MAX_PACKAGE_BYTES,
-            taken,
-            on_step,
-        )
-    }
+#[tauri::command]
+pub async fn cancel_unity_packages(
+    view: tauri::Webview,
+    app: AppHandle,
+    request_id: String,
+) -> Result<(), String> {
+    require_main(&view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Registry>().cancel_desktop_request(&request_id)
+    })
+    .await
+    .map_err(|_| "検査を中止できません".to_string())
 }
 
 /// 起動中の Unity エディタの窓（プロジェクトごと）。2 つ以上あれば、画面が渡す先を選ばせる。
@@ -1790,6 +1725,168 @@ pub async fn product_unity_installs(
     .await
 }
 
+const DESTINATION_CHANGED: &str = "渡す先の Unity または設定が変わりました。もう一度選んでください";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Destination {
+    System,
+    Editor {
+        setting: String,
+        path: std::path::PathBuf,
+    },
+    Window {
+        setting: String,
+        target: crate::unity_import::UnityTarget,
+        project: String,
+        version: String,
+        editor_path: String,
+        registered: Option<String>,
+    },
+}
+
+impl Destination {
+    pub(crate) fn capture(
+        app: &AppHandle,
+        mode: crate::unity_import::LaunchMode,
+        target: Option<&crate::unity_import::UnityTarget>,
+    ) -> Result<Self, String> {
+        use crate::unity_import as unity;
+        if mode == unity::LaunchMode::System {
+            return if target.is_none() {
+                Ok(Self::System)
+            } else {
+                Err(DESTINATION_CHANGED.into())
+            };
+        }
+        let setting = {
+            let state = app.state::<AppState>();
+            let connection = db(&state)?;
+            db::unity_editor_path(&connection)?
+        };
+        let instances = unity::running_instances();
+        let instance = match target {
+            Some(t) => Some(
+                instances
+                    .iter()
+                    .find(|i| i.window == t.window && i.pid == t.pid)
+                    .ok_or(DESTINATION_CHANGED)?,
+            ),
+            None => match instances.as_slice() {
+                [] => None,
+                [only] => Some(only),
+                _ => return Err(DESTINATION_CHANGED.into()),
+            },
+        };
+        if let Some(i) = instance {
+            let registered = project_for_instance(app, i).map(|p| p.id);
+            Ok(Self::Window {
+                setting,
+                target: unity::UnityTarget {
+                    window: i.window.clone(),
+                    pid: i.pid,
+                },
+                // 未登録なら「 - 」を含む名前を先頭部分だけで同一視しない。
+                project: if registered.is_some() {
+                    i.project.clone()
+                } else {
+                    i.heading.clone()
+                },
+                version: i.version.clone(),
+                editor_path: i.editor_path.clone(),
+                registered,
+            })
+        } else {
+            let path = unity::editor_from_setting(&setting)?;
+            let running = unity::running_editor_paths();
+            unity::require_running_editor(&path, running.as_deref())?;
+            Ok(Self::Editor { setting, path })
+        }
+    }
+
+    fn confirm(&self, app: &AppHandle) -> Result<(), String> {
+        use crate::unity_import::LaunchMode;
+        let target = match self {
+            Self::System => return Ok(()),
+            Self::Window { target, .. } => Some(target),
+            Self::Editor { .. } => None,
+        };
+        if &Self::capture(app, LaunchMode::Unity, target)? != self {
+            return Err(DESTINATION_CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn send(
+        &self,
+        app: &AppHandle,
+        batch: &mut unity_handoff::Batch,
+        indices: &[usize],
+        authorize: impl Fn() -> Result<(), String>,
+    ) -> (usize, Result<crate::unity_import::LaunchResult, String>) {
+        use crate::unity_import as unity;
+        use tauri_plugin_opener::OpenerExt;
+        let packages = batch.paths(indices);
+        let mut sent = 0;
+        let mut retained = 0;
+        let verify = |i: usize| {
+            batch.verify(indices[i])?;
+            self.confirm(app)?;
+            authorize()?;
+            batch.check_live()
+        };
+        let result = match self {
+            Self::Window { target, .. } => unity::launch_into_instance_tracked(
+                target,
+                &packages,
+                unity::HANDOFF_GAP,
+                verify,
+                || {
+                    authorize()?;
+                    batch.check_live()
+                },
+                &mut sent,
+            ),
+            Self::Editor { path, .. } => unity::launch_with_editor_tracked(
+                path,
+                &packages,
+                unity::HANDOFF_TIMEOUT,
+                unity::HANDOFF_GAP,
+                verify,
+                &mut sent,
+                &mut retained,
+            ),
+            Self::System => (|| {
+                for (index, package) in packages.iter().enumerate() {
+                    if index > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                    }
+                    verify(index)?;
+                    app.opener()
+                        .open_path(package.display().to_string(), None::<&str>)
+                        .map_err(|_| {
+                            "関連付けで開けませんでした。設定を確かめてください".to_string()
+                        })?;
+                    sent += 1;
+                }
+                Ok(unity::LaunchResult {
+                    launched: sent,
+                    waiting: false,
+                })
+            })(),
+        };
+        batch.mark_sent(&indices[..sent.max(retained)]);
+        if sent > 0
+            && let Self::Window {
+                registered: Some(id),
+                ..
+            } = self
+        {
+            crate::unity_index_jobs::mark_project_stale(app, id.clone());
+        }
+        (sent, result)
+    }
+}
+
 /// 取り出した Unity パッケージを先頭から順に開く。`mode` は "unity"（設定の既定 Unity で
 /// `-openfile`）か "system"（OS の関連付け）。"unity" で `target` があれば、選んだ Unity の窓へ直接渡す。
 /// Unity の起動を待つときは途中で止まり、残りは呼び直す。
@@ -1797,78 +1894,31 @@ pub async fn product_unity_installs(
 pub async fn launch_unity_packages(
     view: tauri::Webview,
     app: AppHandle,
-    paths: Vec<String>,
+    operation_id: String,
+    indices: Vec<usize>,
+    confirmed: bool,
     mode: String,
     target: Option<crate::unity_import::UnityTarget>,
 ) -> Result<crate::unity_import::LaunchResult, String> {
-    if view.label() != "main" {
-        return Err("この画面から Unity パッケージは開けません".into());
-    }
+    require_main(&view)?;
     let mode = crate::unity_import::LaunchMode::parse(&mode)?;
-    if paths.is_empty() {
-        return Err("開く Unity パッケージがありません".into());
-    }
-    let (library, remote) = library_roots(&app)?;
-    let selected = {
-        let state = app.state::<AppState>();
-        let connection = db(&state)?;
-        db::unity_editor_path(&connection)?
-    };
-    let cache_root = unity_cache_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let packages = paths
-            .iter()
-            .map(|path| crate::unity_import::allowed_launch_path(path, &cache_root, &library, &remote))
-            .collect::<Result<Vec<_>, _>>()?;
-        // 渡す先のプロジェクトが分かれば、前に調べた結果を古いとする（取り込まれたかもしれないので）。
-        let receiver = match (mode, target.as_ref()) {
-            (crate::unity_import::LaunchMode::Unity, target) => instance_project(&app, target),
-            _ => None,
-        };
-        let result = match (mode, target) {
-            (crate::unity_import::LaunchMode::Unity, Some(target)) => {
-                crate::unity_import::launch_into_instance(
-                    &target,
-                    &packages,
-                    crate::unity_import::HANDOFF_GAP,
-                )
-            }
-            (crate::unity_import::LaunchMode::Unity, None) => {
-                let editor = crate::unity_import::editor_from_setting(&selected)?;
-                let running = crate::unity_import::running_editor_paths();
-                crate::unity_import::require_running_editor(&editor, running.as_deref())?;
-                crate::unity_import::launch_with_editor(
-                    &editor,
-                    &packages,
-                    crate::unity_import::HANDOFF_TIMEOUT,
-                    crate::unity_import::HANDOFF_GAP,
-                )
-            }
-            (crate::unity_import::LaunchMode::System, _) => {
-                use tauri_plugin_opener::OpenerExt;
-                for (index, package) in packages.iter().enumerate() {
-                    if index > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
-                    }
-                    app.opener()
-                        .open_path(package.display().to_string(), None::<&str>)
-                        .map_err(|_| {
-                            "関連付けで開けませんでした。OS の .unitypackage の関連付け、または「設定 → Unity」の「既定の Unity」を確かめてください"
-                                .to_string()
-                        })?;
-                }
-                Ok(crate::unity_import::LaunchResult { launched: packages.len(), waiting: false })
-            }
-        };
-        if let (Ok(launched), Some(project)) = (&result, receiver)
-            && launched.launched > 0
+        let registry = app.state::<Registry>();
+        let owner = Owner::Desktop(mode, target);
+        let mut batch = registry.take(&operation_id, &owner, &indices, confirmed)?;
+        let destination = batch.destination.clone().ok_or(DESTINATION_CHANGED)?;
+        let (_, result) = destination.send(&app, &mut batch, &indices, || Ok(()));
+        if let Ok(launched) = &result
+            && launched.launched < indices.len()
         {
-            crate::unity_index_jobs::mark_project_stale(&app, project.id);
+            registry.resume(&operation_id, batch, &indices[launched.launched..])?;
+        } else {
+            registry.cancel(&operation_id, &owner);
         }
         result
     })
     .await
-    .map_err(|err| format!("Unity パッケージを開けません: {err}"))?
+    .map_err(|_| "Unity パッケージを開けません".to_string())?
 }
 
 /// 渡す先の Unity が開いているプロジェクト。`target` が無ければ、開いている Unity が 1 つのときだけ。
@@ -1891,6 +1941,13 @@ fn instance_project(
             only
         }
     };
+    project_for_instance(app, &instance)
+}
+
+fn project_for_instance(
+    app: &AppHandle,
+    instance: &crate::unity_import::UnityInstance,
+) -> Option<crate::unity_projects::UnityProject> {
     let projects = unity_project_list_blocking(app).ok()?.projects;
     let mut matched = projects.into_iter().filter(|project| {
         project.state == "ok"
@@ -2266,12 +2323,28 @@ pub(crate) fn agent_import_to_unity(
     plan: crate::mcp_api::UnityImportPlan,
 ) -> Result<serde_json::Value, (u16, String)> {
     use serde_json::json;
+    let cancelled = app
+        .state::<Registry>()
+        .begin_mcp(plan.request_id.clone())
+        .map_err(|e| (409, e))?;
+    let authorize = || {
+        let state = app.state::<AppState>();
+        let connection = db(&state)?;
+        crate::mcp_api::require_import_enabled(&connection, plan.requires_adult)
+    };
+    authorize().map_err(|err| (403, err))?;
     let source = crate::mcp_api::resolve_import_source(&plan)?;
     let (library, remote) = library_roots(app).map_err(|err| (500, err))?;
     let source_str = source.display().to_string();
     let allowed = crate::unity_import::allowed_source(&source_str, &library, &remote)
         .map_err(|err| (400, err))?;
     let mut list = crate::unity_import::list_packages(&allowed).map_err(|err| (400, err))?;
+    if list.truncated {
+        return Err((400, "書庫の一覧を最後まで確認できません".into()));
+    }
+    if !matches!(list.kind, "zip" | "looseZip") && !plan.entries.is_empty() {
+        return Err((400, "単体ファイルには entries を指定できません".into()));
+    }
     if matches!(list.kind, "loose" | "looseZip") {
         list.destination = Some(
             unity_loose_destination(app, Some(&plan.booth_id), &list).map_err(|err| (500, err))?,
@@ -2364,22 +2437,14 @@ pub(crate) fn agent_import_to_unity(
         },
     };
 
-    // 渡す前に既定の Unity が動いているか確かめる（target が無いとき）。
-    let editor = if target.is_none() {
-        let selected = {
-            let state = app.state::<AppState>();
-            let connection = db(&state).map_err(|err| (500, err))?;
-            db::unity_editor_path(&connection).map_err(|err| (500, err))?
-        };
-        let editor =
-            crate::unity_import::editor_from_setting(&selected).map_err(|err| (409, err))?;
-        let running = crate::unity_import::running_editor_paths();
-        crate::unity_import::require_running_editor(&editor, running.as_deref())
-            .map_err(|err| (409, err))?;
-        Some(editor)
-    } else {
-        None
-    };
+    let destination =
+        Destination::capture(app, crate::unity_import::LaunchMode::Unity, target.as_ref())
+            .map_err(|e| (409, e))?;
+    if let Some(project) = &receiver
+        && !matches!(&destination, Destination::Window { registered:Some(id), .. } if *id == project.id)
+    {
+        return Err((409, DESTINATION_CHANGED.into()));
+    }
 
     // 渡す先のプロジェクトが分かるときは、足りないシェーダー・ツールや同梱版の知らせも添える（止めない）。
     let check = if !matches!(list.kind, "loose" | "looseZip") {
@@ -2398,47 +2463,47 @@ pub(crate) fn agent_import_to_unity(
         None
     };
 
-    let prepared = prepare_packages(app, &list.path, &resolved_entries, Some(&plan.booth_id))
-        .map_err(|err| (500, err))?;
-    let cache_root = unity_cache_root(app).map_err(|err| (500, err))?;
-    let packages = prepared
-        .iter()
-        .map(|item| {
-            crate::unity_import::allowed_launch_path(&item.path, &cache_root, &library, &remote)
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| (403, err))?;
-
-    let launch = match (&target, &editor) {
-        (Some(target), _) => crate::unity_import::launch_into_instance(
-            target,
-            &packages,
-            crate::unity_import::HANDOFF_GAP,
-        ),
-        (None, Some(editor)) => crate::unity_import::launch_with_editor(
-            editor,
-            &packages,
-            crate::unity_import::HANDOFF_TIMEOUT,
-            crate::unity_import::HANDOFF_GAP,
-        ),
-        (None, None) => unreachable!(),
+    // MCP には確認を代行させない。全件の検査が済むまで 1 件も渡さない。
+    let progress = ProgressGuard::new(app.clone(), "unity-inspect-mcp").background();
+    let prepared = unity_handoff::prepare(
+        app,
+        &[(list.path.clone(), resolved_entries)],
+        Some(&plan.booth_id),
+        cancelled,
+        &progress,
+    );
+    let mut batch = prepared.map_err(|_| {
+        progress.fail("パッケージの検査を完了できません");
+        (
+            409,
+            "パッケージの検査を完了できません。VRCLibMan で確認してください".to_string(),
+        )
+    })?;
+    progress.done("パッケージの検査を終了しました");
+    let indices = batch.unattended().map_err(|err| (409, err))?;
+    let (sent, result) = destination.send(app, &mut batch, &indices, authorize);
+    if plan.requires_adult && authorize().is_err() {
+        return Err((
+            403,
+            format!("閲覧の許可が変更されました。Unity へ渡した件数は {sent} 件です"),
+        ));
     }
-    .map_err(|err| (409, err))?;
-
-    if launch.launched > 0
-        && let Some(project) = receiver.as_ref()
-    {
-        crate::unity_index_jobs::mark_project_stale(app, project.id.clone());
-    }
-
+    let (waiting, error) = match result {
+        Ok(launch) => (launch.waiting, None),
+        Err(err) if sent > 0 => (false, Some(err)),
+        Err(err) => return Err((409, err)),
+    };
     let mut reply = json!({
         "boothId": plan.booth_id,
         "title": plan.title,
         "filename": plan.filename,
-        "launched": launch.launched,
-        "waiting": launch.waiting,
-        "packages": prepared.iter().map(|pkg| pkg.name.clone()).collect::<Vec<_>>(),
+        "launched": sent,
+        "waiting": waiting,
+        "packages": &batch.names()[..sent],
     });
+    if let Some(error) = error {
+        reply["error"] = json!(error);
+    }
     if let Some(project) = receiver {
         reply["project"] = json!(project.name);
     }
@@ -2506,6 +2571,7 @@ pub fn route_staged_download(
         let mut connection = db(&state)?;
         db::route_staged_download(&mut connection, &source, true)?;
     }
+    crate::unity_index_jobs::wake(&app);
     if let Ok(mut left) = state.staged_left.lock() {
         let shown = source.display().to_string();
         left.retain(|item| item.path != shown && item.path != path);
@@ -3101,7 +3167,12 @@ pub async fn fetch_purchased_files(
 /// スキャン済みファイルと、記録済みの商品ファイルだけを既定のアプリで開く。
 /// JS 側の opener に open-path 権限を足さず、Rust で登録済みのパスか確かめてから開く。
 #[tauri::command]
-pub async fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
+pub async fn open_local_path(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<(), String> {
+    main_view_only(&view)?;
     tauri::async_runtime::spawn_blocking(move || {
         let known = {
             let state = app.state::<AppState>();
@@ -3120,6 +3191,13 @@ pub async fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), 
         // 開くと実行される種類（プログラム、スクリプト、ショートカット）は既定のアプリへ渡さない。
         // 登録済みでも、押しただけで動かさないため。代わりに保存先のフォルダで示す。
         // リンク（シンボリックリンク）も、行き先が何か分からないので同じく開かない。
+        if meta.is_file()
+            && Path::new(&path).file_name().and_then(|v| v.to_str()).and_then(crate::library_files::filename_extension)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("unitypackage"))
+        {
+            let _ = tauri_plugin_opener::reveal_item_in_dir(&path);
+            return Err("Unity パッケージはライブラリ内で「Unityで開く」から検査してください".into());
+        }
         if reveal_instead_of_opening(Path::new(&path), &meta) {
             return Err(
                 if tauri_plugin_opener::reveal_item_in_dir(&path).is_ok() {
@@ -3230,13 +3308,18 @@ pub fn attach_product_to_avatar(
 #[allow(non_snake_case)]
 pub fn link_file(
     view: tauri::Webview,
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
     productId: Option<String>,
 ) -> Result<(), String> {
     main_view_only(&view)?;
-    let connection = db(&state)?;
-    db::link_file(&connection, &path, productId.as_deref())
+    {
+        let connection = db(&state)?;
+        db::link_file(&connection, &path, productId.as_deref())?;
+    }
+    crate::unity_index_jobs::wake(&app);
+    Ok(())
 }
 
 #[tauri::command]

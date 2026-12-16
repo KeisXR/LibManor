@@ -85,6 +85,8 @@ export type SettingsSectionId =
   | "settings-general"
   | "settings-library"
   | "settings-unity"
+  | "settings-security"
+  | "settings-unity-av-scan"
   | "settings-ai-agent"
   | "settings-startup"
   | "settings-design"

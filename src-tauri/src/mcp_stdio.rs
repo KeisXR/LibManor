@@ -14,9 +14,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// ダウンロードは受け取り終わるまで答えが返らない。大きいファイルでも待つ。
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-/// Unity への受け渡しは圧縮ファイルの取り出しと Unity の応答を待つ。
+/// Unity への受け渡しは 圧縮ファイルの取り出しと Unity の応答を待つ。
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// 応答の上限。商品 50 件と圧縮ファイルの目次でも十分に収まる。
+/// 応答の上限。商品 50 件と 圧縮ファイルの目次でも十分に収まる。
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 /// 受信口が本物かを確かめる経路（`local_import` の hello）。
 const HELLO_PATH: &str = "/mcp/hello";
@@ -58,10 +58,66 @@ impl Default for Capabilities {
 
 /// `--mcp` で起動したときの入口。標準入力が閉じるまで動く。
 pub fn run() {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    serve(stdin.lock(), &mut out, &HttpBackend);
+    // 長い検査の間も、同じ JSON-RPC 要求に対する取消通知を受け付ける。
+    // 操作 ID はプロセス側で生成する。ツール引数を受信口の中止権限には使わない。
+    let mut active: Option<(Value, String, std::thread::JoinHandle<()>)> = None;
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        if active.as_ref().is_some_and(|(_, _, job)| job.is_finished()) {
+            active.take();
+        }
+        if let Ok(message) = serde_json::from_str::<Value>(&line) {
+            if message["method"] == "notifications/cancelled" {
+                if let Some((id, request, _)) = &active
+                    && message["params"]["requestId"] == *id
+                {
+                    cancel_import(request);
+                }
+                continue;
+            }
+            if message["method"] == "tools/call"
+                && message["params"]["name"] == "import_to_unity"
+                && let Some(id) = message.get("id").cloned()
+            {
+                if active.is_some() {
+                    let _ = writeln!(
+                        std::io::stdout().lock(),
+                        "{}",
+                        error_reply(id, -32000, "別のパッケージを検査中です")
+                    );
+                    continue;
+                }
+                let request = crate::mcp_api::generate_token();
+                let key = request.clone();
+                let job = std::thread::spawn(move || {
+                    if let Some(reply) = handle_message(&message, &HttpBackend(Some(key))) {
+                        let mut out = std::io::stdout().lock();
+                        let _ = writeln!(out, "{reply}").and_then(|_| out.flush());
+                    }
+                });
+                active = Some((id, request, job));
+                continue;
+            }
+        }
+        serve(line.as_bytes(), &mut std::io::stdout(), &HttpBackend(None));
+    }
+    if let Some((_, request, job)) = active {
+        if !job.is_finished() {
+            cancel_import(&request);
+        }
+        let _ = job.join();
+    }
+}
+
+fn cancel_import(request: &str) {
+    if let (Some(token), Ok(address)) = (HttpBackend::token(), local_address()) {
+        let _ = authorized_post(
+            address,
+            "/mcp/cancel_unity_import",
+            &token,
+            &json!(request).to_string(),
+            READ_TIMEOUT,
+        );
+    }
 }
 
 pub(crate) trait Backend {
@@ -223,7 +279,7 @@ fn tools(caps: Capabilities) -> Vec<Value> {
         tools.push(json!({
             "name": "product_files",
             "title": "商品のファイル",
-            "description": "1 件の商品のダウンロードファイルと、手元にあるときのパスを返します。ZIP・7z・RAR と .unitypackage には中の Unity パッケージ（圧縮ファイルにパッケージがない場合は PNG などの対応素材、entry は圧縮ファイル内のパス）を添えます。パスはライブラリかリモートのフォルダの中にあるものだけ返します。アプリはファイルを取り出しもダウンロードもしません。",
+            "description": "1 件の商品のダウンロードファイルと、手元にあるときのパスを返します。ZIP・7z・RAR と .unitypackage には中の Unity パッケージ（圧縮ファイルにパッケージがない場合は PNG などの対応素材、entry は 圧縮ファイル内のパス）を添えます。パスはライブラリかリモートのフォルダの中にあるものだけ返します。アプリはファイルを取り出しもダウンロードもしません。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -335,7 +391,7 @@ fn data_dir() -> Option<PathBuf> {
     }
 }
 
-struct HttpBackend;
+struct HttpBackend(Option<String>);
 
 impl HttpBackend {
     fn token() -> Option<String> {
@@ -365,7 +421,21 @@ impl Backend for HttpBackend {
         let token = Self::token().ok_or_else(|| {
             "VRCLibMan の設定で「AI エージェント連携」をオンにしてください".to_string()
         })?;
-        call_at(local_address()?, &token, tool, arguments)
+        if tool == "import_to_unity" {
+            let mut body = arguments.clone();
+            let key = self
+                .0
+                .clone()
+                .unwrap_or_else(crate::mcp_api::generate_token);
+            body["requestId"] = json!(&key);
+            let result = call_at(local_address()?, &token, tool, &body);
+            if result.is_err() {
+                cancel_import(&key);
+            }
+            result
+        } else {
+            call_at(local_address()?, &token, tool, arguments)
+        }
     }
 }
 

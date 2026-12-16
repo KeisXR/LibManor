@@ -310,9 +310,18 @@ pub struct ExtensionLink {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportConfirmation {
+    Strict,
+    Standard,
+    Minimal,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    pub import_confirmation: ImportConfirmation,
     pub confidence_threshold: f64,
     pub library_folder: String,
     pub builtin_browser: bool,
@@ -327,6 +336,9 @@ pub struct Settings {
     pub route_downloads: bool,
     /// Whether this platform provides the tray controls needed for background operation.
     pub background_supported: bool,
+    /// Windows のみ。端末に登録されたセキュリティ製品の有無は実際の検査時に確かめる。
+    pub windows_av_scan_supported: bool,
+    pub windows_av_scan: bool,
     pub background_mode: bool,
     pub launch_at_login: bool,
     pub classification_dismissed_version: i32,
@@ -408,6 +420,9 @@ fn default_browser_auto_register() -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
+    pub import_confirmation: Option<ImportConfirmation>,
+    /// 明示されたときだけ、ほかの設定と同じトランザクションで保存する。
+    pub windows_av_scan: Option<bool>,
     pub confidence_threshold: Option<f64>,
     pub library_folder: Option<String>,
     pub builtin_browser: Option<bool>,

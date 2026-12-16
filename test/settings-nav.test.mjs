@@ -15,7 +15,7 @@ test("active settings section follows the scroll position", async () => {
     assert.equal(activeSettingsSection(tops, 60, true), "c", "at the end, the last section is current");
     assert.equal(activeSettingsSection([], 60, false), null);
     const ids = SETTINGS_NAV_ITEMS.map((item) => item.id);
-    for (const id of ["settings-general", "settings-library", "settings-booth", "settings-unity", "settings-ai-agent", "settings-knowledge", "settings-data"]) assert.ok(ids.includes(id), id);
+    for (const id of ["settings-general", "settings-library", "settings-booth", "settings-unity", "settings-security", "settings-ai-agent", "settings-knowledge", "settings-data"]) assert.ok(ids.includes(id), id);
     assert.equal(new Set(ids).size, ids.length);
     const { settingsNavWheelDelta } = await server.ssrLoadModule("/src/settingsNav.ts");
     const wheel = (deltaX, deltaY, deltaMode = 0, ctrlKey = false) => ({ deltaX, deltaY, deltaMode, ctrlKey });
@@ -28,6 +28,8 @@ test("active settings section follows the scroll position", async () => {
     assert.equal(settingsNavWheelDelta(wheel(0, 100, 0, true), overflowing), null, "ctrl+wheel stays zoom");
     const { settingsCategoryForTarget, selectSettingsTarget, consumePendingSettingsCategory } = await server.ssrLoadModule("/src/settingsNav.ts");
     assert.equal(settingsCategoryForTarget("settings-unity-editor"), "settings-unity");
+    assert.equal(settingsCategoryForTarget("settings-unity-av-scan"), "settings-security");
+    assert.equal(settingsCategoryForTarget("settings-security-prefetch"), "settings-security");
     assert.equal(settingsCategoryForTarget("settings-ai-agent-enable"), "settings-ai-agent");
     assert.equal(settingsCategoryForTarget("settings-design"), "settings-general");
     assert.equal(settingsCategoryForTarget("settings-asset-updates"), "settings-library");

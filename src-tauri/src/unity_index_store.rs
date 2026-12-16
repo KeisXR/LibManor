@@ -24,7 +24,7 @@ pub(crate) const FILE_NAME: &str = "unity-index.sqlite";
 /// 5: unitypackage の無い zip の単体のファイルを名前と大きさで照らす（`packages.loose`・`package_files`）。
 /// 6: `project_scans` に調べたときの `Assets` 配下のスタンプと `vpm-manifest.json` のスタンプ（`assets_stamp`・`vpm_stamp`）を足した。
 /// 7: 既存の ZIP 内の OBJ・EXR・HDR・MP4 も拾い直す。
-pub(crate) const INDEX_VERSION: i64 = 7;
+pub(crate) const INDEX_VERSION: i64 = 8;
 /// 共有のファイルの大きさを確かめる時間の上限。
 const STAT_TIMEOUT: Duration = Duration::from_secs(2);
 /// `Assets` 配下の変更検知（ファイルは開かずディレクトリ列挙だけ）の上限。
@@ -34,6 +34,27 @@ const STAMP_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) static PASS: Mutex<()> = Mutex::new(());
 
 const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS inspection_sources (
+    source TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,
+    rules TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    total INTEGER NOT NULL,
+    attention INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inspection_items (
+    source TEXT NOT NULL REFERENCES inspection_sources(source) ON DELETE CASCADE,
+    previous INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    body BLOB NOT NULL,
+    signature BLOB NOT NULL,
+    PRIMARY KEY (source, previous, ordinal)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS inspection_digest ON inspection_items(digest);
+CREATE INDEX IF NOT EXISTS inspection_size ON inspection_items(size);
 CREATE TABLE IF NOT EXISTS packages (
     id INTEGER PRIMARY KEY,
     source_path TEXT NOT NULL,
@@ -134,12 +155,24 @@ fn prepare(connection: &Connection) -> Result<(), String> {
 
 /// 索引を開く。版が合わない・壊れているときは消して作り直す。
 pub(crate) fn open(path: &Path) -> Result<Connection, String> {
-    let usable = Connection::open(path).ok().and_then(|connection| {
-        let version: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .ok()?;
-        (version == INDEX_VERSION || version == 0).then_some(connection)
-    });
+    let usable = {
+        let connection = sql(Connection::open(path))?;
+        // 先読みと前面の読み出しが重なる。ロック待ちや一時的な I/O エラーで消さない。
+        let version: i64 = match connection.query_row("PRAGMA user_version", [], |row| row.get(0)) {
+            Ok(version) => version,
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+                ) =>
+            {
+                -1
+            }
+            Err(e) => return sql(Err(e)),
+        };
+        // v7 からの変更は独立した検査用の表の追加だけ。GUID 索引・照合結果を残す。
+        (version == INDEX_VERSION || version == 7 || version == 0).then_some(connection)
+    };
     let connection = match usable {
         Some(connection) => connection,
         None => {

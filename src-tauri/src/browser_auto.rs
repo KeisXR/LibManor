@@ -350,6 +350,7 @@ pub(crate) fn handle_download(view: &Webview, event: &mut DownloadEvent<'_>) {
                             .map_err(|_| "データベースをロックできません")?;
                         complete_download(&mut c, &choice, &path, token)?
                     };
+                    crate::unity_index_jobs::wake(&app);
                     changed(&app, prompt);
                     Ok::<_, String>(())
                 })();
