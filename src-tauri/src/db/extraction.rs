@@ -26,6 +26,14 @@ pub(super) fn apply_listed_compatibility(
     if listed.is_empty() {
         return Ok(());
     }
+    // 対応一覧の取り込みも extracted_at を記録するため、後続の未分類処理には回らない。
+    // 通常の分類と同じ順で判定する。BOOTH で決まった場合も names_for_extraction が一覧を拾う。
+    if existing.category == Some(Category::Avatar) && written_body_link(connection, booth_id)? {
+        return Ok(());
+    }
+    if apply_booth_settlement(connection, booth_id)? {
+        return Ok(());
+    }
     let category = if existing.category_locked {
         existing.category.unwrap_or(Category::Outfit)
     } else {

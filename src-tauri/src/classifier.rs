@@ -13,7 +13,8 @@
 /// explicit non-outfit titles in 3D衣装/3D装飾品 override safely without moving clothing,
 /// world body vs prop genres and negated phrases are distinguished, and avatar links avoid
 /// ambiguous aliases and pick up clean tag/for-prefix forms.
-pub const CLASSIFIER_VERSION: i32 = 11;
+/// 12: imports with an avatar compatibility list also settle the BOOTH category before text.
+pub const CLASSIFIER_VERSION: i32 = 12;
 
 /// Stored with a rule result. Name resolution and review use their own facts. At this value
 /// a weak world hint in the description does not override the rule category.
@@ -380,7 +381,7 @@ mod tests {
             classify_listing("無関係な題", "Phone Shop", ""),
             (Category::Other, "other".into())
         );
-        assert_eq!(CLASSIFIER_VERSION, 11);
+        assert_eq!(CLASSIFIER_VERSION, 12);
     }
 
     #[test]

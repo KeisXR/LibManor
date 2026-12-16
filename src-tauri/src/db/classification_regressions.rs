@@ -25,6 +25,45 @@ fn expect(connection: &Connection, category: Category, genre: &str) {
     assert_eq!(product.genre.as_deref(), Some(genre), "{}", product.title);
 }
 
+#[test]
+fn extension_download_with_listed_avatars_uses_booth_category_before_text() {
+    // 商品ページのパンくずはカテゴリ名だけの場合がある。対応一覧があると
+    // インポート時点で分類済みになり、その後の「未分類を分類」には回らない。
+    let item = serde_json::json!({
+        "boothId": ID, "title": "【期間限定無料配布】【2アバター対応】見本",
+        "category": {"name": "3D衣装", "parent": {"name": "3Dモデル"}},
+        "descriptionSnippet": "対応アバター\nライム\nしなの\n基本仕様\n使用シェーダーは lilToon です。",
+        "downloads": [{"filename": "sample.zip", "downloadableId": "555555"}],
+        "isFree": true,
+    });
+    let mut connection = open_memory().unwrap();
+    let export = crate::browser::export_json(serde_json::json!([item]));
+    import_export_json_for_origin(&mut connection, &export, false, ImportOrigin::Extension)
+        .unwrap();
+    expect(&connection, Category::Outfit, "outfit");
+    let product = require_product(&connection, ID).unwrap();
+    assert_eq!(product.compatible_avatars, ["ライム", "しなの"]);
+    assert!(product.extracted_at.is_some());
+
+    let mut single = open_memory().unwrap();
+    extension_import_product(&mut single, &item.to_string()).unwrap();
+    let suggestion = product_genre_suggestion(&single, ID).unwrap();
+    assert_eq!(suggestion.genre.as_deref(), Some("outfit"));
+
+    // カテゴリだけを手動で固定した場合も、再取得で BOOTH の分類に戻さない。
+    single
+        .execute(
+            "UPDATE products SET category = 'hair', category_locked = 1 WHERE booth_id = ?1",
+            [ID],
+        )
+        .unwrap();
+    extension_import_product(&mut single, &item.to_string()).unwrap();
+    assert_eq!(
+        require_product(&single, ID).unwrap().category,
+        Some(Category::Hair)
+    );
+}
+
 fn extract_gimmick(connection: &mut Connection, genre: &str) {
     apply_extraction(
         connection,
