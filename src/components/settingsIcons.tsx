@@ -9,6 +9,7 @@ export type SettingsIconName =
   | "library"
   | "booth"
   | "unity"
+  | "security"
   | "aiAgent"
   | "knowledge"
   | "data";
@@ -38,6 +39,12 @@ const PATHS: Record<SettingsIconName, ReactNode> = {
     <>
       <path d="M9 2.2 15 5.4v7.2L9 15.8 3 12.6V5.4z" />
       <path d="M3 5.4 9 8.6l6-3.2M9 8.6v7.2" />
+    </>
+  ),
+  security: (
+    <>
+      <path d="M9 2 15 4.3v4.1c0 3.6-2.5 6.1-6 7.6-3.5-1.5-6-4-6-7.6V4.3z" />
+      <path d="m6.3 8.8 1.8 1.8 3.6-3.8" />
     </>
   ),
   // ターミナルとコード：AI エージェント連携

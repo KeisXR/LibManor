@@ -14,10 +14,10 @@ async function withModules(paths, run) {
 
 test("setup screens share one step count", async () => {
   await withModules(["/src/pages/SetupWizard.tsx"], ({ setupStepLabel, SETUP_STEPS }) => {
-    assert.equal(SETUP_STEPS.length, 3);
-    assert.equal(setupStepLabel("extension"), "初回セットアップ · 1 / 3");
-    assert.equal(setupStepLabel("storage"), "初回セットアップ · 2 / 3");
-    assert.equal(setupStepLabel("presence"), "初回セットアップ · 3 / 3");
+    assert.equal(SETUP_STEPS.length, 4);
+    assert.equal(setupStepLabel("extension"), "初回セットアップ · 1 / 4");
+    assert.equal(setupStepLabel("storage"), "初回セットアップ · 2 / 4");
+    assert.equal(setupStepLabel("presence"), "初回セットアップ · 4 / 4");
   });
   const wizard = readFileSync("src/pages/SetupWizard.tsx", "utf8");
   assert.doesNotMatch(wizard, /使い方ガイド · \{current\.index\} \/ 5/, "no separate count of five");

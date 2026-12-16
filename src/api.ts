@@ -69,7 +69,8 @@ import type {
   AgentClient,
   AgentChange,
   UnityPackageList,
-  PreparedUnityPackage,
+  InspectionPage,
+  PreparedUnityPackages,
   UnityLaunchResult,
   UnityLaunchMode,
   UnityInstance,
@@ -259,11 +260,17 @@ export function listenPurchasesChanged(onChange: () => void): Promise<() => void
  * 返す関数で聞くのをやめる。見本では何も届かない。
  */
 export function onUnityIndexChanged(onChange: () => void): () => void {
+  return onIndexEvent("unity-index-changed", onChange);
+}
+
+export function onIndexEvent(event: "unity-index-changed" | "inspection-index-changed", onChange: () => void): () => void {
   if (!isTauri()) return () => {};
   let stopped = false;
   let unlisten: (() => void) | null = null;
   void import("@tauri-apps/api/event")
-    .then(({ listen }) => listen("unity-index-changed", () => onChange()))
+    .then(({ listen }) => event === "unity-index-changed"
+      ? listen("unity-index-changed", onChange)
+      : listen("inspection-index-changed", onChange))
     .then((stop) => {
       if (stopped) stop();
       else unlisten = stop;
@@ -660,19 +667,39 @@ export const api = {
   listDirectory: (path: string) => call<DirListing>("list_directory", { path }),
   /** zip の中身を一覧だけ読む。展開しない。 */
   listZipEntries: (path: string) => call<ZipListing>("list_zip_entries", { path }),
+  /** requestId がない場合は保存済みの静的検査結果だけを読む。 */
+  inspectionDetails: (path: string, requestId: string | null, baseline: string | null) =>
+    call<InspectionPage>("inspection_details", { path, requestId, baseline }),
+  inspectionSummaries: (paths: string[]) => call<string[]>("inspection_summaries", { paths }),
+  cancelInspection: (requestId: string) => call<void>("cancel_inspection", { requestId }),
   /** ライブラリ内の Unity パッケージや素材を展開せずに一覧する。
-   * 素材は単体（loose）でも圧縮ファイル内（looseZip）でも、Unity の中で入る場所を添えて返す。 */
+   * 素材は単体（loose）でも zip 内（looseZip）でも、Unity の中で入る場所を添えて返す。 */
   unityPackages: (path: string, boothId: string | null = null) =>
     call<UnityPackageList>("unity_packages", { path, boothId }),
-  /** 選んだものだけをアプリのキャッシュに取り出す。単体の .unitypackage はそのまま返す。
-   * mp3・png などはキャッシュで Unity パッケージに包む。 */
-  prepareUnityPackages: (path: string, entries: string[], boothId: string | null) =>
-    call<PreparedUnityPackage[]>("prepare_unity_packages", { path, entries, boothId }),
+  /** 選んだものだけを専用キャッシュへ用意して検査する。実体パスは返さない。 */
+  prepareUnityPackages: (
+    path: string,
+    entries: string[],
+    boothId: string | null,
+    mode: UnityLaunchMode,
+    target: UnityTarget | null,
+    requestId: string,
+  ) =>
+    call<PreparedUnityPackages>("prepare_unity_packages", { path, entries, boothId, mode, target, requestId }),
   /** 起動中の Unity エディタの窓。2 つ以上あれば渡す先を選ばせる。 */
   unityInstances: () => call<UnityInstance[]>("unity_instances"),
-  /** 先頭から順に Unity へ渡す。`target` があればその Unity の窓へ。Unity の起動を待つときは途中で止まる。 */
-  launchUnityPackages: (paths: string[], mode: UnityLaunchMode, target: UnityTarget | null = null) =>
-    call<UnityLaunchResult>("launch_unity_packages", { paths, mode, target }),
+  /** 準備済みの操作 ID と選択番号（0 始まり昇順）で Unity へ渡す。Unity の起動を待つときは途中で止まる。 */
+  launchUnityPackages: (
+    operationId: string,
+    indices: number[],
+    confirmed: boolean,
+    mode: UnityLaunchMode,
+    target: UnityTarget | null = null,
+  ) =>
+    call<UnityLaunchResult>("launch_unity_packages", { operationId, indices, confirmed, mode, target }),
+  /** 準備中または保留中の Unity 受け渡し操作を放棄する。 */
+  cancelUnityPackages: (requestId: string) =>
+    call<void>("cancel_unity_packages", { requestId }),
   /** ALCOM / VCC の一覧と、手で足した・結び付けたプロジェクト。フォルダは読むだけ。 */
   unityProjects: () => call<UnityProjectList>("unity_projects"),
   /** 商品の対応アバターに結び付けたプロジェクト。 */

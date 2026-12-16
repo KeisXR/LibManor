@@ -318,6 +318,53 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       await evaluate("document.querySelector('.right-panel-close').click()");
       await waitFor("!document.querySelector('#right-panel')", "closed");
     });
+    await t.test("security slider aligns all three shields and supports drag and keyboard", async () => {
+      await resize(920, 640);
+      await evaluate(`(async () => {
+        const { selectSettingsTarget } = await import("/src/settingsNav.ts");
+        selectSettingsTarget("settings-security");
+        location.hash = "#/settings";
+      })()`);
+      const control = "document.querySelector('#settings-security:not([hidden]) .import-confirmation')";
+      await waitFor(`!!${control}`, "security slider");
+      await evaluate(`${control}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+      const geometry = () => evaluate(`(() => {
+        const section = ${control};
+        const center = el => {
+          const rect = el.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        };
+        return {
+          shields: [...section.querySelectorAll(".confirmation-shield")].map(center),
+          thumb: center(section.querySelector(".confirmation-thumb")),
+          clipped: section.scrollWidth > section.clientWidth,
+        };
+      })()`);
+      const aligned = async (index, level) => {
+        await waitFor(`${control}.dataset.level === "${level}"`, level);
+        await pause(240);
+        const { shields, thumb, clipped } = await geometry();
+        assert.equal(clipped, false);
+        assert.equal(shields.length, 3);
+        assert.ok(Math.abs(shields[index].x - thumb.x) < 1 && Math.abs(shields[index].y - thumb.y) < 1);
+      };
+      await aligned(1, "standard");
+      const { shields } = await geometry();
+      for (const [type, index] of [["mousePressed", 1], ["mouseMoved", 0], ["mouseReleased", 0]]) {
+        await page("Input.dispatchMouseEvent", { type, ...shields[index], button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+      }
+      await aligned(0, "minimal");
+      for (const type of ["keyDown", "keyUp"]) {
+        await page("Input.dispatchKeyEvent", { type, key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      }
+      await aligned(2, "strict");
+      await resize(600, 460);
+      await evaluate(`${control}.querySelector("summary").click()`);
+      await waitFor(`${control}.querySelector("details").open`, "expanded comparison");
+      await aligned(2, "strict");
+      await evaluate(`${control}.querySelectorAll("button")[1].click()`);
+      await aligned(1, "standard");
+    });
   } finally {
     socket?.close();
     chrome.kill();

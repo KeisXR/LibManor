@@ -6,6 +6,7 @@ import { previewUnityProjectDispatch } from "./unityProjects";
 import { previewProjectSyncDispatch } from "./projectSync";
 import { filePresence } from "../media";
 import { FILE_GONE_MESSAGE } from "../downloads";
+import { isInsideRoot, isUnityPackageName } from "../unityOpen";
 import { BOOTH_ACCOUNT_COLORS, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
 import type {
   AgentClient,
@@ -14,10 +15,13 @@ import type {
   BoothAccountsState,
   ClassificationSnapshot,
   OwnedAvatarRestore,
+  PreparedUnityPackage,
   RegisterOwnedBodyResult,
   SnapshotLink,
   UnityEditor,
+  UnityLaunchMode,
   UnityStatus,
+  UnityTarget,
 } from "../types";
 import type {
   AvatarCard,
@@ -188,6 +192,9 @@ const store: Store = {
     remoteLibraryFolder: "\\\\nas\\vrclibman",
     routeDownloads: false,
     backgroundSupported: true,
+    windowsAvScanSupported: typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent),
+    windowsAvScan: false,
+    importConfirmation: "standard",
     backgroundMode: false,
     launchAtLogin: false,
     classificationDismissedVersion: 0,
@@ -2075,6 +2082,21 @@ const previewUnityEditors: UnityEditor[] = [
 let previewUnitySelected = "";
 /** 見本: Unity がまだ起動していない状態から始める。 */
 let previewUnityWarm = false;
+interface PreviewPreparedOp {
+  operationId: string;
+  requestId: string;
+  mode: UnityLaunchMode;
+  target: UnityTarget | null;
+  packages: PreparedUnityPackage[];
+  sent: Set<number>;
+}
+const previewUnityOps = new Map<string, PreviewPreparedOp>();
+
+function sameUnityTarget(a: UnityTarget | null, b: UnityTarget | null): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.window === b.window && a.pid === b.pid;
+}
 
 function previewFileSize(path: string): number | null {
   const lower = path.toLowerCase();
@@ -2613,12 +2635,52 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       }
       return { label: agent.label, changed: [agent.configPath], backups: args.add ? [agent.configPath + ".vrclibman-backup"] : [] } as T;
     }
+    case "inspection_summaries":
+      return (args.paths as string[]).map(() => "") as T;
+    case "inspection_details": {
+      if (args.requestId) throw new Error("静的検査はデスクトップアプリで利用できます");
+      return { state: "missing", freshness: "available", checked: 0, total: 0, items: [], previous: [] } as T;
+    }
+    case "cancel_inspection":
+      return undefined as T;
     case "unity_packages":
       return previewUnityPackages(String(args.path ?? ""), store.settings.libraryFolder, store.settings.remoteLibraryFolder, previewFileSize, args.boothId == null ? null : String(args.boothId)) as T;
     case "prepare_unity_packages": {
       const list = previewUnityPackages(String(args.path ?? ""), store.settings.libraryFolder, store.settings.remoteLibraryFolder, previewFileSize, args.boothId == null ? null : String(args.boothId));
       const entries = Array.isArray(args.entries) ? args.entries.map(String) : [];
-      return previewPrepareUnityPackages(list, entries, args.boothId == null ? null : String(args.boothId)) as T;
+      const mode: UnityLaunchMode = args.mode === "system" ? "system" : "unity";
+      const rawTarget = args.target && typeof args.target === "object" ? (args.target as Partial<UnityTarget>) : null;
+      const target: UnityTarget | null =
+        rawTarget && typeof rawTarget.window === "string" && typeof rawTarget.pid === "number"
+          ? { window: rawTarget.window, pid: rawTarget.pid }
+          : null;
+      const requestId = typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : "preview";
+      for (const [id, existing] of previewUnityOps) {
+        if (existing.requestId === requestId) previewUnityOps.delete(id);
+      }
+      const prepared = previewPrepareUnityPackages(list, entries, args.boothId == null ? null : String(args.boothId), requestId);
+      for (const pkg of prepared.packages) {
+        if (!store.settings.windowsAvScanSupported) pkg.avScan = "unsupported";
+        else if (store.settings.windowsAvScan) pkg.avScan = pkg.findings.length ? "notDetected" : "noTargets";
+      }
+      previewUnityOps.set(prepared.operationId, {
+        operationId: prepared.operationId,
+        requestId,
+        mode,
+        target,
+        packages: prepared.packages,
+        sent: new Set(),
+      });
+      return prepared as T;
+    }
+    case "cancel_unity_packages": {
+      const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
+      if (requestId) {
+        for (const [id, existing] of previewUnityOps) {
+          if (existing.requestId === requestId) previewUnityOps.delete(id);
+        }
+      }
+      return undefined as T;
     }
     case "unity_instances":
       // 見本: 既定の Unity があるときは、プロジェクトを 2 つ開いている様子を見せる。
@@ -2629,18 +2691,47 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
           ]
         : []) as T;
     case "launch_unity_packages": {
-      const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
-      if (paths.length === 0) throw new Error("開く Unity パッケージがありません");
-      if (args.mode === "unity") {
+      const operationId = typeof args.operationId === "string" ? args.operationId : "";
+      const op = previewUnityOps.get(operationId);
+      if (!op) throw new Error("準備したパッケージが見つかりません。もう一度開き直してください");
+      const mode: UnityLaunchMode = args.mode === "system" ? "system" : "unity";
+      const rawTarget = args.target && typeof args.target === "object" ? (args.target as Partial<UnityTarget>) : null;
+      const target: UnityTarget | null =
+        rawTarget && typeof rawTarget.window === "string" && typeof rawTarget.pid === "number"
+          ? { window: rawTarget.window, pid: rawTarget.pid }
+          : null;
+      if (op.mode !== mode || !sameUnityTarget(op.target, target)) {
+        throw new Error("受け渡し先が準備時と一致しません。もう一度開き直してください");
+      }
+      const indices = Array.isArray(args.indices) ? args.indices.map(Number) : [];
+      if (indices.length === 0) throw new Error("開く Unity パッケージがありません");
+      const confirmed = args.confirmed === true;
+      let prev = -1;
+      for (const index of indices) {
+        if (!Number.isInteger(index) || index < 0 || index >= op.packages.length || index <= prev) {
+          throw new Error("パッケージの指定が正しくありません");
+        }
+        if (op.sent.has(index)) {
+          throw new Error("すでに渡したパッケージが含まれています");
+        }
+        const pkg = op.packages[index]!;
+        if (pkg.action === "stop") throw new Error("渡せないパッケージが含まれています");
+        if (pkg.action === "review" && !confirmed) throw new Error("確認が必要なパッケージは確認してから渡してください");
+        prev = index;
+      }
+      if (mode === "unity") {
         if (!previewUnitySelected) throw new Error("既定の Unity が設定されていません。設定の「Unity」で選ぶか、関連付けで開いてください");
         // 見本: 3 件以上を渡すと、Unity の起動待ちで 1 件目のあとに止まる様子を見せる。
-        if (paths.length >= 3 && !previewUnityWarm) {
+        if (indices.length >= 3 && !previewUnityWarm) {
           previewUnityWarm = true;
+          op.sent.add(indices[0]!);
           return { launched: 1, waiting: true } as T;
         }
       }
       previewUnityWarm = true;
-      return { launched: paths.length, waiting: false } as T;
+      for (const index of indices) op.sent.add(index);
+      previewUnityOps.delete(operationId);
+      return { launched: indices.length, waiting: false } as T;
     }
     case "set_unity_editor": {
       const path = String(args.path ?? "").trim();
@@ -2787,6 +2878,16 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         store.downloads.some((item) => item.localPath === path) ||
         store.files.some((item) => item.path === path);
       if (!known) throw new Error("ライブラリに登録されていない場所は開けません");
+      if (isUnityPackageName(path)) {
+        const inside =
+          isInsideRoot(path, store.settings.libraryFolder) ||
+          isInsideRoot(path, store.settings.remoteLibraryFolder);
+        throw new Error(
+          inside
+            ? "Unity パッケージは検査してから開きます。「Unityで開く」から開いてください"
+            : "ライブラリの外にある Unity パッケージは、ここからは直接開けません。保存先のフォルダで確認してください",
+        );
+      }
       return undefined as T;
     }
     case "pull_remote_file": {

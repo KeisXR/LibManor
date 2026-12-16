@@ -419,6 +419,7 @@ pub(crate) fn handle_download(view: &Webview, event: &mut DownloadEvent<'_>) {
                             origin_slot.as_ref().map(|(acc, _)| acc.as_str()),
                         )?
                     };
+                    crate::unity_index_jobs::wake(&app);
                     changed(&app, prompt);
                     Ok::<_, String>(())
                 })();

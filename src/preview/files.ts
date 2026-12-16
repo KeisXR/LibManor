@@ -1,5 +1,5 @@
 import { isUnityLooseName } from "../unityOpen";
-import type { DirListing, FileEntry, FileLabel, PreparedUnityPackage, UnityPackageList, ZipListing } from "../types";
+import type { DirListing, FileEntry, FileLabel, PreparedUnityPackage, PreparedUnityPackages, UnityPackageList, ZipListing } from "../types";
 
 /**
  * Preview-mode stand-in for the file tab. Dummy names only; no real product names.
@@ -225,26 +225,80 @@ export function previewUnityPackages(
   return { path: key, kind: "zip", packages, truncated: false };
 }
 
+let previewOpSeq = 0;
+
+function previewInspectPackage(name: string, size: number): PreparedUnityPackage {
+  if (/physbone/i.test(name)) {
+    return {
+      name,
+      size,
+      action: "review",
+      level: "notice",
+      coverage: "complete",
+      avScan: "disabled",
+      reason: "エディター用スクリプトが含まれます",
+      findings: [
+        {
+          kind: "editor_script",
+          label: "エディター用スクリプト",
+          count: 1,
+          paths: ["Assets/Sample_Outfit/Editor/SetupHelper.cs"],
+          review: true,
+        },
+      ],
+    };
+  }
+  return { name, size, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] };
+}
+
 export function previewPrepareUnityPackages(
   list: UnityPackageList,
   entries: string[],
-  boothId: string | null,
-): PreparedUnityPackage[] {
-  if (list.kind === "package") return list.packages.map((item) => ({ name: item.name, path: list.path, size: item.size }));
+  _boothId: string | null,
+  _requestId = "preview",
+): PreparedUnityPackages {
+  const operationId = `preview-op-${++previewOpSeq}`;
+  if (list.kind === "package") {
+    return {
+      operationId,
+      packages: list.packages.map((item) => previewInspectPackage(item.name, item.size)),
+    };
+  }
   if (list.kind === "loose") {
     const item = list.packages[0]!;
-    const cache = `C:\\Users\\Preview\\AppData\\Local\\app.vrclibman.desktop\\unity-import\\${boothId && /^\d{1,12}$/.test(boothId) ? boothId : "other"}`;
-    return [{ name: item.name, path: `${cache}\\VRCLibMan-preview.unitypackage`, size: item.size }];
+    return {
+      operationId,
+      packages: [{
+        name: item.name, size: item.size, action: "proceed", level: "info", coverage: "complete", avScan: "disabled",
+        reason: "選択素材と生成先を確認しました", findings: [],
+      }],
+    };
   }
   if (entries.length === 0) throw new Error("取り出す Unity パッケージを選んでください");
-  const folder = `C:\\Users\\Preview\\AppData\\Local\\app.vrclibman.desktop\\unity-import\\${boothId && /^\d{1,12}$/.test(boothId) ? boothId : "other"}`;
   const selected = entries.map((entry) => {
     const found = list.packages.find((item) => item.entry === entry);
     if (!found) throw new Error("選んだ Unity パッケージが圧縮ファイルの中に見つかりません");
-    return { name: found.name, path: `${folder}\\${found.name}`, size: found.size };
+    return found;
   });
   if (list.kind === "looseZip") {
-    return [{ name: baseOf(list.path), path: `${folder}\\VRCLibMan-preview.unitypackage`, size: selected.reduce((sum, item) => sum + item.size, 0) }];
+    return {
+      operationId,
+      packages: [
+        {
+          name: baseOf(list.path),
+          size: selected.reduce((sum, item) => sum + item.size, 0),
+          action: "proceed",
+          level: "info",
+          coverage: "complete",
+          avScan: "disabled",
+          reason: "選択素材と生成先を確認しました",
+          findings: [],
+        },
+      ],
+    };
   }
-  return selected;
+  return {
+    operationId,
+    packages: selected.map((item) => previewInspectPackage(item.name, item.size)),
+  };
 }

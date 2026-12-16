@@ -46,6 +46,7 @@ pub(crate) enum Route {
     DownloadFile,
     /// 設定で許したときだけ。手元のパッケージを Unity の Import 画面へ渡す。
     ImportToUnity,
+    CancelUnityImport,
     /// `tools/list` のために、今使えるツールを返す。
     Capabilities,
     /// Unity プロジェクトに入っている商品（docs/unity-projects.md の段階 2）。読むだけ。
@@ -59,6 +60,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/mcp/avatar_assets" => Some(Route::AvatarAssets),
         "/mcp/product_files" => Some(Route::ProductFiles),
         "/mcp/download_file" => Some(Route::DownloadFile),
+        "/mcp/cancel_unity_import" => Some(Route::CancelUnityImport),
         "/mcp/import_to_unity" => Some(Route::ImportToUnity),
         "/mcp/capabilities" => Some(Route::Capabilities),
         "/mcp/unity_project" => Some(Route::UnityProject),
@@ -75,6 +77,7 @@ impl Route {
             Route::ProductFiles => "product_files",
             Route::DownloadFile => "download_file",
             Route::ImportToUnity => "import_to_unity",
+            Route::CancelUnityImport => "cancel_unity_import",
             Route::Capabilities => "capabilities",
             Route::UnityProject => "unity_project",
         }
@@ -159,6 +162,19 @@ fn flag(connection: &Connection, key: &str) -> Result<bool, String> {
 
 fn flag_default_on(connection: &Connection, key: &str) -> Result<bool, String> {
     Ok(db::setting(connection, key)?.as_deref() != Some("0"))
+}
+
+pub(crate) fn require_import_enabled(
+    connection: &Connection,
+    requires_adult: bool,
+) -> Result<(), String> {
+    let perms = permissions(connection)?;
+    if enabled(connection)? && perms.allow_unity_import && (!requires_adult || perms.include_adult)
+    {
+        Ok(())
+    } else {
+        Err("AI エージェント連携または Unity へのインポート許可が取り消されました".into())
+    }
 }
 
 pub(crate) fn enabled(connection: &Connection) -> Result<bool, String> {
@@ -451,6 +467,7 @@ pub(crate) enum Reply {
     Download(DownloadPlan),
     /// 受信口がデータベースのロックを外してから、Unity の Import 画面へ渡す（`commands::agent_import_to_unity`）。
     ImportToUnity(UnityImportPlan),
+    CancelUnityImport(String),
     /// 受信口がデータベースのロックを外してから、プロジェクトの一覧と索引を読む（`unity_project_reply`）。
     /// 値は、エージェントが渡したプロジェクトのフォルダか名前。
     UnityProject(String),
@@ -467,6 +484,8 @@ pub(crate) struct DownloadPlan {
 /// AI エージェントから頼まれた Unity への取り込み。ファイルの場所確認と取り出しはロックの外で行う。
 #[derive(Debug)]
 pub(crate) struct UnityImportPlan {
+    pub requires_adult: bool,
+    pub request_id: Option<String>,
     pub booth_id: String,
     pub title: String,
     pub filename: String,
@@ -544,14 +563,22 @@ struct DownloadBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ImportToUnityBody {
+    request_id: Option<String>,
     booth_id: String,
     filename: String,
     #[serde(default)]
     variation: Option<String>,
-    #[serde(default)]
-    entries: Vec<String>,
+    #[serde(default, deserialize_with = "explicit_entries")]
+    entries: Option<Vec<String>>,
     #[serde(default)]
     project: Option<String>,
+}
+
+// 省略時にだけ単一候補を推定する。明示された null は空の選択に変換しない。
+fn explicit_entries<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -614,6 +641,15 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
                 return Ok(Reply::error(400, "ダウンロードの指定を読めません"));
             };
             plan_download(connection, body)
+        }
+        Route::CancelUnityImport => {
+            let Ok(id) = serde_json::from_str::<String>(body) else {
+                return Ok(Reply::error(400, "中止の指定を読めません"));
+            };
+            if !token_ok(&id) {
+                return Ok(Reply::error(400, "中止の指定が正しくありません"));
+            }
+            Ok(Reply::CancelUnityImport(id))
         }
         Route::ImportToUnity => {
             if !perms.allow_unity_import {
@@ -836,18 +872,22 @@ fn plan_unity_import(
     if filename.is_empty() {
         return Ok(Reply::error(400, "ファイル名を指定してください"));
     }
-    if body.entries.len() > MAX_IMPORT_ENTRIES {
+    if body.entries.is_some() && !crate::archive::supported(std::path::Path::new(&filename)) {
+        return Ok(Reply::error(
+            400,
+            "単体ファイルには entries を指定できません",
+        ));
+    }
+    let entries = body.entries.unwrap_or_default();
+    if entries.iter().any(|e| e.trim().is_empty()) {
+        return Ok(Reply::error(400, "空の項目は指定できません"));
+    }
+    if entries.len() > MAX_IMPORT_ENTRIES {
         return Ok(Reply::error(
             400,
             "一度に渡せるパッケージが多すぎます（上限 20 件）",
         ));
     }
-    let entries: Vec<String> = body
-        .entries
-        .into_iter()
-        .map(|entry| entry.trim().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect();
     let project = match body.project {
         Some(raw) => {
             let trimmed = raw.trim().to_string();
@@ -866,7 +906,8 @@ fn plan_unity_import(
     let Some(product) = facts.products.get(id.as_str()) else {
         return Ok(Reply::error(404, "この商品はライブラリにありません"));
     };
-    if !adult_ok && facts.adult.contains(id.as_str()) {
+    let requires_adult = facts.adult.contains(id.as_str());
+    if !adult_ok && requires_adult {
         return Ok(Reply::error(404, "この商品はライブラリにありません"));
     }
     let settings = db::settings(connection)?;
@@ -877,7 +918,12 @@ fn plan_unity_import(
     snapshot
         .files
         .retain(|file| !file.is_dir && file.linked_product_id.as_deref() == Some(&id));
+    if body.request_id.as_deref().is_some_and(|id| !token_ok(id)) {
+        return Ok(Reply::error(400, "操作の指定が正しくありません"));
+    }
     Ok(Reply::ImportToUnity(UnityImportPlan {
+        request_id: body.request_id,
+        requires_adult,
         booth_id: id,
         title,
         filename,
@@ -1667,6 +1713,7 @@ mod tests {
                 200,
                 json!({ "plan": plan.filename, "variation": plan.variation }),
             ),
+            Reply::CancelUnityImport(_) => (200, json!({})),
             Reply::ImportToUnity(plan) => match resolve_import_source(&plan) {
                 Ok(path) => (
                     200,
@@ -2156,6 +2203,34 @@ mod tests {
                 .unwrap()
                 .ends_with("pack.unitypackage")
         );
+        for entries in [serde_json::json!([]), serde_json::json!(["x"])] {
+            assert_eq!(ask(&connection, &serde_json::json!({"boothId":"4242","filename":"pack.unitypackage","entries":entries}).to_string()).0,400);
+        }
+        assert!(require_import_enabled(&connection, false).is_ok());
+        assert!(require_import_enabled(&connection, true).is_err());
+        assert_eq!(
+            ask(
+                &connection,
+                r#"{"boothId":"4242","filename":"pack.unitypackage","entries":null}"#
+            )
+            .0,
+            400
+        );
+        assert_eq!(
+            ask(
+                &connection,
+                r#"{"boothId":"4242","filename":"pack.zip","entries":null}"#
+            )
+            .0,
+            400
+        );
+        perms.allow_unity_import = false;
+        save(&mut connection, dir.path(), true, &perms).unwrap();
+        assert!(require_import_enabled(&connection, false).is_err());
+        perms.allow_unity_import = true;
+        save(&mut connection, dir.path(), false, &perms).unwrap();
+        assert!(require_import_enabled(&connection, false).is_err());
+        save(&mut connection, dir.path(), true, &perms).unwrap();
         // ライブラリ外のファイルは 403
         assert_eq!(
             ask(

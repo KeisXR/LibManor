@@ -19,7 +19,8 @@ import { useShell } from "../App";
 import { openProductByBoothId } from "../productNavigation";
 import { matchesSearch } from "../searchUtils";
 import { UnityOpenButton } from "./UnityOpenDialog";
-import { boothIdFromPath, isInsideRoot, isUnityLooseName } from "../unityOpen";
+import { BulkInspection, InspectButton, useFileInspection, type InspectionControl } from "./FileInspection";
+import { boothIdFromPath, displayEntry, isInsideRoot, isUnityLooseName } from "../unityOpen";
 import type { FileKind } from "../fileBrowser";
 import type { RightPanelValue } from "./RightPanel";
 import { formatBytes } from "../media";
@@ -29,6 +30,7 @@ import { errorText } from "../ui";
 type Location = { kind: "dir"; path: string } | { kind: "zip"; path: string; inner: string };
 
 interface UnityHooks {
+  inspection: InspectionControl;
   canUnity: (path: string) => boolean;
   notify: (message: string) => void;
   fail: (message: string) => void;
@@ -168,6 +170,14 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
     remembered ? { items: [remembered], index: 0 } : { items: [], index: -1 },
   );
   const request = useRef(0);
+  const inspectionPaths = useMemo(() => {
+    if (zip) return [zip.path];
+    if (!dir) return [];
+    return dir.entries.filter(entry => ["unitypackage", "zip"].includes(fileKind(entry.name, entry.kind)))
+      .map(entry => joinPath(dir.path, entry.name));
+  }, [dir, zip]);
+  const inspection = useFileInspection(inspectionPaths);
+  useEffect(() => { inspection.dismiss(); }, [dir, zip]);
 
   const recordHistory = useCallback((next: Location, mode: "push" | "replace" | "none") => {
     if (mode === "none") return;
@@ -319,7 +329,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
   /** Rust refuses files outside the library and the remote library, so the button is not offered there. */
   const canUnity = (path: string) =>
     UNITY_OPEN_AVAILABLE && (isInsideRoot(path, roots.library) || isInsideRoot(path, roots.remote));
-  const unity = { canUnity, notify, fail: unityFail };
+  const unity = { canUnity, notify, fail: unityFail, inspection: inspection.control };
 
   const dirCrumbs = useMemo(() => (dir ? pathBreadcrumbs(dir.path) : []), [dir]);
   const zipParentCrumbs = useMemo(() => {
@@ -433,7 +443,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
                   disabled={busy}
                   onClick={() => openZipInner("")}
                 >
-                  {baseName(zip.path)}
+                  {displayEntry(baseName(zip.path))}
                 </button>
               </span>
               {zipInnerCrumbs.map((crumb, index) => {
@@ -448,7 +458,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
                       disabled={busy}
                       onClick={() => openZipInner(crumb.inner)}
                     >
-                      {crumb.label}
+                      {displayEntry(crumb.label)}
                     </button>
                   </span>
                 );
@@ -490,6 +500,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
           {error}
         </p>
       )}
+      {inspection.panel}
       {inZip && location.kind === "zip" ? (
         <ZipView
           zip={zip}
@@ -553,8 +564,11 @@ function DirView({
 
   if (listing.entries.length === 0) return <p className="meta">このフォルダは空です。</p>;
   if (entries.length === 0) return <p className="meta">条件に合う項目はありません。</p>;
+  const targets = entries.filter(entry => ["unitypackage", "zip"].includes(fileKind(entry.name, entry.kind)))
+    .map(entry => joinPath(listing.path, entry.name)).filter(unity.canUnity);
   return (
     <>
+      {targets.length > 1 && <BulkInspection key={listing.path} paths={targets} onSaved={unity.inspection.refresh} />}
       <ul className="file-list files-list" aria-label="フォルダの中身">
         {entries.map((entry) => {
           const kind = fileKind(entry.name, entry.kind);
@@ -584,6 +598,9 @@ function DirView({
                     <button type="button" onClick={() => onOpenProduct(entry.label!.boothId!)}>
                       商品を開く
                     </button>
+                  )}
+                  {(kind === "unitypackage" || kind === "zip") && unity.canUnity(path) && (
+                    <InspectButton control={unity.inspection} path={path} />
                   )}
                   {(kind === "unitypackage" || kind === "zip" || (kind === "file" && isUnityLooseName(entry.name))) &&
                     unity.canUnity(path) && (
@@ -628,16 +645,17 @@ function ZipView({
     return allChildren.filter((child) => matchesSearch(child.name, filter));
   }, [allChildren, filter]);
   const targets = useMemo(() => new Set(zipUnityPackages(zip.entries).map((entry) => entry.path)), [zip.entries]);
-  const canUnity = unity.canUnity(zip.path) && targets.size > 0;
+  const canUnity = !zip.truncated && unity.canUnity(zip.path) && targets.size > 0;
   const boothId = boothIdFromPath(zip.path);
   return (
     <>
       <div className="files-zip-head">
         <div>
           <p className="meta">圧縮ファイルの中身（展開していません）</p>
-          {inner ? <p className="meta files-zip-inner">圧縮ファイル内: {inner}</p> : null}
+          {inner ? <p className="meta files-zip-inner">圧縮ファイル内: {displayEntry(inner)}</p> : null}
         </div>
         <div className="row-actions">
+          {unity.canUnity(zip.path) && <InspectButton control={unity.inspection} path={zip.path} />}
           {canUnity && (
             <UnityOpenButton className="button" target={{ path: zip.path, boothId }} notify={unity.notify} fail={unity.fail} />
           )}
@@ -659,11 +677,11 @@ function ZipView({
               <li className={`files-row files-row-${kind}`} key={child.path}>
                 {child.dir ? (
                   <button className="files-entry" type="button" title="開く" onClick={() => onOpen(child.path)}>
-                    <EntryLabel kind={kind} name={child.name} detail={detail} />
+                    <EntryLabel kind={kind} name={displayEntry(child.name)} detail={detail} />
                   </button>
                 ) : (
                   <div className="files-entry">
-                    <EntryLabel kind={kind} name={child.name} detail={detail} />
+                    <EntryLabel kind={kind} name={displayEntry(child.name)} detail={detail} />
                   </div>
                 )}
                 {!child.dir && canUnity && targets.has(child.path) && (
@@ -680,7 +698,7 @@ function ZipView({
           })}
         </ul>
       )}
-      {zip.truncated && <p className="meta">項目が多いため、先頭の一部だけを表示しています。</p>}
+      {zip.truncated && <p className="meta">一覧が不完全なため、表示中の項目はここから Unity に渡せません。</p>}
     </>
   );
 }

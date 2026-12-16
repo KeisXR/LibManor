@@ -17,6 +17,7 @@ VRCLibMan は、BOOTH で入手したアバター・衣装・髪・小物・ワ�
 | Windows x64 | `VRCLibMan_<version>_x64-setup.exe` |
 | Apple Silicon Mac（macOS 14 以降） | `VRCLibMan_<version>_aarch64.dmg` |
 | Chrome / Edge 拡張（代替手段） | アプリに同梱（手動導入用 `vrclibman-booth-export-<version>.zip`） |
+| Unity エディタ拡張（Unity 2022.3） | アプリから直接追加、または [VCC / ALCOM で導入・更新](how-to-use.md#vpm-で導入する) |
 
 - Windows 版・Mac 版ともコード署名・公証をしていないため、初回起動時に OS の警告が出ることがあります（[警告が出たときの開き方](how-to-use.md#初回の起動で警告が出たとき)）。
 - Intel Mac は非対応です。Windows 10 では WebView2 が別途必要になる場合があります。

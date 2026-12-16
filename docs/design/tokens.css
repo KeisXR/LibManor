@@ -143,6 +143,7 @@
   --line-accent: #a6361f;
   --line-selection: rgba(166, 54, 31, 0.55);
   --selection-outline: #7c808b;
+  --confirmation-thumb: 46px; /* インポート確認レベルの選択枠とドラッグ領域 */
   --accent-line: 2px;        /* 下線の太さ */
   --accent-bar: 3px;         /* 縦棒の幅（ナビ・設定のカテゴリ） */
   --accent-inset: var(--radius-sm); /* 下線の左右の余白。角丸の半径以上にして曲線に触れない */
@@ -152,6 +153,14 @@
 @media (prefers-color-scheme: dark) {
   :root { --line-accent: #d97757; --line-selection: rgba(217, 119, 87, 0.65); --selection-outline: #73737c; }
 }
+
+/* 確認レベルの選択枠と、目盛りを結ぶ直線 */
+.confirmation-thumb { border-color: var(--line-accent); }
+.confirmation-scale:has(input:focus-visible) .confirmation-thumb {
+  outline: 2px solid var(--line-accent); outline-offset: 3px;
+}
+.confirmation-scale button:focus-visible { outline: 2px solid var(--line-accent); }
+.confirmation-rail::after { background: var(--line-accent); }
 
 /* 直線の下線の書き方（例: 選択中のタブ）。left/right は角丸の内側、両端は縦棒と同じ丸み。
  * .tab.active { position: relative; }
@@ -186,3 +195,20 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .product-edit-dialog .edit-main .card-title { max-height: 4em; overflow: auto; }
 
 .product-edit-dialog .picker label.picker-loose { color: var(--text-secondary); }
+
+/* ファイルタブの静的検査。狭いパネルでは操作と長い名前を折り返す。 */
+.files-inspection, .files-inspection-item, .files-inspection-diff {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.files-inspection { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-3); }
+.files-inspection h3, .files-inspection p { margin: 0; }
+.files-inspection h3 { font-size: 14px; }
+.files-inspection-item { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.files-inspection-item > .text-link { justify-self: start; }
+.files-inspection-diff { padding: var(--space-2); background: var(--surface-secondary); border-radius: var(--radius-sm); }
+.files-inspection .row-actions { flex-wrap: wrap; }
+.files-baseline { overflow-wrap: anywhere; }
+.files-baseline > span { min-width: 0; }
+.files-list .row-actions { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.files-list .row-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

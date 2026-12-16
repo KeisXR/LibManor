@@ -199,6 +199,13 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "ksh",
 ];
 
+pub(crate) fn filename_extension(name: &str) -> Option<&str> {
+    name.trim_end_matches(['.', ' '])
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.trim())
+        .filter(|ext| !ext.is_empty())
+}
+
 /// Whether opening `path` with the default application would run it rather than show it.
 /// Windows drops trailing dots and spaces from a name, so `tool.exe.` is `tool.exe`.
 pub(crate) fn runs_when_opened(path: &Path) -> bool {
@@ -208,7 +215,7 @@ pub(crate) fn runs_when_opened(path: &Path) -> bool {
     };
     let name = name.trim_end_matches(['.', ' ']);
     // A name that is only an extension (`.exe`, `.lnk`) is still that type to the OS.
-    let Some((_, extension)) = name.rsplit_once('.') else {
+    let Some(extension) = filename_extension(name) else {
         return false;
     };
     let extension = extension.trim().to_ascii_lowercase();

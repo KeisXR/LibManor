@@ -14,15 +14,20 @@ namespace VRCLibMan.Editor
 {
     internal sealed class BridgeException : Exception
     {
-        public BridgeException(string message) : base(message) { }
+        public int StatusCode { get; }
+
+        public BridgeException(string message, int statusCode = 0) : base(message)
+        {
+            StatusCode = statusCode;
+        }
     }
 
     internal static class Bridge
     {
         const string DefaultIdentifier = "app.vrclibman.desktop";
-        const string BaseUrl = "http://127.0.0.1:17321/unity/";
         const string TokenFile = "unity-token";
         const int TimeoutMs = 180000;
+        internal const int ImportProtocol = 4;
 
         /// アプリの識別子。確かめのために VRCLIBMAN_IDENTIFIER で変えられる（英小文字・数字・. だけ）。
         static string Identifier()
@@ -91,18 +96,24 @@ namespace VRCLibMan.Editor
             {
                 // コードを送る前に、受信口が本物の VRCLibMan かを確かめる。
                 EnsureServer(token);
-                return Send(BaseUrl + route, token, json, TimeoutMs);
+                return Send(route, token, json, TimeoutMs);
             }
             catch (WebException error) when (error.Response is HttpWebResponse response)
             {
                 // 確かめた相手が答えた 404 などは確かめ直さない（サムネイルの無い商品が続くと hello の上限に当たる）。
                 // 401 はコードが作り直されたということなので、次は確かめ直す。
+                var status = (int)response.StatusCode;
                 if (response.StatusCode == HttpStatusCode.Unauthorized) Forget();
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
-                    ? "VRCLibMan が応答しません（エラー " + (int)response.StatusCode + "）"
-                    : message);
+                    ? "VRCLibMan が応答しません（エラー " + status + "）"
+                    : message, status);
+            }
+            catch (WebException error) when (error.Status == WebExceptionStatus.Timeout)
+            {
+                Forget();
+                throw new BridgeException("VRCLibMan の応答が制限時間（" + (TimeoutMs / 1000) + " 秒）を超えました。対象を減らしてもう一度お試しください。");
             }
             catch (WebException)
             {
@@ -121,12 +132,24 @@ namespace VRCLibMan.Editor
             }
         }
 
+        /// 失敗しても例外を投げない POST（窓を閉じたときの検査中止など）。別スレッドから呼ぶ。
+        public static void TryPostSilent(string route, string json)
+        {
+            if (string.IsNullOrEmpty(route) || string.IsNullOrEmpty(json)) return;
+            try
+            {
+                Post(route, json);
+            }
+            catch (BridgeException) { }
+            catch (Exception) { }
+        }
+
         const string ConnectFailed = "VRCLibMan に接続できません。アプリを起動してから「読み直す」を押してください。";
 
         /// token が null なら Authorization を付けない（hello）。HTTP のエラーは WebException のまま投げる。
-        static byte[] Send(string url, string token, string json, int timeoutMs)
+        static byte[] Send(string route, string token, string json, int timeoutMs)
         {
-            var request = (HttpWebRequest)WebRequest.Create(url);
+            var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:17321/unity/" + route);
             request.Method = "POST";
             request.ContentType = "application/json; charset=utf-8";
             if (token != null) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
@@ -134,6 +157,7 @@ namespace VRCLibMan.Editor
             request.ReadWriteTimeout = timeoutMs;
             // 受信口は自分の PC の中なので、OS のプロキシを通さない。
             request.Proxy = null;
+            request.AllowAutoRedirect = false;
             var bytes = Encoding.UTF8.GetBytes(json);
             request.ContentLength = bytes.Length;
             using (var stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
@@ -146,7 +170,6 @@ namespace VRCLibMan.Editor
         // 確かめた結果は VerifyWindowMs の間だけ使い、接続できないときと 401 のときに捨てる（相手が答えた 404 などでは捨てない）。
         // ドメインの読み直しでも static が初期化されるので確かめ直す。
 
-        const string HelloUrl = "http://127.0.0.1:17321/unity/hello";
         const string ProofLabel = "vrclibman-unity-server-proof-v1";
         const int HelloTimeoutMs = 5000;
         const long VerifyWindowMs = 3000;
@@ -167,6 +190,7 @@ namespace VRCLibMan.Editor
         class HelloReply
         {
             public string proof;
+            public int importProtocol;
         }
 
         static void EnsureServer(string token)
@@ -182,7 +206,7 @@ namespace VRCLibMan.Editor
             byte[] body;
             try
             {
-                body = Send(HelloUrl, null, "{\"nonce\":\"" + ToHex(nonce) + "\"}", HelloTimeoutMs);
+                body = Send("hello", null, "{\"nonce\":\"" + ToHex(nonce) + "\"}", HelloTimeoutMs);
             }
             catch (WebException error) when (error.Response is HttpWebResponse response)
             {
@@ -201,13 +225,13 @@ namespace VRCLibMan.Editor
             {
                 throw new BridgeException(ConnectFailed);
             }
-            string proofText = null;
+            HelloReply reply = null;
             try
             {
-                proofText = JsonUtility.FromJson<HelloReply>(Encoding.UTF8.GetString(body))?.proof;
+                reply = JsonUtility.FromJson<HelloReply>(Encoding.UTF8.GetString(body));
             }
             catch (ArgumentException) { }
-            var proof = FromHex(proofText);
+            var proof = FromHex(reply?.proof);
             byte[] expected;
             var label = Encoding.ASCII.GetBytes(ProofLabel);
             var message = new byte[label.Length + nonce.Length];
@@ -215,6 +239,8 @@ namespace VRCLibMan.Editor
             Buffer.BlockCopy(nonce, 0, message, label.Length, nonce.Length);
             using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token))) expected = hmac.ComputeHash(message);
             if (proof == null || !SameBytes(proof, expected)) throw new BridgeException(NotVrcLibMan);
+            if (reply.importProtocol != ImportProtocol)
+                throw new BridgeException("取り込み手順の版が異なります。VRCLibMan とエディタ拡張の版をそろえてください。");
             lock (verifyLock)
             {
                 verifiedToken = token;
@@ -222,11 +248,59 @@ namespace VRCLibMan.Editor
             }
         }
 
-        static string ToHex(byte[] bytes)
+        internal static string ToHex(byte[] bytes)
         {
             var text = new StringBuilder(bytes.Length * 2);
             foreach (var b in bytes) text.Append(b.ToString("x2"));
             return text.ToString();
+        }
+
+        /// SHA-256 の小文字 16 進数 64 文字か。
+        internal static bool IsLowerSha256Hex(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length != 64) return false;
+            for (var i = 0; i < 64; i++)
+            {
+                var c = text[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+
+        // Unity 2022.3 の JsonUtility は null の配列を空配列に置き換える。
+        // Rust は全項目を非 null で返す。文字列中の「null」は無視し、必須配列の欠落も読み取り前後で照合する。
+        internal static InspectReply ReadInspectReply(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            var findings = 0;
+            var paths = 0;
+            for (var i = 0; i < json.Length; i++)
+            {
+                if (json[i] == 'n') return null; // 文字列外で n から始まる JSON 値は null だけ。
+                if (json[i] != '"') continue;
+                var start = ++i;
+                while (i < json.Length && json[i] != '"')
+                {
+                    if (json[i] == '\\') i++;
+                    i++;
+                }
+                if (i >= json.Length) return null;
+                var next = i + 1;
+                while (next < json.Length && char.IsWhiteSpace(json[next])) next++;
+                if (next >= json.Length || json[next++] != ':') continue;
+                while (next < json.Length && char.IsWhiteSpace(json[next])) next++;
+                if (next >= json.Length || json[next] != '[') continue;
+                if (i - start == 8 && string.CompareOrdinal(json, start, "findings", 0, 8) == 0) findings++;
+                if (i - start == 5 && string.CompareOrdinal(json, start, "paths", 0, 5) == 0) paths++;
+            }
+            var reply = JsonUtility.FromJson<InspectReply>(json);
+            if (reply?.packages == null || reply.packages.Length != findings) return null;
+            foreach (var package in reply.packages)
+            {
+                if (package?.findings == null) return null;
+                paths -= package.findings.Length;
+            }
+            return paths == 0 ? reply : null;
         }
 
         /// 16 進数 64 文字を 32 バイトに戻す。形が違えば null。
@@ -335,10 +409,12 @@ namespace VRCLibMan.Editor
     [Serializable]
     internal class PackageRequest
     {
+        public int importProtocol = Bridge.ImportProtocol;
+        public string requestId = "";
         public string project;
         public string path;
         public string[] entries;
-        // prepare で、複数のファイルから 1 回で取り出すとき（path と entries の代わり）。
+        // inspect で複数のファイルをまとめて検査するとき（path と entries の代わり）。
         public PackageFile[] files = new PackageFile[0];
         public string boothId;
     }
@@ -471,6 +547,7 @@ namespace VRCLibMan.Editor
     {
         public string title;
         public FileItem[] files;
+        public bool truncated;
     }
 
     [Serializable]
@@ -501,15 +578,72 @@ namespace VRCLibMan.Editor
     }
 
     [Serializable]
+    internal class InspectFinding
+    {
+        public string kind;
+        public string label;
+        public int count;
+        public string[] paths;
+        public bool review;
+    }
+
+    [Serializable]
+    internal class InspectPackage
+    {
+        public string name;
+        public long size;
+        public string action;
+        public string level;
+        public string coverage;
+        public string avScan;
+        public string reason;
+        public InspectFinding[] findings;
+    }
+
+    [Serializable]
+    internal class InspectReply
+    {
+        public int importProtocol;
+        public string requestId;
+        public string operationId;
+        // 旧アプリでは false。検査結果とは別に、この操作全体での確認省略だけを伝える。
+        public bool skipReview;
+        public InspectPackage[] packages;
+    }
+
+    [Serializable]
+    internal class PrepareRequest
+    {
+        public int importProtocol = Bridge.ImportProtocol;
+        public string project;
+        public string operationId;
+        public int[] indices;
+        public bool confirmed;
+    }
+
+    [Serializable]
+    internal class CancelRequest
+    {
+        public int importProtocol = Bridge.ImportProtocol;
+        public string project;
+        public string requestId;
+    }
+
+    [Serializable]
     internal class PreparedItem
     {
         public string name;
         public string path;
+        public long size;
+        public string sha256;
     }
 
     [Serializable]
     internal class PrepareReply
     {
+        public int importProtocol;
+        public string operationId;
+        public long expiresAtMs;
         public PreparedItem[] packages;
     }
 }

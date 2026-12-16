@@ -63,13 +63,29 @@ Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。�
 
 1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 7 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
 2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。
-3. main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、拡張 zip を載せます。
-4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張 zip、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
+3. main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
+4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
 5. 実施した確認の結果を記録し、下書きの「Publish release」で公開します。
 
 タグとアプリの版が違う、版が揃っていない、タグのコミットが main に含まれない、同じタグの Release が公開済みの場合は、ビルド前に失敗します。「Run workflow」はタグも Release も作らない試しビルドで、成果物は Artifacts に保存します。
 
 下書き Release の `browser_download_url` は `untagged-*` になる場合があるため、更新情報には公開後の `v<版>` の URL を生成します。更新情報だけの再生成は、上記の `finalize updater manifest` を使います。署名済みの配布ファイル、タグ、公開状態は変更しません。
+
+## Unity エディタ拡張の VPM 配布
+
+[VCC / ALCOM に登録する URL](../how-to-use.md#vpm-で導入する) は `https://github.com/KeisXR/VRCLibMan/releases/latest/download/vpm.json` です。VPM 対応版を初めて Latest として公開した時点から使えます。GitHub Pages の設定は不要です。
+
+タグのビルドでは、公開済みの正式版で最後に配布した `vpm.json` を読み、既存の版を残して今回の版を加えます。初回は今回の版だけです。取得失敗や不正な一覧、同じ版や古い版の追加では処理を止めます。下書きは順番に作り、前の版を公開してから次のタグを打ってください。「Run workflow」では今回の版だけを Artifacts の `vpm` に保存します。
+
+公開前に、[VPM 一覧](https://vcc.docs.vrchat.com/vpm/repos/) の今回の版が `releases/download/v<版>/app.vrclibman.unity-<版>.zip` を指し、[一覧の zipSHA256](https://vcc.docs.vrchat.com/vpm/packages/) が ZIP の SHA-256 と一致することを確認します。公開後は登録用 URL から一覧を取得し、検証用プロジェクトで同じ版を追加できることを確認します。
+
+手元での生成には Python 3.9 以降の標準ライブラリを使います。出力先は `dist-artifacts/vpm/` です。過去の版も含めるには生成時に `--previous <前回のvpm.json>` を付けます。
+
+```sh
+node scripts/check-release-version.mjs
+python3 -B -m unittest discover -s test -p 'test_vpm.py'
+python3 scripts/build_vpm.py
+```
 
 ## 外部 Action の固定
 

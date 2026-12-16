@@ -27,6 +27,7 @@ import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { AssetsPage } from "./pages/AssetsPage";
 import { SearchPage } from "./pages/SearchPage";
 import { PurchasesPage } from "./pages/PurchasesPage";
+import { claimWindowsAvHint } from "./unityOpen";
 import { SetupWizard, classificationRunning, setupLanding } from "./pages/SetupWizard";
 import { AvatarGenreColumn, GenreColumn } from "./components/GenreColumn";
 import { SettingsRail } from "./components/SettingsNav";
@@ -43,7 +44,7 @@ import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
 import { SidebarAvatars, useSidebarAvatars } from "./components/SidebarAvatars";
 import { sidebarAvatarCurrent } from "./sidebarAvatars";
-import { useUnityOpen } from "./components/UnityOpenDialog";
+import { useUnityOpen, type UnityOpenTarget } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
 import type { AssetUpdateStatus, BoothAccountsState, LibraryStats } from "./types";
@@ -130,6 +131,8 @@ interface ShellValue {
     run: () => Promise<void>;
     refresh: () => void;
   };
+  /** 検査付きの Unity / 関連付け起動（単体 .unitypackage の「開く」経路もここへ統一する）。 */
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
 }
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -379,7 +382,15 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    api.settings().then(
+    const settings = api.settings();
+    const setup = api.setupStatus();
+    void Promise.all([settings, setup]).then(([saved, status]) => {
+      if (cancelled || !status.complete || !saved.windowsAvScanSupported || saved.windowsAvScan || !claimWindowsAvHint()) return;
+      notify("Windows の追加検査（AMSI）を利用できます。外部へのサンプル提出に関する注意点を確認してから有効にしてください。", {
+        label: "セキュリティ設定へ", run: () => openSettingsSection("settings-unity-av-scan"),
+      }, { persist: true });
+    }, () => undefined);
+    settings.then(
       (value) => {
         if (!cancelled) {
           setBuiltinBrowser(value.builtinBrowser);
@@ -390,7 +401,7 @@ export default function App() {
         if (!cancelled) setBuiltinBrowser(false);
       },
     );
-    api.setupStatus().then(
+    setup.then(
       (value) => {
         if (!cancelled) setSetupComplete(value.complete);
       },
@@ -401,7 +412,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, notify]);
 
   // 「プロジェクト同期」（既定オフ）。オンのときだけサイドバーに出す。null はまだ読んでいない。
   const [projectSyncEnabled, setProjectSyncEnabled] = useState<boolean | null>(null);
@@ -633,6 +644,7 @@ export default function App() {
       setSearchQuery,
       sidebarSearchVisible,
       assetUpdate: assetUpdateValue,
+      openInUnity: unityOpen.open,
     }),
     [
       revision,
@@ -650,6 +662,7 @@ export default function App() {
       searchQuery,
       sidebarSearchVisible,
       assetUpdateValue,
+      unityOpen.open,
     ],
   );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;

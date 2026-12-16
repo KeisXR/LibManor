@@ -1,10 +1,12 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
-import { api, openLocal } from "../api";
+import { api } from "../api";
 import { useShell } from "../App";
 import { formatBytes } from "../media";
 import { matchesSearch } from "../searchUtils";
 import type { ProductOption, UnlinkedFile } from "../types";
 import { Pager, errorText } from "../ui";
+import { boothIdFromPath } from "../unityOpen";
+import { useOpenLocalFile } from "./UnityOpenDialog";
 
 type OptionHit = ProductOption & { haystack: string };
 
@@ -15,11 +17,13 @@ const FileEditor = memo(function FileEditor({
   options,
   onDone,
   onError,
+  onOpenFile,
 }: {
   file: UnlinkedFile;
   options: readonly OptionHit[];
   onDone: (message: string) => void;
   onError: (message: string) => void;
+  onOpenFile: (file: UnlinkedFile) => void;
 }) {
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
@@ -81,7 +85,7 @@ const FileEditor = memo(function FileEditor({
           <button
             className="button import-text-action"
             type="button"
-            onClick={() => void openLocal(file.path).catch((err: unknown) => onError(errorText(err)))}
+            onClick={() => onOpenFile(file)}
           >
             開く
           </button>
@@ -109,7 +113,12 @@ const FileEditor = memo(function FileEditor({
 
 /** スキャンで商品に結び付かなかったファイル。やることの一覧ではないので、件数は折りたたみの中だけに出す。 */
 export function UnlinkedFiles() {
-  const { revision, refresh, notify, fail } = useShell();
+  const { revision, refresh, notify, fail, openInUnity } = useShell();
+  const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
+  const onOpenFile = useCallback(
+    (file: UnlinkedFile) => localOpener.openFile(file, boothIdFromPath(file.path)),
+    [localOpener],
+  );
   const [files, setFiles] = useState<UnlinkedFile[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -168,12 +177,13 @@ export function UnlinkedFiles() {
         <div className="stack">
           <ul className="unlinked-rows">
             {files.map((file) => (
-              <FileEditor key={file.path} file={file} options={options} onDone={onDone} onError={fail} />
+              <FileEditor key={file.path} file={file} options={options} onDone={onDone} onError={fail} onOpenFile={onOpenFile} />
             ))}
           </ul>
           <Pager offset={offset} pageSize={PAGE} total={total} onChange={setOffset} />
         </div>
       )}
+      {localOpener.dialog}
     </details>
   );
 }

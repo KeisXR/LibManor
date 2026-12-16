@@ -6,7 +6,7 @@
 //!   ブラウザ拡張）は断り、設定でオンのとき（`unity_bridge_enabled`、既定オフ）だけ、専用のコード
 //!   （`unity_bridge_token`）の Bearer で通す。コードはオンのときだけアプリデータの `unity-token` に置く。
 //! - 判定・検査・取り出しはアプリの規則をそのまま使う（`unity_index`・`package_check`・
-//!   `prepare_packages`）。拡張は表示と `AssetDatabase.ImportPackage` だけを持つ。
+//!   `unity_handoff`）。拡張は表示と `AssetDatabase.ImportPackage` だけを持つ。
 //! - プロジェクトのフォルダには書き込まない。調べるのは一覧にあるプロジェクトだけ。
 use crate::db;
 use crate::mcp_api::{self, constant_eq, generate_token, token_ok, write_private};
@@ -22,6 +22,8 @@ const ENABLED_KEY: &str = "unity_bridge_enabled";
 const AUTO_THUMB_KEY: &str = "unity_bridge_auto_thumb";
 const TOKEN_KEY: &str = "unity_bridge_token";
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
+const PACKAGE_BODY_LIMIT: usize = 256 * 1024;
+pub(crate) const IMPORT_PROTOCOL: u32 = 4;
 /// プロジェクトのサムネイル送信（Base64 JSON）の上限。1200×900 の PNG を余裕を持って受ける。
 pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
@@ -39,8 +41,12 @@ pub(crate) enum Route {
     Files,
     /// 渡す前の確かめ（足りないもの・要らない同梱版・もう入っている）。
     Check,
-    /// 選んだパッケージを取り出して、Unity が読むパスを返す。
+    /// 選んだパッケージを検査する。この時点ではパスを渡さない。
+    Inspect,
+    /// 検査結果と今回の選択を照合し、Unity が読むパスを返す。
     Prepare,
+    /// 検査中・確認中の要求を、同じプロジェクトから中止する。
+    Cancel,
     /// ライブラリ全体を探す（MCP の `search_library` と同じ規則）。このプロジェクトに入っているかを添える。
     Search,
     /// 商品の小さいサムネイル（PNG）。ほかの問い合わせを待たせないよう、受信口は別に答える。
@@ -64,7 +70,9 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/scan" => Some(Route::Scan),
         "/unity/files" => Some(Route::Files),
         "/unity/check" => Some(Route::Check),
+        "/unity/inspect" => Some(Route::Inspect),
         "/unity/prepare" => Some(Route::Prepare),
+        "/unity/cancel" => Some(Route::Cancel),
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
@@ -80,7 +88,9 @@ impl Route {
             Route::Scan => "scan",
             Route::Files => "files",
             Route::Check => "check",
+            Route::Inspect => "inspect",
             Route::Prepare => "prepare",
+            Route::Cancel => "cancel",
             Route::Search => "search",
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
@@ -91,6 +101,7 @@ impl Route {
     pub(crate) fn body_limit(self) -> usize {
         match self {
             Route::ProjectThumb => PROJECT_THUMB_BODY_LIMIT,
+            Route::Check | Route::Inspect => PACKAGE_BODY_LIMIT,
             _ => BODY_LIMIT,
         }
     }
@@ -551,12 +562,16 @@ const SEARCH_LIMIT: usize = 50;
 #[serde(rename_all = "camelCase")]
 struct PackageBody {
     project: String,
+    #[serde(default)]
+    import_protocol: u32,
+    #[serde(default)]
+    request_id: String,
     /// 手元のファイル（`/unity/files` が返したもの）。ライブラリかリモートの中だけ受ける。
     #[serde(default)]
     path: String,
     #[serde(default)]
     entries: Vec<String>,
-    /// `prepare` で、複数のファイルから続けて取り出すとき（`path` と `entries` の代わり）。
+    /// `inspect` で、複数のファイルから続けて取り出すとき（`path` と `entries` の代わり）。
     /// 1 回で取り出し、別の zip の同じ名前のパッケージが前のものを上書きしないようにする。
     #[serde(default)]
     files: Vec<PackageFileBody>,
@@ -595,8 +610,35 @@ fn allow_manual_thumb_overwrite(manual: bool, overwrite: Option<bool>) -> bool {
     manual && overwrite.unwrap_or(true)
 }
 
-/// 1 回の `prepare` で受けるファイルの数の上限。
-const PREPARE_FILES_LIMIT: usize = 100;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReleaseBody {
+    import_protocol: u32,
+    project: String,
+    operation_id: String,
+    #[serde(default)]
+    indices: Vec<usize>,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelBody {
+    import_protocol: u32,
+    project: String,
+    request_id: String,
+}
+
+fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
+    if protocol != IMPORT_PROTOCOL {
+        return Err(bad_request("VRCLibMan と Unity 拡張の版をそろえてください"));
+    }
+    if !crate::mcp_api::token_ok(id) {
+        return Err(bad_request("操作の識別子を読めません"));
+    }
+    Ok(())
+}
 
 fn bad_request(message: &str) -> (u16, String) {
     (400, message.to_string())
@@ -859,6 +901,7 @@ fn project_reply(
 /// `unity_wrap::LOOSE_EXTENSIONS` の単体ファイル（`.png` / `.mp3` / `.fbx` 等）。
 /// Unity の窓が `JsonUtility` で読めるよう、省略や null の無い形にする。
 pub(crate) fn importable_files(listed: &Value) -> Value {
+    let mut truncated = false;
     let files: Vec<Value> = listed
         .get("files")
         .and_then(Value::as_array)
@@ -866,6 +909,13 @@ pub(crate) fn importable_files(listed: &Value) -> Value {
         .flatten()
         .filter_map(|file| {
             let path = file.get("path")?.as_str()?;
+            // 一覧上限で調べなかった書庫や候補 0 件の読み取り失敗も、商品全体では「候補 1 件」と見なせない。
+            let source = Path::new(path);
+            truncated |= file["unityPackagesTruncated"] == true
+                || file.get("unityPackagesError").is_some()
+                || (!file["unityPackages"].is_array()
+                    && (crate::archive::supported(source)
+                        || source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("unitypackage"))));
             let filename = file.get("filename").and_then(Value::as_str).unwrap_or("");
             let variation = file.get("variation").and_then(Value::as_str).unwrap_or("");
             let mut packages: Vec<Value> = file
@@ -874,9 +924,15 @@ pub(crate) fn importable_files(listed: &Value) -> Value {
                 .into_iter()
                 .flatten()
                 .map(|package| {
+                    let entry = package.get("entry").and_then(Value::as_str).unwrap_or("");
+                    let label = if entry.is_empty() {
+                        package.get("name").and_then(Value::as_str).unwrap_or("")
+                    } else {
+                        entry
+                    };
                     json!({
-                        "entry": package.get("entry").and_then(Value::as_str).unwrap_or(""),
-                        "name": package.get("name").and_then(Value::as_str).unwrap_or(""),
+                        "entry": entry,
+                        "name": crate::file_browser::display_zip_path(label.to_owned()),
                         "size": package.get("size").and_then(Value::as_u64).unwrap_or(0),
                         "loose": package.get("entry").and_then(Value::as_str).is_some_and(crate::unity_wrap::is_loose_entry),
                     })
@@ -912,6 +968,7 @@ pub(crate) fn importable_files(listed: &Value) -> Value {
         .collect();
     json!({
         "title": listed.get("title").and_then(Value::as_str).unwrap_or(""),
+        "truncated": truncated,
         "files": files,
     })
 }
@@ -1228,9 +1285,10 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             }
             Ok(search_items(&found, &installed))
         }
-        Route::Prepare => {
+        Route::Inspect => {
             let body: PackageBody =
                 serde_json::from_str(body).map_err(|_| bad_request("指定を読めません"))?;
+            check_protocol(body.import_protocol, &body.request_id)?;
             let project = find_project(app, &body.project)?;
             if body
                 .booth_id
@@ -1247,26 +1305,57 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                     .map(|file| (file.path, file.entries))
                     .collect()
             };
-            if files.len() > PREPARE_FILES_LIMIT {
-                return Err(bad_request("一度に選べるファイルが多すぎます"));
+            let review = crate::unity_handoff::review(
+                app,
+                crate::unity_handoff::Owner::Extension(project.id),
+                Some(body.request_id.clone()),
+                &files,
+                body.booth_id.as_deref(),
+            )
+            .map_err(|e| (409, e))?;
+            let mut reply = json!(review);
+            reply["importProtocol"] = json!(IMPORT_PROTOCOL);
+            reply["requestId"] = json!(body.request_id);
+            Ok(reply)
+        }
+        Route::Cancel => {
+            use crate::unity_handoff::{Owner, Registry};
+            use tauri::Manager;
+            let body: CancelBody =
+                serde_json::from_str(body).map_err(|_| bad_request("中止する検査を読めません"))?;
+            check_protocol(body.import_protocol, &body.request_id)?;
+            if body.project.trim().is_empty() {
+                return Err(bad_request("プロジェクトのフォルダを読めません"));
             }
-            let mut taken = Vec::new();
-            let mut prepared = Vec::new();
-            for (path, entries) in &files {
-                prepared.extend(
-                    crate::commands::prepare_packages_taking(
-                        app,
-                        path,
-                        entries,
-                        body.booth_id.as_deref(),
-                        &mut taken,
-                    )
-                    .map_err(|error| (409, error))?,
-                );
-            }
-            // Import 画面で取り込まれたかもしれないので、このプロジェクトの結果を古いとする。
-            crate::unity_index_jobs::mark_project_stale(app, project.id.clone());
-            Ok(json!({ "packages": prepared }))
+            // 登録解除後にも中止できるよう、重い一覧の再取得はせず検査時と同じ ID で照合する。
+            let id = crate::unity_projects::project_id(&body.project, crate::unity::Os::current());
+            app.state::<Registry>()
+                .cancel_request(&Owner::Extension(id), &body.request_id);
+            Ok(json!({ "importProtocol": IMPORT_PROTOCOL }))
+        }
+        Route::Prepare => {
+            use crate::unity_handoff::{Owner, Registry};
+            use tauri::Manager;
+            let body: ReleaseBody = serde_json::from_str(body)
+                .map_err(|_| bad_request("Unity 拡張を更新してから、もう一度選んでください"))?;
+            check_protocol(body.import_protocol, &body.operation_id)?;
+            let project = find_project(app, &body.project)?;
+            let owner = Owner::Extension(project.id.clone());
+            let registry = app.state::<Registry>();
+            let batch = registry
+                .take(&body.operation_id, &owner, &body.indices, body.confirmed)
+                .map_err(|err| (409, err))?;
+            let expires_at_ms = batch.expires_at_ms();
+            let result = batch.release(&body.indices);
+            registry.cancel(&body.operation_id, &owner);
+            let prepared = result.map_err(|err| (409, err))?;
+            crate::unity_index_jobs::mark_project_stale(app, project.id);
+            Ok(json!({
+                "importProtocol": IMPORT_PROTOCOL,
+                "operationId": body.operation_id,
+                "expiresAtMs": expires_at_ms,
+                "packages": prepared,
+            }))
         }
         Route::ProjectThumb => {
             use tauri::{Emitter, Manager};
@@ -1356,7 +1445,19 @@ mod tests {
         let bearer = format!("Bearer {CODE}");
         let ok = |path: &str| gate("POST", path, None, Some(&bearer), true, CODE, false);
         assert_eq!(ok("/unity/project"), Ok(Route::Project));
+        assert_eq!(ok("/unity/inspect"), Ok(Route::Inspect));
+        assert_eq!(ok("/unity/cancel"), Ok(Route::Cancel));
+        assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
+        assert_eq!(Route::Check.body_limit(), 256 * 1024);
+        assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);
+        assert!(check_protocol(IMPORT_PROTOCOL, CODE).is_ok());
+        assert!(check_protocol(IMPORT_PROTOCOL - 1, CODE).is_err());
+        assert!(check_protocol(IMPORT_PROTOCOL, "").is_err());
         assert_eq!(ok("/unity/prepare?x=1"), Ok(Route::Prepare));
+        assert!(
+            serde_json::from_str::<ReleaseBody>(r#"{"project":"P","path":"pack.unitypackage"}"#)
+                .is_err()
+        );
         assert_eq!(ok("/unity/project-thumb"), Ok(Route::ProjectThumb));
         assert_eq!(Route::ProjectThumb.body_limit(), PROJECT_THUMB_BODY_LIMIT);
         assert_eq!(Route::Project.body_limit(), BODY_LIMIT);
@@ -1498,6 +1599,7 @@ mod tests {
             ]
         });
         let files = importable_files(&listed);
+        assert_eq!(files["truncated"], false);
         assert_eq!(files["title"], "衣装");
         let list = files["files"].as_array().unwrap();
         assert_eq!(list.len(), 5);
@@ -1516,6 +1618,26 @@ mod tests {
         assert_eq!(list[4]["packages"][0]["entry"], "青/eye.PNG");
         assert_eq!(list[4]["packages"][0]["loose"], true);
         assert!(!files.to_string().contains("null"));
+    }
+
+    #[test]
+    fn incomplete_lists_never_look_like_a_unique_choice() {
+        let long = format!("{}/a.unitypackage", "衣".repeat(450));
+        for other in [
+            json!({"path":"L/b.zip", "unityPackagesTruncated":true, "unityPackages":[]}),
+            json!({"path":"L/b.7z", "unityPackagesError":"読めません"}),
+            json!({"path":"L/b.rar"}),
+        ] {
+            let reply = importable_files(&json!({"files":[
+                {"path":"L/a.zip", "unityPackages":[{"entry":long,"name":"a.unitypackage"}]},
+                other,
+            ]}));
+            assert_eq!(reply["truncated"], true);
+            assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+            let package = &reply["files"][0]["packages"][0];
+            assert_eq!(package["entry"], long);
+            assert_eq!(package["name"], format!("{}…", "衣".repeat(400)));
+        }
     }
 
     #[test]
@@ -2122,19 +2244,16 @@ mod tests {
         std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").unwrap();
         let cache = dir.path().join("cache");
         let library_root = library.display().to_string();
-        let mut taken = Vec::new();
-        let prepared = crate::commands::prepare_packages_in(
-            &library_root,
-            "",
-            &cache,
-            "衣装",
-            &png.display().to_string(),
-            &[],
-            Some("1234"),
-            &mut taken,
-            None,
-        )
-        .unwrap();
+        let prepare = |path: &Path| {
+            crate::unity_handoff::prepare_for_test(
+                &library_root,
+                &cache,
+                "衣装",
+                &path.display().to_string(),
+                &[],
+            )
+        };
+        let prepared = prepare(&png).unwrap();
         assert_eq!(prepared.len(), 1);
         let wrapped = Path::new(&prepared[0].path);
         // 単体のファイルは Unity パッケージに包んで、キャッシュに置く（ライブラリのファイルは書き換えない）。
@@ -2157,20 +2276,7 @@ mod tests {
         // ライブラリの外のファイルは渡さない。
         let outside = dir.path().join("tex.png");
         std::fs::write(&outside, b"png").unwrap();
-        assert!(
-            crate::commands::prepare_packages_in(
-                &library_root,
-                "",
-                &cache,
-                "衣装",
-                &outside.display().to_string(),
-                &[],
-                Some("1234"),
-                &mut taken,
-                None,
-            )
-            .is_err()
-        );
+        assert!(prepare(&outside).is_err());
     }
 
     #[test]

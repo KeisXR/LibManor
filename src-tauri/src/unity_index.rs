@@ -29,8 +29,8 @@ pub(crate) const ZIP_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const MAX_REF_SCAN: u64 = 2 * 1024 * 1024;
 /// ファイル 1 つで外への参照を集める上限。超えた分は集めない（段階 3 の材料で、導入済みの判定には使わない）。
 pub(crate) const MAX_REFS: usize = 100_000;
-/// zip の中で見る項目の上限（`file_browser` と同じ）。
-const MAX_ZIP_ENTRIES: usize = 5000;
+#[cfg(test)]
+use crate::file_browser::MAX_ZIP_ENTRIES;
 /// zip の中で読む unitypackage の上限。実際の商品はアバターごとのバリエーションでも数十まで。
 const MAX_ZIP_PACKAGES: usize = 256;
 /// 止める指示（アプリの終了・前面の仕事）を確かめる間隔。
@@ -505,80 +505,83 @@ pub(crate) fn read_source_limited(
             index,
         }]));
     }
-    if !lower.ends_with(".zip") {
-        if !crate::archive::supported(path) {
-            return Some(Ok(Vec::new()));
-        }
-        let mut budget = Budget::new(limits.zip_timeout, limits, stop);
-        let result = read_solid_packages(path, &mut budget, limits.zip_packages);
-        return (!budget.stopped).then_some(result);
+    if !crate::archive::supported(path) {
+        return Some(Ok(Vec::new()));
     }
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(_) => return Some(Err("ファイルを開けません".to_string())),
-    };
-    let mut reader = io::BufReader::new(file);
-    // 目次が異常に大きい zip は、zip の読み取りに渡す前に断る。
-    if let Err(err) = crate::file_browser::zip_directory_ok(&mut reader) {
-        return Some(Err(err));
-    }
-    if io::Seek::seek(&mut reader, io::SeekFrom::Start(0)).is_err() {
-        return Some(Err("zip を読めません".to_string()));
-    }
-    let mut archive = match zip::ZipArchive::new(reader) {
-        Ok(archive) => archive,
-        Err(_) => return Some(Err("zip を読めません".to_string())),
-    };
-    let listed = archive.len().min(MAX_ZIP_ENTRIES);
     let mut budget = Budget::new(limits.zip_timeout, limits, stop);
+    let result = read_archive_packages(path, &mut budget, limits.zip_packages);
+    (!budget.stopped).then_some(result)
+}
+
+/// 一覧・取り出しと同じ目次と名前を使う。途中で上限に達した場合は読めた分に
+/// 「一部だけ」を付ける。利用者による中止や書庫の破損では結果を残さない。
+fn read_archive_packages(
+    path: &Path,
+    budget: &mut Budget,
+    limit: usize,
+) -> Result<Vec<ReadPackage>, String> {
+    use std::cell::Cell;
+    const LIMIT: &str = "圧縮ファイルの読み取り上限を超えました";
+    let mut archive = crate::archive::Archive::open(path)?;
+    let solid = !matches!(archive, crate::archive::Archive::Zip(_));
+    let (entries, truncated) = archive.entries()?;
+    let packages: Vec<_> = entries
+        .into_iter()
+        .filter(|(_, e)| !e.dir && is_package_name(&e.path))
+        .collect();
+    let indices: Vec<_> = packages.iter().take(limit).map(|(i, _)| *i).collect();
     let mut found = Vec::new();
-    // 上限で、後ろの unitypackage を読まずにやめた。
-    let mut cut_at: Option<usize> = None;
-    for index in 0..listed {
+    let stop = budget.stop;
+    let deadline = budget.deadline;
+    let next_check = Cell::new(Instant::now());
+    let cancelled = Cell::new(false);
+    let timeout = Cell::new(false);
+    let interrupted = || {
+        let now = Instant::now();
+        if now >= next_check.get() {
+            next_check.set(now + STOP_CHECK);
+            cancelled.set(cancelled.get() || stop());
+        }
+        timeout.set(now >= deadline);
+        cancelled.get() || timeout.get()
+    };
+    let mut exhausted = false;
+    let result = archive.visit(&indices, &interrupted, |order, reader| {
         if budget.halted() || budget.spent() {
-            cut_at = Some(index);
-            break;
+            exhausted = true;
+            return Err(LIMIT.into());
         }
-        let Ok(item) = archive.by_index(index) else {
-            continue;
-        };
-        let name = item.name().to_string();
-        if item.is_dir() || !is_package_name(&name) {
-            continue;
-        }
-        if found.len() >= limits.zip_packages {
-            cut_at = Some(index);
-            break;
-        }
-        let read = read_package_within(item, &mut budget);
-        if budget.stopped {
-            return None;
+        let index = read_package_within(&mut *reader, budget);
+        if solid {
+            // ソリッド書庫では tar の終端より後ろも読み、CRC を確認できた項目だけ残す。
+            let mut buffer = [0; 32 * 1024];
+            loop {
+                if budget.halted() || budget.unpacked > budget.max_unpacked {
+                    exhausted = true;
+                    return Err(LIMIT.into());
+                }
+                let n = reader
+                    .read(&mut buffer)
+                    .map_err(|_| "圧縮ファイルを読めません")?;
+                if n == 0 {
+                    break;
+                }
+                budget.unpacked = budget.unpacked.saturating_add(n as u64);
+            }
         }
         found.push(ReadPackage {
-            entry: name,
-            index: read,
+            entry: packages[order].1.path.clone(),
+            index,
         });
-    }
-    if budget.stopped {
-        return None;
-    }
-    // 打ち切った後ろに unitypackage が残っているか（目次だけを見る。展開しない）。
-    let skipped = cut_at.is_some_and(|from| {
-        (from..listed).any(|index| {
-            archive
-                .by_index_raw(index)
-                .is_ok_and(|item| !item.is_dir() && is_package_name(item.name()))
-        })
+        Ok(())
     });
-    if archive.len() > MAX_ZIP_ENTRIES || skipped {
-        // 後ろの項目は読んでいないので、そこにある unitypackage を見落としているかもしれない。
-        // 最後まで読んだとは言わず、「入っていない」の根拠にさせない。
+    budget.stopped |= cancelled.get();
+    if !exhausted && !timeout.get() {
+        result?;
+    }
+    if truncated || found.len() < packages.len() || exhausted || timeout.get() {
         if found.is_empty() {
-            return Some(Err(if skipped {
-                "zip が大きすぎて、途中までしか読めません".into()
-            } else {
-                "zip の項目が多すぎて、途中までしか読めません".into()
-            }));
+            return Err(LIMIT.into());
         }
         for package in &mut found {
             if let Ok(index) = &mut package.index {
@@ -586,52 +589,6 @@ pub(crate) fn read_source_limited(
             }
         }
     }
-    Some(Ok(found))
-}
-
-/// 7z・RAR も展開先を作らず、圧縮ファイル全体で同じ読み取り上限を共有する。
-fn read_solid_packages(
-    path: &Path,
-    budget: &mut Budget,
-    limit: usize,
-) -> Result<Vec<ReadPackage>, String> {
-    let mut archive = crate::archive::Archive::open(path)?;
-    let packages: Vec<_> = archive
-        .entries()?
-        .0
-        .into_iter()
-        .filter(|(_, e)| !e.dir && is_package_name(&e.path))
-        .collect();
-    if packages.len() > limit {
-        return Err("圧縮ファイルの中のパッケージが多すぎます".into());
-    }
-    let indices: Vec<_> = packages.iter().map(|(i, _)| *i).collect();
-    let mut found = Vec::new();
-    archive.visit(&indices, |order, reader| {
-        if budget.halted() || budget.spent() {
-            return Err("圧縮ファイルの読み取り上限を超えました".into());
-        }
-        let index = read_package_within(&mut *reader, budget);
-        // tar の終端の後ろも最後まで読み、圧縮元の検査に失敗した結果は残さない。
-        let mut buffer = [0; 32 * 1024];
-        loop {
-            if budget.halted() || budget.spent() {
-                return Err("圧縮ファイルの読み取り上限を超えました".into());
-            }
-            let n = reader
-                .read(&mut buffer)
-                .map_err(|_| "圧縮ファイルを読めません")?;
-            if n == 0 {
-                break;
-            }
-            budget.unpacked += n as u64;
-        }
-        found.push(ReadPackage {
-            entry: packages[order].1.path.clone(),
-            index,
-        });
-        Ok(())
-    })?;
     Ok(found)
 }
 
@@ -959,6 +916,9 @@ pub(crate) mod tests {
         header[124..136].copy_from_slice(size_text.as_bytes());
         header[156] = b'0';
         header[257..263].copy_from_slice(b"ustar\0");
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
         header
     }
 
@@ -1151,6 +1111,16 @@ pub(crate) mod tests {
         let found = read_source(&path, &never).unwrap().unwrap();
         assert_eq!(found.len(), 1);
         assert!(!found[0].index.as_ref().unwrap().complete);
+        assert!(crate::unity_import::list_packages(&path).unwrap().truncated);
+        assert!(
+            crate::unity_import::extract_packages(
+                &path,
+                &["Body.unitypackage".into()],
+                &dir.path().join("out"),
+                1 << 20
+            )
+            .is_err()
+        );
         // unitypackage が 1 つも見えないまま打ち切ったときは、無いとは言わない。
         let none = dir.path().join("None.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&none).unwrap());
