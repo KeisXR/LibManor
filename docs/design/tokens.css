@@ -43,11 +43,11 @@
   --danger: #9d3b32;
 
   /* 複数 BOOTH アカウントの識別色（朱は選択・進捗専用なので含めない） */
-  --account-blue: #2f6db8;
-  --account-green: #2f7a54;
-  --account-purple: #6c54b4;
-  --account-amber: #a86c1a;
-  --account-teal: #1d7a82;
+  --account-blue: #2563eb;
+  --account-amber: #d97706;
+  --account-purple: #7c3aed;
+  --account-green: #16a34a;
+  --account-teal: #0891b2;
 
   /* 線・ホバー・選択・影・トグル */
   --line: #ebebef;              /* 面を囲む線・区切り線 */
@@ -116,11 +116,11 @@
     --good: #8fceab;
     --warn: #e2c36a;
     --danger: #f0a8a2;
-    --account-blue: #6aa7f0;
-    --account-green: #6cc495;
-    --account-purple: #a78ff0;
-    --account-amber: #e2aa54;
-    --account-teal: #58bfc8;
+    --account-blue: #60a5fa;
+    --account-amber: #f5b942;
+    --account-purple: #c084fc;
+    --account-green: #4ade80;
+    --account-teal: #22d3ee;
     --line: #29292e;
     --border: #29292e;
     --control-border: #36363d;

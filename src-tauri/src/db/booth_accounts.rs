@@ -11,7 +11,7 @@ pub(crate) const DEFAULT_STORE_ID: &str = "default";
 pub(crate) const DEFAULT_ACCOUNT_KEY: &str = "default_booth_account";
 pub(crate) const MAX_BOOTH_ACCOUNTS: usize = 5;
 /// Non-vermilion palette aligned with docs/design/README.md (vermilion is reserved for selection/progress/focus).
-pub(crate) const ACCOUNT_COLORS: &[&str] = &["blue", "green", "purple", "amber", "teal"];
+pub(crate) const ACCOUNT_COLORS: &[&str] = &["blue", "amber", "purple", "green", "teal"];
 const LABEL_MAX_CHARS: usize = 40;
 
 pub(crate) const BOOTH_ACCOUNT_TABLES: &str = "

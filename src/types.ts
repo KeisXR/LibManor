@@ -456,15 +456,15 @@ export interface BrowserDiagnostic {
   text: string;
 }
 
-export type BoothAccountColor = "blue" | "green" | "purple" | "amber" | "teal";
+export type BoothAccountColor = "blue" | "amber" | "purple" | "green" | "teal";
 
-export const BOOTH_ACCOUNT_COLORS: readonly BoothAccountColor[] = ["blue", "green", "purple", "amber", "teal"];
+export const BOOTH_ACCOUNT_COLORS: readonly BoothAccountColor[] = ["blue", "amber", "purple", "green", "teal"];
 
 export const BOOTH_ACCOUNT_COLOR_LABEL: Record<BoothAccountColor, string> = {
   blue: "青",
-  green: "緑",
-  purple: "紫",
   amber: "琥珀",
+  purple: "紫",
+  green: "緑",
   teal: "青緑",
 };
 
