@@ -1,5 +1,14 @@
 # 検証記録
 
+## v1.1.0 の公開前確認（2026-12-16）
+
+#105〜#107 を取り込んだ `main`（`fb4a093`）から作業ツリーを分け、アプリと両拡張の版を 1.1.0 に揃えて Windows x64 で確認した。
+
+- `node scripts/check-release-version.mjs --tag v1.1.0` で 7 か所の版とタグが一致した。リリース本文を生成し、配布ファイル名、VPM の登録先と変更内容を確認した。
+- `npm run build` と `cargo fmt --check` が成功した。Chrome を指定して `npm test` 604 件、右パネルの操作 11 件、拡張の操作 1 件がすべて成功した。スキップはなかった。
+- VPM のテスト 4 件が成功した。手元で生成した一覧の配布先が v1.1.0 の ZIP を指し、SHA-256 が ZIP と一致すること、ZIP 内のパッケージが 1.1.0 であることを確認した。
+- この時点では配布版のインストールとアプリ内更新、VCC / ALCOM の画面からの登録、Mac・Linux 実機は未確認。
+
 ## Windows 実機（WebView2）での複数 BOOTH アカウント・隠し巡回 WebView の確認と修正（2026-12-16）
 
 対象はブランチ `feat/multi-booth-accounts`（`origin/main` `378de11` v1.0.2 ベース。複数 BOOTH アカウント＋コンテナタブ同時セッション＋タブなし隠し巡回 WebView）。Windows x64（MSVC / WebView2）で `origin/main` へ移植した最終状態に対する自動テスト一式と、直前の隔離構成リリースビルドによる実機確認を実行して確かめた。稼働中の本番 `VRCLibMan.exe`・本番 `library.sqlite`・本番 `booth-browser`・`vrclibman://` 登録に触れないよう、実機確認時は一時識別子（`app.vrclibman.desktop.winverify`）の `--config` を指定してリリースビルド（`--no-bundle`）を実行し、確認後に一時フォルダと検証バイナリを削除した。
