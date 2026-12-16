@@ -322,6 +322,7 @@ export interface Settings {
   /** 実行環境が常駐とログイン起動を利用できるか。設定では変更しない。 */
   backgroundSupported: boolean;
   /** Windows 版のみ。セキュリティ製品の検査可否は検査時に確認する。 */
+  importConfirmation: "strict" | "standard" | "minimal";
   windowsAvScanSupported: boolean;
   windowsAvScan: boolean;
   backgroundMode: boolean;
@@ -1009,6 +1010,7 @@ export interface InspectionPage {
 
 /** `prepare_unity_packages` の応答。受け渡しはこの `operationId` と 0 始まりの番号で行う。 */
 export interface PreparedUnityPackages {
+  skipReview?: boolean;
   operationId: string;
   packages: PreparedUnityPackage[];
 }

@@ -188,6 +188,16 @@ test("Phase 2: proceed-only auto-launches with UUID requestId and confirmed:fals
     ]);
     assert.equal(document.querySelector(".unity-open-overlay"), null);
     assert.equal(notices.length, 1);
+    api.prepareUnityPackages = async () => ({ operationId: "op-editor", skipReview: true, packages: [{
+      name: "Editor.unitypackage", size: 12, action: "review", level: "notice", coverage: "complete",
+      avScan: "notDetected", reason: "", findings: [{ kind: "editor_script", label: "Editor", count: 1, paths: [], review: true }],
+    }] });
+    await act(async () => {
+      await unity.open({ path: "C:/Lib/1/Editor.unitypackage", boothId: "1" });
+      await wait();
+    });
+    assert.deepEqual(launchCalls[1], { operationId: "op-editor", indices: [0], confirmed: false, mode: "unity", target: null });
+    assert.equal(document.querySelector(".unity-open-overlay"), null);
   });
 });
 
@@ -235,6 +245,7 @@ test("M2: first code finding offers Windows scan once without blocking auto-laun
     assert.equal(notices.length, 5);
     assert.equal(notices.filter(([message]) => message.includes("追加検査")).length, 1);
     assert.equal(notices[3][1].label, "追加検査の設定");
+    assert.match(notices[3][0], /設定の「セキュリティ」/);
     assert.deepEqual(writes, [["vrclibman.unity.windowsAvHintSeen", "1"]]);
     assert.equal(document.querySelector(".unity-open-overlay"), null);
   });

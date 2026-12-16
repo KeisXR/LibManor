@@ -167,7 +167,7 @@ export function openUnitySettings() {
 let unityOpenOwner: { id: symbol; busy: () => boolean } | null = null;
 
 const INLINE_PATH_LIMIT = 5;
-const AV_HINT = "設定の「Unity」で、Windows のセキュリティ製品による追加検査をオンにできます。";
+const AV_HINT = "設定の「セキュリティ」で、Windows のセキュリティ製品による追加検査をオンにできます。";
 
 // 表示上のまとまりだけを選ぶ。未知の要確認項目は必ず最初から見せる。
 const EDITOR_FINDINGS = new Set(["editor_script", "assembly_editor", "edit_callback", "build_callback"]);

@@ -672,6 +672,16 @@ namespace VRCLibMan.Editor
             return true;
         }
 
+        // 検証済み応答のみ。条件を満たさない旧アプリの応答は従来どおり確認する。
+        internal static bool CanAutoPrepare(InspectReply reply)
+        {
+            return reply.packages.All(p => p.coverage == "complete" &&
+                (p.avScan == "disabled" || p.avScan == "unsupported" || p.avScan == "noTargets" ||
+                 p.avScan == "clean" || p.avScan == "notDetected") &&
+                (p.action == "proceed" ? p.level == "info" && !p.findings.Any(f => f.review) :
+                 reply.skipReview && p.action == "review" && p.level == "notice" && p.findings.Any(f => f.review)));
+        }
+
         internal static bool ValidatePrepareReply(PrepareReply reply, string operationId, int expectedCount)
         {
             if (reply == null || reply.importProtocol != Bridge.ImportProtocol || reply.operationId != operationId ||
@@ -715,7 +725,7 @@ namespace VRCLibMan.Editor
                     error = "VRCLibMan から正しい検査結果を受け取れませんでした。取り込みを停止しました。VRCLibMan とエディタ拡張の版をそろえてください。";
                     return;
                 }
-                if (inspected.packages.All(package => package.action == "proceed"))
+                if (CanAutoPrepare(inspected))
                 {
                     var allIndices = Enumerable.Range(0, inspected.packages.Length).ToArray();
                     PrepareInspected(inspected.operationId, allIndices, false, project, flowVersion);
@@ -734,7 +744,7 @@ namespace VRCLibMan.Editor
         {
             if (string.IsNullOrWhiteSpace(operationId) || indices == null || indices.Length == 0) return;
             if (pending != null || ImportQueue.Active(out _, out _, out _)) return;
-            // 不変条件: 昇順・0始まり・stop を含まない・review を含むなら confirmed が true。
+            // 手動選択は昇順・0始まり・stop を含まない。確認省略は全件を confirmed=false で渡す。
             for (var i = 0; i < indices.Length; i++)
             {
                 if (indices[i] < 0 || (i > 0 && indices[i] <= indices[i - 1])) return;

@@ -2364,6 +2364,126 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .settings-section > header { padding: 20px 24px 6px; }
 .settings-section > header h2 { margin: 0; font-size: 16px; }
 .settings-section > header p { margin: 3px 0 0; color: var(--text-secondary); font-size: 13px; }
+/* 確認レベル。3 列の中心を目盛りにし、透明な range のつまみの移動範囲もそこに合わせる。 */
+.import-confirmation {
+  width: 100%; min-width: 0; container-type: inline-size;
+  border: 1px solid var(--control-border); border-radius: var(--radius-lg);
+  background: var(--surface-secondary);
+}
+.confirmation-scale {
+  --position: 50%;
+  position: relative; isolation: isolate;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: var(--space-4) var(--space-2) var(--space-3);
+}
+.import-confirmation[data-level="minimal"] .confirmation-scale { --position: 0%; }
+.import-confirmation[data-level="strict"] .confirmation-scale { --position: 100%; }
+.confirmation-rail {
+  position: absolute; inset-inline: calc(100% / 6); top: calc(var(--confirmation-thumb) / 2 - 1px);
+  height: 2px; background: var(--control-border); pointer-events: none;
+}
+.confirmation-rail::after {
+  content: ""; display: block; height: 100%; width: var(--position);
+  transition: width var(--motion) var(--ease-out);
+}
+.confirmation-thumb {
+  position: absolute; z-index: 1; left: var(--position); top: 50%; transform: translate(-50%, -50%);
+  width: var(--confirmation-thumb); height: var(--confirmation-thumb); border: 2px solid;
+  border-radius: 50%; transition: left var(--motion) var(--ease-out);
+}
+.confirmation-scale input {
+  appearance: none; position: absolute; z-index: 2; opacity: 0;
+  top: 0; left: calc(100% / 6 - var(--confirmation-thumb) / 2);
+  width: calc(200% / 3 + var(--confirmation-thumb)); height: var(--confirmation-thumb);
+  margin: 0; padding: 0; border: 0; cursor: grab; touch-action: pan-y;
+}
+.confirmation-scale input::-webkit-slider-thumb {
+  appearance: none; width: var(--confirmation-thumb); height: var(--confirmation-thumb);
+}
+.confirmation-scale input::-moz-range-thumb {
+  width: var(--confirmation-thumb); height: var(--confirmation-thumb); border: 0;
+}
+.confirmation-scale input:active { cursor: grabbing; }
+.confirmation-scale button {
+  position: relative; display: grid; justify-items: center; align-items: center;
+  grid-template-rows: var(--confirmation-thumb) auto; gap: 6px;
+  background: transparent; border: 0; padding: 0; border-radius: var(--radius-control);
+  color: var(--text-note); font-size: 13px; font-weight: 500;
+}
+.confirmation-shield {
+  display: grid; place-items: center; width: 36px; height: 36px;
+  background: var(--surface); border: 1px solid var(--control-border); border-radius: 50%;
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-fast), color var(--motion-fast);
+}
+.confirmation-shield svg { width: 20px; height: 20px; }
+.confirmation-scale button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.confirmation-scale button[aria-pressed="true"] .confirmation-shield {
+  background: var(--button); color: var(--button-text); border-color: transparent; transform: scale(1.06);
+}
+.confirmation-scale button:not(:disabled):hover { color: var(--text); }
+.confirmation-scale button[aria-pressed="false"]:not(:disabled):hover .confirmation-shield { transform: scale(1.08); border-color: var(--toggle-border); }
+.confirmation-scale input:active ~ button[aria-pressed="true"] .confirmation-shield { transform: scale(.95); }
+.confirmation-scale:has(:disabled) { opacity: .6; }
+.confirmation-label { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex-wrap: wrap; }
+.confirmation-pick {
+  font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: var(--radius-xs);
+  border: 1px solid var(--control-border); background: var(--surface); color: var(--text-note);
+}
+.confirmation-detail {
+  display: flex; align-items: flex-start; gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) 0; border-top: 1px solid var(--control-border);
+  background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.5;
+}
+.confirmation-detail svg { margin-top: 1px; flex: none; color: var(--text-secondary); }
+.confirmation-detail strong { font-weight: 600; }
+.import-confirmation[data-level="minimal"] .confirmation-detail :is(strong, svg) { color: var(--warn); }
+.import-confirmation .confirmation-detail p { margin: 2px 0 0; color: var(--text-note); }
+.confirmation-comparison {
+  padding: 4px var(--space-4) var(--space-2); background: var(--surface);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg); color: var(--text); font-size: 13px;
+}
+.confirmation-comparison summary {
+  width: fit-content; padding: 5px 8px; margin-left: 17px;
+  font-weight: 500; border-radius: var(--radius-sm); color: var(--text-note);
+}
+.confirmation-comparison summary:hover { background: var(--hover); color: var(--text); }
+.confirmation-comparison table {
+  width: 100%; table-layout: fixed; border-spacing: 0;
+  margin: var(--space-2) 0 var(--space-3); font-size: 12.5px;
+}
+.confirmation-comparison :is(th, td) {
+  text-align: center; padding: 7px 2px; border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere; color: var(--text-note);
+}
+.confirmation-comparison th:first-child { width: 44%; text-align: left; padding-right: var(--space-2); }
+.confirmation-comparison tbody th { font-weight: 400; }
+.confirmation-comparison thead th { font-weight: 600; }
+.confirmation-comparison :is([aria-current], [data-current]) {
+  font-weight: 600; background: var(--surface-secondary); color: var(--text);
+}
+.confirmation-comparison th[aria-current] { border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.confirmation-comparison td[data-outcome="手動選択"] { color: var(--warn); }
+.confirmation-comparison td[data-outcome="停止"] { color: var(--danger); }
+.import-confirmation .confirmation-comparison p { margin: 4px 0; color: var(--text-note); }
+@container (max-width: 380px) {
+  .confirmation-detail { padding: var(--space-3) var(--space-3) 0; }
+  .confirmation-comparison { padding-inline: var(--space-2); }
+  .confirmation-comparison th:first-child { width: 37%; }
+  .confirmation-comparison table { font-size: 12px; }
+  .confirmation-scale { margin-inline: 0; }
+}
+@media (forced-colors: active) {
+  .confirmation-rail { background: CanvasText; }
+  .confirmation-scale button[aria-pressed="true"] .confirmation-shield { border-color: Highlight; }
+}
+.setup-security { display: grid; gap: var(--space-2); }
+.setup-security p { margin: 0; }
+.setup-security .setup-av {
+  display: flex; align-items: center; gap: var(--space-2); cursor: pointer;
+  margin-top: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--line);
+}
+.setup-av .setting-label-line { font-size: 14px; }
+.setup-av-state { margin-left: auto; flex: none; font-size: 13px; color: var(--text-note); }
 .setting-row { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(280px, 1.2fr); gap: var(--space-5); align-items: start; padding: 16px 24px; border-bottom: 1px solid var(--line); }
 .setting-row.setting-row-stack { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .setting-row.setting-row-stack .setting-control { justify-content: stretch; }
@@ -3304,6 +3424,7 @@ label.existing-row:hover { background: var(--hover); }
   --line-accent: #a6361f;
   --line-selection: rgba(166, 54, 31, 0.55);
   --selection-outline: #7c808b;
+  --confirmation-thumb: 46px; /* インポート確認レベルの選択枠とドラッグ領域 */
   --accent-line: 2px;        /* 下線の太さ */
   --accent-bar: 3px;         /* 縦棒の幅（ナビ・設定のカテゴリ） */
   --accent-inset: var(--radius-sm); /* 下線の左右の余白。角丸の半径以上にして曲線に触れない */
@@ -3315,6 +3436,12 @@ label.existing-row:hover { background: var(--hover); }
 }
 
 /* 部品1: 全周の枠 */
+.confirmation-thumb { border-color: var(--line-accent); }
+.confirmation-scale:has(input:focus-visible) .confirmation-thumb {
+  outline: 2px solid var(--line-accent); outline-offset: 3px;
+}
+.confirmation-scale button:focus-visible { outline: 2px solid var(--line-accent); }
+.confirmation-rail::after { background: var(--line-accent); }
 .rail-icon-button.attention { border-color: var(--line-accent); }
 .field input:focus, .field select:focus, .field textarea:focus,
 .select-control:focus,

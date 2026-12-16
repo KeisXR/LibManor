@@ -183,6 +183,12 @@ export function takeWindowsAvHint(packages: readonly PreparedUnityPackage[]): bo
   if (avHintShown || !packages.some((pkg) =>
     pkg.avScan === "disabled" && pkg.findings.some((finding) => CODE_FINDINGS.has(finding.kind))
   )) return false;
+  return claimWindowsAvHint();
+}
+
+/** 初回セットアップ・既存ユーザーへの案内・初回検査で二重に勧めない。 */
+export function claimWindowsAvHint(): boolean {
+  if (avHintShown) return false;
   avHintShown = true;
   try {
     if (window.localStorage.getItem(AV_HINT_SEEN) === "1") return false;
@@ -274,14 +280,25 @@ export function normalizePreparedPackages(raw: unknown): PreparedUnityPackages |
     }
     packages.push({ name: item.name, size, action, level, coverage, avScan, reason, findings });
   }
-  return { operationId: body.operationId, packages };
+  if (body.skipReview !== undefined && typeof body.skipReview !== "boolean") return null;
+  if (body.skipReview === true && packages.some((pkg, index) =>
+    pkg.action !== (body.packages as PreparedUnityPackage[])[index]?.action
+  )) return null;
+  return { operationId: body.operationId, packages, skipReview: body.skipReview === true };
 }
 
-/** 全件が `proceed` かつ `review: true` の所見がないときだけ自動起動できる。 */
+/** 旧版では skipReview がないため、全件通常のときだけ進む。省略時も confirmed は送らない。 */
 export function canAutoLaunchPrepared(prepared: PreparedUnityPackages): boolean {
   return (
     prepared.packages.length > 0 &&
-    prepared.packages.every((pkg) => pkg.action === "proceed" && !pkg.findings.some((finding) => finding.review))
+    prepared.packages.every((pkg) =>
+      pkg.coverage === "complete" &&
+      ["disabled", "unsupported", "noTargets", "clean", "notDetected"].includes(pkg.avScan) &&
+      (pkg.action === "proceed"
+        ? pkg.level === "info" && !pkg.findings.some((f) => f.review)
+        : prepared.skipReview === true && pkg.action === "review" && pkg.level === "notice" &&
+          pkg.findings.some((f) => f.review))
+    )
   );
 }
 

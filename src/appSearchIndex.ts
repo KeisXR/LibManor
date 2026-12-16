@@ -43,6 +43,7 @@ const IMPORT = "インポート";
 const PURCHASES = "購入履歴";
 const LOG = "ログ";
 const SETTINGS = "設定";
+export const WINDOWS_AV_SCAN_LABEL = "Windows のセキュリティ製品による追加検査（AMSI）";
 
 /** 設定の節の見出しと別の言い方。並びと id は `SETTINGS_NAV_ITEMS`。 */
 const SETTINGS_SECTIONS: Record<string, { title: string; keywords: readonly string[] }> = {
@@ -50,6 +51,7 @@ const SETTINGS_SECTIONS: Record<string, { title: string; keywords: readonly stri
   "settings-library": { title: "ライブラリ", keywords: ["ライブラリとダウンロード", "保存先", "自動整理", "リモート", "アセットの更新", "更新設定"] },
   "settings-booth": { title: "BOOTH の読み込み方", keywords: ["拡張機能", "内蔵ブラウザ", "両方", "読み込み方", "ペアリング"] },
   "settings-unity": { title: "Unity", keywords: ["unitypackage", "Unityで開く", "エディタ拡張"] },
+  "settings-security": { title: "セキュリティ", keywords: ["アセットの検査", "パッケージ検査", "セキュリティチェック"] },
   "settings-ai-agent": { title: "AI エージェント", keywords: ["MCP", "AI エージェント連携", "Claude Code", "Cursor", "権限"] },
   "settings-knowledge": { title: "対応表", keywords: ["対応表を編集", "同梱の対応表", "別名", "素体", "共通素体", "アバターを追加"] },
   "settings-data": { title: "アプリ情報", keywords: ["アプリ情報とデータ", "バージョン情報", "バージョン", "アップデート", "ライセンス", "使い方", "デバッグ", "メンテナンス"] },
@@ -160,15 +162,18 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-library", "settings-asset-updates-check", "今すぐ確認", ["更新確認", "アセットの更新"]),
   setting("settings-unity", "settings-unity-editor", "既定の Unity", ["Unity のバージョン", "エディタ", "Unityで開く"]),
   setting("settings-unity", "settings-unity-detect", "Unity を探す", ["Unity Hub", "参照", "検出"]),
-  ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")
-    ? [setting("settings-unity", "settings-unity-av-scan", "Windows のセキュリティ製品による追加検査", ["Defender", "AMSI", "ウイルス", "スキャン"])]
-    : []),
   setting("settings-unity", "settings-unity-bridge", "Unity の中から使う", ["エディタ拡張", "Tools", "ALCOM", "ユーザーパッケージ"]),
   setting("settings-unity", "settings-unity-bridge-folder", "エディタ拡張のフォルダ", ["ALCOM", "ユーザーパッケージ", "Unity 拡張", "フォルダを表示"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-about", "Unity の窓でできること", ["エディタ拡張", "サムネイルを撮影", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的"]),
+  setting("settings-security", "settings-security-inspection", "アセットの事前検査", ["Unity", "静的検査", "静的解析", "スクリプト", "DLL"]),
+  ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")
+    ? [setting("settings-security", "settings-unity-av-scan", WINDOWS_AV_SCAN_LABEL, ["Microsoft Defender", "マルウェア", "ウイルス", "スキャン"])]
+    : []),
+  setting("settings-security", "settings-security-confirmation", "インポート時の確認レベル", ["Unity", "厳格", "標準", "最小限", "警告"]),
+  setting("settings-security", "settings-security-prefetch", "バックグラウンドでの先読み", ["検査記録", "キャッシュ", "再検査", "比較"]),
   setting("settings-ai-agent", "settings-ai-agent-enable", "AI エージェント連携", ["MCP", "Claude Code", "Cursor", "エージェント"]),
   setting("settings-ai-agent", "settings-ai-agent-permissions", "AI エージェントの権限", ["MCP", "権限", "許可", "制限"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
   setting("settings-ai-agent", "settings-ai-agent-clients", "AI エージェントへの登録", ["MCP の設定", "SKILL", "Codex", "Claude Desktop", "Gemini", "Copilot"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),

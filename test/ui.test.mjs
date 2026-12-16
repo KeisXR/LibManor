@@ -183,21 +183,60 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => document.querySelector(".setup-screen .connection-state"));
         assert.match(document.querySelector(".setup-screen .connection-state .state-chip").textContent, /^(受信済み|受信待ち|受信できません)$/);
         await click(button("次へ", document.querySelector(".setup-screen")));
-        // 2 / 3: ダウンロードしたファイルの置き場所。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
+        // 2 / 4: ダウンロードしたファイルの置き場所。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
         const screen = () => document.querySelector(".setup-screen");
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         assert.ok(button("次へ", screen()).disabled, "next waits for an organizing choice");
         const routedBefore = (await api.settings()).routeDownloads;
+        const originalSettings = api.settings;
+        api.settings = async () => ({ ...await originalSettings(), windowsAvScanSupported: true });
         await click(button("あとで設定する", screen()));
         assert.equal((await api.settings()).routeDownloads, routedBefore, "skipping changes nothing");
-        // 3 / 3: 終了と起動の設定 → 「戻る」で 2 / 3 に戻って自動整理を保存できる。
-        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        // 3 / 4: セキュリティ。戻るだけでは保存しない。
+        await wait(() => screen()?.querySelector(".import-confirmation"));
+        const avToggle = () => screen()?.querySelector('.setup-av input[role="switch"]');
+        const toggleAv = () => act(async () => {
+          const input = avToggle();
+          const props = Object.keys(input).find((key) => key.startsWith("__reactProps$"));
+          input[props].onChange({ currentTarget: { checked: !input.checked } });
+        });
+        assert.equal(avToggle().checked, false);
+        await toggleAv();
+        assert.equal(avToggle().checked, true);
+        assert.equal((await api.settings()).windowsAvScan, false);
+        await click(button("厳格", screen()));
+        assert.equal((await api.settings()).importConfirmation, "standard");
         await click(button("戻る", screen()));
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         await wait(() => screen().querySelector('input[aria-label="ライブラリのフォルダ"]').value !== "");
         await click(button("ライブラリへ自動整理する", screen()));
         await click(button("次へ", screen()));
+        await wait(() => screen()?.querySelector(".import-confirmation"));
+        assert.equal(screen().querySelector('input[type="range"]').getAttribute("aria-valuetext"), "標準");
+        await click(button("厳格", screen()));
+        assert.match(screen().textContent, /Microsoft Defender.*サンプル提出/);
+        assert.equal(avToggle().checked, false);
+        await click(button("次へ", screen()));
         await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        assert.equal((await api.settings()).importConfirmation, "strict");
+        assert.equal((await api.settings()).windowsAvScan, false);
+        await click(button("戻る", screen()));
+        await wait(avToggle);
+        await toggleAv();
+        assert.equal((await api.settings()).windowsAvScan, false);
+        await click(button("次へ", screen()));
+        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        assert.equal((await api.settings()).windowsAvScan, true);
+        assert.equal((await api.settings()).importConfirmation, "strict");
+        api.settings = async () => ({ ...await originalSettings(), windowsAvScanSupported: false });
+        await click(button("戻る", screen()));
+        await wait(() => screen()?.querySelector(".import-confirmation"));
+        assert.equal(avToggle(), null);
+        assert.doesNotMatch(screen().textContent, /AMSI|サンプル提出/);
+        await click(button("次へ", screen()));
+        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        api.settings = originalSettings;
+        await api.updateSettings({ windowsAvScan: false, importConfirmation: "standard" });
         assert.equal((await api.settings()).routeDownloads, true, "the chosen organizing is saved");
         await click(button("あとで設定する", screen()));
         await wait(() => !document.querySelector(".setup-screen"));
@@ -340,7 +379,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(nav.querySelector('input[type="search"][aria-label="設定を検索"]'), "the settings search sits in the column");
       assert.equal(document.querySelector(".settings-page .settings-nav"), null, "no second list inside the page while the column fits");
       const buttons = [...nav.querySelectorAll("button[data-target]")];
-      assert.deepEqual(buttons.map((node) => node.textContent), ["一般", "ライブラリ", "BOOTH", "Unity", "AI エージェント", "対応表", "アプリ情報"]);
+      assert.deepEqual(buttons.map((node) => node.textContent), ["一般", "ライブラリ", "BOOTH", "Unity", "セキュリティ", "AI エージェント", "対応表", "アプリ情報"]);
       // 帯があふれたときだけ出る端のボタンは、キーボードの順番に入らない。
       for (const more of nav.querySelectorAll(".settings-nav-more")) assert.equal(more.getAttribute("tabindex"), "-1");
       for (const node of buttons) {
@@ -352,6 +391,10 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(nav.querySelectorAll("[aria-current]").length, 1);
       assert.equal(document.getElementById("settings-general").hidden, false, "initial category is visible");
       assert.equal(document.getElementById("settings-unity").hidden, true, "inactive categories stay hidden");
+      await click(buttons.find((node) => node.textContent === "セキュリティ"));
+      assert.equal(document.getElementById("settings-security").hidden, false);
+      assert.equal(document.getElementById("settings-unity").hidden, true);
+      assert.equal(nav.querySelector("[aria-current]").textContent, "セキュリティ");
       const debug = document.getElementById("settings-debug");
       assert.equal(debug.tagName, "DETAILS");
       assert.ok(!debug.hasAttribute("open"));

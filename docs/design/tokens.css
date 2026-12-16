@@ -131,6 +131,7 @@
   --line-accent: #a6361f;
   --line-selection: rgba(166, 54, 31, 0.55);
   --selection-outline: #7c808b;
+  --confirmation-thumb: 46px; /* インポート確認レベルの選択枠とドラッグ領域 */
   --accent-line: 2px;        /* 下線の太さ */
   --accent-bar: 3px;         /* 縦棒の幅（ナビ・設定のカテゴリ） */
   --accent-inset: var(--radius-sm); /* 下線の左右の余白。角丸の半径以上にして曲線に触れない */
@@ -140,6 +141,14 @@
 @media (prefers-color-scheme: dark) {
   :root { --line-accent: #d97757; --line-selection: rgba(217, 119, 87, 0.65); --selection-outline: #73737c; }
 }
+
+/* 確認レベルの選択枠と、目盛りを結ぶ直線 */
+.confirmation-thumb { border-color: var(--line-accent); }
+.confirmation-scale:has(input:focus-visible) .confirmation-thumb {
+  outline: 2px solid var(--line-accent); outline-offset: 3px;
+}
+.confirmation-scale button:focus-visible { outline: 2px solid var(--line-accent); }
+.confirmation-rail::after { background: var(--line-accent); }
 
 /* 直線の下線の書き方（例: 選択中のタブ）。left/right は角丸の内側、両端は縦棒と同じ丸み。
  * .tab.active { position: relative; }

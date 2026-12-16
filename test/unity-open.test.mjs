@@ -179,7 +179,21 @@ test("Unityで開く: Phase 2 inspection helpers stay fail-safe", async () => {
     assert.equal(unity.selectionNeedsConfirmation(normalized.packages, [0, 1]), true);
     assert.equal(unity.selectionNeedsConfirmation(normalized.packages, [0]), false);
 
-    // proceed のみ自動起動可。
+    const editor = {
+      ...normalized.packages[0], action: "review", level: "notice",
+      findings: [{ kind: "editor_script", label: "Editor", count: 1, paths: [], review: true }],
+    };
+    const withSkip = (skipReview, patch = {}) => unity.normalizePreparedPackages({
+      operationId: "op-skip", skipReview, packages: [normalized.packages[0], { ...editor, ...patch }],
+    });
+    assert.equal(unity.canAutoLaunchPrepared(withSkip(true)), true);
+    assert.equal(unity.canAutoLaunchPrepared(withSkip(undefined)), false);
+    assert.equal(withSkip("true"), null);
+    for (const patch of [{ action: "stop" }, { level: "high" }, { coverage: "partial" },
+      { avScan: "unavailable" }, { avScan: "review" }, { findings: [] }]) {
+      assert.equal(unity.canAutoLaunchPrepared(withSkip(true, patch)), false);
+    }
+    // 省略指定がなければ proceed のみ自動起動可。
     const cleanOnly = unity.normalizePreparedPackages({
       operationId: "op-2",
       packages: [{ name: "Dress.unitypackage", size: 100, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] }],

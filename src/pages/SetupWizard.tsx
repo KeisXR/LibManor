@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, openExternal } from "../api";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { useShell } from "../App";
+import { AV_SCAN_PRIVACY, CONFIRMATION_LIMITS, ImportConfirmation } from "../components/ImportConfirmation";
+import { claimWindowsAvHint } from "../unityOpen";
 import { BoothImportSettings } from "../components/BoothImportSettings";
 import { useModalFocus } from "../keyboard";
 import { isProgressEnded } from "../progress";
@@ -9,13 +11,13 @@ import type { ProgressBoard } from "../progress";
 import type { LibraryStats, Settings } from "../types";
 import { errorText } from "../ui";
 
-type Step = "intro" | "extension" | "storage" | "presence";
+type Step = "intro" | (typeof SETUP_STEPS)[number];
 
 /**
  * セットアップの手順の通し番号（紹介の画面は数えない）。
- * 初期設定の 3 画面を終えると、そのままインポート画面の初回 2 ステップガイド（取り込み・ファイル登録）へ進む。
+ * 初期設定の 4 画面を終えると、そのままインポート画面の初回 2 ステップガイド（取り込み・ファイル登録）へ進む。
  */
-export const SETUP_STEPS = ["extension", "storage", "presence"] as const;
+export const SETUP_STEPS = ["extension", "storage", "security", "presence"] as const;
 
 export function setupStepLabel(step: (typeof SETUP_STEPS)[number]): string {
   return `初回セットアップ · ${SETUP_STEPS.indexOf(step) + 1} / ${SETUP_STEPS.length}`;
@@ -84,6 +86,10 @@ export function SetupWizard({
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [storageFolder, setStorageFolder] = useState("");
   const [routeChoice, setRouteChoice] = useState<"unset" | "on" | "off">("unset");
+  const [security, setSecurity] = useState<Settings | null>(null);
+  const [level, setLevel] = useState<Settings["importConfirmation"]>("standard");
+  const [windowsAvScan, setWindowsAvScan] = useState(false);
+  const [securityBusy, setSecurityBusy] = useState(false);
   const [storageBusy, setStorageBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -132,6 +138,20 @@ export function SetupWizard({
     };
   }, [step]);
 
+  useEffect(() => {
+    if (step !== "security") return;
+    let alive = true;
+    void api.settings().then((saved) => {
+      if (!alive) return;
+      setSecurity(saved);
+      setLevel(saved.importConfirmation);
+      setWindowsAvScan(saved.windowsAvScan);
+    }, (err: unknown) => {
+      if (alive) setMessage(errorText(err));
+    });
+    return () => { alive = false; };
+  }, [step]);
+
   // 終了と起動の手順に入ったら、すでに有効化されている常駐・自動起動の設定を初期選択に反映する。
   useEffect(() => {
     if (step !== "presence") return;
@@ -155,6 +175,7 @@ export function SetupWizard({
 
   function moveTo(next: Step) {
     setMessage("");
+    setSecurity(null);
     setStep(next);
   }
 
@@ -198,11 +219,34 @@ export function SetupWizard({
           (err: unknown) => fail(errorText(err)),
         );
       }
-      moveTo("presence");
+      moveTo("security");
     } catch (err) {
       setMessage(errorText(err));
     } finally {
       setStorageBusy(false);
+    }
+  }
+
+  async function finishSecurity() {
+    if (!security || securityBusy) return;
+    setSecurityBusy(true);
+    setMessage("");
+    try {
+      const patch: Partial<Settings> = {};
+      if (level !== security.importConfirmation) patch.importConfirmation = level;
+      if (security.windowsAvScanSupported && windowsAvScan !== security.windowsAvScan) {
+        patch.windowsAvScan = windowsAvScan;
+      }
+      if (Object.keys(patch).length) {
+        await api.updateSettings(patch);
+        onRefresh();
+      }
+      if (security.windowsAvScanSupported) claimWindowsAvHint();
+      moveTo("presence");
+    } catch (err) {
+      setMessage(errorText(err));
+    } finally {
+      setSecurityBusy(false);
     }
   }
 
@@ -260,7 +304,7 @@ export function SetupWizard({
       >
         <div className="setup-card-head">
           <p className="meta">{step === "intro" ? "初回セットアップ" : setupStepLabel(step)}</p>
-          <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
+          <button className="button secondary setup-dismiss-button" type="button" disabled={securityBusy} onClick={() => void dismissSetup()}>
             セットアップを閉じる
           </button>
         </div>
@@ -271,7 +315,7 @@ export function SetupWizard({
               ? "BOOTH の購入リストをどう取り込みますか？"
               : step === "storage"
                 ? "ダウンロードしたファイルの置き場所"
-                : "終了と起動の設定"}
+                : step === "security" ? "Unity に渡す前のセキュリティ" : "終了と起動の設定"}
         </h1>
         {step === "intro" && <>
           <p>BOOTH の購入リストをもとに、手元のアセットをアバターごとに整理できるアプリです。最初に次の流れで準備します。</p>
@@ -364,7 +408,7 @@ export function SetupWizard({
             {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
               <button className="button secondary" type="button" onClick={() => moveTo("extension")}>戻る</button>
-              <button className="button secondary" type="button" disabled={storageBusy} onClick={() => moveTo("presence")}>
+              <button className="button secondary" type="button" disabled={storageBusy} onClick={() => moveTo("security")}>
                 あとで設定する
               </button>
               <button className="button primary" type="button" disabled={routeChoice === "unset" || storageBusy} onClick={() => void finishStorage()}>
@@ -373,6 +417,36 @@ export function SetupWizard({
             </div>
           </>
         )}
+        {step === "security" && <>
+          {security && (
+            <div className="setup-security">
+              <strong>インポート時の確認レベル</strong>
+              <p className="meta">{CONFIRMATION_LIMITS}</p>
+              <ImportConfirmation windows={security.windowsAvScanSupported} value={level} onChange={setLevel} disabled={securityBusy} />
+              {security.windowsAvScanSupported && <>
+                <label className="setup-av switch-label">
+                  <span className="setting-label-line">
+                    <strong>Windows の追加検査（AMSI）</strong>
+                    <span className="badge">推奨</span>
+                  </span>
+                  <span className="setup-av-state" aria-hidden="true">{windowsAvScan ? "オン" : "オフ"}</span>
+                  <input type="checkbox" role="switch" aria-label="Windows の追加検査（AMSI）"
+                    aria-describedby="setup-av-help setup-av-privacy" disabled={securityBusy}
+                    checked={windowsAvScan} onChange={(e) => setWindowsAvScan(e.currentTarget.checked)} />
+                </label>
+                <p id="setup-av-help">Unity に渡す前に、Microsoft Defender などでスクリプトや DLL の中身を検査します。</p>
+                <p className="note-strong" id="setup-av-privacy">{AV_SCAN_PRIVACY} ファイル名は匿名化しますが、中身はそのまま渡します。</p>
+                <p className="meta">有効にする前に、購入した素材の利用規約と製品の設定をご確認ください。</p>
+              </>}
+              <p className="meta">「次へ」で保存します。あとから「設定 → セキュリティ」で変更できます。</p>
+            </div>
+          )}
+          {message && <p className="note-strong error-text" role="alert">{message}</p>}
+          <div className="row-actions setup-actions">
+            <button className="button secondary" type="button" disabled={securityBusy} onClick={() => moveTo("storage")}>戻る</button>
+            <button className="button primary" type="button" disabled={!security || securityBusy} onClick={() => void finishSecurity()}>次へ</button>
+          </div>
+        </>}
         {step === "presence" && (
           <>
             <p>最後に、ウィンドウを閉じたときの動きと自動起動を選びます。あとから「設定 → 一般」で変えられます。</p>
@@ -426,7 +500,7 @@ export function SetupWizard({
             <p className="meta">使い方ガイドとセットアップの再表示は「設定 → アプリ情報 → 使い方」から開けます。</p>
             {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button secondary" type="button" onClick={() => moveTo("storage")}>戻る</button>
+              <button className="button secondary" type="button" onClick={() => moveTo("security")}>戻る</button>
               <button className="button secondary" type="button" onClick={() => void chooseLater()}>
                 あとで設定する
               </button>

@@ -180,6 +180,7 @@ const store: Store = {
     backgroundSupported: true,
     windowsAvScanSupported: typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent),
     windowsAvScan: false,
+    importConfirmation: "standard",
     backgroundMode: false,
     launchAtLogin: false,
     classificationDismissedVersion: 0,

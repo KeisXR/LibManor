@@ -1,6 +1,18 @@
 //! Settings rows: the settings screen, bookmarks, the pairing code, and small state values.
 use super::*;
 
+use crate::model::ImportConfirmation;
+
+const IMPORT_CONFIRMATION: &str = "import_confirmation";
+
+pub(crate) fn import_confirmation(connection: &Connection) -> Result<ImportConfirmation, String> {
+    Ok(match setting(connection, IMPORT_CONFIRMATION)?.as_deref() {
+        None | Some("standard") => ImportConfirmation::Standard,
+        Some("minimal") => ImportConfirmation::Minimal,
+        _ => ImportConfirmation::Strict,
+    })
+}
+
 const WINDOWS_AV_SCAN: &str = "windows_av_scan";
 
 /// 既定はオフ。未設定や壊れた設定を追加検査への同意として扱わない。
@@ -18,6 +30,7 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         setting(connection, "launch_at_login")?.as_deref() == Some("1"),
     );
     Ok(Settings {
+        import_confirmation: import_confirmation(connection)?,
         confidence_threshold: threshold,
         library_folder: setting(connection, "library_folder")?.unwrap_or_default(),
         builtin_browser: setting(connection, "builtin_browser")?.as_deref() == Some("1"),
@@ -142,7 +155,7 @@ pub(crate) fn update_settings(
         connection,
         &input,
         patch.library_folder.is_some() || patch.route_downloads == Some(true),
-        patch.windows_av_scan,
+        Some(patch),
     )?;
     settings(connection)
 }
@@ -151,8 +164,9 @@ pub(super) fn save_settings_values(
     connection: &Connection,
     input: &SettingsInput,
     validate_library: bool,
-    windows_av_scan_patch: Option<bool>,
+    patch: Option<&SettingsPatch>,
 ) -> Result<(), String> {
+    let windows_av_scan_patch = patch.and_then(|p| p.windows_av_scan);
     if !cfg!(windows) && windows_av_scan_patch == Some(true) {
         return Err("セキュリティ製品による追加検査は Windows 専用です".into());
     }
@@ -201,6 +215,14 @@ pub(super) fn save_settings_values(
     }
     let tx = connection.unchecked_transaction().sql()?;
     let connection = &tx;
+    if let Some(level) = patch.and_then(|p| p.import_confirmation) {
+        let value = match level {
+            ImportConfirmation::Strict => "strict",
+            ImportConfirmation::Standard => "standard",
+            ImportConfirmation::Minimal => "minimal",
+        };
+        set_setting(connection, IMPORT_CONFIRMATION, value)?;
+    }
     if let Some(enabled) = windows_av_scan_patch {
         set_setting(connection, WINDOWS_AV_SCAN, if enabled { "1" } else { "0" })?;
     }
@@ -523,6 +545,31 @@ pub(crate) fn set_setting(connection: &Connection, key: &str, value: &str) -> Re
 mod tests {
     use crate::db::{open_memory, update_settings};
     use crate::model::SettingsPatch;
+
+    #[test]
+    fn import_confirmation_is_independent_of_antivirus_consent() {
+        use super::ImportConfirmation::*;
+        let db = open_memory().unwrap();
+        assert_eq!(super::import_confirmation(&db).unwrap(), Standard);
+        for level in [Minimal, Strict, Standard] {
+            let patch: SettingsPatch =
+                serde_json::from_value(serde_json::json!({"importConfirmation": level})).unwrap();
+            let saved = update_settings(&db, &patch).unwrap();
+            assert_eq!(saved.import_confirmation, level);
+            assert!(!saved.windows_av_scan);
+            assert_eq!(
+                update_settings(&db, &Default::default())
+                    .unwrap()
+                    .import_confirmation,
+                level
+            );
+        }
+        assert!(
+            serde_json::from_str::<SettingsPatch>(r#"{"importConfirmation":"never"}"#).is_err()
+        );
+        super::set_setting(&db, super::IMPORT_CONFIRMATION, "invalid").unwrap();
+        assert_eq!(super::import_confirmation(&db).unwrap(), Strict);
+    }
 
     #[test]
     fn windows_av_scan_only_changes_by_explicit_opt_in() {

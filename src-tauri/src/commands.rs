@@ -798,6 +798,14 @@ fn apply_presence_on_ui(
         .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
 }
 
+pub(crate) fn import_confirmation(
+    app: &AppHandle,
+) -> Result<crate::model::ImportConfirmation, String> {
+    let state = app.state::<AppState>();
+    let connection = db(&state)?;
+    db::import_confirmation(&connection)
+}
+
 pub(crate) fn windows_av_enabled(app: &AppHandle) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let connection = db(&state)?;
@@ -826,7 +834,9 @@ pub fn update_settings(
             db::update_settings(&connection, &patch)?,
         )
     };
-    if before.windows_av_scan != saved.windows_av_scan {
+    if before.windows_av_scan != saved.windows_av_scan
+        || before.import_confirmation != saved.import_confirmation
+    {
         app.state::<Registry>().invalidate_scans();
     }
     if before.browser_force_dark != saved.browser_force_dark {

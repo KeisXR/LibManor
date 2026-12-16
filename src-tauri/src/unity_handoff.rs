@@ -68,6 +68,7 @@ pub(crate) enum Coverage {
 }
 
 use crate::av::AvScan;
+use crate::model::ImportConfirmation;
 
 #[derive(Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +86,7 @@ pub(crate) struct Report {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Review {
+    skip_review: bool,
     operation_id: String,
     pub packages: Vec<Report>,
 }
@@ -103,6 +105,7 @@ struct Item {
 }
 
 pub(crate) struct Batch {
+    skip_review: bool,
     root: TempDir,
     items: Vec<Item>,
     pub(crate) destination: Option<commands::Destination>,
@@ -409,7 +412,52 @@ impl Report {
     }
 }
 
+impl Report {
+    // 検査結果・キャッシュを変えず、対話操作の確認画面だけを省く。未知の要確認は必ず表示する。
+    fn allows_automatic_handoff(&self, mode: ImportConfirmation) -> bool {
+        if self.coverage != Coverage::Complete
+            || !matches!(
+                self.av_scan,
+                AvScan::Disabled
+                    | AvScan::Unsupported
+                    | AvScan::NoTargets
+                    | AvScan::Clean
+                    | AvScan::NotDetected
+            )
+        {
+            return false;
+        }
+        match (self.action, self.level) {
+            (Action::Proceed, Level::Info) => !self.findings.iter().any(|f| f.review),
+            (Action::Review, Level::Notice) if mode != ImportConfirmation::Strict => {
+                let mut known_reason = false;
+                for finding in self.findings.iter().filter(|f| f.review) {
+                    match finding.kind.as_str() {
+                        "editor_script" | "assembly_editor" | "edit_callback"
+                        | "build_callback" => {}
+                        "network" | "network_response" | "local_network" | "file_read"
+                        | "file_change"
+                            if mode == ImportConfirmation::Minimal => {}
+                        _ => return false,
+                    }
+                    known_reason = true;
+                }
+                known_reason
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Batch {
+    fn apply_interactive_policy(&mut self, mode: ImportConfirmation) {
+        self.skip_review = self.items.iter().any(|i| i.report.action == Action::Review)
+            && self
+                .items
+                .iter()
+                .all(|i| i.report.allows_automatic_handoff(mode));
+    }
+
     fn reports(&self) -> Result<Vec<Report>, String> {
         let refs = self.items.iter().map(|i| &i.report).collect::<Vec<_>>();
         if json_size(&refs)? >= REPORT_BYTES {
@@ -438,7 +486,11 @@ impl Batch {
             if item.sent || item.report.action == Action::Stop || item.file.sha256.is_empty() {
                 return Err(EXPIRED.into());
             }
-            if item.report.action == Action::Review && !confirmed && self.remaining.is_none() {
+            if item.report.action == Action::Review
+                && !confirmed
+                && self.remaining.is_none()
+                && !(self.skip_review && indices.len() == self.items.len())
+            {
                 return Err("検査結果を確認してから渡してください".into());
             }
         }
@@ -672,8 +724,10 @@ impl Registry {
         let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
         let job = pending.get_mut(&id).ok_or(STOPPED)?;
         job.expires = batch.deadline;
+        let skip_review = batch.skip_review;
         job.ready = Some(batch);
         Ok(Review {
+            skip_review,
             operation_id: id,
             packages,
         })
@@ -778,7 +832,9 @@ pub(crate) fn review(
             }
             Owner::Extension(_) => None,
         };
+        let mode = commands::import_confirmation(app)?;
         let mut batch = prepare(app, files, booth_id, cancelled, &progress)?;
+        batch.apply_interactive_policy(mode);
         batch.destination = destination;
         Ok(batch)
     })();
@@ -976,6 +1032,7 @@ fn prepare_with_index(
         return Err(STOPPED.into());
     }
     Ok(Batch {
+        skip_review: false,
         root: work,
         items,
         destination: None,
@@ -1296,6 +1353,140 @@ mod tests {
             Default::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn confirmation_mode_only_skips_known_complete_interactive_batches() {
+        use ImportConfirmation::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut batch = make_batch(dir.path(), &["Assets/a.png", "Assets/b.png"]);
+        let r = &mut batch.items[1].report;
+        r.action = Action::Review;
+        r.level = Level::Notice;
+        r.findings = vec![package_security::Finding {
+            kind: "editor_script".into(),
+            label: "editor".into(),
+            count: 1,
+            paths: vec![],
+            review: true,
+        }];
+        for (kind, standard, minimal) in [
+            ("editor_script", true, true),
+            ("assembly_editor", true, true),
+            ("edit_callback", true, true),
+            ("build_callback", true, true),
+            ("network", false, true),
+            ("network_response", false, true),
+            ("local_network", false, true),
+            ("file_read", false, true),
+            ("file_change", false, true),
+            ("dll", false, false),
+            ("native_plugin", false, false),
+            ("editor_reload", false, false),
+            ("package_import", false, false),
+            ("executable", false, false),
+            ("unknown", false, false),
+        ] {
+            r.findings[0].kind = kind.into();
+            assert!(!r.allows_automatic_handoff(Strict));
+            assert_eq!(r.allows_automatic_handoff(Standard), standard, "{kind}");
+            assert_eq!(r.allows_automatic_handoff(Minimal), minimal, "{kind}");
+        }
+        r.findings[0].kind = "editor_script".into();
+        for av in [
+            AvScan::Partial,
+            AvScan::Unavailable,
+            AvScan::Review,
+            AvScan::Detected,
+            AvScan::Blocked,
+        ] {
+            r.av_scan = av;
+            assert!(!r.allows_automatic_handoff(Minimal));
+        }
+        r.av_scan = AvScan::NotDetected;
+        r.coverage = Coverage::Partial;
+        assert!(!r.allows_automatic_handoff(Minimal));
+        r.coverage = Coverage::Complete;
+        r.level = Level::High;
+        assert!(!r.allows_automatic_handoff(Minimal));
+        r.level = Level::Notice;
+        batch.apply_interactive_policy(Standard);
+        assert!(batch.check_selection(&[0, 1], false).is_ok());
+        assert!(batch.check_selection(&[1], false).is_err());
+        assert!(batch.unattended().is_err());
+        assert_eq!(batch.items[1].report.action, Action::Review);
+        batch.items[0].report.action = Action::Stop;
+        batch.apply_interactive_policy(Minimal);
+        assert!(!batch.skip_review);
+        assert!(batch.check_selection(&[1], false).is_err());
+        assert!(batch.check_selection(&[0, 1], true).is_err());
+    }
+
+    #[test]
+    fn interactive_skip_is_bound_to_the_inspection_and_revoked_on_settings_change() {
+        use ImportConfirmation::*;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("editor.unitypackage");
+        let registry = Registry::default();
+        for (code, mode, skip) in [
+            ("class Helper {}", Strict, false),
+            ("class Helper {}", Standard, true),
+            (
+                "class Helper { void Save() { File.WriteAllText(path, text); } }",
+                Standard,
+                false,
+            ),
+            (
+                "class Helper { void Save() { File.WriteAllText(path, text); } }",
+                Minimal,
+                true,
+            ),
+            (
+                "class Helper { void Open() { Process.Start(path); } }",
+                Minimal,
+                false,
+            ),
+        ] {
+            fs::write(
+                &file,
+                package(&[(guid(1), "Assets/Editor/Helper.cs", Some(code.as_bytes()))]),
+            )
+            .unwrap();
+            for owner in [
+                Owner::Desktop(LaunchMode::Unity, None),
+                Owner::Extension("test".into()),
+            ] {
+                let (id, cancelled) = registry.start(owner.clone(), None).unwrap();
+                let mut batch = prepare_in(
+                    dir.path().to_str().unwrap(),
+                    "",
+                    &dir.path().join("cache"),
+                    "",
+                    &[(file.display().to_string(), vec![String::new()])],
+                    cancelled,
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+                batch.apply_interactive_policy(mode);
+                assert!(batch.unattended().is_err());
+                let review = registry.finish(id.clone(), Ok(batch)).unwrap();
+                let json = serde_json::to_value(review).unwrap();
+                assert_eq!(json["skipReview"], skip, "{code}, {mode:?}: {json}");
+                assert_eq!(json["packages"][0]["action"], "review");
+                if skip && matches!(owner, Owner::Desktop(..)) {
+                    registry.invalidate_scans();
+                    assert!(registry.take(&id, &owner, &[0], false).is_err());
+                } else {
+                    let result = registry.take(&id, &owner, &[0], false);
+                    assert_eq!(result.is_ok(), skip);
+                    if !skip {
+                        assert!(registry.take(&id, &owner, &[0], true).is_ok());
+                    }
+                }
+                registry.cancel(&id, &owner);
+            }
+        }
     }
 
     #[test]

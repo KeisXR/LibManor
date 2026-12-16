@@ -18,6 +18,7 @@ import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { AssetsPage } from "./pages/AssetsPage";
 import { SearchPage } from "./pages/SearchPage";
 import { PurchasesPage } from "./pages/PurchasesPage";
+import { claimWindowsAvHint } from "./unityOpen";
 import { SetupWizard, classificationRunning, setupLanding } from "./pages/SetupWizard";
 import { AvatarGenreColumn, GenreColumn } from "./components/GenreColumn";
 import { SettingsRail } from "./components/SettingsNav";
@@ -359,7 +360,15 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    api.settings().then(
+    const settings = api.settings();
+    const setup = api.setupStatus();
+    void Promise.all([settings, setup]).then(([saved, status]) => {
+      if (cancelled || !status.complete || !saved.windowsAvScanSupported || saved.windowsAvScan || !claimWindowsAvHint()) return;
+      notify("Windows の追加検査（AMSI）を利用できます。外部へのサンプル提出に関する注意点を確認してから有効にしてください。", {
+        label: "セキュリティ設定へ", run: () => openSettingsSection("settings-unity-av-scan"),
+      }, { persist: true });
+    }, () => undefined);
+    settings.then(
       (value) => {
         if (!cancelled) {
           setBuiltinBrowser(value.builtinBrowser);
@@ -370,7 +379,7 @@ export default function App() {
         if (!cancelled) setBuiltinBrowser(false);
       },
     );
-    api.setupStatus().then(
+    setup.then(
       (value) => {
         if (!cancelled) setSetupComplete(value.complete);
       },
@@ -381,7 +390,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, notify]);
 
   // 「プロジェクト同期」（既定オフ）。オンのときだけサイドバーに出す。null はまだ読んでいない。
   const [projectSyncEnabled, setProjectSyncEnabled] = useState<boolean | null>(null);

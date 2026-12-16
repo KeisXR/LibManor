@@ -606,6 +606,8 @@ namespace VRCLibMan.Editor
         public int importProtocol;
         public string requestId;
         public string operationId;
+        // 旧アプリでは false。検査結果とは別に、この操作全体での確認省略だけを伝える。
+        public bool skipReview;
         public InspectPackage[] packages;
     }
 

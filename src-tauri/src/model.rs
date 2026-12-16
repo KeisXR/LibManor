@@ -310,9 +310,18 @@ pub struct ExtensionLink {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportConfirmation {
+    Strict,
+    Standard,
+    Minimal,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    pub import_confirmation: ImportConfirmation,
     pub confidence_threshold: f64,
     pub library_folder: String,
     pub builtin_browser: bool,
@@ -411,6 +420,7 @@ fn default_browser_auto_register() -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
+    pub import_confirmation: Option<ImportConfirmation>,
     /// 明示されたときだけ、ほかの設定と同じトランザクションで保存する。
     pub windows_av_scan: Option<bool>,
     pub confidence_threshold: Option<f64>,
