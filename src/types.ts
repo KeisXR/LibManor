@@ -73,6 +73,9 @@ export interface DownloadView {
   localPath: string | null;
   remotePath: string | null;
   downloadableId?: string | null;
+  accountId?: string | null;
+  accountColor?: BoothAccountColor | null;
+  accountName?: string | null;
   isNew?: boolean;
   superseded?: boolean;
 }
@@ -457,6 +460,38 @@ export interface BrowserDiagnostic {
   text: string;
 }
 
+export type BoothAccountColor = "blue" | "amber" | "purple" | "green" | "teal";
+
+export const BOOTH_ACCOUNT_COLORS: readonly BoothAccountColor[] = ["blue", "amber", "purple", "green", "teal"];
+
+export const BOOTH_ACCOUNT_COLOR_LABEL: Record<BoothAccountColor, string> = {
+  blue: "青",
+  amber: "琥珀",
+  purple: "紫",
+  green: "緑",
+  teal: "青緑",
+};
+
+export interface BoothAccountInfo {
+  id: string;
+  label: string;
+  name: string;
+  color: BoothAccountColor;
+  displayName: string;
+  avatarUrl: string;
+  isDefault: boolean;
+  libraryWalkComplete: boolean;
+  purchaseHistoryComplete: boolean;
+  lastLibraryImportAt: string | null;
+  lastPurchaseImportAt: string | null;
+  sortOrder: number;
+}
+
+export interface BoothAccountsState {
+  defaultAccountId: string;
+  accounts: BoothAccountInfo[];
+}
+
 export interface BoothAccount {
   loggedIn: boolean;
   displayName: string;
@@ -547,6 +582,9 @@ export interface PurchaseOrderView {
   giftOverride: boolean | null;
   detailRead: boolean;
   source: string;
+  accountId?: string | null;
+  accountColor?: BoothAccountColor | null;
+  accountName?: string | null;
   title: string;
   items: PurchaseItemView[];
 }
@@ -724,6 +762,9 @@ export interface BoothFileStatus {
   received?: number | null;
   /** 受け取り中で、大きさが分かるときだけ、全体のバイト数。 */
   total?: number | null;
+  /** この受け取りを行った BOOTH アカウント枠 ID と世代。 */
+  accountId?: string | null;
+  generation?: number | null;
 }
 
 export interface ManagedProduct {
@@ -806,6 +847,10 @@ export interface BrowserTab {
   zoomFactor: number;
   /** Which panel or window currently shows this page. Omitted only by older callers. */
   hostId?: string;
+  /** BOOTH account slot owning this container tab. */
+  accountId?: string;
+  accountColor?: BoothAccountColor | null;
+  accountName?: string | null;
 }
 /** Where the browser pages are shown: their own window, the main window's right panel, or nowhere. */
 export type BrowserHostKind = "window" | "panel";
@@ -1224,4 +1269,7 @@ export interface AssetUpdateTarget {
   variation: string;
   filename: string;
   title: string;
+  accountId?: string | null;
+  downloadableId?: string | null;
+  generation?: number | null;
 }

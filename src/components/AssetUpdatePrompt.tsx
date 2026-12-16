@@ -1,7 +1,10 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useOptionalShell } from "../App";
 import { useModalFocus } from "../keyboard";
+import { pickVanishedBatch, vanishedKey } from "../downloads";
 import { useDownloads } from "../useDownloads";
+import type { BoothAccountColor } from "../types";
 
 /**
  * BOOTH に無かったファイル（作者の差し替えで古いダウンロード番号が無くなった）を、
@@ -9,17 +12,28 @@ import { useDownloads } from "../useDownloads";
  * 振る舞いは docs/asset-update-log.md の「ダウンロードしたいファイルが BOOTH に無いとき」。
  */
 export function AssetUpdatePrompt() {
+  const shell = useOptionalShell();
   const { vanished, updateVanished, dismissVanished } = useDownloads();
   const current = vanished[0];
   if (!current || typeof document === "undefined") return null;
-  const itemKey = `${current.boothId}\u001f${current.variation}\u001f${current.filename}`;
+  const itemKey = vanishedKey(current);
+  const batch = pickVanishedBatch(vanished, true);
+  const boothAccounts = shell?.boothAccounts ?? null;
+  const accountSlot =
+    boothAccounts && boothAccounts.accounts.length > 1 && current.accountId
+      ? boothAccounts.accounts.find((slot) => slot.id === current.accountId) ?? null
+      : null;
   return (
     <PromptBox
       itemKey={itemKey}
       title={current.title}
       filename={current.filename}
       variation={current.variation}
+      accountColor={accountSlot?.color ?? null}
+      accountName={accountSlot?.name ?? null}
       others={vanished.length - 1}
+      batchCount={batch.chosen.length}
+      hasOtherAccounts={batch.remaining.length > 0}
       onUpdate={() => updateVanished(false)}
       onUpdateAll={() => updateVanished(true)}
       onClose={() => dismissVanished(false)}
@@ -33,7 +47,11 @@ function PromptBox({
   title,
   filename,
   variation,
+  accountColor,
+  accountName,
   others,
+  batchCount,
+  hasOtherAccounts,
   onUpdate,
   onUpdateAll,
   onClose,
@@ -43,7 +61,11 @@ function PromptBox({
   title?: string;
   filename: string;
   variation: string;
+  accountColor: BoothAccountColor | null;
+  accountName: string | null;
   others: number;
+  batchCount: number;
+  hasOtherAccounts: boolean;
   onUpdate: () => void;
   onUpdateAll: () => void;
   onClose: () => void;
@@ -87,6 +109,12 @@ function PromptBox({
           {title && <strong>{title}</strong>}
           <span className="download-name">{filename}</span>
           {variation && <span className="meta">{variation}</span>}
+          {accountColor && accountName && (
+            <span className="account-tag" title={`アカウント: ${accountName}`}>
+              <span className="account-color-dot" data-account-color={accountColor} aria-hidden="true" />
+              <span>{accountName}</span>
+            </span>
+          )}
         </p>
         <p className="meta">
           このファイルは BOOTH にありません。商品が更新されて、ファイルが差し替えられた可能性があります。
@@ -97,9 +125,9 @@ function PromptBox({
           <button className="button primary" type="button" onClick={onUpdate}>
             更新する
           </button>
-          {others > 0 && (
+          {batchCount > 1 && (
             <button className="button secondary" type="button" onClick={onUpdateAll}>
-              すべて更新する（{others + 1}件）
+              {hasOtherAccounts ? `同じアカウントをすべて更新（${batchCount}件）` : `すべて更新する（${batchCount}件）`}
             </button>
           )}
           <button className="button secondary" type="button" onClick={onClose}>

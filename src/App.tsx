@@ -1,6 +1,15 @@
 import { useAssetUpdateNotice } from "./useAssetUpdateNotice";
 import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, appVersion, isTauri, listenBoothUsed, listenProgress, onRefresh } from "./api";
+import {
+  api,
+  appVersion,
+  isTauri,
+  listenBoothAccountNotice,
+  listenBoothAccountsChanged,
+  listenBoothUsed,
+  listenProgress,
+  onRefresh,
+} from "./api";
 import { AvatarsPage } from "./pages/AvatarsPage";
 import { AvatarDetailPage } from "./pages/AvatarDetailPage";
 import { ImportPage } from "./pages/ImportPage";
@@ -38,7 +47,7 @@ import { sidebarAvatarCurrent } from "./sidebarAvatars";
 import { useUnityOpen, type UnityOpenTarget } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
-import type { AssetUpdateStatus, LibraryStats } from "./types";
+import type { AssetUpdateStatus, BoothAccountsState, LibraryStats } from "./types";
 import {
   EMPTY_PROGRESS,
   applyProgress,
@@ -102,7 +111,11 @@ interface ShellValue {
   notify: (message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => void;
   fail: (message: string) => void;
   builtinBrowser: boolean;
+  accountView?: AccountSnapshot;
   refreshAccount: () => void;
+  markAccountLoggedOut?: (accountId?: string | null) => void;
+  boothAccounts?: BoothAccountsState | null;
+  refreshBoothAccounts?: () => void;
   workInProgress: boolean;
   /** 進行中・直近の仕事の進捗（裏で動く仕事を含む）。 */
   progressBoard?: ProgressBoard;
@@ -199,6 +212,13 @@ function readRoute(hash: string): Route {
   return { page: "avatars" };
 }
 
+function accountsDisplaySignature(state: BoothAccountsState | null): string {
+  if (!state) return "";
+  return `${state.accounts.length}|${state.accounts
+    .map((a) => `${a.id}:${a.name}:${a.color}:${a.isDefault ? 1 : 0}:${a.libraryWalkComplete ? 1 : 0}`)
+    .join(",")}`;
+}
+
 export default function App() {
   const [version, setVersion] = useState("");
   useEffect(() => { void appVersion().then(setVersion, () => setVersion("未確認")); }, []);
@@ -230,6 +250,8 @@ export default function App() {
   // unmount the input mid-composition and drop the text being converted.
   const searchComposing = useRef(false);
   const [builtinBrowser, setBuiltinBrowser] = useState(false);
+  const [boothAccounts, setBoothAccounts] = useState<BoothAccountsState | null>(null);
+  const accountsSigRef = useRef<string | null>(null);
   const [accountView, setAccountView] = useState<AccountSnapshot>(checkingAccount());
   const accountReload = useRef<() => void>(() => {});
   const accountGeneration = useRef(0);
@@ -457,16 +479,82 @@ export default function App() {
     accountReload.current();
   }, []);
 
+  const refreshBoothAccounts = useCallback(() => {
+    void api.boothAccounts().then(
+      (state) => {
+        accountsSigRef.current = accountsDisplaySignature(state);
+        setBoothAccounts(state);
+      },
+      () => {},
+    );
+  }, []);
+
+  const loadedDefaultAccountId = boothAccounts?.defaultAccountId ?? null;
+  const defaultAccountId = loadedDefaultAccountId ?? "default";
+
+  const markAccountLoggedOut = useCallback(
+    (accountId?: string | null) => {
+      if (!accountId || accountId === defaultAccountId) {
+        accountGeneration.current += 1;
+        setAccountView(accountAfterLogout());
+      }
+    },
+    [defaultAccountId],
+  );
+
   useEffect(() => {
     if (!builtinBrowser) {
+      accountsSigRef.current = null;
+      setBoothAccounts(null);
+      return;
+    }
+    let alive = true;
+    void api.boothAccounts().then(
+      (state) => {
+        if (alive) {
+          accountsSigRef.current = accountsDisplaySignature(state);
+          setBoothAccounts(state);
+        }
+      },
+      () => {},
+    );
+    let stopChanged = () => undefined as void;
+    let stopNotice = () => undefined as void;
+    void listenBoothAccountsChanged((state) => {
+      if (!alive) return;
+      const nextSig = accountsDisplaySignature(state);
+      const changed = accountsSigRef.current !== null && accountsSigRef.current !== nextSig;
+      accountsSigRef.current = nextSig;
+      setBoothAccounts(state);
+      if (changed) refresh();
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stopChanged = unlisten;
+    });
+    void listenBoothAccountNotice((message) => {
+      if (alive && message) notify(message, undefined, { persist: true });
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stopNotice = unlisten;
+    });
+    return () => {
+      alive = false;
+      stopChanged();
+      stopNotice();
+    };
+  }, [builtinBrowser, notify, refresh]);
+
+  useEffect(() => {
+    if (!builtinBrowser || !loadedDefaultAccountId) {
       accountReload.current = () => {};
       setAccountView(checkingAccount());
       return;
     }
     let alive = true;
+    setAccountView(checkingAccount());
     const load = () => {
       const ticket = ++accountGeneration.current;
-      void api.boothAccount().then(
+      void api.boothAccount(loadedDefaultAccountId).then(
         (value) => {
           if (!alive) return;
           setAccountView((previous) =>
@@ -484,8 +572,13 @@ export default function App() {
     accountReload.current = load;
     load();
     let stop = () => undefined as void;
-    void listenBoothUsed(() => {
-      if (alive) load();
+    void listenBoothUsed((usedAccountId) => {
+      if (!alive) return;
+      if (!usedAccountId || usedAccountId === loadedDefaultAccountId) {
+        load();
+      } else {
+        void api.boothAccount(usedAccountId).catch(() => undefined);
+      }
     }).then((unlisten) => {
       if (!alive) unlisten();
       else stop = unlisten;
@@ -495,10 +588,17 @@ export default function App() {
       accountReload.current = () => {};
       stop();
     };
-  }, [builtinBrowser]);
+  }, [builtinBrowser, loadedDefaultAccountId]);
 
   const unityOpen = useUnityOpen({ notify, fail });
-  const downloads = useDownloadBoard({ notify, fail, resolveFailure, refresh, openInUnity: unityOpen.open });
+  const downloads = useDownloadBoard({
+    notify,
+    fail,
+    resolveFailure,
+    refresh,
+    openInUnity: unityOpen.open,
+    defaultAccountId: loadedDefaultAccountId,
+  });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const strip = progressStrip(progressBoard);
@@ -527,8 +627,43 @@ export default function App() {
     [assetUpdate.status, assetUpdate.running, assetUpdate.run, assetUpdate.refresh],
   );
   const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible, assetUpdate: assetUpdateValue, openInUnity: unityOpen.open }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible, assetUpdateValue, unityOpen.open],
+    () => ({
+      revision,
+      refresh,
+      notify,
+      fail,
+      builtinBrowser,
+      accountView,
+      refreshAccount,
+      markAccountLoggedOut,
+      boothAccounts,
+      refreshBoothAccounts,
+      workInProgress: working,
+      progressBoard,
+      searchQuery,
+      setSearchQuery,
+      sidebarSearchVisible,
+      assetUpdate: assetUpdateValue,
+      openInUnity: unityOpen.open,
+    }),
+    [
+      revision,
+      refresh,
+      notify,
+      fail,
+      builtinBrowser,
+      accountView,
+      refreshAccount,
+      markAccountLoggedOut,
+      boothAccounts,
+      refreshBoothAccounts,
+      working,
+      progressBoard,
+      searchQuery,
+      sidebarSearchVisible,
+      assetUpdateValue,
+      unityOpen.open,
+    ],
   );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
@@ -776,17 +911,28 @@ export default function App() {
             {builtinBrowser && (
               <AccountPill
                 view={accountView}
+                accountsState={boothAccounts}
                 compact={collapsed}
-                onLogin={() => {
-                  void api.openBoothBrowser().then(
+                onLogin={(accountId) => {
+                  void api.openBoothBrowser(accountId ?? defaultAccountId).then(
                     () => refreshAccount(),
                     (err: unknown) => fail(errorText(err)),
                   );
                 }}
                 onLogout={async () => {
-                  await api.clearBoothSession();
-                  setAccountView(accountAfterLogout());
-                  refreshAccount();
+                  await api.clearBoothSession(defaultAccountId);
+                  markAccountLoggedOut(defaultAccountId);
+                  refresh();
+                }}
+                onSelectAccount={async (accountId) => {
+                  const next = await api.setDefaultBoothAccount(accountId);
+                  setBoothAccounts(next);
+                  refresh();
+                }}
+                onAddAccount={async () => {
+                  const next = await api.createBoothAccount();
+                  setBoothAccounts(next);
+                  await api.openBoothBrowser(next.defaultAccountId);
                 }}
                 onFail={(message) => fail(message)}
               />
@@ -895,16 +1041,22 @@ function safeAvatar(url: string): string {
 
 function AccountPill({
   view,
+  accountsState,
   compact = false,
   onLogin,
   onLogout,
+  onSelectAccount,
+  onAddAccount,
   onFail,
 }: {
   view: AccountSnapshot;
+  accountsState?: BoothAccountsState | null;
   /** Icon-only sidebar: show just the face; the name and state move to the tooltip and label. */
   compact?: boolean;
-  onLogin: () => void;
+  onLogin: (accountId?: string) => void;
   onLogout: () => Promise<void>;
+  onSelectAccount: (accountId: string) => Promise<void>;
+  onAddAccount: () => Promise<void>;
   onFail: (message: string) => void;
 }) {
   const [broken, setBroken] = useState(false);
@@ -912,11 +1064,30 @@ function AccountPill({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const accounts = accountsState?.accounts ?? [];
+  const multi = accounts.length > 1;
+  const canAdd = accounts.length < 5;
+  const activeSlot = accounts.find((slot) => slot.id === accountsState?.defaultAccountId) ?? accounts[0] ?? null;
   const label = accountLabel(view);
   const signedIn = view.account?.loggedIn === true && view.phase !== "checking";
   const avatar = !broken && signedIn ? safeAvatar(view.account?.avatarUrl ?? "") : "";
   const unverified = view.phase === "unverified" ? " unverified" : "";
-  const initial = (view.account?.displayName.trim() || view.account?.pixivId.trim() || "").slice(0, 1);
+  const displaySource = signedIn
+    ? activeSlot?.label.trim() || view.account?.displayName.trim() || view.account?.pixivId.trim() || "ログイン中"
+    : multi && activeSlot
+      ? activeSlot.name
+      : label;
+  const initial = (
+    signedIn
+      ? activeSlot?.label.trim() || view.account?.displayName.trim() || view.account?.pixivId.trim() || displaySource
+      : displaySource
+  ).slice(0, 1);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [view.account?.avatarUrl, activeSlot?.id]);
+
   const face = avatar ? (
     <img className="account-avatar" src={avatar} alt="" onError={() => setBroken(true)} />
   ) : (
@@ -931,21 +1102,44 @@ function AccountPill({
       )}
     </span>
   );
-  const nameText = signedIn
-    ? view.account?.displayName.trim() || view.account?.pixivId.trim() || "ログイン中"
-    : label;
-  const subText = signedIn && view.phase === "unverified" ? "確認できません" : "";
-  const compactLabel = signedIn ? `${nameText}${subText ? `（${subText}）` : ""}` : label;
+  const nameText = displaySource;
+  const subText = signedIn
+    ? view.phase === "unverified"
+      ? "確認できません"
+      : ""
+    : multi
+      ? view.phase === "checking"
+        ? "確認中"
+        : view.phase === "unverified"
+          ? "確認できません"
+          : "未ログイン"
+      : "";
+  const compactLabel = `${nameText}${subText ? `（${subText}）` : ""}`;
   const pillClass = compact ? " compact" : "";
   const pillText = (
     <>
+      {multi && activeSlot && (
+        <span className="account-color-dot" data-account-color={activeSlot.color} aria-hidden="true" />
+      )}
       {face}
       <span className="account-text">
         <span className="account-name">{nameText}</span>
-        {subText && <span className="account-sub warn">{subText}</span>}
+        {subText && <span className={`account-sub${view.phase === "unverified" ? " warn" : ""}`}>{subText}</span>}
       </span>
     </>
   );
+
+  useEffect(() => {
+    if (!signedIn && !multi) {
+      setOpen(false);
+      setConfirming(false);
+    }
+  }, [signedIn, multi]);
+
+  useEffect(() => {
+    if (!open || !confirming) return;
+    rootRef.current?.querySelector<HTMLButtonElement>(".account-confirm button")?.focus();
+  }, [open, confirming]);
 
   useEffect(() => {
     if (!open) return;
@@ -957,8 +1151,11 @@ function AccountPill({
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
         setConfirming(false);
+        triggerRef.current?.focus();
       }
     };
     document.addEventListener("pointerdown", onPointer);
@@ -969,7 +1166,7 @@ function AccountPill({
     };
   }, [open]);
 
-  if (!signedIn) {
+  if (!signedIn && !multi) {
     if (view.phase === "checking") {
       return (
         <div className={`account-pill neutral${pillClass}`} title={label} data-account-phase={view.phase}>
@@ -981,7 +1178,7 @@ function AccountPill({
       <button
         className={`account-pill neutral${unverified}${pillClass}`}
         type="button"
-        onClick={onLogin}
+        onClick={() => onLogin()}
         title={compact ? `${label}（ログイン）` : label}
         data-account-phase={view.phase}
       >
@@ -1005,12 +1202,42 @@ function AccountPill({
     }
   }
 
+  async function selectSlot(accountId: string) {
+    if (busy || accountId === activeSlot?.id) {
+      setOpen(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSelectAccount(accountId);
+      setOpen(false);
+    } catch (err) {
+      onFail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addSlot() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onAddAccount();
+      setOpen(false);
+    } catch (err) {
+      onFail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="account-menu" ref={rootRef}>
       <button
-        className={`account-pill${unverified}${pillClass}`}
+        ref={triggerRef}
+        className={`account-pill${!signedIn ? " neutral" : ""}${unverified}${pillClass}`}
         type="button"
-        title={compact ? compactLabel : label}
+        title={compact ? compactLabel : multi && activeSlot ? `${activeSlot.name}（既定のアカウント）` : label}
         data-account-phase={view.phase}
         aria-expanded={open}
         aria-haspopup="menu"
@@ -1030,7 +1257,11 @@ function AccountPill({
         <div className={compact ? "account-popover compact" : "account-popover"} role="menu">
           {confirming ? (
             <div className="account-confirm">
-              <p>内蔵ブラウザの全サイトからログアウトし、閲覧データを削除しますか？</p>
+              <p>
+                {multi && activeSlot
+                  ? `「${activeSlot.name}」のログイン情報と閲覧データを削除しますか？ほかのアカウントのタブやログイン状態は残ります。`
+                  : "内蔵ブラウザの全サイトからログアウトし、閲覧データを削除しますか？"}
+              </p>
               <button type="button" disabled={busy} onClick={() => void confirmLogout()}>
                 ログアウト
               </button>
@@ -1040,19 +1271,48 @@ function AccountPill({
             </div>
           ) : (
             <>
-              <button type="button" role="menuitem" onClick={() => setConfirming(true)}>
-                ログアウト
-              </button>
+              {multi && (
+                <>
+                  <div className="account-popover-heading">既定のアカウント</div>
+                  {accounts.map((slot) => (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={slot.isDefault}
+                      className={`account-popover-slot${slot.isDefault ? " active" : ""}`}
+                      disabled={busy}
+                      onClick={() => void selectSlot(slot.id)}
+                    >
+                      <span className="account-color-dot" data-account-color={slot.color} aria-hidden="true" />
+                      <span className="account-popover-slot-name">{slot.name}</span>
+                      {slot.isDefault && <span className="account-popover-check" aria-hidden="true">✓</span>}
+                    </button>
+                  ))}
+                  <div className="account-popover-sep" role="separator" />
+                </>
+              )}
+              {signedIn && (
+                <button type="button" role="menuitem" disabled={busy} onClick={() => setConfirming(true)}>
+                  {multi ? "このアカウントからログアウト" : "ログアウト"}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
+                disabled={busy}
                 onClick={() => {
                   setOpen(false);
-                  onLogin();
+                  onLogin(activeSlot?.id);
                 }}
               >
-                ブラウザを開く
+                {signedIn ? "ブラウザを開く" : "ログイン"}
               </button>
+              {canAdd && (
+                <button type="button" role="menuitem" disabled={busy} onClick={() => void addSlot()}>
+                  {multi ? "アカウントを追加" : "別のアカウントを追加"}
+                </button>
+              )}
             </>
           )}
         </div>

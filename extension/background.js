@@ -714,7 +714,7 @@ function cleanOrdersPage(message, sender) {
   if (message.kind === "list") {
     if (path !== "/orders") return null;
     const orders = (Array.isArray(message.orders) ? message.orders : []).slice(0, 100).map(cleanListedOrder).filter(Boolean);
-    return orders.length ? { path: "/purchases/list", body: { href: url.href, orders } } : null;
+    return orders.length ? { path: "/purchases/list", body: { href: url.href, orders, passive: true } } : null;
   }
   if (message.kind === "detail") {
     const orderId = /^\/orders\/(\d{4,12})$/.exec(path)?.[1];

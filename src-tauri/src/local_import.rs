@@ -440,7 +440,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                     );
                 }
             };
-            match db::known_booth_ids(&connection) {
+            match db::extension_known_booth_ids(&connection) {
                 Ok(ids) => ids,
                 Err(err) => {
                     return response_for(
@@ -878,10 +878,17 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             }
         };
         if let Some(id) = downloadable_id.as_deref() {
-            let count = state.db.lock().ok().and_then(|connection| connection.query_row(
-                "SELECT COUNT(*) FROM product_files WHERE booth_id=?1 AND variation=?2 AND downloadable_id=?3",
-                rusqlite::params![plan.booth_id, plan.variation, id], |r| r.get::<_, i64>(0)).ok());
-            if count != Some(1) {
+            let resolved = state.db.lock().ok().and_then(|connection| {
+                db::resolve_download_filename_for_id(
+                    &connection,
+                    &plan.booth_id,
+                    &plan.variation,
+                    id,
+                )
+                .ok()
+                .flatten()
+            });
+            if resolved.is_none() {
                 return cors_json(
                     origin.as_deref(),
                     400,
@@ -980,8 +987,13 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             db::extension_import_product(&mut connection, &text)
         } else {
             // 拡張がライブラリ・ギフト・無料ダウンロードを最後まで読めたときだけ、
-            // 内蔵ブラウザの全取得と同じくファイル一覧の比較に使う。
-            db::import_export_json_with_mode(&mut connection, &text, complete)
+            // 拡張側の現行ファイル集合と更新比較に使う（内蔵ブラウザ枠の所有記録は置換しない）。
+            db::import_export_json_for_origin(
+                &mut connection,
+                &text,
+                complete,
+                db::ImportOrigin::Extension,
+            )
         };
         if let Ok(ref report) = imported {
             let _ = crate::integration::record_import(&connection, "extension", report);

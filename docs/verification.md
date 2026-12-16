@@ -1,5 +1,37 @@
 # 検証記録
 
+## Windows 実機（WebView2）での複数 BOOTH アカウント・隠し巡回 WebView の確認と修正（2026-12-16）
+
+対象はブランチ `feat/multi-booth-accounts`（`origin/main` `378de11` v1.0.2 ベース。複数 BOOTH アカウント＋コンテナタブ同時セッション＋タブなし隠し巡回 WebView）。Windows x64（MSVC / WebView2）で `origin/main` へ移植した最終状態に対する自動テスト一式と、直前の隔離構成リリースビルドによる実機確認を実行して確かめた。稼働中の本番 `VRCLibMan.exe`・本番 `library.sqlite`・本番 `booth-browser`・`vrclibman://` 登録に触れないよう、実機確認時は一時識別子（`app.vrclibman.desktop.winverify`）の `--config` を指定してリリースビルド（`--no-bundle`）を実行し、確認後に一時フォルダと検証バイナリを削除した。
+
+### 自動テスト（Windows x64、`origin/main` `378de11` ベース）
+
+- `npx tsc --noEmit` / `npm run build`：成功。
+- `node scripts/check-release-version.mjs`：`OK: アプリ 1.0.2`。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`：差分なし。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：**840 件成功、0 件失敗**（無視 7 件）。`src-tauri/src/browser.rs` に追加した回帰テスト `abort_probe_wakes_wait_for_probe_load_immediately_and_blocks_post_abort_wait` を含む。
+- `CHROME_PATH="C:\Program Files\Google\Chrome\Application\chrome.exe"` を指定して実行：`npm test` **588 件成功、0 件失敗、0 件スキップ**、`npm run test:tab-click` **11 件成功**、`npm run test:extension-ui` **1 件成功**。
+
+### Windows 実機（WebView2）での確認
+
+- **セッション分離とコンテナタブ（実アカウント 2 枠同時ログイン）**：設定画面で内蔵ブラウザを有効化し、アカウント 1・アカウント 2 の両方に実 BOOTH アカウント（pixiv / Google OAuth 経由を含む）で同時ログインした。`%LOCALAPPDATA%\app.vrclibman.desktop.winverify` 配下にメイン UI 用 `EBWebView`、アカウント 1 用 `booth-browser\EBWebView`、アカウント 2 用 `booth-browser-accounts\<store_id>\EBWebView` がそれぞれ分離生成され、右パネルのコンテナタブにアカウント別アクセント色（青／緑）と表示名が正しく表示され、左下のアカウントピルから既定アカウントを即座に切り替えられることを確認した。
+- **隠し巡回 WebView（`booth-walk-*`）**：
+  - 未ログイン状態（2 枠同時表示中・タブ 0 件）でのライブラリ全取得・購入履歴取得がいずれも 1 秒以内に未ログインを検知して対象枠のログイン用タブを開き、他枠タブを動かさないことを確認した。
+  - 実アカウント 2 枠同時ログイン状態で、アカウント 1（商品あり）のタブを右パネルに表示したまま、アカウント 2（空アカウント）のライブラリ全取得（`/library`・`/library/gifts`・`/library/free_downloads` の 3 区分、各 1.0 秒間隔）およびタブ 0 件からの購入履歴取得（`/orders`）を実行し、アカウント 1 のセッションが混入せず 0 件で正常完了すること・アカウント 1 の表示タブが動かないことを確認した。
+- **他アカウント所有ファイルの実ダウンロード（タブ 0 件・既定切替下）**：アカウント 1 のライブラリ 1 ページ目を取り込んだあと（商品 10 件・ダウンロード 10 件、ファイル行にアカウント 1 の色付きタグ表示を確認）、Web タブをすべて閉じ（タブ 0 件）、既定アカウントをアカウント 2 へ切り替えた状態でアカウント 1 所有の zip ファイル 1 件（約 22 KB）をダウンロードした。表示窓を開かずにアカウント 1 のセッションフォルダから Cookie を読んで 1 秒以内に取得・一時ライブラリフォルダへ配置され、`Zone.Identifier`（`ZoneId=3`）の付与と「ローカル 22 KB」への画面反映を確認した。
+- **ログアウト・枠削除・終了クリーンアップ**：アカウント 1・2 の両タブを開いた状態でアカウント 2 をログアウトしたところ、アカウント 2 のタブが閉じて `booth-browser-accounts\<store_id>` が WebView2 のファイルロック失敗なく削除され、アカウント 1 のタブと `booth-browser` は維持された。続けてアカウント 2 の枠を削除して単一アカウント表示へ戻ること、メインウィンドウを閉じて検証プロセスが残留なく終了することを確認した。
+
+### 見つかった不具合と修正
+
+- **非既定／非常駐 probe 破棄時の `wait_for_probe_load` 12 秒待ち（Windows / Linux）**：アカウント追加直後に `read_booth_account_for` が `booth-probe-*` を開いて `wait_for_probe_load`（上限 12 秒、`ProbeTurn` 保持）へ入った直後、`mount_tab` が `release_probe_for_account` で probe を破棄すると、`probe_listeners` が解放されず `wait_for_probe_load` がタイムアウトまで最大 12 秒間 `ProbeTurn` を保持し続ける不具合を実機ログで再現確認した（`12:00:52` 読み込み完了 → `12:01:03` タイムアウト → `12:01:04` 確認完了）。
+- **修正**：`src-tauri/src/browser.rs` の `AccountSlotRuntime` に `probe_aborted_epoch` と `abort_probe_for` を追加し、`release_probe_for_account`・`destroy_probe_for`・`destroy_session_windows_for` で待機中のリスナーを即座に切断・中断印を記録し、`open_profile_probe` で新エポック開始時に古いリスナーを掃除するようにした。あわせて `destroy_probe_for` は probe 窓が実在して破棄したときだけ 300 ms 待つようにした。
+- **再確認**：再ビルド後の実機でアカウント追加をやり直し、`booth-browser.log` 上で破棄即時の切り上げと 1 秒以内の確認完了（`12:10:30` → `12:10:31`）を確認した。
+
+### 確かめていないこと（未確認）
+
+- 実購入に伴う購入完了ページでの自動登録・詳細裏読み取り、およびバックグラウンド常駐モード下での巡回途中キャンセルや `main` 窓破棄時の強制中断（単体テストとコード経路の確認のみ）。
+- Linux（WebKitGTK）実機での動作。
+
 ## Unity エディタ拡張の VPM 配布（2026-12-15〜16）
 
 - Windows で main（`378de11`、1.0.2）に VPM 配布の差分だけを載せ、7 か所の版が揃っていることを確認した。配布スクリプトのテスト 4 件とリリース関連のテスト 9 件が成功した。

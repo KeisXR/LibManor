@@ -621,25 +621,42 @@ pub(crate) fn existing_file_keys(
     c: &Connection,
     booth_id: &str,
 ) -> Result<HashSet<String>, String> {
-    let mut stmt = c
-        .prepare("SELECT downloadable_id, filename FROM product_files WHERE booth_id = ?1")
-        .map_err(|_| "ファイル情報を確認できません")?;
-    let rows = stmt
-        .query_map([booth_id], |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|_| "ファイル情報を確認できません")?;
     let mut keys = HashSet::new();
-    for row in rows {
-        let (id, name) = row.map_err(|_| "ファイル情報を確認できません")?;
-        if let Some(id) = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            keys.insert(id);
+    let mut collect = |sql: &str, required: bool| -> Result<(), String> {
+        let mut stmt = match c.prepare(sql) {
+            Ok(stmt) => stmt,
+            Err(_) if !required => return Ok(()),
+            Err(_) => return Err("ファイル情報を確認できません".into()),
+        };
+        let rows = stmt
+            .query_map([booth_id], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|_| "ファイル情報を確認できません")?;
+        for row in rows {
+            let (id, name) = row.map_err(|_| "ファイル情報を確認できません")?;
+            if let Some(id) = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                keys.insert(id);
+            }
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                keys.insert(trimmed.to_string());
+            }
         }
-        let trimmed = name.trim();
-        if !trimmed.is_empty() {
-            keys.insert(trimmed.to_string());
-        }
-    }
+        Ok(())
+    };
+    collect(
+        "SELECT downloadable_id, filename FROM product_files WHERE booth_id = ?1",
+        true,
+    )?;
+    collect(
+        "SELECT NULLIF(downloadable_id, ''), filename FROM booth_account_files WHERE booth_id = ?1",
+        false,
+    )?;
+    collect(
+        "SELECT NULLIF(downloadable_id, ''), filename FROM extension_current_files WHERE booth_id = ?1",
+        false,
+    )?;
     Ok(keys)
 }
 
@@ -653,13 +670,172 @@ pub(crate) fn record_imported_files(
     authoritative: bool,
     public_files: bool,
 ) -> Result<(), String> {
+    record_imported_files_with_union(c, before_files, products, authoritative, public_files, None)
+}
+
+pub(crate) fn record_imported_files_with_union(
+    c: &Connection,
+    before_files: &HashMap<String, HashSet<String>>,
+    products: &[IncomingProduct],
+    authoritative: bool,
+    public_files: bool,
+    current_union: Option<&HashMap<String, Vec<crate::db::AccountFileRecord>>>,
+) -> Result<(), String> {
     // One commit for the whole import: a full library read touches every product.
     in_one_commit(c, |c| {
+        let mut touched = HashSet::new();
         for product in products {
-            record_imported_product(c, before_files, product, authoritative, public_files)?;
+            touched.insert(product.booth_id.clone());
+            let union_rows =
+                current_union.and_then(|map| map.get(&product.booth_id).map(Vec::as_slice));
+            record_imported_product(
+                c,
+                before_files,
+                product,
+                authoritative,
+                public_files,
+                union_rows,
+            )?;
+        }
+        // When an authoritative walk removes a product from one slot, refresh the union for
+        // that product as well so stale files from the removed slot do not remain in current_files.
+        if authoritative
+            && !public_files
+            && let Some(map) = current_union
+        {
+            for (booth_id, union_rows) in map {
+                if touched.contains(booth_id) {
+                    continue;
+                }
+                refresh_union_only(c, booth_id, union_rows)?;
+            }
         }
         Ok(())
     })
+}
+
+fn union_file_key(row: &crate::db::AccountFileRecord) -> Option<String> {
+    let id = row.downloadable_id.trim();
+    if !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(id.to_string());
+    }
+    let name = row.filename.trim();
+    if !name.is_empty() {
+        return Some(name.to_string());
+    }
+    None
+}
+
+fn union_update_files(rows: &[crate::db::AccountFileRecord]) -> Vec<UpdateFile> {
+    let mut out = Vec::new();
+    for row in rows {
+        let item = update_file(row.downloadable_id.trim(), &row.variation, &row.filename);
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub(crate) fn refresh_union_only(
+    c: &Connection,
+    booth_id: &str,
+    union_rows: &[crate::db::AccountFileRecord],
+) -> Result<(), String> {
+    refresh_union_only_inner(c, booth_id, union_rows, false)
+}
+
+/// Recomputes `asset_watch` current/new/history file snapshots after an account slot is reset or
+/// deleted. Local account changes are not author updates, so this never writes `asset_watch_history`
+/// or marks new changes.
+pub(crate) fn sync_current_files_on_account_change(
+    c: &Connection,
+    booth_id: &str,
+    union_rows: &[crate::db::AccountFileRecord],
+) -> Result<(), String> {
+    let Some(mut row) = stored_row(c, booth_id)? else {
+        return Ok(());
+    };
+    let mut sorted: Vec<String> = union_rows.iter().filter_map(union_file_key).collect();
+    sorted.sort();
+    sorted.dedup();
+    let key_set: HashSet<&str> = sorted.iter().map(String::as_str).collect();
+
+    let next_current = Some(sorted.clone());
+    let next_history = Some(union_update_files(union_rows));
+    let next_new_files: Vec<String> = row
+        .new_files
+        .iter()
+        .filter(|key| key_set.contains(key.as_str()))
+        .cloned()
+        .collect();
+
+    let mut dirty = false;
+    if row.current_files != next_current {
+        row.current_files = next_current;
+        dirty = true;
+    }
+    if row.history_library_files != next_history {
+        row.history_library_files = next_history;
+        dirty = true;
+    }
+    if row.new_files != next_new_files {
+        row.new_files = next_new_files;
+        dirty = true;
+    }
+    if dirty {
+        row.generation += 1;
+        save_row(c, &row)?;
+    }
+    Ok(())
+}
+
+fn refresh_union_only_inner(
+    c: &Connection,
+    booth_id: &str,
+    union_rows: &[crate::db::AccountFileRecord],
+    public_files: bool,
+) -> Result<(), String> {
+    if booth_detail::item_json_url(booth_id).is_err() || !active(c, booth_id)? {
+        return Ok(());
+    }
+    let Some(mut row) = stored_row(c, booth_id)? else {
+        return Ok(());
+    };
+    let mut sorted: Vec<String> = union_rows.iter().filter_map(union_file_key).collect();
+    sorted.sort();
+    sorted.dedup();
+    let next_current = if sorted.is_empty() {
+        row.current_files.as_ref().map(|_| Vec::new())
+    } else {
+        Some(sorted)
+    };
+    let mut dirty = false;
+    if row.current_files != next_current {
+        row.current_files = next_current;
+        row.generation += 1;
+        row.checked_at = Some(crate::model::now_iso());
+        dirty = true;
+    }
+    if !public_files {
+        let next_history = if union_rows.is_empty() {
+            row.history_library_files.as_ref().map(|_| Vec::new())
+        } else {
+            Some(union_update_files(union_rows))
+        };
+        let previous = row.history_library_files.clone();
+        if next_history != previous {
+            if let (Some(before), Some(after)) = (&previous, &next_history) {
+                record_delta(c, booth_id, "library", before, after, false)?;
+            }
+            row.history_library_files = next_history;
+            dirty = true;
+        }
+    }
+    if dirty {
+        save_row(c, &row)?;
+    }
+    Ok(())
 }
 
 fn record_imported_product(
@@ -668,6 +844,7 @@ fn record_imported_product(
     product: &IncomingProduct,
     authoritative: bool,
     public_files: bool,
+    union_rows: Option<&[crate::db::AccountFileRecord]>,
 ) -> Result<(), String> {
     if booth_detail::item_json_url(&product.booth_id).is_err() || !active(c, &product.booth_id)? {
         return Ok(());
@@ -678,6 +855,14 @@ fn record_imported_product(
         .filter_map(clean_file_key)
         .collect();
     if incoming_keys.is_empty() {
+        if authoritative {
+            refresh_union_only_inner(
+                c,
+                &product.booth_id,
+                union_rows.unwrap_or(&[]),
+                public_files,
+            )?;
+        }
         return Ok(());
     }
     let had_before = before_files
@@ -712,11 +897,33 @@ fn record_imported_product(
         }
     }
     if authoritative {
-        let mut sorted = incoming_keys.clone();
+        let mut sorted: Vec<String> = if let Some(rows) = union_rows {
+            rows.iter().filter_map(union_file_key).collect()
+        } else {
+            incoming_keys.clone()
+        };
         sorted.sort();
         sorted.dedup();
-        if row.current_files.as_ref() != Some(&sorted) {
+        if (!sorted.is_empty() || row.current_files.is_some())
+            && row.current_files.as_ref() != Some(&sorted)
+        {
             row.current_files = Some(sorted);
+            row_changed = true;
+        }
+    } else if let Some(existing) = row.current_files.as_ref() {
+        // Non-authoritative updates (e.g. a single library card or free-file refresh) must never
+        // drop existing current files, but if a current_files snapshot already exists, extend it
+        // with newly observed union/incoming keys so new files stay current rather than "previous".
+        let mut merged = existing.clone();
+        if let Some(rows) = union_rows {
+            merged.extend(rows.iter().filter_map(union_file_key));
+        } else {
+            merged.extend(incoming_keys.iter().cloned());
+        }
+        merged.sort();
+        merged.dedup();
+        if row.current_files.as_ref() != Some(&merged) {
+            row.current_files = Some(merged);
             row_changed = true;
         }
     }
@@ -738,7 +945,16 @@ fn record_imported_product(
         };
         let previous = row.history_library_files.clone();
         let current = if authoritative {
-            Some(refs(false))
+            if let Some(rows) = union_rows {
+                let merged = union_update_files(rows);
+                if merged.is_empty() {
+                    Some(refs(false))
+                } else {
+                    Some(merged)
+                }
+            } else {
+                Some(refs(false))
+            }
         } else {
             None
         };

@@ -222,8 +222,10 @@ test("the purchase history stops at a page with nothing new once it was read to 
   assert.ok(h.requests.every((row) => row.credentials === "include"));
   assert.deepEqual(h.appCalls.map((row) => row.path), ["/purchases/list", "/purchases/list", "/purchases/pending", "/purchases/detail", "/purchases/finish"]);
   assert.equal(h.appCalls[0].body.href, ORDERS);
+  assert.equal(typeof h.appCalls[0].body.walkId, "string");
+  assert.ok(h.appCalls[0].body.walkId.length > 0);
   assert.equal(h.appCalls[3].body.href, `${ORDERS}/90000003`);
-  assert.deepEqual(h.appCalls.at(-1).body, { listComplete: true });
+  assert.deepEqual(h.appCalls.at(-1).body, { listComplete: true, walkId: h.appCalls[0].body.walkId });
   assert.ok(h.progress.some((row) => row.line === "注文の詳細 1 / 1"));
 });
 
@@ -255,7 +257,9 @@ test("a login page, a mismatched detail or a stopped app ends the purchase histo
   assert.ok(unreadable.notice.startsWith(DETAIL_UNREADABLE));
   assert.equal(unreadable.skippedDetails, 1);
   assert.equal(unreadable.listComplete, true);
-  assert.deepEqual(mismatch.appCalls.at(-1), { path: "/purchases/finish", body: { listComplete: true } });
+  assert.equal(mismatch.appCalls.at(-1).path, "/purchases/finish");
+  assert.equal(mismatch.appCalls.at(-1).body.listComplete, true);
+  assert.equal(mismatch.appCalls.at(-1).body.walkId, mismatch.appCalls[0].body.walkId);
 
   const offline = harness({
     orders: { [ORDERS]: { orders: [order("90000003")], lastPage: 2 } },
@@ -357,7 +361,9 @@ test("a purchase history longer than 200 pages is clamped and only incomplete wh
   assert.equal(result.listComplete, false);
   assert.match(result.notice, /200 ページ/);
   assert.ok(result.notice.includes(PURCHASES_TRUNCATED_NOTICE));
-  assert.deepEqual(h.appCalls.at(-1), { path: "/purchases/finish", body: { listComplete: false } });
+  assert.equal(h.appCalls.at(-1).path, "/purchases/finish");
+  assert.equal(h.appCalls.at(-1).body.listComplete, false);
+  assert.equal(h.appCalls.at(-1).body.walkId, h.appCalls[0].body.walkId);
 
   // 200 ページ超の履歴でも、既読分で止まれた差分読み込みなら listComplete は true を保つ。
   const quick = harness({
@@ -477,4 +483,154 @@ test("after the walk stops on 429 / 503, a lost login or a network error, no des
   const clamped = await offscreenRun({ products: [product("9001")], pages: 200, complete: false, stopped: false, notice: TRUNCATED_NOTICE });
   assert.equal(clamped.enriched, 1, "a clamped list is not an error");
   assert.equal(clamped.reports.find((row) => row.type === "walk-result").notice, TRUNCATED_NOTICE);
+});
+
+test("extension purchase walk resumes page-2 unfinished detail on the next run when complete is held false", async () => {
+  const seen = new Set();
+  const detailed = new Set();
+  let failDetail2 = true;
+  let lastWalkOrders = new Set();
+
+  const stateComplete = () => {
+    for (const id of lastWalkOrders) {
+      if (!detailed.has(id)) return false;
+    }
+    return seen.size > 0;
+  };
+
+  const runOnce = async () => {
+    const walkOrders = new Set();
+    const h = harness({
+      orders: {
+        [ORDERS]: { orders: [order("90000002")], lastPage: 2 },
+        [`${ORDERS}?page=2`]: { orders: [order("90000001")] },
+        [`${ORDERS}/90000002`]: detail("90000002"),
+        [`${ORDERS}/90000001`]: failDetail2 ? detail("99999999") : detail("90000001"),
+      },
+      app: {
+        "/purchases/list": (body) => {
+          let added = 0;
+          for (const row of body.orders) {
+            walkOrders.add(row.orderId);
+            if (!seen.has(row.orderId)) {
+              seen.add(row.orderId);
+              added += 1;
+            }
+          }
+          return { added, removed: 0, news: added > 0 };
+        },
+        "/purchases/pending": () => ({
+          ids: [...walkOrders].filter((id) => !detailed.has(id)),
+        }),
+        "/purchases/detail": (body) => {
+          detailed.add(body.detail.orderId);
+          return { removed: false };
+        },
+        "/purchases/finish": () => {
+          lastWalkOrders = walkOrders;
+          return { ok: true };
+        },
+      },
+    });
+    return h.walker.walkPurchases({ complete: stateComplete() });
+  };
+
+  const first = await runOnce();
+  assert.equal(first.pages, 2);
+  assert.equal(first.details, 1);
+  assert.equal(first.skippedDetails, 1);
+  assert.ok(first.notice.startsWith(DETAIL_UNREADABLE));
+  assert.equal(stateComplete(), false, "unfinished page-2 detail keeps complete=false");
+
+  failDetail2 = false;
+  const second = await runOnce();
+  assert.equal(second.pages, 2, "second run must not early-stop on page 1 while page 2 has an unfinished detail");
+  assert.equal(second.details, 1, "second run recovers the missing page-2 order detail");
+  assert.equal(second.notice, "");
+  assert.equal(stateComplete(), true);
+});
+
+test("walkPurchases sends walkId to /purchases/pending and walkLibrary marks complete=false on empty page 2+", async () => {
+  const h = harness({
+    orders: {
+      [ORDERS]: { orders: [order("90000010")], lastPage: 1 },
+      [`${ORDERS}/90000010`]: detail("90000010"),
+    },
+    app: {
+      "/purchases/list": { added: 1, removed: 0, news: true },
+      "/purchases/pending": { ids: ["90000010"] },
+      "/purchases/detail": { removed: false },
+      "/purchases/finish": { ok: true },
+    },
+  });
+  await h.walker.walkPurchases({ complete: false });
+  const listCall = h.appCalls.find((row) => row.path === "/purchases/list");
+  const pendingCall = h.appCalls.find((row) => row.path === "/purchases/pending");
+  assert.ok(listCall.body.walkId);
+  assert.deepEqual(pendingCall.body, { walkId: listCall.body.walkId });
+
+  // Unexpected empty page 2 on a full library walk must hold complete = false.
+  const gap = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [{ boothId: "7001", title: "商品1" }], lastPage: 2 },
+      [`${LIBRARY}?page=2`]: { products: [], lastPage: 2 },
+      [`${GIFTS}?page=1`]: { products: [], lastPage: 1 },
+      [`${FREE}?page=1`]: { products: [], lastPage: 1 },
+    },
+  });
+  const walked = await gap.walker.walkLibrary();
+  assert.equal(walked.stopped, false);
+  assert.equal(walked.complete, false, "unexpected empty page 2+ must not mark extension full walk complete");
+  assert.equal(walked.incompleteGap, true);
+});
+
+test("walkLibrary handles empty page 1 with lastPage=2, page=2 bounce-back, and dynamic page 3 discovery", async () => {
+  // 1. Page 1 empty with lastPage=2 and item on page 2 -> visits page 2, marks incompleteGap=true & complete=false.
+  const emptyFirst = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [], lastPage: 2 },
+      [`${LIBRARY}?page=2`]: { products: [{ boothId: "7102", title: "2頁の商品" }], lastPage: 2 },
+      [`${GIFTS}?page=1`]: { products: [{ boothId: "7103", title: "ギフト" }], lastPage: 1 },
+      [`${FREE}?page=1`]: { products: [], lastPage: 1 },
+    },
+  });
+  const res1 = await emptyFirst.walker.walkLibrary();
+  assert.equal(res1.stopped, false);
+  assert.equal(res1.complete, false);
+  assert.equal(res1.incompleteGap, true);
+  assert.deepEqual(res1.products.map((p) => p.boothId), ["7102", "7103"]);
+
+  // 2. Page 2 redirects/bounces back to page 1 URL -> incompleteGap=true & complete=false.
+  const bounce = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [{ boothId: "7201", title: "1頁の商品" }], lastPage: 2 },
+      [`${LIBRARY}?page=2`]: {
+        landed: `${LIBRARY}?page=1`,
+        products: [{ boothId: "7201", title: "1頁の商品" }],
+        lastPage: 2,
+      },
+      [`${GIFTS}?page=1`]: { products: [], lastPage: 1 },
+      [`${FREE}?page=1`]: { products: [], lastPage: 1 },
+    },
+  });
+  const res2 = await bounce.walker.walkLibrary();
+  assert.equal(res2.stopped, false);
+  assert.equal(res2.complete, false);
+  assert.equal(res2.incompleteGap, true);
+
+  // 3. Page 2 discovers page 3 -> walks page 3 and completes cleanly.
+  const grow = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [{ boothId: "7301", title: "1頁" }], lastPage: 2 },
+      [`${LIBRARY}?page=2`]: { products: [{ boothId: "7302", title: "2頁" }], lastPage: 3 },
+      [`${LIBRARY}?page=3`]: { products: [{ boothId: "7303", title: "3頁" }], lastPage: 3 },
+      [`${GIFTS}?page=1`]: { products: [], lastPage: 1 },
+      [`${FREE}?page=1`]: { products: [], lastPage: 1 },
+    },
+  });
+  const res3 = await grow.walker.walkLibrary();
+  assert.equal(res3.stopped, false);
+  assert.equal(res3.complete, true);
+  assert.equal(res3.incompleteGap, false);
+  assert.deepEqual(res3.products.map((p) => p.boothId), ["7301", "7302", "7303"]);
 });

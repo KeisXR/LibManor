@@ -326,7 +326,17 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
         if (!alive || dirty.current) return;
         const current = tabsRef.current;
         const pages = current.tabs.flatMap((tab) =>
-          tab.kind === "web" && tab.tabId ? [{ tabId: tab.tabId, title: tab.title ?? "ページ" }] : [],
+          tab.kind === "web" && tab.tabId
+            ? [
+                {
+                  tabId: tab.tabId,
+                  title: tab.title ?? "ページ",
+                  loading: tab.loading,
+                  accountColor: tab.accountColor ?? null,
+                  accountName: tab.accountName ?? null,
+                },
+              ]
+            : [],
         );
         const restored = mergePanelWebTabs(parseRightPanelTabs(settings.rightPanelTabs), pages);
         const selected = current.tabs.find((tab) => tab.id === current.activeId && tab.kind === "web");
@@ -359,6 +369,8 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
           tabId,
           title: info?.title || "ページ",
           loading: Boolean(info?.loading),
+          accountColor: info?.accountColor ?? null,
+          accountName: info?.accountName ?? null,
         };
       });
       commit(mergePanelWebTabs(tabsRef.current, pages));
@@ -1081,11 +1093,15 @@ function PanelHeader({
             ]
               .filter(Boolean)
               .join(" ");
+            const tabTitleParts = [label];
+            if (isWeb && tab.accountName) tabTitleParts.push(`（${tab.accountName}）`);
+            if (isWeb && tab.loading) tabTitleParts.push("（読み込み中）");
             return (
               <div
                 className={tabClass}
                 data-tab-id={tab.id}
                 data-tab-kind={tab.kind}
+                data-account-color={isWeb && tab.accountColor ? tab.accountColor : undefined}
                 key={tab.id}
                 onMouseDown={(event) => {
                   if (event.button === 1 && isWeb) event.preventDefault();
@@ -1106,7 +1122,7 @@ function PanelHeader({
                   aria-busy={isWeb && tab.loading ? true : undefined}
                   aria-label={name !== label ? name : undefined}
                   tabIndex={selected ? 0 : -1}
-                  title={isWeb && tab.loading ? `${label}（読み込み中）` : label}
+                  title={tabTitleParts.join("")}
                   onClick={() => panel.select(tab.id)}
                   onKeyDown={(event) => {
                     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -1123,6 +1139,9 @@ function PanelHeader({
                     window.setTimeout(() => document.getElementById(`right-panel-tab-${next.id}`)?.focus(), 0);
                   }}
                 >
+                  {isWeb && tab.accountColor && (
+                    <span className="account-color-dot" data-account-color={tab.accountColor} aria-hidden="true" />
+                  )}
                   <span className="right-panel-tab-icon" aria-hidden="true">
                     {isWeb && tab.loading ? <span className="browser-tab-loading" /> : <TabGlyph kind={tab.kind} />}
                   </span>

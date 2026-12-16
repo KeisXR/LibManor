@@ -114,6 +114,22 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
         avatar.owned = avatar.owned && owned.contains(avatar.id.as_str());
     }
     let editions = crate::purchased_editions::Catalog::load(connection)?;
+    let account_slots = list_booth_accounts(connection).unwrap_or_default();
+    let account_badges = if account_slots.len() > 1 {
+        account_slots
+            .into_iter()
+            .map(|slot| {
+                let name = slot.effective_name();
+                (slot.id, (slot.color, name))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let default_account_id =
+        default_booth_account_id(connection).unwrap_or_else(|_| DEFAULT_ACCOUNT_ID.to_string());
+    let file_account_downloads = load_file_account_downloads(connection).unwrap_or_default();
+    let file_account_owners = load_file_account_owners(connection).unwrap_or_default();
     Ok(Snapshot {
         purchased_editions: editions.scopes(),
         manual_editions: editions.manual,
@@ -139,7 +155,11 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
         download_rows: load_download_rows(connection)?,
         placed_downloads: Vec::new(),
         product_flags: load_product_flags(connection)?,
+        default_account_id,
         file_watches: crate::asset_updates::file_watches(connection).unwrap_or_default(),
+        file_account_owners,
+        file_account_downloads,
+        account_badges,
         remote_configured: false,
         remote_checked: true,
         remote_reachable: false,

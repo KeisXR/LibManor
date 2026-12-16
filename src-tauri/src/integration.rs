@@ -61,7 +61,13 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
     // 取り込み履歴は途中で止まった全取得や 1 件だけの取り込みでも残るため、最後まで
     // 読み切ったときだけ立つ印で判断する。ここを誤って true にすると新着確認が既知の商品で
     // 止まり、読めていない残りの商品を取りこぼす。
-    let library_complete = read(connection, "library_walk_complete")?.as_deref() == Some("1");
+    let library_complete = if builtin {
+        crate::db::default_booth_account_id(connection)
+            .and_then(|id| crate::db::account_library_walk_complete(connection, &id))
+            .unwrap_or(false)
+    } else {
+        read(connection, "library_walk_complete")?.as_deref() == Some("1")
+    };
     Ok(IntegrationStatus {
         mode: mode.into(),
         paired: read(connection, "extension_origin")?.is_some_and(|value| !value.is_empty()),

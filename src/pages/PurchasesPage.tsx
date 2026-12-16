@@ -77,8 +77,8 @@ function PurchaseGuide({ builtinBrowser }: { builtinBrowser: boolean }) {
       {builtinBrowser ? (
         <>
           <p>
-            「購入履歴を読み込む」を押すと、内蔵ブラウザで BOOTH の購入履歴を 1 ページずつ開き、そのあと注文の詳細を 1 件ずつ読みます。
-            ギフトとして贈ったかどうかは詳細にしか出ないことがあるので、すべての注文の詳細を読みます。読み込みのあいだ、内蔵ブラウザのタブが購入履歴のページを移動します。
+            「購入履歴を読み込む」を押すと、内蔵ブラウザのログイン状態を使って BOOTH の購入履歴を 1 ページずつ読み込み、そのあと注文の詳細を 1 件ずつ読みます。
+            ギフトとして贈ったかどうかは詳細にしか出ないことがあるので、すべての注文の詳細を読みます。読み込みは裏で静かに進み、開いている内蔵ブラウザのタブは移動しません。
           </p>
           <p>
             アクセスの間隔はライブラリの取り込みと同じ設定（初期値 1 秒）です。注文が多いと時間がかかります。途中で止めても、次は続きから読みます。購入やファイルのダウンロードはしません。
@@ -345,6 +345,12 @@ function OrderCard({
             </span>
           )}
           <span className="meta">注文番号 {order.orderId}</span>
+          {order.accountColor && order.accountName && (
+            <span className="account-tag" title={`アカウント: ${order.accountName}`}>
+              <span className="account-color-dot" data-account-color={order.accountColor} aria-hidden="true" />
+              <span>{order.accountName}</span>
+            </span>
+          )}
           {order.gift && <span className="badge purchase-gift-badge">{GIFT_LABEL}</span>}
           {!order.detailRead && <span className="badge attention">詳細は未取得</span>}
         </div>
@@ -474,7 +480,7 @@ function PurchaseHistoryView({
   changes: number;
   onChanged: () => void;
 }) {
-  const { fail } = useShell();
+  const { fail, revision } = useShell();
   const saved = useRef(
     readViewState("purchases.history", {
       text: "",
@@ -548,7 +554,7 @@ function PurchaseHistoryView({
     return () => {
       alive = false;
     };
-  }, [query, offset, labelFilter, group, year, changes, fail]);
+  }, [query, offset, labelFilter, group, year, changes, revision, fail]);
 
   function turn(next: number) {
     setOffset(next);
@@ -890,12 +896,17 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
 }
 
 export function PurchasesPage({ view, group, year }: { view: PurchaseView; group?: string; year?: number | null }) {
-  const { notify, fail, builtinBrowser, refresh, progressBoard } = useShell();
+  const { revision, notify, fail, builtinBrowser, refresh, progressBoard, boothAccounts } = useShell();
   const [changes, bump] = useChanges();
   const [status, setStatus] = useState<PurchaseStatus | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
   const walkProgress = activeJob(progressBoard, JOB);
+  const multiAccounts = (boothAccounts?.accounts.length ?? 0) > 1;
+  const activeAccount =
+    boothAccounts?.accounts.find((slot) => slot.id === boothAccounts.defaultAccountId) ??
+    boothAccounts?.accounts[0] ??
+    null;
 
   useEffect(() => {
     let alive = true;
@@ -910,7 +921,7 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
     return () => {
       alive = false;
     };
-  }, [changes, fail]);
+  }, [changes, revision, fail]);
 
   useEffect(() => {
     let alive = true;
@@ -937,7 +948,7 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
     setStarting(true);
     setMessage("");
     try {
-      const report = await api.importBoothPurchases({ forceFull });
+      const report = await api.importBoothPurchases({ forceFull, accountId: activeAccount?.id });
       const counts = walkSummary(report);
       if (report.notice) fail(`${counts}。${report.notice}`);
       else if (report.cancelled) notify(`中止しました。${counts}`);
@@ -978,6 +989,12 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
               <input type="checkbox" role="switch" checked={status.showPrices} onChange={(event) => void togglePrices(event.target.checked)} />
               <span>金額を表示</span>
             </label>
+          )}
+          {builtinBrowser && multiAccounts && activeAccount && (
+            <span className="account-tag" title="読み込み対象のアカウント（左下のメニューから切り替えられます）">
+              <span className="account-color-dot" data-account-color={activeAccount.color} aria-hidden="true" />
+              <span>{activeAccount.name}</span>
+            </span>
           )}
           {builtinBrowser && (
             // 読み込み済みなら閲覧が主役なので、読み込みは副操作の見た目にする。

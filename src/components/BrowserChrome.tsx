@@ -353,6 +353,7 @@ export function BrowserChrome({
               className={
                 selected ? "browser-tab active" : "browser-tab"
               }
+              data-account-color={tab.accountColor || undefined}
               key={tab.id}
             >
               <button
@@ -364,7 +365,7 @@ export function BrowserChrome({
                 // 選択の処理中も disabled にしない。disabled にするとブラウザがフォーカスを外し、
                 // 続けて押した矢印キーが届かなくなる。処理中の操作は下で無視する。
                 aria-disabled={disabled || undefined}
-                title={tab.url}
+                title={tab.accountName ? `${tab.accountName} — ${tab.url}` : tab.url}
                 onClick={() => {
                   if (!disabled) void action({ kind: "selectTab", tabId: tab.id });
                 }}
@@ -381,6 +382,9 @@ export function BrowserChrome({
                   if (next.id !== selectedId) void action({ kind: "selectTab", tabId: next.id });
                 }}
               >
+                {tab.accountColor && (
+                  <span className="account-color-dot" data-account-color={tab.accountColor} aria-hidden="true" />
+                )}
                 {tab.loading && <span className="browser-tab-loading" aria-hidden="true" />}
                 <span className="browser-tab-title">{tab.title || "新しいタブ"}</span>
               </button>

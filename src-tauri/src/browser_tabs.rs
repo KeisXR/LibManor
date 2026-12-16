@@ -243,6 +243,11 @@ pub struct BrowserTab {
     pub can_go_forward: bool,
     pub zoom_factor: f64,
     pub host_id: String,
+    pub account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -340,6 +345,15 @@ impl TabSession {
     }
 
     pub fn add(&mut self, host_id: &str, url: &Url) -> Result<String, String> {
+        self.add_for_account(host_id, url, crate::db::DEFAULT_ACCOUNT_ID)
+    }
+
+    pub fn add_for_account(
+        &mut self,
+        host_id: &str,
+        url: &Url,
+        account_id: &str,
+    ) -> Result<String, String> {
         if self.tabs.len() >= MAX_TABS {
             return Err(format!("タブは{MAX_TABS}個まで開けます"));
         }
@@ -359,11 +373,33 @@ impl TabSession {
             can_go_forward: false,
             zoom_factor: 1.0,
             host_id: host_id.into(),
+            account_id: account_id.into(),
+            account_color: None,
+            account_name: None,
         });
         self.hosts[host].order.push(id.clone());
         self.hosts[host].active_id = Some(id.clone());
         self.focused = Some(host_id.into());
         Ok(id)
+    }
+
+    pub fn account_of(&self, id: &str) -> Option<String> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.account_id.clone())
+    }
+
+    pub fn tabs_for_account(&self, account_id: &str) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.account_id == account_id)
+            .map(|tab| tab.id.clone())
+            .collect()
+    }
+
+    pub fn has_account_tab(&self, account_id: &str) -> bool {
+        self.tabs.iter().any(|tab| tab.account_id == account_id)
     }
 
     pub fn select(&mut self, id: &str) -> Result<(), String> {

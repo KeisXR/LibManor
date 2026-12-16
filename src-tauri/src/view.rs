@@ -18,7 +18,11 @@ pub struct Snapshot {
     pub download_rows: Vec<DownloadFact>,
     pub placed_downloads: Vec<PlacedDownload>,
     pub product_flags: Vec<ProductFlag>,
+    pub default_account_id: String,
     pub file_watches: HashMap<String, crate::asset_updates::ProductFileWatch>,
+    pub file_account_owners: HashMap<(String, String, String), Vec<String>>,
+    pub file_account_downloads: HashMap<(String, String, String), Vec<(String, String)>>,
+    pub account_badges: HashMap<String, (String, String)>,
     pub remote_configured: bool,
     pub remote_checked: bool,
     pub remote_reachable: bool,
@@ -51,6 +55,12 @@ pub struct DownloadView {
     pub local_path: Option<String>,
     pub remote_path: Option<String>,
     pub downloadable_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
     pub is_new: bool,
     pub superseded: bool,
 }
@@ -492,7 +502,12 @@ pub fn products_by_ids(snapshot: &Snapshot, ids: &[String]) -> Vec<ItemView> {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateRequest {
     pub booth_id: String,
+    #[serde(default)]
     pub variation: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub generation: Option<u64>,
 }
 
 /// 読み直したライブラリで見つかった、受け取り直すファイル。
@@ -503,12 +518,19 @@ pub struct UpdateTarget {
     pub variation: String,
     pub filename: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downloadable_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// 消えていたファイルの代わりに受け取るファイル。頼まれた商品だけを見て、
 /// 新しく見つかった（`is_new`）まだ手元にもリモートにも無いファイルを返す。以前のファイルは返さない。
 /// 同じバリエーションに新しいファイルがあればそれだけにし、無ければ（バリエーション名が変わったとき）
 /// その商品の新しいファイルをすべて返す。ほかの商品の新しいファイルは足さない。
+/// `request.account_id` が指定されたときは、その枠が所有するファイルだけに絞り込む。
 pub fn update_download_targets(
     snapshot: &Snapshot,
     requests: &[UpdateRequest],
@@ -519,12 +541,61 @@ pub fn update_download_targets(
         let Some(product) = lookup.products.get(request.booth_id.as_str()) else {
             continue;
         };
-        let fresh: Vec<DownloadView> = download_views(snapshot, &lookup, &request.booth_id)
-            .into_iter()
-            .filter(|row| row.is_new && row.state == FilePlace::Missing && !row.superseded)
-            .collect();
-        let same_variation = fresh.iter().any(|row| row.variation == request.variation);
-        for row in fresh {
+        let requested_account = request
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let watch = snapshot.file_watches.get(&request.booth_id);
+        let fresh: Vec<(DownloadView, Option<String>)> =
+            download_views(snapshot, &lookup, &request.booth_id)
+                .into_iter()
+                .filter_map(|row| {
+                    if row.state != FilePlace::Missing {
+                        return None;
+                    }
+                    if let Some(acc) = requested_account {
+                        let key = (
+                            request.booth_id.clone(),
+                            row.variation.clone(),
+                            row.filename.clone(),
+                        );
+                        let acc_dl = snapshot
+                            .file_account_downloads
+                            .get(&key)?
+                            .iter()
+                            .find(|(owner, _)| owner == acc)
+                            .map(|(_, dl)| dl.trim())?;
+                        let acc_dl_opt = (!acc_dl.is_empty()).then_some(acc_dl);
+                        let is_new = watch.is_some_and(|w| {
+                            file_matches_set(&w.new_files, acc_dl_opt, &row.filename)
+                        });
+                        let superseded =
+                            watch
+                                .and_then(|w| w.current_files.as_ref())
+                                .is_some_and(|current| {
+                                    !current.is_empty()
+                                        && !file_matches_set(current, acc_dl_opt, &row.filename)
+                                });
+                        if !is_new || superseded {
+                            return None;
+                        }
+                        let dl_id = acc_dl_opt
+                            .map(str::to_string)
+                            .or_else(|| row.downloadable_id.clone());
+                        return Some((row, dl_id));
+                    }
+                    if !row.is_new || row.superseded {
+                        return None;
+                    }
+                    let dl_id = row.downloadable_id.clone();
+                    Some((row, dl_id))
+                })
+                .collect();
+        let same_variation = fresh
+            .iter()
+            .any(|(row, _)| row.variation == request.variation);
+        for (row, downloadable_id) in fresh {
             if same_variation && row.variation != request.variation {
                 continue;
             }
@@ -533,6 +604,9 @@ pub fn update_download_targets(
                 variation: row.variation,
                 filename: row.filename,
                 title: product.title.clone(),
+                account_id: requested_account.map(str::to_string).or(row.account_id),
+                downloadable_id,
+                generation: None,
             };
             if !targets.contains(&target) {
                 targets.push(target);
@@ -1226,7 +1300,28 @@ fn file_matches_set(set: &HashSet<String>, downloadable_id: Option<&str>, filena
     set.contains(filename.trim())
 }
 
+fn valid_downloadable_id(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn resolve_owner_download<'a>(
+    owners: &'a [(String, String)],
+    default_account_id: &str,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let picked = owners
+        .iter()
+        .find(|(acc, dl)| acc == default_account_id && valid_downloadable_id(dl))
+        .or_else(|| owners.iter().find(|(_, dl)| valid_downloadable_id(dl)))
+        .or_else(|| owners.iter().find(|(acc, _)| acc == default_account_id))
+        .or_else(|| owners.first())?;
+    let dl = picked.1.trim();
+    Some((picked.0.as_str(), (!dl.is_empty()).then_some(dl)))
+}
+
 fn build_download_view(
+    snapshot: &Snapshot,
+    booth_id: &str,
     watch: Option<&crate::asset_updates::ProductFileWatch>,
     variation: String,
     filename: String,
@@ -1236,15 +1331,54 @@ fn build_download_view(
     remote_path: Option<String>,
     downloadable_id: Option<String>,
 ) -> DownloadView {
-    let is_new = watch
-        .is_some_and(|w| file_matches_set(&w.new_files, downloadable_id.as_deref(), &filename));
+    let key = (booth_id.to_string(), variation.clone(), filename.clone());
+    let owner_downloads = snapshot.file_account_downloads.get(&key);
+    let (account_id, resolved_downloadable_id) = if let Some(owners) = owner_downloads
+        && !owners.is_empty()
+    {
+        if let Some((acc, dl)) = resolve_owner_download(owners, &snapshot.default_account_id) {
+            (
+                Some(acc.to_string()),
+                dl.map(str::to_string).or(downloadable_id),
+            )
+        } else {
+            (None, downloadable_id)
+        }
+    } else {
+        let fallback_acc = snapshot.file_account_owners.get(&key).and_then(|owners| {
+            owners
+                .iter()
+                .find(|acc| acc.as_str() == snapshot.default_account_id)
+                .or_else(|| owners.first())
+                .cloned()
+        });
+        (fallback_acc, downloadable_id)
+    };
+    let matches_any = |set: &HashSet<String>| -> bool {
+        if file_matches_set(set, resolved_downloadable_id.as_deref(), &filename) {
+            return true;
+        }
+        owner_downloads.is_some_and(|owners| {
+            owners.iter().any(|(_, dl)| {
+                let trimmed = dl.trim();
+                !trimmed.is_empty() && file_matches_set(set, Some(trimmed), &filename)
+            })
+        })
+    };
+    let is_new = watch.is_some_and(|w| matches_any(&w.new_files));
     let superseded = state == FilePlace::Missing
         && watch
             .and_then(|w| w.current_files.as_ref())
-            .is_some_and(|current| {
-                !current.is_empty()
-                    && !file_matches_set(current, downloadable_id.as_deref(), &filename)
-            });
+            .is_some_and(|current| !current.is_empty() && !matches_any(current));
+    let (account_color, account_name) = if snapshot.account_badges.len() > 1 {
+        account_id
+            .as_deref()
+            .and_then(|id| snapshot.account_badges.get(id))
+            .map(|(color, name)| (Some(color.clone()), Some(name.clone())))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
     DownloadView {
         variation,
         filename,
@@ -1252,7 +1386,10 @@ fn build_download_view(
         state,
         local_path,
         remote_path,
-        downloadable_id,
+        downloadable_id: resolved_downloadable_id,
+        account_id,
+        account_color,
+        account_name,
         is_new,
         superseded,
     }
@@ -1265,6 +1402,8 @@ fn download_views(snapshot: &Snapshot, lookup: &Lookup<'_>, booth_id: &str) -> V
         .iter()
         .map(|row| {
             build_download_view(
+                snapshot,
+                booth_id,
                 watch,
                 row.variation.clone(),
                 row.filename.clone(),
@@ -1282,6 +1421,8 @@ fn download_views(snapshot: &Snapshot, lookup: &Lookup<'_>, booth_id: &str) -> V
             .iter()
             .map(|row| {
                 build_download_view(
+                    snapshot,
+                    booth_id,
                     watch,
                     row.variation.clone(),
                     row.filename.clone(),
@@ -1461,7 +1602,11 @@ mod tests {
             download_rows: Vec::new(),
             placed_downloads: Vec::new(),
             product_flags: Vec::new(),
+            default_account_id: "default".into(),
             file_watches: HashMap::new(),
+            file_account_owners: HashMap::new(),
+            file_account_downloads: HashMap::new(),
+            account_badges: HashMap::new(),
             remote_configured: false,
             remote_checked: true,
             remote_reachable: false,
@@ -2206,6 +2351,8 @@ mod tests {
         let request = |variation: &str, _filename: &str| UpdateRequest {
             booth_id: "1".into(),
             variation: variation.into(),
+            account_id: None,
+            generation: None,
         };
         let names = |targets: Vec<UpdateTarget>| {
             targets.into_iter().map(|t| t.filename).collect::<Vec<_>>()
@@ -2234,6 +2381,8 @@ mod tests {
         let other = UpdateRequest {
             booth_id: "999999".into(),
             variation: String::new(),
+            account_id: None,
+            generation: None,
         };
         assert!(update_download_targets(&snapshot, &[other]).is_empty());
 

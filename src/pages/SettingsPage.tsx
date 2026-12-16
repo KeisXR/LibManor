@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, appVersion, chooseFolder, openExternal } from "../api";
 import { useShell } from "../App";
-import type { CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
+import { BOOTH_ACCOUNT_COLORS, BOOTH_ACCOUNT_COLOR_LABEL } from "../types";
+import type { BoothAccountColor, BoothAccountInfo, CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
 import { KnowledgeEditor } from "../components/KnowledgeEditor";
 import { errorText } from "../ui";
 import { AV_SCAN_PRIVACY, CONFIRMATION_LIMITS, ImportConfirmation } from "../components/ImportConfirmation";
@@ -42,7 +43,7 @@ const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
 );
 
 export function SettingsPage() {
-  const { revision, refresh, notify, fail, workInProgress } = useShell();
+  const { revision, refresh, notify, fail, workInProgress, markAccountLoggedOut } = useShell();
   const lastScannedFolder = useRef<string | null>(null);
   const { settings, phase: savePhase, error: saveError, change: changeSettings, hydrate, ticket, flush } = useSettingsAutosave((saved, patch) => {
     refresh();
@@ -677,6 +678,7 @@ export function SettingsPage() {
                 </SettingRow>
               )}
               {settings.builtinBrowser && <BuiltinBrowserAccessSettings />}
+              {settings.builtinBrowser && <BoothAccountsSettings />}
               {(settings.builtinBrowser || sessionStored) && (
                 <>
                   <h3 className="settings-subhead">閲覧データ</h3>
@@ -687,8 +689,10 @@ export function SettingsPage() {
                       onClick={() => void (async () => {
                         if (!await confirmAction("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return;
                         try {
-                          await api.clearBoothSession();
+                          await api.clearBoothSession(undefined, true);
                           setSessionStored(false);
+                          markAccountLoggedOut?.();
+                          refresh();
                           notify("閲覧データを削除しました");
                         } catch (err) {
                           fail(errorText(err));
@@ -938,5 +942,233 @@ export function SettingsPage() {
       {saveError && <p className="settings-status error-text" role="alert">設定を保存できませんでした。{saveError}</p>}
       {status && <p className="settings-status">{status}</p>}
     </section>
+  );
+}
+
+function BoothAccountsSettings() {
+  const { boothAccounts, markAccountLoggedOut, refreshAccount, refresh, notify, fail } = useShell();
+  const [localState, setLocalState] = useState(boothAccounts ?? null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const state = boothAccounts ?? localState;
+
+  useEffect(() => {
+    if (boothAccounts) {
+      setLocalState(boothAccounts);
+      return;
+    }
+    let alive = true;
+    void api.boothAccounts().then(
+      (loaded) => {
+        if (alive) setLocalState(loaded);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [boothAccounts]);
+
+  const accounts = state?.accounts ?? [];
+  const multi = accounts.length > 1;
+
+  async function saveLabel(slot: BoothAccountInfo, nextRaw: string) {
+    const trimmed = nextRaw.trim();
+    if (trimmed === slot.label.trim()) return;
+    setBusyId(slot.id);
+    try {
+      const next = await api.updateBoothAccount(slot.id, trimmed);
+      setLocalState(next);
+      refresh();
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function saveColor(slot: BoothAccountInfo, color: BoothAccountColor) {
+    if (slot.color === color) return;
+    setBusyId(slot.id);
+    try {
+      const next = await api.updateBoothAccount(slot.id, undefined, color);
+      setLocalState(next);
+      refresh();
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function makeDefault(slot: BoothAccountInfo) {
+    if (slot.isDefault) return;
+    setBusyId(slot.id);
+    try {
+      const next = await api.setDefaultBoothAccount(slot.id);
+      setLocalState(next);
+      refresh();
+      notify(`既定のアカウントを「${slot.name}」にしました`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function logoutSlot(slot: BoothAccountInfo) {
+    const ok = await confirmAction(
+      `「${slot.name}」のログイン情報と閲覧データを削除しますか？登録済みの商品・手元のファイル・ほかのアカウントのセッションは残ります。`,
+    );
+    if (!ok) return;
+    setBusyId(slot.id);
+    try {
+      await api.clearBoothSession(slot.id);
+      markAccountLoggedOut?.(slot.id);
+      refresh();
+      notify(`「${slot.name}」からログアウトしました`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeSlot(slot: BoothAccountInfo) {
+    const ok = await confirmAction(
+      `BOOTH アカウント「${slot.name}」を削除しますか？このアカウントのタブとセッションは消えますが、ライブラリに取り込んだ商品や手元のファイル・購入履歴は残ります。`,
+    );
+    if (!ok) return;
+    setBusyId(slot.id);
+    try {
+      const next = await api.deleteBoothAccount(slot.id);
+      setLocalState(next);
+      refreshAccount();
+      refresh();
+      notify(`「${slot.name}」を削除しました`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function addAccount() {
+    setBusyId("__add__");
+    try {
+      const next = await api.createBoothAccount();
+      setLocalState(next);
+      await api.openBoothBrowser(next.defaultAccountId);
+      refresh();
+      notify("新しい BOOTH アカウントを追加しました。開いたタブからログインしてください");
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div className="booth-accounts-section" id="settings-booth-accounts">
+      <h3 className="settings-subhead">BOOTH アカウント</h3>
+      <p className="meta">
+        複数の BOOTH アカウントを同時にログインしたまま管理できます。タブやダウンロード元の色分けは、2 つ以上のアカウントがあるときに表示されます（最大 5 件）。
+      </p>
+      {accounts.length > 0 && (
+        <ul className="booth-accounts-list">
+          {accounts.map((slot) => {
+            const disabled = busyId !== null;
+            return (
+              <li key={slot.id} className="booth-account-row">
+                <div className="booth-account-main">
+                  <span className="account-color-dot" data-account-color={slot.color} aria-hidden="true" />
+                  <input
+                    key={`${slot.id}-${slot.label}`}
+                    className="booth-account-label-input"
+                    defaultValue={slot.label}
+                    maxLength={40}
+                    placeholder={slot.displayName || slot.name}
+                    aria-label={`${slot.name}の表示名`}
+                    disabled={disabled}
+                    onBlur={(event) => void saveLabel(slot, event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                  />
+                  {slot.displayName && slot.label.trim() && (
+                    <span className="meta">BOOTH: {slot.displayName}</span>
+                  )}
+                  {slot.isDefault && multi && <span className="badge">既定</span>}
+                </div>
+                <div className="booth-account-controls">
+                  <div className="booth-account-colors" role="group" aria-label={`${slot.name}のアクセント色`}>
+                    {BOOTH_ACCOUNT_COLORS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className={slot.color === color ? "booth-color-swatch active" : "booth-color-swatch"}
+                        data-account-color={color}
+                        aria-pressed={slot.color === color}
+                        aria-label={BOOTH_ACCOUNT_COLOR_LABEL[color]}
+                        title={BOOTH_ACCOUNT_COLOR_LABEL[color]}
+                        disabled={disabled}
+                        onClick={() => void saveColor(slot, color)}
+                      />
+                    ))}
+                  </div>
+                  <div className="row-actions">
+                    {!slot.isDefault && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={disabled}
+                        onClick={() => void makeDefault(slot)}
+                      >
+                        既定にする
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={disabled}
+                      onClick={() => void api.openBoothBrowser(slot.id).catch((err) => fail(errorText(err)))}
+                    >
+                      開く
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={disabled}
+                      onClick={() => void logoutSlot(slot)}
+                    >
+                      ログアウト
+                    </button>
+                    {multi && (
+                      <button
+                        type="button"
+                        className="button danger"
+                        disabled={disabled}
+                        onClick={() => void removeSlot(slot)}
+                      >
+                        削除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="section-actions">
+        <button
+          type="button"
+          className="button secondary"
+          disabled={busyId !== null || accounts.length >= 5}
+          onClick={() => void addAccount()}
+        >
+          アカウントを追加
+        </button>
+      </div>
+    </div>
   );
 }

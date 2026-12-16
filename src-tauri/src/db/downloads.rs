@@ -249,7 +249,15 @@ pub(crate) fn store_purchased_files(
     connection: &mut Connection,
     product: &IncomingProduct,
 ) -> Result<usize, String> {
-    store_file_rows(
+    store_purchased_files_for_account(connection, product, None)
+}
+
+pub(crate) fn store_purchased_files_for_account(
+    connection: &Connection,
+    product: &IncomingProduct,
+    account_id: Option<&str>,
+) -> Result<usize, String> {
+    store_file_rows_inner(
         connection,
         &product.booth_id,
         &product.downloads,
@@ -262,6 +270,25 @@ pub(crate) fn store_purchased_files(
         },
         // One card of the library is not proof that the product has no other files.
         false,
+        account_id,
+    )
+}
+
+pub(crate) fn store_file_rows_for_account(
+    connection: &Connection,
+    booth_id: &str,
+    files: &[IncomingDownload],
+    account_id: Option<&str>,
+) -> Result<usize, String> {
+    store_file_rows_inner(
+        connection,
+        booth_id,
+        files,
+        &[],
+        None,
+        None,
+        false,
+        account_id,
     )
 }
 
@@ -275,6 +302,29 @@ fn store_file_rows(
     is_free: Option<bool>,
     is_adult: Option<bool>,
     authoritative: bool,
+) -> Result<usize, String> {
+    store_file_rows_inner(
+        connection,
+        booth_id,
+        files,
+        variations,
+        is_free,
+        is_adult,
+        authoritative,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_file_rows_inner(
+    connection: &Connection,
+    booth_id: &str,
+    files: &[IncomingDownload],
+    variations: &[IncomingVariation],
+    is_free: Option<bool>,
+    is_adult: Option<bool>,
+    authoritative: bool,
+    account_id: Option<&str>,
 ) -> Result<usize, String> {
     free_files_target(connection, booth_id)?;
     let mut before_files = std::collections::HashMap::new();
@@ -297,24 +347,46 @@ fn store_file_rows(
         booth_category: None,
         booth_tags: None,
     };
-    let transaction = connection.transaction().sql()?;
-    upsert(&transaction, &incoming)?;
-    let count: i64 = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM product_files WHERE booth_id = ?1",
-            params![booth_id],
-            |row| row.get(0),
-        )
-        .sql()?;
-    transaction.commit().sql()?;
-    let _ = crate::asset_updates::record_imported_files(
-        connection,
-        &before_files,
-        std::slice::from_ref(&incoming),
-        authoritative,
-        true,
-    );
-    Ok(count.max(0) as usize)
+    let account_id = account_id.map(str::trim).filter(|id| !id.is_empty());
+    let run_tx = |tx: &Connection| -> Result<usize, String> {
+        upsert_with_mode(tx, &incoming, true)?;
+        let union_map = if let Some(acc) = account_id {
+            let _ =
+                record_account_library_import_tx(tx, acc, std::slice::from_ref(&incoming), false)?;
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                booth_id.to_string(),
+                union_current_files_for_product(tx, booth_id)?,
+            );
+            Some(map)
+        } else {
+            None
+        };
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM product_files WHERE booth_id = ?1",
+                params![booth_id],
+                |row| row.get(0),
+            )
+            .sql()?;
+        let _ = crate::asset_updates::record_imported_files_with_union(
+            tx,
+            &before_files,
+            std::slice::from_ref(&incoming),
+            authoritative,
+            true,
+            union_map.as_ref(),
+        );
+        Ok(count.max(0) as usize)
+    };
+    if connection.is_autocommit() {
+        let transaction = connection.unchecked_transaction().sql()?;
+        let count = run_tx(&transaction)?;
+        transaction.commit().sql()?;
+        Ok(count)
+    } else {
+        run_tx(connection)
+    }
 }
 
 #[derive(Debug)]
@@ -460,20 +532,17 @@ pub(crate) fn record_extension_download(
     .ok_or_else(|| "ファイル名を読めません".to_string())?;
     let variation = crate::library_files::clean_variation(variation).unwrap_or_default();
     let filename = if let Some(id) = downloadable_id {
-        let mut statement = connection.prepare(
-            "SELECT filename FROM product_files WHERE booth_id=?1 AND variation=?2 AND downloadable_id=?3"
-        ).sql()?;
-        let names = statement
-            .query_map(params![booth_id, variation, id], |row| {
-                row.get::<_, String>(0)
-            })
-            .sql()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .sql()?;
-        if names.len() != 1 {
+        let Some(resolved) =
+            resolve_download_filename_for_id(connection, booth_id, &variation, id)?
+        else {
             return Err("どのファイルか確かめられません".into());
+        };
+        if !filename_is_placeholder(&resolved, id) {
+            migrate_placeholder_rows_to_real_filename(
+                connection, booth_id, &variation, &resolved, id,
+            )?;
         }
-        names[0].clone()
+        resolved
     } else {
         actual_filename.clone()
     };
@@ -538,6 +607,10 @@ pub(crate) fn record_extension_download(
             ],
         )
         .sql()?;
+    let actual_id = downloadable_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let stored_id: Option<String> = connection
         .query_row(
             "SELECT downloadable_id FROM product_files WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3",
@@ -546,14 +619,23 @@ pub(crate) fn record_extension_download(
         )
         .optional()
         .ok()
-        .flatten()
-        .or_else(|| downloadable_id.map(str::to_string));
-    let _ = crate::asset_updates::clear_new_file_on_download(
-        connection,
-        booth_id,
-        stored_id.as_deref(),
-        &filename,
-    );
+        .flatten();
+    if let Some(ref actual) = actual_id {
+        let _ = crate::asset_updates::clear_new_file_on_download(
+            connection,
+            booth_id,
+            Some(actual.as_str()),
+            &filename,
+        );
+    }
+    if stored_id.as_deref() != actual_id.as_deref() || actual_id.is_none() {
+        let _ = crate::asset_updates::clear_new_file_on_download(
+            connection,
+            booth_id,
+            stored_id.as_deref(),
+            &filename,
+        );
+    }
     Ok(())
 }
 
@@ -573,6 +655,7 @@ pub(crate) const BROWSER_MISSING_ID_MESSAGE: &str =
 
 #[derive(Debug, Clone)]
 pub(crate) struct BrowserFilePlan {
+    pub account_id: String,
     pub booth_id: String,
     pub variation: String,
     pub filename: String,
@@ -584,6 +667,16 @@ pub(crate) fn plan_browser_download(
     booth_id: &str,
     variation: &str,
     filename: &str,
+) -> Result<BrowserFilePlan, String> {
+    plan_browser_download_for_account(connection, booth_id, variation, filename, None)
+}
+
+pub(crate) fn plan_browser_download_for_account(
+    connection: &Connection,
+    booth_id: &str,
+    variation: &str,
+    filename: &str,
+    explicit_account_id: Option<&str>,
 ) -> Result<BrowserFilePlan, String> {
     let booth_id = booth_id.trim();
     if !crate::library_files::valid_booth_id(booth_id) {
@@ -605,6 +698,35 @@ pub(crate) fn plan_browser_download(
     let variation = crate::library_files::clean_variation(variation).unwrap_or_default();
     let filename = crate::library_files::safe_filename(filename)
         .ok_or_else(|| "ファイル名を読めません".to_string())?;
+    let default_account = default_booth_account_id(connection)?;
+    let explicit = explicit_account_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(acc) = explicit
+        && booth_account_by_id(connection, acc)?.is_none()
+    {
+        return Err("指定された BOOTH アカウントが見つかりません".into());
+    }
+    if let Some((account_id, downloadable_id)) = resolve_account_download(
+        connection,
+        booth_id,
+        &variation,
+        &filename,
+        &default_account,
+        explicit,
+    )? {
+        if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename)
+        {
+            return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
+        }
+        return Ok(BrowserFilePlan {
+            account_id,
+            booth_id: booth_id.to_string(),
+            variation,
+            filename,
+            downloadable_id,
+        });
+    }
     let stored: Option<Option<String>> = connection
         .query_row(
             "SELECT downloadable_id FROM product_files
@@ -617,6 +739,20 @@ pub(crate) fn plan_browser_download(
     let Some(stored) = stored else {
         return Err("ダウンロード項目がありません".into());
     };
+    if let Some(acc) = explicit {
+        // Explicit account requested, but this file is owned only by another account slot.
+        let owned_elsewhere: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM booth_account_files
+                 WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3 AND account_id <> ?4",
+                params![booth_id, variation, filename, acc],
+                |row| row.get(0),
+            )
+            .sql()?;
+        if owned_elsewhere > 0 {
+            return Err("指定された BOOTH アカウントにこのファイルがありません".into());
+        }
+    }
     // A real name that is not an asset (.mkv, .pdf, ...) would be thrown away after the
     // download. Say so before any request instead of blaming the login afterwards.
     if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename) {
@@ -629,6 +765,7 @@ pub(crate) fn plan_browser_download(
         .or_else(|| crate::library_files::filename_is_number(&filename).then(|| filename.clone()))
         .ok_or_else(|| BROWSER_MISSING_ID_MESSAGE.to_string())?;
     Ok(BrowserFilePlan {
+        account_id: explicit.map(str::to_string).unwrap_or(default_account),
         booth_id: booth_id.to_string(),
         variation,
         filename,
@@ -701,7 +838,116 @@ pub(crate) fn adopt_download_filename(
                     ],
                 )
                 .sql()?;
-            target = new_filename;
+            target = new_filename.clone();
+        }
+        if target == new_filename {
+            let mut stmt = connection
+                .prepare(
+                    "SELECT account_id, downloadable_id, size_bytes, seen_at
+                     FROM booth_account_files
+                     WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3
+                       AND (?4 = '' OR downloadable_id = '' OR downloadable_id = ?4)",
+                )
+                .sql()?;
+            let acc_rows: Vec<(String, String, Option<i64>, String)> = stmt
+                .query_map(
+                    params![booth_id, variation, old_filename, downloadable_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .sql()?
+                .collect::<Result<Vec<_>, _>>()
+                .sql()?;
+            drop(stmt);
+            for (acc_id, row_dl_id, row_size, row_seen) in acc_rows {
+                let effective_dl = if !downloadable_id.is_empty() {
+                    downloadable_id.as_str()
+                } else {
+                    row_dl_id.as_str()
+                };
+                connection
+                    .execute(
+                        "INSERT INTO booth_account_files (
+                            account_id, booth_id, variation, filename, downloadable_id, size_bytes, seen_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         ON CONFLICT(account_id, booth_id, variation, filename) DO UPDATE SET
+                           downloadable_id = CASE
+                             WHEN excluded.downloadable_id <> '' THEN excluded.downloadable_id
+                             ELSE booth_account_files.downloadable_id
+                           END,
+                           size_bytes = COALESCE(excluded.size_bytes, booth_account_files.size_bytes),
+                           seen_at = CASE
+                             WHEN excluded.seen_at > booth_account_files.seen_at THEN excluded.seen_at
+                             ELSE booth_account_files.seen_at
+                           END",
+                        params![
+                            acc_id,
+                            booth_id,
+                            variation,
+                            new_filename,
+                            effective_dl,
+                            row_size,
+                            row_seen
+                        ],
+                    )
+                    .sql()?;
+                connection
+                    .execute(
+                        "DELETE FROM booth_account_files
+                         WHERE account_id = ?1 AND booth_id = ?2 AND variation = ?3 AND filename = ?4",
+                        params![acc_id, booth_id, variation, old_filename],
+                    )
+                    .sql()?;
+            }
+            let ext_row: Option<(String, Option<i64>, String)> = connection
+                .query_row(
+                    "SELECT downloadable_id, size_bytes, seen_at
+                     FROM extension_current_files
+                     WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3
+                       AND (?4 = '' OR downloadable_id = '' OR downloadable_id = ?4)",
+                    params![booth_id, variation, old_filename, downloadable_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .sql()?;
+            if let Some((row_dl_id, row_size, row_seen)) = ext_row {
+                let effective_dl = if !downloadable_id.is_empty() {
+                    downloadable_id.as_str()
+                } else {
+                    row_dl_id.as_str()
+                };
+                connection
+                    .execute(
+                        "INSERT INTO extension_current_files (
+                            booth_id, variation, filename, downloadable_id, size_bytes, seen_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT(booth_id, variation, filename) DO UPDATE SET
+                           downloadable_id = CASE
+                             WHEN excluded.downloadable_id <> '' THEN excluded.downloadable_id
+                             ELSE extension_current_files.downloadable_id
+                           END,
+                           size_bytes = COALESCE(excluded.size_bytes, extension_current_files.size_bytes),
+                           seen_at = CASE
+                             WHEN excluded.seen_at > extension_current_files.seen_at THEN excluded.seen_at
+                             ELSE extension_current_files.seen_at
+                           END",
+                        params![
+                            booth_id,
+                            variation,
+                            new_filename,
+                            effective_dl,
+                            row_size,
+                            row_seen
+                        ],
+                    )
+                    .sql()?;
+                connection
+                    .execute(
+                        "DELETE FROM extension_current_files
+                         WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3",
+                        params![booth_id, variation, old_filename],
+                    )
+                    .sql()?;
+            }
         }
     }
     if !downloadable_id.is_empty() {
@@ -763,12 +1009,13 @@ pub(crate) fn commit_browser_download(
         ready.library.as_deref(),
         &ready.booth_id,
     )?;
-    record_placed_download(
+    record_extension_download(
         connection,
         &ready.booth_id,
         &ready.variation,
         &placed,
         notice.size,
+        Some(plan.downloadable_id.as_str()),
     )?;
     Ok(placed)
 }

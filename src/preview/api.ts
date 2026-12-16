@@ -7,8 +7,22 @@ import { previewProjectSyncDispatch } from "./projectSync";
 import { filePresence } from "../media";
 import { FILE_GONE_MESSAGE } from "../downloads";
 import { isInsideRoot, isUnityPackageName } from "../unityOpen";
-import { GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
-import type { AgentClient, ClassificationSnapshot, OwnedAvatarRestore, PreparedUnityPackage, RegisterOwnedBodyResult, SnapshotLink, UnityEditor, UnityLaunchMode, UnityStatus, UnityTarget } from "../types";
+import { BOOTH_ACCOUNT_COLORS, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
+import type {
+  AgentClient,
+  BoothAccountColor,
+  BoothAccountInfo,
+  BoothAccountsState,
+  ClassificationSnapshot,
+  OwnedAvatarRestore,
+  PreparedUnityPackage,
+  RegisterOwnedBodyResult,
+  SnapshotLink,
+  UnityEditor,
+  UnityLaunchMode,
+  UnityStatus,
+  UnityTarget,
+} from "../types";
 import type {
   AvatarCard,
   BoothFileStatus,
@@ -653,6 +667,47 @@ let previewBoothLoggedIn = previewAccountQuery !== "out" && previewAccountQuery 
 // The profile stays on the device after the built-in browser is turned off (?session=stored).
 let previewSessionStored = typeof location !== "undefined" && new URLSearchParams(location.search).get("session") === "stored";
 if (previewSessionStored) store.setupComplete = true;
+
+let previewDefaultAccountId = "default";
+const previewLoggedInAccounts = new Set<string>(previewBoothLoggedIn ? ["default"] : []);
+const previewAccounts: BoothAccountInfo[] = [
+  {
+    id: "default",
+    label: "",
+    name: "アカウント 1",
+    color: "blue",
+    displayName: previewBoothLoggedIn ? "テスト利用者" : "",
+    avatarUrl: "",
+    isDefault: true,
+    libraryWalkComplete: true,
+    purchaseHistoryComplete: true,
+    lastLibraryImportAt: null,
+    lastPurchaseImportAt: null,
+    sortOrder: 0,
+  },
+];
+const previewAccountListeners = new Set<(state: BoothAccountsState) => void>();
+
+function previewAccountsState(): BoothAccountsState {
+  return {
+    defaultAccountId: previewDefaultAccountId,
+    accounts: previewAccounts.map((acc) => ({
+      ...acc,
+      name: acc.label.trim() || acc.displayName.trim() || (acc.id === "default" ? "アカウント 1" : `アカウント ${acc.sortOrder + 1}`),
+      isDefault: acc.id === previewDefaultAccountId,
+    })),
+  };
+}
+
+function emitPreviewAccountsChanged() {
+  const snapshot = previewAccountsState();
+  for (const listener of previewAccountListeners) listener(snapshot);
+}
+
+export function listenPreviewBoothAccountsChanged(onChanged: (state: BoothAccountsState) => void): () => void {
+  previewAccountListeners.add(onChanged);
+  return () => previewAccountListeners.delete(onChanged);
+}
 
 if (stressPreview) {
   store.setupComplete = true;
@@ -2717,10 +2772,20 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       previewAccountChecks += 1;
       if (previewAccountChecks > previewAccountFailAfter) throw new Error("ログイン状態を確認できません");
       if (previewAccountUnknown) throw new Error("ログイン状態を確認できません");
-      if (!store.settings.builtinBrowser || !previewBoothLoggedIn) {
+      const requestedId =
+        typeof args.accountId === "string" && args.accountId.trim()
+          ? args.accountId.trim()
+          : previewDefaultAccountId;
+      const slot = previewAccounts.find((a) => a.id === requestedId);
+      if (!store.settings.builtinBrowser || !slot || !previewLoggedInAccounts.has(slot.id)) {
         return { loggedIn: false, displayName: "", pixivId: "", avatarUrl: "" } as T;
       }
-      return { loggedIn: true, displayName: "テスト利用者", pixivId: "424242", avatarUrl: "" } as T;
+      return {
+        loggedIn: true,
+        displayName: slot.displayName || "テスト利用者",
+        pixivId: slot.id === "default" ? "424242" : slot.id,
+        avatarUrl: slot.avatarUrl,
+      } as T;
     }
     case "fetch_free_files": {
       // Preview stand-in for the public items/{id}.json read: only free products get rows.
@@ -2902,11 +2967,89 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "cancel_booth_library":
       previewLibraryCancel = true;
       return undefined as T;
-    case "clear_booth_session":
-      previewBoothLoggedIn = false;
-      previewAccountUnknown = false;
-      previewSessionStored = false;
+    case "booth_accounts":
+      return previewAccountsState() as T;
+    case "create_booth_account": {
+      if (previewAccounts.length >= 5) throw new Error("登録できる BOOTH アカウントは最大 5 件までです");
+      const usedColors = new Set(previewAccounts.map((a) => a.color));
+      const nextColor =
+        (BOOTH_ACCOUNT_COLORS.includes(args.color as BoothAccountColor) ? (args.color as BoothAccountColor) : undefined) ??
+        BOOTH_ACCOUNT_COLORS.find((c) => !usedColors.has(c)) ??
+        BOOTH_ACCOUNT_COLORS[previewAccounts.length % BOOTH_ACCOUNT_COLORS.length];
+      const sortOrder = previewAccounts.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
+      const id = `acc_${(Date.now() + sortOrder).toString(16).slice(-12)}`;
+      const label = String(args.label ?? "").trim();
+      previewAccounts.push({
+        id,
+        label,
+        name: label || `アカウント ${sortOrder + 1}`,
+        color: nextColor,
+        displayName: "",
+        avatarUrl: "",
+        isDefault: true,
+        libraryWalkComplete: false,
+        purchaseHistoryComplete: false,
+        lastLibraryImportAt: null,
+        lastPurchaseImportAt: null,
+        sortOrder,
+      });
+      previewDefaultAccountId = id;
+      emitPreviewAccountsChanged();
+      return previewAccountsState() as T;
+    }
+    case "update_booth_account": {
+      const accountId = String(args.accountId ?? "");
+      const target = previewAccounts.find((a) => a.id === accountId);
+      if (!target) throw new Error("BOOTH アカウントが見つかりません");
+      if (args.label !== undefined) target.label = String(args.label ?? "").trim();
+      if (args.color !== undefined && BOOTH_ACCOUNT_COLORS.includes(args.color as BoothAccountColor)) {
+        target.color = args.color as BoothAccountColor;
+      }
+      emitPreviewAccountsChanged();
+      return previewAccountsState() as T;
+    }
+    case "set_default_booth_account": {
+      const accountId = String(args.accountId ?? "");
+      if (!previewAccounts.some((a) => a.id === accountId)) throw new Error("BOOTH アカウントが見つかりません");
+      previewDefaultAccountId = accountId;
+      emitPreviewAccountsChanged();
+      return previewAccountsState() as T;
+    }
+    case "delete_booth_account": {
+      const accountId = String(args.accountId ?? "");
+      if (previewAccounts.length <= 1) throw new Error("最後の BOOTH アカウントは削除できません");
+      const index = previewAccounts.findIndex((a) => a.id === accountId);
+      if (index < 0) throw new Error("BOOTH アカウントが見つかりません");
+      previewAccounts.splice(index, 1);
+      previewLoggedInAccounts.delete(accountId);
+      if (previewDefaultAccountId === accountId) previewDefaultAccountId = previewAccounts[0].id;
+      emitPreviewAccountsChanged();
+      return previewAccountsState() as T;
+    }
+    case "clear_booth_session": {
+      const clearAll = args.all === true;
+      const targetId =
+        typeof args.accountId === "string" && args.accountId.trim()
+          ? args.accountId.trim()
+          : previewDefaultAccountId;
+      for (const acc of previewAccounts) {
+        if (!clearAll && acc.id !== targetId) continue;
+        acc.displayName = "";
+        acc.avatarUrl = "";
+        acc.libraryWalkComplete = false;
+        acc.purchaseHistoryComplete = false;
+        previewLoggedInAccounts.delete(acc.id);
+      }
+      if (clearAll || targetId === "default") {
+        previewBoothLoggedIn = false;
+      }
+      if (clearAll || previewLoggedInAccounts.size === 0) {
+        previewAccountUnknown = false;
+        previewSessionStored = false;
+      }
+      emitPreviewAccountsChanged();
       return undefined as T;
+    }
     case "booth_session_stored": return (previewSessionStored || store.settings.builtinBrowser) as T;
     case "cache_product_preview": {
       const boothId = String(args.boothId ?? "");

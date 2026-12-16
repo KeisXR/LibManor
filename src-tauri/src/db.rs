@@ -33,6 +33,7 @@ pub(crate) use classification_log::{
 };
 
 mod auto_register;
+mod booth_accounts;
 mod classification_edit;
 mod downloads;
 mod extract_jobs;
@@ -49,6 +50,7 @@ mod tests;
 mod unity_projects;
 
 pub(crate) use auto_register::*;
+pub(crate) use booth_accounts::*;
 pub(crate) use classification_edit::*;
 pub(crate) use downloads::*;
 pub(crate) use extract_jobs::*;

@@ -1224,7 +1224,14 @@ function DownloadFiles({
   // 受け取りは App の一覧が持つ。別のファイルと並行して進み、画面を移っても続く。
   const downloads = useDownloads();
   const receive = (file: DownloadView) =>
-    downloads.start({ boothId: item.boothId, variation: file.variation, filename: file.filename, title: item.title });
+    downloads.start({
+      boothId: item.boothId,
+      variation: file.variation,
+      filename: file.filename,
+      title: item.title,
+      accountId: file.accountId ?? null,
+      downloadableId: file.downloadableId ?? null,
+    });
 
   const present = item.downloads.filter((file) => file.state !== "missing");
   const missing = item.downloads.filter((file) => file.state === "missing" && !file.superseded);
@@ -1352,6 +1359,12 @@ function DownloadRow({
       <div>
         <span className="download-name">{file.filename}</span>
         {file.isNew ? <span className="badge new-file">新しいファイル</span> : null}
+        {file.accountColor && file.accountName ? (
+          <span className="account-tag" title={`取得元: ${file.accountName}`}>
+            <span className="account-color-dot" data-account-color={file.accountColor} aria-hidden="true" />
+            <span>{file.accountName}</span>
+          </span>
+        ) : null}
         {file.variation ? <span className="meta"> {file.variation}</span> : null}
         <span className={status?.phase === "error" ? "meta error-text" : `meta state-${file.state}`}>
           {" "}

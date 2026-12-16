@@ -195,6 +195,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-booth", "settings-force-dark", "強制ダークモード", ["ダーク", "ダークテーマ", "暗い", "反転"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-force-dark-about", "強制ダークモードについて", ["ダーク"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-auto-register", "取得したアセットの自動登録", ["自動登録", "購入完了", "ダウンロード完了"], { requires: "builtinBrowser" }),
+  setting("settings-booth", "settings-booth-accounts", "BOOTH アカウント", ["複数アカウント", "アカウント追加", "既定のアカウント", "色分け", "サブアカウント"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-clear-browser-data", "内蔵ブラウザの閲覧データを削除", ["ログアウト", "Cookie", "閲覧データ"], { requires: "builtinBrowser" }),
   setting("settings-knowledge", "settings-catalog", "同梱の対応表", ["対応表を更新", "出典", "利用規約", "アプリ情報とデータ"]),
   setting("settings-data", "settings-help", "使い方", ["使い方ガイド", "ヘルプ", "セットアップを再表示", "初回セットアップ", "アプリ情報とデータ"]),

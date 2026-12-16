@@ -287,6 +287,7 @@ test('an order history page the user opened is passed on once, only while regist
   const sender={id:EXT,url:'https://accounts.booth.pm/orders?page=2',tab:{id:3}};
   await w.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders?page=2',orders:[{orderId:'90000001',state:'confirmed',orderedAt:null,title:''}]},sender);
   assert.equal(w.sent.at(-1).path,'/purchases/list');
+  assert.equal(w.sent.at(-1).body.passive,true);
   assert.deepEqual(w.sent.at(-1).body.orders,[{orderId:'90000001',state:'confirmed',orderedAt:null,title:''}]);
   const off=worker({autoPurchase:false});
   await off.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders',orders:[]},{...sender,url:'https://accounts.booth.pm/orders'});
@@ -306,6 +307,7 @@ test('an order history page is relayed only from the orders pages, with checked 
   assert.equal((await w.message(list,sender)).ok,true);
   const sent=w.sent.filter(row=>row.path==='/purchases/list');
   assert.equal(sent.length,1);
+  assert.equal(sent[0].body.passive,true);
   const orders=sent[0].body.orders;
   assert.ok(orders.length<=100,'the count is capped');
   assert.deepEqual(orders[0],{orderId:'90000001',state:'confirmed',orderedAt:'2026-11-02T09:30:20+09:00',title:'あ'.repeat(1000)});

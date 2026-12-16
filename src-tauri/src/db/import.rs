@@ -1,6 +1,13 @@
 //! Importing products: the export formats, upserts, and merging what BOOTH sent.
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportOrigin<'a> {
+    Unassigned,
+    BuiltinAccount(&'a str),
+    Extension,
+}
+
 pub(crate) fn import_export_json(
     connection: &mut Connection,
     json: &str,
@@ -13,15 +20,32 @@ pub(crate) fn import_export_json_with_mode(
     json: &str,
     authoritative_files: bool,
 ) -> Result<ImportReport, String> {
+    import_export_json_for_origin(
+        connection,
+        json,
+        authoritative_files,
+        ImportOrigin::Unassigned,
+    )
+}
+
+pub(crate) fn import_export_json_for_origin(
+    connection: &mut Connection,
+    json: &str,
+    authoritative_files: bool,
+    origin: ImportOrigin<'_>,
+) -> Result<ImportReport, String> {
     let parsed = crate::import_data::parse_export(json)?;
-    if parsed.products.is_empty() {
+    if parsed.products.is_empty()
+        && !(matches!(origin, ImportOrigin::BuiltinAccount(_) if authoritative_files)
+            && parsed.skipped == 0)
+    {
         return Err(parsed
             .warnings
             .first()
             .cloned()
             .unwrap_or_else(|| "商品が1件もありません".into()));
     }
-    import_products_with_mode(connection, &parsed, authoritative_files)
+    import_products_for_origin(connection, &parsed, authoritative_files, origin)
 }
 
 /// One import is one run of the log. The whole pass is compared, because a changed description
@@ -38,9 +62,23 @@ pub(crate) fn import_products_with_mode(
     parsed: &ParsedExport,
     authoritative_files: bool,
 ) -> Result<ImportReport, String> {
+    import_products_for_origin(
+        connection,
+        parsed,
+        authoritative_files,
+        ImportOrigin::Unassigned,
+    )
+}
+
+pub(crate) fn import_products_for_origin(
+    connection: &mut Connection,
+    parsed: &ParsedExport,
+    authoritative_files: bool,
+    origin: ImportOrigin<'_>,
+) -> Result<ImportReport, String> {
     let mut run = ClassificationRun::new(KIND_IMPORT, CLASSIFIER_CATALOG);
     observe_all(connection, &mut run, |connection| {
-        import_products_unlogged(connection, parsed, authoritative_files)
+        import_products_unlogged(connection, parsed, authoritative_files, origin)
     })
 }
 
@@ -48,6 +86,7 @@ pub(super) fn import_products_unlogged(
     connection: &mut Connection,
     parsed: &ParsedExport,
     authoritative_files: bool,
+    origin: ImportOrigin<'_>,
 ) -> Result<ImportReport, String> {
     let mut before_files = std::collections::HashMap::new();
     for product in &parsed.products {
@@ -58,13 +97,14 @@ pub(super) fn import_products_unlogged(
             before_files.insert(product.booth_id.clone(), keys);
         }
     }
+    let effective_authoritative = authoritative_files && parsed.skipped == 0;
     let tx = connection.transaction().sql()?;
     let mut inserted = 0;
     let mut updated = 0;
     let mut unchanged = 0;
     let mut touched = Vec::new();
     for product in &parsed.products {
-        match upsert(&tx, product)? {
+        match upsert_with_mode(&tx, product, effective_authoritative)? {
             Upsert::Inserted => {
                 inserted += 1;
                 touched.push(product.booth_id.clone());
@@ -79,14 +119,50 @@ pub(super) fn import_products_unlogged(
             }
         }
     }
-    tx.commit().sql()?;
-    let _ = crate::asset_updates::record_imported_files(
-        connection,
+    let union_map = match origin {
+        ImportOrigin::BuiltinAccount(account_id) => {
+            let affected = record_account_library_import_tx(
+                &tx,
+                account_id,
+                &parsed.products,
+                effective_authoritative,
+            )?;
+            if effective_authoritative {
+                let mut map = std::collections::HashMap::new();
+                for booth_id in affected {
+                    let rows = union_current_files_for_product(&tx, &booth_id)?;
+                    map.insert(booth_id, rows);
+                }
+                Some(map)
+            } else {
+                None
+            }
+        }
+        ImportOrigin::Extension => {
+            let affected =
+                record_extension_library_import_tx(&tx, &parsed.products, effective_authoritative)?;
+            if effective_authoritative {
+                let mut map = std::collections::HashMap::new();
+                for booth_id in affected {
+                    let rows = union_current_files_for_product(&tx, &booth_id)?;
+                    map.insert(booth_id, rows);
+                }
+                Some(map)
+            } else {
+                None
+            }
+        }
+        ImportOrigin::Unassigned => None,
+    };
+    crate::asset_updates::record_imported_files_with_union(
+        &tx,
         &before_files,
         &parsed.products,
-        authoritative_files,
+        effective_authoritative,
         false,
-    );
+        union_map.as_ref(),
+    )?;
+    tx.commit().sql()?;
     for booth_id in touched {
         apply_listed_compatibility(connection, &booth_id)?;
     }
@@ -113,6 +189,9 @@ pub(super) fn import_products_unlogged(
         })
         .count() as u32;
     let mut warnings = parsed.warnings.clone();
+    if authoritative_files && parsed.skipped > 0 {
+        warnings.push("一部の商品を読み取れなかったため、既存の所有情報は維持しました".into());
+    }
     if !parsed.products.is_empty() && variations == 0 && downloads == 0 {
         warnings.push(
             "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「解析結果をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください"
@@ -140,6 +219,14 @@ pub(super) enum Upsert {
 pub(super) fn upsert(
     connection: &Connection,
     incoming: &IncomingProduct,
+) -> Result<Upsert, String> {
+    upsert_with_mode(connection, incoming, false)
+}
+
+pub(super) fn upsert_with_mode(
+    connection: &Connection,
+    incoming: &IncomingProduct,
+    refresh_downloadable_id: bool,
 ) -> Result<Upsert, String> {
     let now = now_iso();
     if let Some(existing) = product_by_id(connection, &incoming.booth_id)? {
@@ -182,7 +269,12 @@ pub(super) fn upsert(
             && url == existing.url
             && thumbnail == existing.thumbnail_url
         {
-            return finish_upsert(connection, incoming, Upsert::Unchanged);
+            return finish_upsert(
+                connection,
+                incoming,
+                Upsert::Unchanged,
+                refresh_downloadable_id,
+            );
         }
         // Both locks mean a person placed this product. Keep genre, kind, confirmation,
         // and links so a later extension resend cannot queue it again.
@@ -203,7 +295,12 @@ pub(super) fn upsert(
                     ],
                 )
                 .sql()?;
-            return finish_upsert(connection, incoming, Upsert::Updated);
+            return finish_upsert(
+                connection,
+                incoming,
+                Upsert::Updated,
+                refresh_downloadable_id,
+            );
         }
         if description_changed {
             let category = if existing.category_locked {
@@ -253,7 +350,12 @@ pub(super) fn upsert(
                 )
                 .sql()?;
         }
-        return finish_upsert(connection, incoming, Upsert::Updated);
+        return finish_upsert(
+            connection,
+            incoming,
+            Upsert::Updated,
+            refresh_downloadable_id,
+        );
     }
 
     connection
@@ -275,15 +377,21 @@ pub(super) fn upsert(
             ],
         )
         .sql()?;
-    finish_upsert(connection, incoming, Upsert::Inserted)
+    finish_upsert(
+        connection,
+        incoming,
+        Upsert::Inserted,
+        refresh_downloadable_id,
+    )
 }
 
 pub(super) fn finish_upsert(
     connection: &Connection,
     incoming: &IncomingProduct,
     status: Upsert,
+    refresh_downloadable_id: bool,
 ) -> Result<Upsert, String> {
-    let facts_changed = merge_library_facts(connection, incoming)?;
+    let facts_changed = merge_library_facts(connection, incoming, refresh_downloadable_id)?;
     if matches!(status, Upsert::Unchanged) && facts_changed {
         Ok(Upsert::Updated)
     } else {
@@ -294,6 +402,7 @@ pub(super) fn finish_upsert(
 pub(super) fn merge_library_facts(
     connection: &Connection,
     incoming: &IncomingProduct,
+    refresh_downloadable_id: bool,
 ) -> Result<bool, String> {
     let mut changed = false;
     changed |= merge_flag(connection, &incoming.booth_id, "is_free", incoming.is_free)?;
@@ -326,7 +435,12 @@ pub(super) fn merge_library_facts(
                 },
             )?;
         }
-        changed |= merge_download(connection, &incoming.booth_id, download)?;
+        changed |= merge_download(
+            connection,
+            &incoming.booth_id,
+            download,
+            refresh_downloadable_id,
+        )?;
     }
     changed |= merge_booth_meta(connection, incoming)?;
     Ok(changed)
@@ -518,7 +632,7 @@ pub(super) fn clean_downloadable_id(value: &str) -> String {
     }
 }
 
-pub(super) fn filename_is_placeholder(filename: &str, downloadable_id: &str) -> bool {
+pub(crate) fn filename_is_placeholder(filename: &str, downloadable_id: &str) -> bool {
     let name = filename.trim();
     if name.is_empty() || (!downloadable_id.is_empty() && name == downloadable_id) {
         return true;
@@ -531,6 +645,7 @@ pub(super) fn merge_download(
     connection: &Connection,
     booth_id: &str,
     download: &IncomingDownload,
+    refresh_downloadable_id: bool,
 ) -> Result<bool, String> {
     let downloadable_id = clean_downloadable_id(&download.downloadable_id);
     let Some(filename) = crate::library_files::safe_filename(&download.filename)
@@ -641,6 +756,7 @@ pub(super) fn merge_download(
     } else {
         Some(downloadable_id)
     };
+    let refresh_flag = if refresh_downloadable_id { 1i64 } else { 0i64 };
     let changed = connection
         .execute(
             "INSERT INTO product_files (
@@ -648,15 +764,57 @@ pub(super) fn merge_download(
              ) VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5)
              ON CONFLICT(booth_id, variation, filename) DO UPDATE SET
                size_bytes = COALESCE(excluded.size_bytes, product_files.size_bytes),
-               downloadable_id = COALESCE(product_files.downloadable_id, excluded.downloadable_id)
+               downloadable_id = CASE
+                 WHEN excluded.downloadable_id IS NOT NULL
+                   AND (
+                     product_files.downloadable_id IS NULL
+                     OR product_files.downloadable_id = ''
+                     OR ?6 = 1
+                     OR NOT EXISTS (
+                       SELECT 1 FROM booth_account_files f
+                        WHERE f.booth_id = product_files.booth_id
+                          AND f.variation = product_files.variation
+                          AND f.filename = product_files.filename
+                          AND f.downloadable_id = product_files.downloadable_id
+                       UNION ALL
+                       SELECT 1 FROM extension_current_files e
+                        WHERE e.booth_id = product_files.booth_id
+                          AND e.variation = product_files.variation
+                          AND e.filename = product_files.filename
+                          AND e.downloadable_id = product_files.downloadable_id
+                     )
+                   )
+                 THEN excluded.downloadable_id
+                 ELSE product_files.downloadable_id
+               END
              WHERE (excluded.size_bytes IS NOT NULL AND product_files.size_bytes IS NOT excluded.size_bytes)
-                OR (product_files.downloadable_id IS NULL AND excluded.downloadable_id IS NOT NULL)",
+                OR (excluded.downloadable_id IS NOT NULL
+                    AND IFNULL(product_files.downloadable_id, '') <> excluded.downloadable_id
+                    AND (
+                      product_files.downloadable_id IS NULL
+                      OR product_files.downloadable_id = ''
+                      OR ?6 = 1
+                      OR NOT EXISTS (
+                        SELECT 1 FROM booth_account_files f
+                         WHERE f.booth_id = product_files.booth_id
+                           AND f.variation = product_files.variation
+                           AND f.filename = product_files.filename
+                           AND f.downloadable_id = product_files.downloadable_id
+                        UNION ALL
+                        SELECT 1 FROM extension_current_files e
+                         WHERE e.booth_id = product_files.booth_id
+                           AND e.variation = product_files.variation
+                           AND e.filename = product_files.filename
+                           AND e.downloadable_id = product_files.downloadable_id
+                      )
+                    ))",
             params![
                 booth_id,
                 variation,
                 filename,
                 download.size_bytes.map(|size| size as i64),
-                id_value
+                id_value,
+                refresh_flag
             ],
         )
         .sql()?;

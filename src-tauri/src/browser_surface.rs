@@ -153,6 +153,44 @@ struct Surface {
     /// The saved bookmarks, read from the database once. Bookmark commands replace it.
     bookmarks: Option<Vec<Bookmark>>,
     placed: BTreeMap<String, Placed>,
+    tab_generations: BTreeMap<String, (String, u64)>,
+}
+
+impl Surface {
+    fn forget_tab_generations(&mut self, ids: &[String]) {
+        for id in ids {
+            self.tab_generations.remove(id);
+        }
+    }
+
+    fn take_host(&mut self, host_id: &str) -> Vec<String> {
+        let ids = self.session.take_host(host_id);
+        self.forget_tab_generations(&ids);
+        ids
+    }
+
+    fn remove_tab(&mut self, id: &str) -> Result<Option<String>, String> {
+        let emptied = self.session.remove(id)?;
+        self.tab_generations.remove(id);
+        Ok(emptied)
+    }
+
+    fn rebind_account_tabs_generation(&mut self, account_id: &str, new_generation: u64) {
+        let live_ids: std::collections::HashSet<&str> = self
+            .session
+            .tabs
+            .iter()
+            .map(|tab| tab.id.as_str())
+            .collect();
+        self.tab_generations
+            .retain(|tab_id, _| live_ids.contains(tab_id.as_str()));
+        for tab in &self.session.tabs {
+            if tab.account_id == account_id {
+                self.tab_generations
+                    .insert(tab.id.clone(), (account_id.to_string(), new_generation));
+            }
+        }
+    }
 }
 static SURFACE: Mutex<Surface> = Mutex::new(Surface {
     session: TabSession::new(),
@@ -160,6 +198,7 @@ static SURFACE: Mutex<Surface> = Mutex::new(Surface {
     next_generation: 1,
     bookmarks: None,
     placed: BTreeMap::new(),
+    tab_generations: BTreeMap::new(),
 });
 fn surface() -> std::sync::MutexGuard<'static, Surface> {
     SURFACE.lock().unwrap_or_else(|error| error.into_inner())
@@ -173,12 +212,29 @@ static REVISION: AtomicU64 = AtomicU64::new(1);
 /// bookmarks have been read once.
 fn snapshot() -> Option<BrowserState> {
     let busy = browser::library_walk_running() || browser::download_job_armed();
+    let badges = browser::cached_account_badges();
     let state = surface();
     let bookmarks = state.bookmarks.clone()?;
+    let tabs = state
+        .session
+        .tabs
+        .iter()
+        .cloned()
+        .map(|mut tab| {
+            if let Some((color, name)) = badges.get(&tab.account_id) {
+                tab.account_color = Some(color.clone());
+                tab.account_name = Some(name.clone());
+            } else {
+                tab.account_color = None;
+                tab.account_name = None;
+            }
+            tab
+        })
+        .collect();
     Some(BrowserState {
         revision: REVISION.fetch_add(1, Ordering::Relaxed),
         open: !state.session.tabs.is_empty(),
-        tabs: state.session.tabs.clone(),
+        tabs,
         active_id: state.session.focused_tab(),
         hosts: state.session.host_states(),
         bookmarks,
@@ -212,6 +268,70 @@ fn ensure_bookmarks(app: &AppHandle) -> Result<(), String> {
 pub fn set_bookmarks(app: &AppHandle, bookmarks: Vec<Bookmark>) {
     surface().bookmarks = Some(bookmarks);
     changed(app);
+}
+
+pub fn notify_accounts_changed(app: &AppHandle) {
+    changed(app);
+}
+
+pub fn tab_account_and_generation(tab_id: &str) -> Option<(String, u64)> {
+    surface().tab_generations.get(tab_id).cloned()
+}
+
+pub(crate) fn rebind_account_tabs_generation(account_id: &str, new_generation: u64) {
+    surface().rebind_account_tabs_generation(account_id, new_generation);
+}
+
+pub fn has_live_tab_for_account(app: &AppHandle, account_id: &str) -> bool {
+    let ids = surface().session.tabs_for_account(account_id);
+    ids.into_iter().any(|id| app.get_webview(&id).is_some())
+}
+
+pub fn live_tab_for_account(app: &AppHandle, account_id: &str) -> Option<Webview> {
+    let ids = {
+        let state = surface();
+        let mut ids = Vec::new();
+        if let Some(focused) = state.session.focused_tab()
+            && state.session.account_of(&focused).as_deref() == Some(account_id)
+        {
+            ids.push(focused);
+        }
+        for tab in state.session.tabs.iter().rev() {
+            if tab.account_id == account_id && !ids.iter().any(|id| id == &tab.id) {
+                ids.push(tab.id.clone());
+            }
+        }
+        ids
+    };
+    ids.into_iter().find_map(|id| app.get_webview(&id))
+}
+
+pub fn booth_view_for_account(app: &AppHandle, account_id: &str) -> Option<Webview> {
+    let ids = {
+        let state = surface();
+        let mut ids = Vec::new();
+        if let Some(focused) = state.session.focused_tab()
+            && state.session.account_of(&focused).as_deref() == Some(account_id)
+        {
+            ids.push(focused);
+        }
+        for tab in state.session.tabs.iter().rev() {
+            if tab.account_id == account_id && !ids.iter().any(|id| id == &tab.id) {
+                ids.push(tab.id.clone());
+            }
+        }
+        ids
+    };
+    ids.into_iter()
+        .filter_map(|id| app.get_webview(&id))
+        .find(|view| {
+            crate::browser_url::current_url(view)
+                .ok()
+                .is_some_and(|url| {
+                    let host = url.host_str().unwrap_or("");
+                    url.scheme() == "https" && (host == "booth.pm" || host.ends_with(".booth.pm"))
+                })
+        })
 }
 
 /// Sends the new state with the event, so no window has to ask for it again. Before the
@@ -878,18 +998,47 @@ fn page_permission(kind: tauri::webview::PermissionKind) -> tauri::webview::Perm
     }
 }
 
-fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Result<String, String> {
+fn new_window_source(
+    session: &TabSession,
+    source_tab_id: &str,
+) -> Option<(Option<String>, String)> {
+    let account_id = session.account_of(source_tab_id)?;
+    let host = session.host_of(source_tab_id);
+    Some((host, account_id))
+}
+
+fn mount_tab(
+    app: &AppHandle,
+    host_id: &str,
+    window: &Window,
+    url: Url,
+    account_id: &str,
+) -> Result<String, String> {
+    if browser::account_is_clearing(account_id) {
+        return Err("ログアウト中です".into());
+    }
+    let store_id = browser::store_id_for_account(app, account_id)?;
+    let tab_generation = browser::account_generation(account_id);
+    browser::release_probe_for_account(app, account_id);
     #[cfg(target_os = "linux")]
     if window.label() == PANEL_WINDOW_LABEL {
         crate::browser_linux::prepare_panel(app)?;
     }
-    let id = surface().session.add(host_id, &url)?;
+    let id = {
+        let mut state = surface();
+        let id = state.session.add_for_account(host_id, &url, account_id)?;
+        state
+            .tab_generations
+            .insert(id.clone(), (account_id.to_string(), tab_generation));
+        id
+    };
     // A new view starts where the builder put it, whatever an earlier page with this label had.
     forget_placement(std::slice::from_ref(&id));
     let navigation_app = app.clone();
     let navigation_id = id.clone();
     let popup_app = app.clone();
     let popup_source = id.clone();
+    let load_account = account_id.to_string();
     let mut builder = WebviewBuilder::new(&id, WebviewUrl::External(url.clone()))
         .initialization_script_for_all_frames(browser_dark::force_dark_script(
             browser_dark::enabled(),
@@ -908,7 +1057,7 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
         .on_document_title_changed(|view, title| {
             update_page(view.app_handle(), view.label(), None, Some(title), None)
         })
-        .on_page_load(|view, payload| {
+        .on_page_load(move |view, payload| {
             let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
             update_page(
                 view.app_handle(),
@@ -939,7 +1088,9 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
                         .host_str()
                         .is_some_and(|host| host == "booth.pm" || host.ends_with(".booth.pm"))
                 {
-                    let _ = view.app_handle().emit("booth-browser-used", ());
+                    let _ = view
+                        .app_handle()
+                        .emit("booth-browser-used", load_account.clone());
                 }
             }
         })
@@ -956,8 +1107,13 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
                                 .navigate(checked_url(app, &input)?)
                                 .map_err(|error| error.to_string());
                         }
-                        let host = surface().session.host_of(&source);
-                        new_tab_on(app, Some(&input), host)
+                        let Some((host, account_id)) = ({
+                            let state = surface();
+                            new_window_source(&state.session, &source)
+                        }) else {
+                            return Ok(());
+                        };
+                        new_tab_on_for_account(app, Some(&input), host, Some(&account_id))
                     })
                     .await;
                 });
@@ -982,20 +1138,33 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
     #[cfg(not(target_os = "macos"))]
     {
         let root = browser::local_data_dir(app)?;
-        let dir = browser::session_dir(&root);
-        if !browser::session_dir_is_safe(&root, &dir) {
-            let _ = surface().session.remove(&id);
+        let dir = browser::session_dir_for(&root, &store_id)?;
+        if !browser::session_dir_is_safe_for(&root, &dir, &store_id) {
+            let mut state = surface();
+            let _ = state.session.remove(&id);
+            state.tab_generations.remove(&id);
             return Err("セッションの場所が不正です".into());
         }
         if let Err(error) = browser::create_session_dir(&dir) {
-            let _ = surface().session.remove(&id);
+            let mut state = surface();
+            let _ = state.session.remove(&id);
+            state.tab_generations.remove(&id);
             return Err(format!("セッション用のフォルダを作れません: {error}"));
         }
         builder = builder.data_directory(dir);
     }
     #[cfg(target_os = "macos")]
     {
-        builder = builder.data_store_identifier(browser::BOOTH_DATA_STORE_ID);
+        let store_bytes = match crate::db::macos_data_store_bytes(&store_id) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let mut state = surface();
+                let _ = state.session.remove(&id);
+                state.tab_generations.remove(&id);
+                return Err(error);
+            }
+        };
+        builder = builder.data_store_identifier(store_bytes);
     }
     let view = match window.add_child(
         builder,
@@ -1004,14 +1173,18 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
     ) {
         Ok(view) => view,
         Err(error) => {
-            let _ = surface().session.remove(&id);
+            let mut state = surface();
+            let _ = state.session.remove(&id);
+            state.tab_generations.remove(&id);
             return Err(format!("タブを開けません: {error}"));
         }
     };
     #[cfg(target_os = "linux")]
-    if let Err(error) = crate::browser_linux::remember_profile(&view) {
+    if let Err(error) = crate::browser_linux::remember_profile(account_id, &view) {
         let _ = view.close();
-        let _ = surface().session.remove(&id);
+        let mut state = surface();
+        let _ = state.session.remove(&id);
+        state.tab_generations.remove(&id);
         return Err(error);
     }
     #[cfg(not(target_os = "linux"))]
@@ -1310,7 +1483,7 @@ fn watch_browser_window(app: &AppHandle, window: &Window, host_id: &str, generat
                     return;
                 }
                 state.live.retain(|host| host.id != host_id);
-                state.session.take_host(&host_id)
+                state.take_host(&host_id)
             };
             close_webviews(&handle, &ids);
             if ids.iter().any(|id| browser::walk_uses_tab(id)) {
@@ -1342,23 +1515,17 @@ pub fn handle_window_event(window: &Window, event: &tauri::WindowEvent) {
             let ids = {
                 let mut state = surface();
                 state.live.retain(|host| host.id != PANEL_HOST_ID);
-                state.session.take_host(PANEL_HOST_ID)
+                state.take_host(PANEL_HOST_ID)
             };
             if ids.iter().any(|id| browser::walk_uses_tab(id)) {
                 browser::request_library_walk_cancel();
             }
+            #[cfg(target_os = "windows")]
+            if browser::library_walk_running() {
+                browser::request_library_walk_cancel();
+            }
             if !ids.is_empty() {
                 changed(window.app_handle());
-            }
-        }
-        tauri::WindowEvent::Focused(true) => {
-            let mut state = surface();
-            if state
-                .session
-                .kind_of(PANEL_HOST_ID)
-                .is_some_and(|_| state.session.active_of(PANEL_HOST_ID).is_some())
-            {
-                state.session.focus_host(PANEL_HOST_ID);
             }
         }
         _ => {}
@@ -1366,7 +1533,7 @@ pub fn handle_window_event(window: &Window, event: &tauri::WindowEvent) {
 }
 
 fn discard_host(app: &AppHandle, host_id: &str, window: Option<&Window>) {
-    let ids = surface().session.take_host(host_id);
+    let ids = surface().take_host(host_id);
     close_webviews(app, &ids);
     if let Some(host) = forget_live(host_id)
         && let Some(label) = host.toolbar_label
@@ -1380,6 +1547,16 @@ fn discard_host(app: &AppHandle, host_id: &str, window: Option<&Window>) {
 }
 
 fn open_window_at(app: &AppHandle, position: Option<(f64, f64)>) -> Result<String, String> {
+    let account_id = browser::default_account_id_cached(app);
+    open_window_at_for_account(app, position, &account_id, browser::LIBRARY_URL)
+}
+
+fn open_window_at_for_account(
+    app: &AppHandle,
+    position: Option<(f64, f64)>,
+    account_id: &str,
+    url: &str,
+) -> Result<String, String> {
     let host_id = surface().session.add_window();
     let slot = surface()
         .session
@@ -1389,7 +1566,7 @@ fn open_window_at(app: &AppHandle, position: Option<(f64, f64)>) -> Result<Strin
         match build_browser_window(app, slot, position, browser_tabs::WINDOW_SIZE) {
             Ok(built) => built,
             Err(error) => {
-                surface().session.take_host(&host_id);
+                surface().take_host(&host_id);
                 return Err(error);
             }
         };
@@ -1404,12 +1581,7 @@ fn open_window_at(app: &AppHandle, position: Option<(f64, f64)>) -> Result<Strin
         toolbar_height: browser_tabs::DEFAULT_TOOLBAR_HEIGHT,
     });
     let result = (|| {
-        mount_tab(
-            app,
-            &host_id,
-            &window,
-            checked_url(app, browser::LIBRARY_URL)?,
-        )?;
+        mount_tab(app, &host_id, &window, checked_url(app, url)?, account_id)?;
         install_browser_menu(app, &window, &host_id, slot)?;
         Ok::<_, String>(())
     })();
@@ -1426,15 +1598,25 @@ fn open_window(app: &AppHandle) -> Result<(), String> {
 }
 
 fn open_panel(app: &AppHandle, area: Option<SurfaceArea>) -> Result<(), String> {
+    let account_id = browser::default_account_id_cached(app);
+    open_panel_for_account(app, area, &account_id, browser::LIBRARY_URL)
+}
+
+fn open_panel_for_account(
+    app: &AppHandle,
+    area: Option<SurfaceArea>,
+    account_id: &str,
+    url: &str,
+) -> Result<(), String> {
     let main = app
         .get_window(PANEL_WINDOW_LABEL)
         .ok_or("メインウィンドウが見つかりません")?;
     crate::browser::release_probe_for_displayed_browser(app);
     ensure_panel_live(area, area.is_some());
-    if let Err(error) = checked_url(app, browser::LIBRARY_URL)
-        .and_then(|url| mount_tab(app, PANEL_HOST_ID, &main, url))
+    if let Err(error) = checked_url(app, url)
+        .and_then(|target| mount_tab(app, PANEL_HOST_ID, &main, target, account_id))
     {
-        let ids = surface().session.take_host(PANEL_HOST_ID);
+        let ids = surface().take_host(PANEL_HOST_ID);
         forget_live(PANEL_HOST_ID);
         close_webviews(app, &ids);
         changed(app);
@@ -1447,15 +1629,44 @@ fn open_panel(app: &AppHandle, area: Option<SurfaceArea>) -> Result<(), String> 
 }
 
 pub fn open(app: &AppHandle) -> Result<(), String> {
+    let account_id = browser::default_account_id_cached(app);
+    open_for_account(app, &account_id, None)
+}
+
+pub fn open_for_account(
+    app: &AppHandle,
+    account_id: &str,
+    url: Option<&str>,
+) -> Result<(), String> {
     browser::browser_enabled(app)?;
+    if let Some(existing_id) = {
+        let state = surface();
+        state
+            .session
+            .tabs
+            .iter()
+            .rev()
+            .find(|tab| tab.account_id == account_id && app.get_webview(&tab.id).is_some())
+            .map(|tab| tab.id.clone())
+    } {
+        let _ = select(app, &existing_id);
+        if let Some(target_url) = url
+            && let Ok(parsed) = checked_url(app, target_url)
+            && let Some(view) = app.get_webview(&existing_id)
+        {
+            let _ = view.navigate(parsed);
+        }
+        raise_focused(app);
+        return Ok(());
+    }
+    let target_url = url.unwrap_or(browser::LIBRARY_URL);
     if surface()
         .session
         .tabs
         .iter()
         .any(|tab| app.get_webview(&tab.id).is_some())
     {
-        raise_focused(app);
-        return Ok(());
+        return new_tab_on_for_account(app, Some(target_url), None, Some(account_id));
     }
     if !surface().session.tabs.is_empty() {
         close(app)?;
@@ -1469,9 +1680,46 @@ pub fn open(app: &AppHandle) -> Result<(), String> {
         PREFER_WINDOW.load(Ordering::Relaxed),
         main_visible,
     ) {
-        return open_panel(app, None);
+        return open_panel_for_account(app, None, account_id, target_url);
     }
-    open_window(app)
+    open_window_at_for_account(app, None, account_id, target_url).map(|_| ())
+}
+
+pub fn close_account_tabs(app: &AppHandle, account_id: &str) -> Result<bool, String> {
+    let tab_ids = surface().session.tabs_for_account(account_id);
+    if tab_ids.is_empty() {
+        return Ok(false);
+    }
+    let mut closed_any = false;
+    for tab_id in tab_ids {
+        let removed_host = {
+            let mut state = surface();
+            state.tab_generations.remove(&tab_id);
+            state.session.remove(&tab_id).ok().flatten()
+        };
+        if let Some(view) = app.get_webview(&tab_id) {
+            let _ = view.close();
+            closed_any = true;
+        }
+        forget_placement(std::slice::from_ref(&tab_id));
+        if let Some(empty_host) = removed_host
+            && let Some(host) = forget_live(&empty_host)
+        {
+            if let Some(toolbar) = host.toolbar_label
+                && let Some(view) = app.get_webview(&toolbar)
+            {
+                let _ = view.close();
+            }
+            if host.kind == HostKind::Window
+                && let Some(win) = app.get_window(&host.window_label)
+            {
+                let _ = win.destroy();
+            }
+        }
+    }
+    let _ = layout(app);
+    changed(app);
+    Ok(closed_any)
 }
 
 fn reparent_tab(app: &AppHandle, tab_id: &str, target: &Window) -> Result<(), String> {
@@ -1666,7 +1914,7 @@ pub fn undock(app: &AppHandle) -> Result<(), String> {
     let (window, toolbar) = match build_browser_window(app, slot, None, browser_tabs::WINDOW_SIZE) {
         Ok(built) => built,
         Err(error) => {
-            surface().session.take_host(&host_id);
+            surface().take_host(&host_id);
             return Err(error);
         }
     };
@@ -1734,21 +1982,29 @@ pub fn new_tab_on(
     url: Option<&str>,
     host_id: Option<String>,
 ) -> Result<(), String> {
+    new_tab_on_for_account(app, url, host_id, None)
+}
+
+pub fn new_tab_on_for_account(
+    app: &AppHandle,
+    url: Option<&str>,
+    host_id: Option<String>,
+    explicit_account: Option<&str>,
+) -> Result<(), String> {
     browser::browser_enabled(app)?;
     mutable()?;
+    let account_id = explicit_account
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| browser::default_account_id_cached(app));
     let target = checked_url(app, url.unwrap_or(browser::LIBRARY_URL))?;
     if surface().session.tabs.is_empty() {
         match host_id.as_deref() {
             Some(PANEL_HOST_ID) if !panel_supported() => return Err(PANEL_UNSUPPORTED.into()),
-            Some(PANEL_HOST_ID) => open_panel(app, None)?,
+            Some(PANEL_HOST_ID) => open_panel_for_account(app, None, &account_id, target.as_str())?,
             Some(_) => return Err("表示先が見つかりません".into()),
-            None => open(app)?,
-        }
-        if target.as_str() != browser::LIBRARY_URL {
-            let id = surface().session.focused_tab().ok_or("タブがありません")?;
-            view_for(app, &id)?
-                .navigate(target)
-                .map_err(|error| error.to_string())?;
+            None => open_for_account(app, &account_id, Some(target.as_str()))?,
         }
         return Ok(());
     }
@@ -1767,7 +2023,7 @@ pub fn new_tab_on(
     }
     let label = live_label(&surface(), &host).ok_or("表示先が見つかりません")?;
     let window = app.get_window(&label).ok_or("表示先が見つかりません")?;
-    mount_tab(app, &host, &window, target)?;
+    mount_tab(app, &host, &window, target, &account_id)?;
     if host == PANEL_HOST_ID
         && let Some(id) = surface().session.active_of(PANEL_HOST_ID)
     {
@@ -1831,7 +2087,7 @@ pub fn close_tab(app: &AppHandle, id: &str) -> Result<(), String> {
         view.close().map_err(|error| error.to_string())?;
     }
     forget_placement(&[id.to_string()]);
-    let emptied = surface().session.remove(id)?;
+    let emptied = surface().remove_tab(id)?;
     if let Some(host_id) = emptied {
         // The tab is already gone. Drop the window only when it was the last page there.
         retire_if_empty(app, &host_id);
@@ -1898,7 +2154,7 @@ pub fn detach_tab(app: &AppHandle, tab_id: &str, x: f64, y: f64) -> Result<(), S
     let (window, toolbar) = match build_browser_window(app, slot, Some(position), size) {
         Ok(built) => built,
         Err(error) => {
-            surface().session.take_host(&host_id);
+            surface().take_host(&host_id);
             return Err(error);
         }
     };
@@ -1992,6 +2248,7 @@ pub fn close(app: &AppHandle) -> Result<(), String> {
             .map(|tab| tab.id.clone())
             .collect::<Vec<_>>();
         state.session.clear();
+        state.tab_generations.clear();
         (hosts, ids)
     };
     close_webviews(app, &ids);
@@ -2151,6 +2408,7 @@ mod tests {
             next_generation: 1,
             bookmarks: None,
             placed: BTreeMap::new(),
+            tab_generations: BTreeMap::new(),
         }
     }
 
@@ -2537,6 +2795,99 @@ mod tests {
         assert!(focus.contains("unminimize()"));
         assert!(focus.contains("set_focus()"));
         assert!(!body.contains("age_verification"));
+    }
+
+    #[test]
+    fn rebind_account_tabs_generation_updates_live_tabs_and_prunes_closed_tabs() {
+        let mut state = test_surface();
+        let host = state.session.add_window();
+        let url = Url::parse("https://accounts.booth.pm/library").unwrap();
+        let acc_a = "test-rebind-account-a";
+        let acc_b = "test-rebind-account-b";
+        let initial_gen = browser::account_generation(acc_a);
+        let gen_b = browser::account_generation(acc_b);
+
+        let live_a = state
+            .session
+            .add_for_account(&host, &url, acc_a)
+            .expect("add live_a");
+        state
+            .tab_generations
+            .insert(live_a.clone(), (acc_a.to_string(), initial_gen));
+        let closed_a = state
+            .session
+            .add_for_account(&host, &url, acc_a)
+            .expect("add closed_a");
+        state
+            .tab_generations
+            .insert(closed_a.clone(), (acc_a.to_string(), initial_gen));
+        let live_b = state
+            .session
+            .add_for_account(&host, &url, acc_b)
+            .expect("add live_b");
+        state
+            .tab_generations
+            .insert(live_b.clone(), (acc_b.to_string(), gen_b));
+
+        // Simulate a stale entry left behind for a closed tab.
+        state.session.remove(&closed_a).expect("remove closed_a");
+        assert!(state.tab_generations.contains_key(&closed_a));
+
+        // Site-side user switch bumps generation and rebinds live tabs for acc_a.
+        let new_gen = browser::bump_account_generation(acc_a);
+        assert_ne!(new_gen, initial_gen);
+        assert!(!browser::account_generation_matches(acc_a, initial_gen));
+        assert!(browser::account_generation_matches(acc_a, new_gen));
+
+        state.rebind_account_tabs_generation(acc_a, new_gen);
+
+        assert_eq!(
+            state.tab_generations.get(&live_a),
+            Some(&(acc_a.to_string(), new_gen)),
+            "live tab for switched account must be rebound to the new generation"
+        );
+        assert!(
+            !state.tab_generations.contains_key(&closed_a),
+            "closed tab entry must be pruned"
+        );
+        assert_eq!(
+            state.tab_generations.get(&live_b),
+            Some(&(acc_b.to_string(), gen_b)),
+            "other account's live tab generation must remain unchanged"
+        );
+
+        // Removing a tab or host via Surface helpers also clears tab_generations.
+        state.remove_tab(&live_a).expect("remove live_a");
+        assert!(!state.tab_generations.contains_key(&live_a));
+        let taken = state.take_host(&host);
+        assert_eq!(taken, vec![live_b.clone()]);
+        assert!(!state.tab_generations.contains_key(&live_b));
+    }
+
+    #[test]
+    fn new_window_source_aborts_when_source_tab_is_missing() {
+        let mut session = TabSession::new();
+        let host = session.add_window();
+        let url = Url::parse("https://booth.pm/ja").unwrap();
+        let tab_id = session
+            .add_for_account(&host, &url, "account-secondary")
+            .expect("add tab");
+
+        assert_eq!(
+            new_window_source(&session, &tab_id),
+            Some((Some(host.clone()), "account-secondary".to_string()))
+        );
+        assert_eq!(new_window_source(&session, "booth-tab-missing"), None);
+
+        session.remove(&tab_id).expect("remove tab");
+        assert_eq!(new_window_source(&session, &tab_id), None);
+
+        let source = include_str!("browser_surface.rs");
+        let mount = function_body(source, "fn mount_tab");
+        assert!(mount.contains("new_window_source(&state.session, &source)"));
+        assert!(
+            mount.contains("new_tab_on_for_account(app, Some(&input), host, Some(&account_id))")
+        );
     }
 }
 
