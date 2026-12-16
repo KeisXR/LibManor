@@ -327,6 +327,9 @@ pub struct Settings {
     pub route_downloads: bool,
     /// Whether this platform provides the tray controls needed for background operation.
     pub background_supported: bool,
+    /// Windows のみ。端末に登録されたセキュリティ製品の有無は実際の検査時に確かめる。
+    pub windows_av_scan_supported: bool,
+    pub windows_av_scan: bool,
     pub background_mode: bool,
     pub launch_at_login: bool,
     pub classification_dismissed_version: i32,
@@ -408,6 +411,8 @@ fn default_browser_auto_register() -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
+    /// 明示されたときだけ、ほかの設定と同じトランザクションで保存する。
+    pub windows_av_scan: Option<bool>,
     pub confidence_threshold: Option<f64>,
     pub library_folder: Option<String>,
     pub builtin_browser: Option<bool>,

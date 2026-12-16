@@ -1,7 +1,7 @@
 //! 「Unityで開く」で、単体または圧縮ファイル内の mp3・png・fbx などを Unity に渡す。
 //!
 //! Unity の Import 画面は `.unitypackage` しか受けないので、選んだ素材をまとめて
-//! アプリのキャッシュ `unity-import/<商品ID>/` に `.unitypackage`（gzip した tar）として包む。
+//! キャッシュ `unity-import/` 以下の操作別フォルダに `.unitypackage`（gzip した tar）として包む。
 //! Unity へは既存の `-openfile` で渡し、Import 画面で本人が確かめてから取り込まれる。
 //! プロジェクトには直接書き込まない。
 //!
@@ -48,6 +48,7 @@ pub(crate) fn is_loose_entry(path: &str) -> bool {
         && path.split('/').all(|part| {
             !part.starts_with('.')
                 && !part.eq_ignore_ascii_case("__MACOSX")
+                && !part.chars().any(crate::package_security::is_unsafe_char)
                 && crate::library_files::safe_filename(part).as_deref() == Some(part)
         })
 }
@@ -66,7 +67,7 @@ fn clean_part(value: &str, max_chars: usize) -> String {
         .chars()
         .map(|ch| match ch {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if ch.is_control() => '_',
+            ch if crate::package_security::is_unsafe_char(ch) => '_',
             ch => ch,
         })
         .collect();
@@ -84,7 +85,7 @@ fn clean_part(value: &str, max_chars: usize) -> String {
 pub(crate) fn folder_name(title: Option<&str>, booth_id: Option<&str>) -> String {
     if let Some(title) = title {
         let cleaned = clean_part(title, MAX_FOLDER_CHARS);
-        if !cleaned.is_empty() {
+        if crate::library_files::safe_filename(&cleaned).is_some() {
             return cleaned;
         }
     }
@@ -101,7 +102,7 @@ fn file_part(filename: &str) -> Option<String> {
         return None;
     }
     if cleaned.chars().count() <= MAX_FILE_CHARS {
-        return Some(cleaned);
+        return crate::library_files::safe_filename(&cleaned);
     }
     let dot = cleaned.rfind('.')?;
     let ext = &cleaned[dot..];
@@ -109,18 +110,13 @@ fn file_part(filename: &str) -> Option<String> {
         .chars()
         .take(MAX_FILE_CHARS - ext.chars().count())
         .collect();
-    Some(format!("{}{ext}", stem.trim_end_matches(['.', ' '])))
+    crate::library_files::safe_filename(&format!("{}{ext}", stem.trim_end_matches(['.', ' '])))
 }
 
 /// Unity の中で入る場所。`Assets/VRCLibMan/<フォルダ>/<ファイル名>`。
 pub(crate) fn destination(folder: &str, filename: &str) -> Option<String> {
     let file = file_part(filename)?;
-    let folder = clean_part(folder, MAX_FOLDER_CHARS);
-    let folder = if folder.is_empty() {
-        "その他".to_string()
-    } else {
-        folder
-    };
+    let folder = folder_name(Some(folder), None);
     Some(format!("{ASSET_ROOT}/{folder}/{file}"))
 }
 
@@ -198,19 +194,29 @@ fn finish_package(mut out: GzEncoder<BufWriter<File>>) -> std::io::Result<()> {
     inner.get_ref().sync_all()
 }
 
-fn write_package(source: &Path, asset_path: &str, package: &Path) -> Result<u64, String> {
+fn write_package(
+    source: &Path,
+    asset_path: &str,
+    file: File,
+    remaining: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<u64, String> {
     let input = File::open(source).map_err(|_| "ファイルを開けません".to_string())?;
     let size = input
         .metadata()
         .map_err(|_| "ファイルを開けません".to_string())?
         .len();
-    if size > MAX_TAR_SIZE || size > crate::unity_import::MAX_PACKAGE_BYTES {
+    if size > MAX_TAR_SIZE || size > crate::unity_import::MAX_PACKAGE_BYTES || size > remaining {
         return Err("ファイルが大きすぎるため、Unity パッケージにしません".into());
     }
     let write = || -> std::io::Result<u64> {
-        let file = File::create(package)?;
         let mut out = GzEncoder::new(BufWriter::new(file), Compression::default());
-        write_asset(&mut out, input, size, asset_path)?;
+        write_asset(
+            &mut out,
+            crate::unity_handoff::Interruptible(input, stop),
+            size,
+            asset_path,
+        )?;
         finish_package(out)?;
         Ok(size)
     };
@@ -224,18 +230,17 @@ pub(crate) fn wrap_zip(
     entries: &[String],
     dest: &Path,
     max_bytes: u64,
-    mut on_step: impl FnMut(usize, usize, &str),
+    stop: &dyn Fn() -> bool,
 ) -> Result<PreparedPackage, String> {
     use std::collections::{HashMap, HashSet};
     if entries.is_empty() {
         return Err("Unity に渡すファイルを選んでください".into());
     }
     let mut archive = crate::archive::Archive::open(source)?;
-    let (items, _) = archive.entries()?;
     let mut available = HashMap::new();
-    for (index, item) in items {
+    for (index, item) in archive.complete_entries()? {
         if item.unity_loose {
-            available.entry(item.path).or_insert((index, item.size));
+            available.insert(item.path, (index, item.size));
         }
     }
     let mut selected = Vec::new();
@@ -269,11 +274,8 @@ pub(crate) fn wrap_zip(
         .iter()
         .map(|&(_, index, _)| index)
         .collect::<Vec<_>>();
-    let mut step = 0;
-    archive.visit(&indices, |order, reader| {
+    archive.visit(&indices, stop, |order, reader| {
         let (path, _, size) = selected[order];
-        on_step(step, entries.len(), path);
-        step += 1;
         write_asset(&mut out, reader, size, &format!("{root}{path}"))
             .map_err(|_| failed.to_string())
     })?;
@@ -299,12 +301,19 @@ pub(crate) fn wrap_file(
     source: &Path,
     asset_path: &str,
     dest: &Path,
+    remaining: u64,
+    stop: &dyn Fn() -> bool,
 ) -> Result<PreparedPackage, String> {
     let filename = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    file_part(&filename).ok_or_else(|| "Unity に入れられないファイルです".to_string())?;
+    if file_part(&filename).is_none()
+        || !is_loose_entry(asset_path)
+        || !asset_path.starts_with("Assets/VRCLibMan/")
+    {
+        return Err("Unity に入れられないファイルです".into());
+    }
     std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
     let dest = std::fs::canonicalize(dest)
         .map(|path| crate::library_files::without_verbatim_prefix(&path))
@@ -314,19 +323,12 @@ pub(crate) fn wrap_file(
     if target.parent() != Some(dest.as_path()) {
         return Err("取り出し先がフォルダの外になるため、作りません".into());
     }
-    let partial = dest.join(format!("{name}.part"));
-    let size = match write_package(source, asset_path, &partial) {
-        Ok(size) => size,
-        Err(err) => {
-            let _ = std::fs::remove_file(&partial);
-            return Err(err);
-        }
-    };
-    let _ = std::fs::remove_file(&target);
-    std::fs::rename(&partial, &target).map_err(|_| {
-        let _ = std::fs::remove_file(&partial);
-        "取り出し先に書き込めません".to_string()
-    })?;
+    let failed = "取り出し先に書き込めません";
+    let (file, temp) = tempfile::NamedTempFile::new_in(&dest)
+        .map_err(|_| failed)?
+        .into_parts();
+    let size = write_package(source, asset_path, file, remaining, stop)?;
+    temp.persist(&target).map_err(|_| failed)?;
     Ok(PreparedPackage {
         name: filename,
         path: target.display().to_string(),
@@ -369,7 +371,7 @@ mod tests {
 
     #[test]
     fn zip_materials_are_selected_and_wrapped_together_without_flattening() {
-        use crate::unity_import::{allowed_launch_path, list_packages};
+        use crate::unity_import::list_packages;
         let dir = tempfile::tempdir().unwrap();
         let library = dir.path().join("library");
         std::fs::create_dir(&library).unwrap();
@@ -404,22 +406,19 @@ mod tests {
         let cache = dir.path().join("cache");
         let library = library.to_str().unwrap();
         let prepare = |selected: &[String]| {
-            crate::commands::prepare_packages_in(
+            crate::unity_handoff::prepare_for_test(
                 library,
-                "",
                 &cache,
                 "アイ",
                 source.to_str().unwrap(),
                 selected,
-                Some("1234"),
-                &mut vec![],
-                None,
             )
         };
         let packages = prepare(&paths[..2]).unwrap();
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].size, 7);
-        let package = allowed_launch_path(&packages[0].path, &cache, library, "").unwrap();
+        let package = PathBuf::from(&packages[0].path);
+        assert!(package.starts_with(cache.join(crate::unity_import::CACHE_DIR)));
         let contents = entries(&package);
         assert_eq!(contents.len(), 6);
         for (index, (color, body)) in [("青", "blue"), ("赤", "red")].iter().enumerate() {
@@ -443,7 +442,8 @@ mod tests {
         }
         assert!(prepare(&[]).is_err());
         assert!(prepare(&[paths[0].clone(), paths[0].clone()]).is_err());
-        assert!(wrap_zip(&source, "アイ", &paths[..2], &cache, 6, |_, _, _| {}).is_err());
+        assert!(wrap_zip(&source, "アイ", &paths[..2], &cache, 6, &|| false).is_err());
+        assert!(wrap_zip(&source, "アイ", &paths[..2], &cache, 200, &|| true).is_err());
     }
 
     #[test]
@@ -467,17 +467,7 @@ mod tests {
         bytes[offset] ^= 1;
         std::fs::write(&source, bytes).unwrap();
         let cache = dir.path().join("cache");
-        assert!(
-            wrap_zip(
-                &source,
-                "x",
-                &["body.png".into()],
-                &cache,
-                100,
-                |_, _, _| {}
-            )
-            .is_err()
-        );
+        assert!(wrap_zip(&source, "x", &["body.png".into()], &cache, 100, &|| false).is_err());
         assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
     }
 
@@ -531,7 +521,26 @@ mod tests {
         let body: Vec<u8> = (0..1500u32).map(|n| (n % 251) as u8).collect();
         std::fs::write(&source, &body).unwrap();
         let place = "Assets/VRCLibMan/環境音/雨.mp3";
-        let prepared = wrap_file(&source, place, &dir.path().join("cache")).unwrap();
+        assert!(wrap_file(&source, place, &dir.path().join("cache"), 1500, &|| true).is_err());
+        assert!(wrap_file(&source, place, &dir.path().join("cache"), 1499, &|| false).is_err());
+        assert!(
+            wrap_file(
+                &source,
+                "Assets/VRCLibMan/x/CON.mp3",
+                &dir.path().join("cache"),
+                1500,
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(destination("x", "COM1.mp3").is_none());
+        assert_eq!(
+            destination("a\u{2067}b", "c.mp3").unwrap(),
+            "Assets/VRCLibMan/a_b/c.mp3"
+        );
+        assert!(!is_loose_entry("a\u{2067}b/c.mp3"));
+        let prepared =
+            wrap_file(&source, place, &dir.path().join("cache"), 1500, &|| false).unwrap();
         assert_eq!(prepared.name, "雨.mp3");
         assert_eq!(prepared.size, 1500);
         let guid = guid_for(place);
@@ -552,7 +561,7 @@ mod tests {
         // 途中のファイルは残さない。
         assert!(!Path::new(&format!("{}.part", prepared.path)).exists());
         // もう一度包むと置き換える。
-        let again = wrap_file(&source, place, &dir.path().join("cache")).unwrap();
+        let again = wrap_file(&source, place, &dir.path().join("cache"), 1500, &|| false).unwrap();
         assert_eq!(again.path, prepared.path);
     }
 }

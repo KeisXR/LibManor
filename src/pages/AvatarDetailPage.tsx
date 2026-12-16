@@ -1,6 +1,6 @@
 import { ownString } from "../lookup";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, onUnityIndexChanged, openBoothLink, openLocal, revealInFolder } from "../api";
+import { api, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { downloadDetail, downloadKey, isDownloadActive, type DownloadEntry } from "../downloads";
 import { useDownloads } from "../useDownloads";
@@ -25,7 +25,7 @@ import {
 } from "../avatarHero";
 import { ExcludeProductButton } from "../components/ProductExclusions";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
-import { UnityOpenButton } from "../components/UnityOpenDialog";
+import { UnityOpenButton, useOpenLocalFile } from "../components/UnityOpenDialog";
 import { AvatarUnityProjects } from "../components/UnityProjects";
 import { isZipPath } from "../fileBrowser";
 import { openKnowledgeEditor } from "../knowledgeJump";
@@ -545,7 +545,8 @@ function AvatarAssetsPanel({
     onRetryRemoteProbe: () => void;
   };
 }) {
-  const { builtinBrowser, refresh, notify, fail } = useShell();
+  const { builtinBrowser, refresh, notify, fail, openInUnity } = useShell();
+  const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
   const probed = itemCardProps(item);
   const view = probed.item;
@@ -612,7 +613,7 @@ function AvatarAssetsPanel({
           <ul className="file-list">
             {view.localFiles.map((file) => (
               <li key={file.path}>
-                <button type="button" onClick={() => void openLocal(file.path).catch((err: unknown) => fail(errorText(err)))}>
+                <button type="button" onClick={() => localOpener.openFile(file, view.boothId)}>
                   {file.isDir ? "フォルダ" : "ファイル"} {file.filename}
                 </button>
                 <span className="row-actions">
@@ -641,6 +642,7 @@ function AvatarAssetsPanel({
           </ul>
         ) : null}
       </div>
+      {localOpener.dialog}
     </details>
   );
 }
@@ -983,7 +985,8 @@ export function ItemCard({
   /** アセット一覧・検索結果などで対応アバター名チップを表示する。 */
   showAvatars?: boolean;
 }) {
-  const { builtinBrowser, refresh, notify, fail } = useShell();
+  const { builtinBrowser, refresh, notify, fail, openInUnity } = useShell();
+  const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
   const [busy, setBusy] = useState("");
   const [checkingFiles, setCheckingFiles] = useState(false);
@@ -1164,7 +1167,7 @@ export function ItemCard({
             <ul className="file-list">
               {item.localFiles.map((file) => (
                 <li key={file.path}>
-                  <button type="button" onClick={() => void openLocal(file.path).catch((err: unknown) => fail(errorText(err)))}>
+                  <button type="button" onClick={() => localOpener.openFile(file, item.boothId)}>
                     {file.isDir ? "フォルダ" : "ファイル"} {file.filename}
                   </button>
                   <span className="row-actions">
@@ -1195,6 +1198,7 @@ export function ItemCard({
         </div>
       </div>
       <div className="row-actions"><button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
+      {localOpener.dialog}
     </article>
   );
 }

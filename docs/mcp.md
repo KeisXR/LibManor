@@ -74,6 +74,8 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 | `download_file` | `boothId`、`filename`、`variation` | 権限「BOOTH からのダウンロード」が「確認してから許可」または「確認なしで許可」のときだけ `tools/list` に出る。1 ファイルを受け取り、置いた場所と中の Unity パッケージを返す |
 | `import_to_unity` | `boothId`、`filename`、`variation`、`entries`、`project` | 権限「Unity へのインポート」がオンのときだけ `tools/list` に出る。手元の `.unitypackage`・圧縮ファイル内パッケージ・圧縮ファイル内の素材（選択分を 1 パッケージにまとめる）・単体ファイル（mp3・png・fbx 等）を「Unityで開く」と同じ検査・取り出しで起動中の Unity の Import 画面へ渡す。渡した件数・パッケージ名・プロジェクト名・確認事項（`check`）を返す |
 
+単体ファイルでは `entries` を省略する。書庫は一覧を最後まで確認できた場合だけ取り出す。要確認、停止、必要な検査の未完了があれば全件を中止する。各送信前にも設定と対象を再確認する。途中で中止した場合、返す件数と名前は実際に渡した分に限る。標準入出力の単独の要求は `notifications/cancelled` で取り消せる。中継が作成した操作ごとの ID で認証済みの `/mcp/cancel_unity_import` に連絡する。
+
 - `unity_project` は VRCLibMan が前に調べた結果を返すだけで、調べ直さない。調べたあとに索引が変わった（古い）ときは、入っている商品を返さず、`note` で調べ直すよう伝える。プロジェクトの一覧（ALCOM の設定）と索引（`unity-index.sqlite`）は、受信口がデータベースのロックを外してから読む。判定の決まりは [Unity プロジェクト連携](unity-projects.md#段階-2-導入済みの判定)。
 
 - 検索は画面の検索と同じ `search::product_ids` を使う。アバターでの絞り込みは `view::panel_avatar_sections`（アバター詳細と同じ規則）。髪は、共通素体では対応に含めない。
@@ -92,7 +94,8 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 ## Unity へのインポート（`import_to_unity`）
 
 - 権限「Unity へのインポート」（`mcp_allow_unity_import`、既定オフ）がオンのときだけ `tools/list` に出る。オフなら受信口は 403。
-- ライブラリまたはリモートライブラリの中にある商品ファイルだけを対象にし、任意のパスは受けない。取り出しと受け渡しは画面の「Unityで開く」と同じ `commands::prepare_packages`・`unity_import::launch_into_instance` / `launch_with_editor` を使い、Unity の Import 画面を開くだけでプロジェクトのフォルダに直接は書き込まない。
+- ライブラリまたはリモートライブラリの中にある商品ファイルだけを対象にし、任意のパスは受けない。取り出しと受け渡しは画面の「Unityで開く」と同じ `unity_handoff::prepare`・`unity_import::launch_into_instance` / `launch_with_editor` を使い、Unity の Import 画面を開くだけでプロジェクトのフォルダに直接は書き込まない。
+- [事前検査](asset-security.md)で選択分すべてが通常の場合だけ渡す。要確認・検査不能を含む場合は 409 で操作全体を止める。検査所見や配置先は返さない。エージェントが確認を代行する引数は用意しない。利用者はアプリの「Unityで開く」で内容を確認できる。
 - Unity が複数開いているときは `project` の指定を必須とし（409 で開いている一覧を返す。macOS・Linux は窓の特定ができないため `project` 指定は 400 で断る）、圧縮ファイルに複数の候補があるときは `entries` の指定を必須とする。受け取りは別スレッドで同時に 1 件だけ受け、2 件目は 409 ですぐ断る。渡せたら対象プロジェクトの索引結果を古いとする。
 
 ## エージェントへの設定と SKILL

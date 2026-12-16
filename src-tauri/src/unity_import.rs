@@ -1,7 +1,7 @@
 //! 「Unityで開く」: ZIP・7z・RAR の中の `.unitypackage` を一覧し、選んだものだけを取り出して Unity に渡す。
 //!
 //! - 圧縮ファイルの目次を読み、選ばれた `.unitypackage` だけを
-//!   アプリのキャッシュ `unity-import/<商品ID>/` に取り出す。
+//!   アプリのキャッシュ `unity-import/` 以下の操作別フォルダに取り出す。
 //! - 取り出し先のファイル名は 圧縮ファイル内の名前の最後の部分だけを使い、使えない文字を置き換える。
 //!   `..` や絶対パスを含む名前でも、取り出し先フォルダの外には書かない（zip slip 対策）。
 //! - 1 件の大きさに上限がある。宣言より大きいデータは途中で打ち切る。
@@ -70,7 +70,7 @@ pub(crate) struct UnityPackageList {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedPackage {
     pub name: String,
-    /// Unity に渡すファイル。単体はライブラリ内のもの、zip 内はキャッシュに取り出したもの。
+    /// Unity に渡す、操作ごとのキャッシュ内のファイル。
     pub path: String,
     pub size: u64,
 }
@@ -192,17 +192,15 @@ pub(crate) fn list_packages(path: &Path) -> Result<UnityPackageList, String> {
         Some(result) => result?,
     };
     let loose = entries.iter().any(|entry| entry.unity_loose);
-    let mut seen = std::collections::HashSet::new();
     let packages = entries
         .into_iter()
         .filter(|entry| entry.unity_loose || (!entry.dir && is_package_name(&entry.path)))
-        .filter(|entry| seen.insert(entry.path.clone()))
         .map(|entry| UnityPackageEntry {
-            name: if loose {
+            name: crate::file_browser::display_zip_path(if loose {
                 entry.path.clone()
             } else {
                 last_part(&entry.path).to_string()
-            },
+            }),
             entry: entry.path,
             size: entry.size,
         })
@@ -223,7 +221,7 @@ pub(crate) fn safe_file_name(entry: &str) -> Option<String> {
         .chars()
         .map(|ch| match ch {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if ch.is_control() => '_',
+            ch if crate::package_security::is_unsafe_char(ch) => '_',
             ch => ch,
         })
         .collect();
@@ -233,23 +231,18 @@ pub(crate) fn safe_file_name(entry: &str) -> Option<String> {
     }
     // 長すぎる名前は先頭を残して縮める（拡張子は残す）。
     const MAX_CHARS: usize = 120;
-    if cleaned.chars().count() > MAX_CHARS {
-        let stem: String = cleaned
+    // Unix の 255 バイト上限にも収める。末尾には重複回避用の連番も付く。
+    if cleaned.chars().count() > MAX_CHARS || cleaned.len() > 240 {
+        let mut stem: String = cleaned
             .chars()
             .take(MAX_CHARS - ".unitypackage".len())
             .collect();
+        while stem.len() + ".unitypackage".len() > 240 {
+            stem.pop();
+        }
         cleaned = format!("{}.unitypackage", stem.trim_end_matches(['.', ' ']));
     }
-    Some(cleaned)
-}
-
-/// `unity-import/<商品ID>/`。商品 ID が数字でなければ `other`。
-pub(crate) fn cache_folder(cache_root: &Path, booth_id: Option<&str>) -> PathBuf {
-    let id = booth_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && id.len() <= 12 && id.chars().all(|ch| ch.is_ascii_digit()))
-        .unwrap_or("other");
-    cache_root.join(CACHE_DIR).join(id)
+    crate::library_files::safe_filename(&cleaned)
 }
 
 fn unique_name(taken: &mut Vec<String>, name: String) -> String {
@@ -270,6 +263,7 @@ fn unique_name(taken: &mut Vec<String>, name: String) -> String {
 }
 
 /// 選ばれた項目だけを `dest` に取り出す。`entries` は `list_packages` が返した `entry`。
+#[cfg(test)]
 pub(crate) fn extract_packages(
     zip_path: &Path,
     entries: &[String],
@@ -282,6 +276,7 @@ pub(crate) fn extract_packages(
 /// `extract_packages` の中身。`taken` は、この取り出しで使った名前。別の zip から同じ `dest` へ
 /// 続けて取り出すとき（Unity のエディタ拡張で複数のファイルを選んだとき）に共有し、
 /// 後の zip の同じ名前のパッケージが前のものを上書きしないようにする。
+#[cfg(test)]
 pub(crate) fn extract_packages_taking(
     zip_path: &Path,
     entries: &[String],
@@ -289,7 +284,15 @@ pub(crate) fn extract_packages_taking(
     max_bytes: u64,
     taken: &mut Vec<String>,
 ) -> Result<Vec<PreparedPackage>, String> {
-    extract_packages_with_progress(zip_path, entries, dest, max_bytes, taken, |_, _, _| {})
+    extract_packages_with_progress(
+        zip_path,
+        entries,
+        dest,
+        max_bytes,
+        taken,
+        |_, _, _| {},
+        &|| false,
+    )
 }
 
 /// 取り出しの 1 件ごとに進捗を通知できる `extract_packages_taking`。
@@ -300,6 +303,7 @@ pub(crate) fn extract_packages_with_progress<F>(
     max_bytes: u64,
     taken: &mut Vec<String>,
     mut on_step: F,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<PreparedPackage>, String>
 where
     F: FnMut(usize, usize, &str),
@@ -309,9 +313,9 @@ where
     }
     let mut archive = crate::archive::Archive::open(zip_path)?;
     let mut index_of = std::collections::HashMap::new();
-    for (index, entry) in archive.entries()?.0 {
+    for (index, entry) in archive.complete_entries()? {
         if !entry.dir && is_package_name(&entry.path) {
-            index_of.entry(entry.path).or_insert((index, entry.size));
+            index_of.insert(entry.path, (index, entry.size));
         }
     }
     std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
@@ -320,13 +324,14 @@ where
         .map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
     let mut indices = Vec::new();
     let mut outputs = Vec::new();
+    let mut remaining = max_bytes;
     for wanted in entries {
         let &(index, size) = index_of
             .get(wanted)
             .ok_or("選んだ Unity パッケージが圧縮ファイルの中に見つかりません")?;
-        if size > max_bytes {
-            return Err("Unity パッケージが大きすぎるため、取り出しません".into());
-        }
+        remaining = remaining
+            .checked_sub(size)
+            .ok_or("Unity パッケージの合計が大きすぎるため、取り出しません")?;
         let name = safe_file_name(wanted).ok_or("Unity パッケージの名前が正しくありません")?;
         let target = dest.join(unique_name(taken, name));
         if target.parent() != Some(dest.as_path()) {
@@ -338,7 +343,7 @@ where
     // 検査が最後まで通るまでは一時ファイルのまま。途中で失敗しても残さない。
     let mut step = 0;
     let failed = "取り出し先に書き込めません";
-    archive.visit(&indices, |order, reader| {
+    archive.visit(&indices, stop, |order, reader| {
         let (_, size, temp) = &mut outputs[order];
         on_step(step, entries.len(), last_part(&entries[order]));
         step += 1;
@@ -354,7 +359,9 @@ where
     })?;
     let mut prepared = Vec::new();
     for (wanted, (target, size, temp)) in entries.iter().zip(outputs) {
-        temp.ok_or(failed)?.persist(&target).map_err(|_| failed)?;
+        temp.ok_or(failed)?
+            .persist_noclobber(&target)
+            .map_err(|_| failed)?;
         prepared.push(PreparedPackage {
             name: last_part(wanted).to_string(),
             path: target.display().to_string(),
@@ -364,62 +371,93 @@ where
     Ok(prepared)
 }
 
-/// キャッシュの中の古いファイルを消し、空のフォルダも消す。リンクはたどらない。
-pub(crate) fn clean_cache(root: &Path, max_age: Duration, now: SystemTime) -> usize {
-    let mut removed = 0;
-    let Ok(children) = std::fs::read_dir(root) else {
-        return 0;
-    };
-    for child in children.flatten() {
-        let path = child.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            removed += clean_cache(&path, max_age, now);
-            let _ = std::fs::remove_dir(&path);
-            continue;
-        }
-        let old = meta
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= max_age);
-        if old && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
+fn cache_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
         }
     }
-    removed
+    meta.is_symlink()
 }
 
-/// 渡すファイルは、キャッシュの取り出し先か、ライブラリ内の `.unitypackage` だけ。
-pub(crate) fn allowed_launch_path(
-    raw: &str,
-    cache_root: &Path,
-    library: &str,
-    remote: &str,
-) -> Result<PathBuf, String> {
-    let requested = requested_path(raw, "")?;
-    if !has_extension(&requested, "unitypackage") {
-        return Err("Unity パッケージ（.unitypackage）だけを Unity に渡せます".into());
+pub(crate) fn cache_directory_ok(root: &Path) -> bool {
+    std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !cache_link(&meta))
+}
+
+/// 現行の check-<乱数>/<連番>/ と旧版の <商品IDまたはother>/ だけを浅くたどる。
+pub(crate) fn clean_cache(root: &Path, max_age: Duration, now: SystemTime) -> usize {
+    enum Level {
+        Root,
+        Batch,
+        LegacyFiles,
+        BatchFiles,
     }
-    let resolved = resolve(&requested)?;
-    if !resolved.is_file() {
-        return Err("Unity パッケージが見つかりません".into());
+    fn clean(root: &Path, level: Level, max_age: Duration, now: SystemTime) -> usize {
+        if !cache_directory_ok(root) {
+            return 0;
+        }
+        let mut removed = 0;
+        let Ok(children) = std::fs::read_dir(root) else {
+            return 0;
+        };
+        for child in children.flatten() {
+            let path = child.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if cache_link(&meta) {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if meta.is_dir() {
+                let digits = !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit());
+                let next = match level {
+                    Level::Root
+                        if name.strip_prefix("check-").is_some_and(|s| {
+                            s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric())
+                        }) =>
+                    {
+                        Level::Batch
+                    }
+                    Level::Root if name == "other" || (digits && name.len() <= 12) => {
+                        Level::LegacyFiles
+                    }
+                    Level::Batch if digits && name.len() <= 2 => Level::BatchFiles,
+                    _ => continue,
+                };
+                removed += clean(&path, next, max_age, now);
+                let _ = std::fs::remove_dir(&path);
+                continue;
+            }
+            let owned = match level {
+                Level::LegacyFiles => is_package_name(name.strip_suffix(".part").unwrap_or(name)),
+                Level::BatchFiles => {
+                    is_package_name(name)
+                        || name.strip_prefix(".tmp").is_some_and(|s| {
+                            s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric())
+                        })
+                }
+                _ => false,
+            };
+            if !meta.is_file() || !owned {
+                continue;
+            }
+            let old = meta
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= max_age);
+            if old && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
-    let cache = std::fs::canonicalize(cache_root.join(CACHE_DIR))
-        .map(|path| crate::library_files::without_verbatim_prefix(&path))
-        .ok();
-    let roots = [cache, optional_root(library), optional_root(remote)];
-    if roots
-        .iter()
-        .flatten()
-        .any(|root| resolved.starts_with(root))
-    {
-        Ok(resolved)
-    } else {
-        Err(OUTSIDE.into())
-    }
+    clean(root, Level::Root, max_age, now)
 }
 
 /// 設定の既定 Unity を確かめる。
@@ -445,7 +483,13 @@ pub(crate) fn require_running_editor(
     let Some(running) = running else {
         return Ok(());
     };
-    if running.iter().any(|path| same_editor(editor, path)) {
+    let mut matches = running.iter().filter(|path| same_editor(editor, path));
+    if matches.next().is_some() {
+        if matches.next().is_some() {
+            return Err(
+                "同じ Unity が複数開いています。渡したいプロジェクトだけを開いてください".into(),
+            );
+        }
         Ok(())
     } else if running.is_empty() {
         Err(EDITOR_NOT_RUNNING.into())
@@ -689,18 +733,54 @@ pub(crate) fn running_instances() -> Vec<UnityInstance> {
 /// 複数あるとどれに届くかを選べない。同じことを、選んだ窓に対して行う。
 /// Unity は Import 画面を閉じるまで返事をしない。返事を待つのは別のスレッドで、
 /// 少し待っても返事が無ければ（画面を出している）、残りは利用者が画面を閉じてから渡す。
-pub(crate) fn launch_into_instance(
+#[cfg(test)]
+fn launch_into_instance(
     target: &UnityTarget,
     packages: &[PathBuf],
     gap: Duration,
+    verify: impl FnMut(usize) -> Result<(), String>,
+) -> Result<LaunchResult, String> {
+    launch_into_instance_tracked(target, packages, gap, verify, || Ok(()), &mut 0)
+}
+
+pub(crate) fn launch_into_instance_tracked(
+    target: &UnityTarget,
+    packages: &[PathBuf],
+    gap: Duration,
+    mut verify: impl FnMut(usize) -> Result<(), String>,
+    before_send: impl Fn() -> Result<(), String>,
+    sent: &mut usize,
 ) -> Result<LaunchResult, String> {
     if editor_windows::still_sending() {
-        return Err(STILL_IMPORTING.into());
+        return Ok(LaunchResult {
+            launched: 0,
+            waiting: true,
+        });
     }
-    let window = editor_windows::confirm(target)?;
     let mut launched = 0;
     for (index, package) in packages.iter().enumerate() {
-        let answered = editor_windows::send_path(window, package)?;
+        verify(index)?;
+        // 大きいファイルの照合中や前の Import 画面を待つ間に窓が閉じる場合がある。
+        let window = match editor_windows::confirm(target) {
+            Err(e) if e == TARGET_BUSY => {
+                return Ok(LaunchResult {
+                    launched,
+                    waiting: true,
+                });
+            }
+            result => result?,
+        };
+        before_send()?;
+        let answered = match editor_windows::send_path(window, package) {
+            Err(e) if e == STILL_IMPORTING => {
+                return Ok(LaunchResult {
+                    launched,
+                    waiting: true,
+                });
+            }
+            result => result?,
+        };
+        *sent += 1;
         launched += 1;
         if index + 1 == packages.len() {
             break;
@@ -979,17 +1059,41 @@ pub(crate) fn openfile_command(editor: &Path, package: &Path) -> Command {
 
 /// 先頭から順に Unity へ渡す。起動中のエディタに渡すプロセスはすぐ終わるので、終わったら次へ進む。
 /// 終わらないときは、エディタ本体が起動したとみなしてここで止める。
-pub(crate) fn launch_with_editor(
+#[cfg(test)]
+fn launch_with_editor(
     editor: &Path,
     packages: &[PathBuf],
     handoff_timeout: Duration,
     gap: Duration,
+    verify: impl FnMut(usize) -> Result<(), String>,
+) -> Result<LaunchResult, String> {
+    launch_with_editor_tracked(
+        editor,
+        packages,
+        handoff_timeout,
+        gap,
+        verify,
+        &mut 0,
+        &mut 0,
+    )
+}
+
+pub(crate) fn launch_with_editor_tracked(
+    editor: &Path,
+    packages: &[PathBuf],
+    handoff_timeout: Duration,
+    gap: Duration,
+    mut verify: impl FnMut(usize) -> Result<(), String>,
+    sent: &mut usize,
+    retained: &mut usize,
 ) -> Result<LaunchResult, String> {
     let mut launched = 0;
     for (index, package) in packages.iter().enumerate() {
+        verify(index)?;
         let mut child = openfile_command(editor, package).spawn().map_err(|_| {
             "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
         })?;
+        *retained += 1;
         let last = index + 1 == packages.len();
         let started = std::time::Instant::now();
         let finished = loop {
@@ -1014,6 +1118,7 @@ pub(crate) fn launch_with_editor(
             }
         };
         launched += 1;
+        *sent = launched;
         if !finished {
             // エディタ本体として動き続けるプロセス。終わるまで別スレッドで待つ。
             std::thread::spawn(move || {
@@ -1256,27 +1361,12 @@ mod tests {
         let long = format!("{}.unitypackage", "あ".repeat(300));
         let cut = safe_file_name(&long).unwrap();
         assert!(cut.ends_with(".unitypackage"));
-        assert_eq!(cut.chars().count(), 120);
-    }
-
-    #[test]
-    fn cache_folder_uses_digits_only() {
-        let root = Path::new("/cache");
+        assert!(cut.len() <= 240);
         assert_eq!(
-            cache_folder(root, Some("1000001")),
-            root.join("unity-import").join("1000001")
-        );
-        assert_eq!(
-            cache_folder(root, Some("../x")),
-            root.join("unity-import").join("other")
-        );
-        assert_eq!(
-            cache_folder(root, None),
-            root.join("unity-import").join("other")
-        );
-        assert_eq!(
-            cache_folder(root, Some("1234567890123")),
-            root.join("unity-import").join("other")
+            safe_file_name(&format!("{}.unitypackage", "x".repeat(200)))
+                .unwrap()
+                .len(),
+            120
         );
     }
 
@@ -1319,17 +1409,49 @@ mod tests {
             OUTSIDE
         );
 
-        let cache = root.join("cache");
-        std::fs::create_dir_all(cache.join(CACHE_DIR).join("other")).unwrap();
-        let cached = cache.join(CACHE_DIR).join("other").join("d.unitypackage");
-        std::fs::write(&cached, b"").unwrap();
-        assert!(allowed_launch_path(&cached.display().to_string(), &cache, &lib, "").is_ok());
-        assert_eq!(
-            allowed_launch_path(&outside_pkg.display().to_string(), &cache, &lib, "").unwrap_err(),
-            OUTSIDE
-        );
-        assert!(allowed_launch_path(&inside_zip.display().to_string(), &cache, &lib, "").is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn clean_cache_recognizes_only_our_layouts_and_skips_linked_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(CACHE_DIR);
+        let current = cache.join("check-ab123Z").join("0");
+        let legacy = cache.join("other");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        let mut keep = vec![
+            cache.join("not-ours.unitypackage"),
+            current.join("memo.txt"),
+            legacy.join(".tmpab123Z"),
+            cache.join("unrelated").join("file.unitypackage"),
+            current.join("sub").join("file.unitypackage"),
+        ];
+        let remove = [
+            current.join("package-xy123Z.unitypackage"),
+            current.join(".tmpxy123Z"),
+            legacy.join("VRCLibMan-0123456789ab.unitypackage.part"),
+            legacy.join("old.UnityPackage"),
+        ];
+        let other = dir.path().join("outside");
+        keep.push(other.join("12345").join("x.unitypackage"));
+        for file in keep.iter().chain(&remove) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        let later = SystemTime::now() + CACHE_MAX_AGE + Duration::from_secs(60);
+        let link = dir.path().join("linked-root");
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&other, &link);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&other, &link);
+        if linked.is_ok() {
+            assert!(!cache_directory_ok(&link));
+            assert_eq!(clean_cache(&link, CACHE_MAX_AGE, later), 0);
+        }
+        assert_eq!(clean_cache(&cache, CACHE_MAX_AGE, later), remove.len());
+        assert!(keep.iter().all(|p| p.exists()));
+        assert!(remove.iter().all(|p| !p.exists()));
     }
 
     #[test]
@@ -1391,6 +1513,7 @@ mod tests {
         assert!(require_running_editor(&chosen, Some(&[other.clone(), chosen.clone()])).is_ok());
         // 起動中の一覧を作れないときは、これまでどおり渡す。
         assert!(require_running_editor(&chosen, None).is_ok());
+        assert!(require_running_editor(&chosen, Some(&[chosen.clone(), chosen.clone()])).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1494,8 +1617,13 @@ mod tests {
                 pid: 1,
             };
             assert_eq!(
-                launch_into_instance(&target, &[PathBuf::from("a.unitypackage")], Duration::ZERO)
-                    .unwrap_err(),
+                launch_into_instance(
+                    &target,
+                    &[PathBuf::from("a.unitypackage")],
+                    Duration::ZERO,
+                    |_| Ok(())
+                )
+                .unwrap_err(),
                 TARGET_GONE
             );
         }
@@ -1535,12 +1663,17 @@ mod tests {
 
         for count in [2, 1] {
             let _ = std::fs::remove_file(&log);
-            let result = launch_with_editor(
+            let (mut sent, mut retained) = (0, 0);
+            let result = launch_with_editor_tracked(
                 &editor,
                 &packages[..count],
                 Duration::from_secs(5),
                 Duration::ZERO,
+                |_| Ok(()),
+                &mut sent,
+                &mut retained,
             );
+            assert_eq!((sent, retained), (0, 1));
             assert!(result.unwrap_err().contains("異常終了"));
             let passed = std::fs::read_to_string(&log).unwrap();
             assert_eq!(
@@ -1573,6 +1706,7 @@ mod tests {
             &packages,
             Duration::from_secs(5),
             Duration::from_millis(10),
+            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -1598,6 +1732,7 @@ mod tests {
             &packages,
             Duration::from_millis(300),
             Duration::from_millis(10),
+            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(

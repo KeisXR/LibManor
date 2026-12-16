@@ -1,8 +1,11 @@
 mod agent_setup;
+#[cfg(windows)]
+pub mod amsi_worker;
 mod archive;
 mod arrival_notice;
 mod asset_updates;
 mod auto_classify;
+mod av;
 mod booth_category;
 mod booth_detail;
 mod browser;
@@ -40,6 +43,7 @@ mod model;
 #[cfg(test)]
 mod nav_bench;
 mod normalize;
+mod package_security;
 mod presence;
 #[cfg(target_os = "linux")]
 mod presence_linux;
@@ -56,10 +60,12 @@ mod remote_sync;
 mod resolve;
 mod retired_classifier;
 mod scan;
+mod script_analysis;
 mod search;
 mod thumb;
 mod unity;
 mod unity_bridge;
+mod unity_handoff;
 mod unity_import;
 mod unity_index;
 mod unity_index_jobs;
@@ -154,6 +160,8 @@ pub fn run() {
             // `reresolve_all` can drop an unlinked `owned-*` row at any time. Collected here.
             let _ = hero_image::prune(&connection, &hero_images);
             let _ = project_thumb::prune(&connection, &project_thumbs);
+            app.manage(unity_handoff::Registry::default());
+            app.manage(unity_handoff::cache::Manual::default());
             app.manage(AppState {
                 db: Mutex::new(connection),
                 cancel_extract: AtomicBool::new(false),
@@ -409,7 +417,11 @@ pub fn run() {
             commands::list_directory,
             commands::list_zip_entries,
             commands::unity_packages,
+            commands::inspection_details,
+            commands::inspection_summaries,
+            commands::cancel_inspection,
             commands::prepare_unity_packages,
+            commands::cancel_unity_packages,
             commands::unity_instances,
             commands::launch_unity_packages,
             commands::unity_projects,

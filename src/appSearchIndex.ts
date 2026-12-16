@@ -160,6 +160,9 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-library", "settings-asset-updates-check", "今すぐ確認", ["更新確認", "アセットの更新"]),
   setting("settings-unity", "settings-unity-editor", "既定の Unity", ["Unity のバージョン", "エディタ", "Unityで開く"]),
   setting("settings-unity", "settings-unity-detect", "Unity を探す", ["Unity Hub", "参照", "検出"]),
+  ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")
+    ? [setting("settings-unity", "settings-unity-av-scan", "Windows のセキュリティ製品による追加検査", ["Defender", "AMSI", "ウイルス", "スキャン"])]
+    : []),
   setting("settings-unity", "settings-unity-bridge", "Unity の中から使う", ["エディタ拡張", "Tools", "ALCOM", "ユーザーパッケージ"]),
   setting("settings-unity", "settings-unity-bridge-folder", "エディタ拡張のフォルダ", ["ALCOM", "ユーザーパッケージ", "Unity 拡張", "フォルダを表示"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),

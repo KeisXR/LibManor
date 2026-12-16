@@ -1561,6 +1561,34 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .unity-open-list li.unity-open-bundled .meta { flex: 1 1 100%; padding-left: 22px; }
 .unity-open-dialog > .unity-open-label { margin: 0 0 4px; }
 .unity-open-destination { margin: 0 0 var(--space-2); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--surface-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+/* 準備後の検査結果画面（Phase 2）: パッケージごとの判定、所見の件数と相対パスを表示。 */
+.panel.unity-inspect-dialog { display: flex; flex-direction: column; overflow: hidden; }
+.unity-inspect-dialog > h2, .unity-inspect-dialog > .row-actions { flex: 0 0 auto; }
+.unity-inspect-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.unity-inspect-body > .meta { margin: 0 0 var(--space-2); }
+.unity-inspect-body:focus-visible { outline-offset: -2px; }
+.unity-inspect-list { list-style: none; padding: 0; }
+.unity-inspect-list > li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.unity-inspect-list > li:last-child { border-bottom: 0; }
+.unity-inspect-list > li.is-stop { opacity: 0.85; }
+.unity-inspect-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: 13px; }
+.unity-inspect-row-head .unity-open-choice { flex: 1 1 auto; }
+.unity-inspect-meta { display: inline-flex; align-items: center; gap: var(--space-2); flex: 0 0 auto; }
+.unity-inspect-meta .badge { margin-left: 0; }
+.unity-inspect-details { padding-left: 22px; margin-top: 4px; display: grid; gap: 4px; }
+.unity-inspect-status { display: flex; flex-wrap: wrap; gap: 2px var(--space-3); margin: 0; }
+.unity-inspect-reason { margin: 0; overflow-wrap: anywhere; }
+.unity-inspect-findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.unity-inspect-findings > li { padding: 0; }
+.unity-inspect-finding { display: grid; gap: 2px; }
+.unity-inspect-finding-head { font-size: 12.5px; font-weight: 500; color: var(--text-note); font-variant-numeric: tabular-nums; }
+.unity-inspect-finding-head.warn-text { color: var(--warn); }
+.unity-inspect-paths { list-style: none; margin: 0; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-secondary); display: grid; gap: 2px; }
+.unity-inspect-paths > li { padding: 0; }
+.unity-inspect-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--text); overflow-wrap: anywhere; user-select: text; }
+.unity-inspect-more { margin-top: 2px; font-size: 12.5px; color: var(--text-secondary); }
+.unity-inspect-more summary { cursor: pointer; }
+.unity-inspect-note { margin: 0 0 var(--space-2); }
 /* 「このアセットを更新しますか？」（AssetUpdatePrompt.tsx）。箱は「Unityで開く」と同じ。商品名・ファイル名・バリエーションを縦に積む。 */
 .asset-update-prompt-file { display: grid; gap: 2px; margin: 0 0 var(--space-2); min-width: 0; }
 .asset-update-prompt-file .download-name { overflow-wrap: anywhere; }
@@ -1911,6 +1939,19 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .right-panel-empty .meta { margin: 0; }
 /* File tab: read-only explorer. Rows reuse .file-list; actions reuse .row-actions. */
 .files-tab { display: flex; flex-direction: column; gap: var(--space-2); }
+.files-inspection, .files-inspection-item, .files-inspection-diff {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.files-inspection { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-3); }
+.files-inspection h3, .files-inspection p { margin: 0; }
+.files-inspection h3 { font-size: 14px; }
+.files-inspection-item { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.files-inspection-item > .text-link { justify-self: start; }
+.files-inspection-diff { padding: var(--space-2); background: var(--surface-secondary); border-radius: var(--radius-sm); }
+.files-inspection .row-actions { flex-wrap: wrap; }
+.files-baseline { overflow-wrap: anywhere; }
+.files-baseline > span { min-width: 0; }
 .files-path { display: flex; align-items: center; gap: var(--space-1); }
 .files-path .search { flex: 1 1 auto; min-width: 0; }
 .files-path .button { flex-shrink: 0; }
@@ -1950,7 +1991,8 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .files-note { flex: 0 1000 auto; min-width: 4em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .files-name-line .badge { flex: 0 0 auto; }
 .files-detail { font-size: 12px; }
-.files-list .row-actions { margin-left: auto; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.files-list .row-actions { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.files-list .row-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 /*
  * Narrow window: the right panel floats over the page as a small window (src/floatingPanel.ts).
@@ -2138,6 +2180,12 @@ button.alias-chip.link:hover { background: var(--hover); }
   background: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, var(--control-border));
   color: var(--warn);
+  font-weight: 600;
+}
+.badge.unity-inspect-stop {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, var(--control-border));
+  color: var(--danger);
   font-weight: 600;
 }
 .badge.new-file { color: var(--good); }

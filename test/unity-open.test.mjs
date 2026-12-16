@@ -31,6 +31,18 @@ test("Unityで開く: plan, selection and paths", async () => {
     assert.deepEqual(unity.unityOpenPlan(list(["A.unitypackage"]), true), { kind: "direct", entries: ["pack/A.unitypackage"] });
     assert.deepEqual(unity.unityOpenPlan(list(["A.unitypackage"]), false), { kind: "setup", entries: ["pack/A.unitypackage"] });
     assert.deepEqual(unity.unityOpenPlan(list(["A.unitypackage", "B.unitypackage"]), true), { kind: "choose" });
+    const incomplete = { ...list(["A.unitypackage"]), truncated: true };
+    const duplicate = list(["A.unitypackage", "A.unitypackage"]);
+    for (const invalid of [incomplete, duplicate]) {
+      assert.deepEqual(unity.unityOpenPlan(invalid, true), { kind: "none" });
+      assert.deepEqual(unity.unityOpenPlan(invalid, false), { kind: "none" });
+      assert.equal(unity.onlyEntry(invalid, "pack/A.unitypackage"), null);
+    }
+    const prefix = "衣装".repeat(250);
+    const longNames = list([prefix + "A.unitypackage", prefix + "B.unitypackage"]);
+    const full = longNames.packages[1].entry;
+    assert.deepEqual(unity.unityOpenPlan(unity.onlyEntry(longNames, full), true), { kind: "direct", entries: [full] });
+    assert.equal(unity.displayEntry("🧵".repeat(500)), "🧵".repeat(400) + "…");
 
     // mp3・png などは Unity パッケージに包む。既定の Unity の有無にかかわらず、入る場所を見せてから渡す。
     assert.equal(unity.isUnityOpenableName("雨.mp3"), true);
@@ -97,18 +109,119 @@ test("Unityで開く: preview mode lists and fakes extraction without leaving th
     assert.deepEqual(names, ["hair_a.png", "hair_b.png"]);
     assert.deepEqual(unity.unityOpenPlan(textures, true), { kind: "choose" });
     assert.deepEqual(unity.unityOpenPlan(unity.onlyEntry(textures, names[1]), true), { kind: "choose" });
-    const combined = files.previewPrepareUnityPackages(textures, names, "1000002");
-    assert.equal(combined.length, 1);
-    assert.equal(combined[0].size, 4 * 1024 * 1024);
-    assert.match(combined[0].path, /\.unitypackage$/);
-    const prepared = files.previewPrepareUnityPackages(zip, [zip.packages[1].entry], "1000001");
-    assert.equal(prepared.length, 1);
-    assert.match(prepared[0].path, /unity-import\\1000001\\/);
+    const combined = files.previewPrepareUnityPackages(textures, names, "1000002", "req-1");
+    assert.ok(combined.operationId);
+    assert.equal(combined.packages.length, 1);
+    assert.equal(combined.packages[0].size, 4 * 1024 * 1024);
+    assert.equal(combined.packages[0].action, "proceed");
+    assert.equal("path" in combined.packages[0], false);
+    const prepared = files.previewPrepareUnityPackages(zip, [zip.packages[1].entry], "1000001", "req-2");
+    assert.equal(prepared.packages.length, 1);
+    assert.equal(prepared.packages[0].action, "review");
+    assert.equal(prepared.packages[0].findings.length, 1);
+    assert.equal("path" in prepared.packages[0], false);
     assert.throws(() => files.previewUnityPackages("D:\\Else\\a.zip", "C:\\Assets", "", () => null), /ライブラリ/);
     assert.throws(() => files.previewUnityPackages("C:\\Assets\\a.txt", "C:\\Assets", "", () => null), /ZIP・7z・RAR/);
     const single = files.previewUnityPackages("C:\\Assets\\1000002\\Sample_Hair.unitypackage", "C:\\Assets", "", () => 5);
     assert.equal(single.kind, "package");
-    assert.deepEqual(files.previewPrepareUnityPackages(single, [], null).map((item) => item.path), [single.path]);
+    const singlePrepared = files.previewPrepareUnityPackages(single, [], null, "req-3");
+    assert.equal(singlePrepared.packages.length, 1);
+    assert.equal(singlePrepared.packages[0].name, "Sample_Hair.unitypackage");
+    assert.equal(singlePrepared.packages[0].action, "proceed");
+    assert.equal("path" in singlePrepared.packages[0], false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Unityで開く: Phase 2 inspection helpers stay fail-safe", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const unity = await server.ssrLoadModule("/src/unityOpen.ts");
+    assert.equal(unity.isUnityPackageName("Dress.unitypackage"), true);
+    assert.equal(unity.isUnityPackageName("Dress.UNITYPACKAGE"), true);
+    assert.equal(unity.isUnityPackageName("Dress.zip"), false);
+    assert.equal(unity.isOutsideLibraryError("ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity で開けます"), true);
+    assert.equal(unity.isOutsideLibraryError("ファイルが見つかりません"), false);
+    assert.match(unity.createUnityRequestId(), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    assert.equal(unity.sanitizeDisplayText("Assets/\u0007Bad\nName\u202E.cs"), "Assets/Bad Name.cs");
+    assert.equal(unity.sanitizeDisplayText("a\u061C\u200E\u200F\u2028\u2029\uFEFFb"), "ab");
+
+    // 欠落・空・不正な応答は null（中止）。
+    assert.equal(unity.normalizePreparedPackages(null), null);
+    assert.equal(unity.normalizePreparedPackages({ operationId: "", packages: [] }), null);
+    assert.equal(unity.normalizePreparedPackages({ operationId: "op-1", packages: [] }), null);
+
+    // 未知の action と不正な findings は stop に倒し、proceed でも review:true 所見があれば review へ引き上げる。
+    const normalized = unity.normalizePreparedPackages({
+      operationId: "op-1",
+      packages: [
+        { name: "Clean.unitypackage", size: 100, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] },
+        {
+          name: "Upgraded.unitypackage",
+          size: 200,
+          action: "proceed", level: "info", coverage: "complete", avScan: "disabled",
+          reason: "",
+          findings: [{ kind: "dll", label: "DLL", count: 1, paths: ["Assets/A.dll"], review: true }],
+        },
+        { name: "Unknown.unitypackage", size: 300, action: "mystery", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] },
+        { name: "BadFindings.unitypackage", size: 400, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: "bad" },
+      ],
+    });
+    assert.ok(normalized);
+    assert.equal(normalized.packages[0].action, "proceed");
+    assert.equal(normalized.packages[1].action, "review");
+    assert.equal(normalized.packages[2].action, "stop");
+    assert.equal(normalized.packages[3].action, "stop");
+    assert.equal(unity.canAutoLaunchPrepared(normalized), false);
+    assert.deepEqual([...unity.initialInspectSelection(normalized.packages)], [0, 1]);
+    assert.deepEqual(unity.selectedInspectIndices(normalized.packages, new Set([3, 1, 2, 0])), [0, 1]);
+    assert.equal(unity.selectionNeedsConfirmation(normalized.packages, [0, 1]), true);
+    assert.equal(unity.selectionNeedsConfirmation(normalized.packages, [0]), false);
+
+    // proceed のみ自動起動可。
+    const cleanOnly = unity.normalizePreparedPackages({
+      operationId: "op-2",
+      packages: [{ name: "Dress.unitypackage", size: 100, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] }],
+    });
+    assert.equal(unity.canAutoLaunchPrepared(cleanOnly), true);
+
+    // 3 軸・追加検査の未知値と、検出・ポリシーブロックを進行可能にする矛盾は拒否。
+    const normalize = (patch) => unity.normalizePreparedPackages({
+      operationId: "op-axis", packages: [{ ...cleanOnly.packages[0], ...patch }],
+    });
+    for (const patch of [
+      { level: undefined }, { level: "critical" }, { coverage: "unknown" }, { avScan: "toString" },
+      { avScan: "detected" }, { avScan: "blocked", action: "review" }, { size: -1 }, { reason: null },
+    ]) assert.equal(normalize(patch), null);
+    for (const avScan of ["clean", "notDetected", "unsupported", "noTargets"]) {
+      assert.equal(unity.canAutoLaunchPrepared(normalize({ avScan })), true);
+      assert.equal(normalize({ avScan, action: "review" }).packages[0].action, "review");
+    }
+    for (const patch of [
+      { level: "high" }, { coverage: "partial" }, { avScan: "partial" },
+      { avScan: "unavailable" }, { avScan: "review" },
+    ]) {
+      const result = normalize(patch);
+      assert.equal(result.packages[0].action, "review");
+      assert.equal(unity.canAutoLaunchPrepared(result), false);
+    }
+    assert.equal(unity.initialInspectSelection(normalize({ level: "high" }).packages).size, 0);
+    for (const avScan of ["blocked", "detected"]) {
+      assert.equal(normalize({ action: "stop", avScan, level: "high" }).packages[0].action, "stop");
+    }
+    for (const findings of [null, [{ kind: "", label: "例", count: 1, paths: [], review: false }]]) {
+      assert.equal(normalize({ findings }).packages[0].action, "stop");
+    }
+
+    // launch 結果の検証。
+    assert.deepEqual(unity.validateLaunchResult({ launched: 1, waiting: true }, 2), { launched: 1, waiting: true });
+    assert.deepEqual(unity.validateLaunchResult({ launched: 0, waiting: true }, 2), { launched: 0, waiting: true });
+    assert.equal(unity.validateLaunchResult({ launched: 1, waiting: false }, 2), null);
+    assert.equal(unity.validateLaunchResult({ launched: 2, waiting: true }, 2), null);
+    assert.equal(unity.validateLaunchResult({ launched: 0, waiting: false }, 2), null);
+    assert.equal(unity.validateLaunchResult({ launched: 3, waiting: false }, 2), null);
+    assert.equal(unity.validateLaunchResult(null, 1), null);
   } finally {
     await server.close();
   }
@@ -116,7 +229,8 @@ test("Unityで開く: preview mode lists and fakes extraction without leaving th
 
 test("Unityで開く: launching never goes through a shell or -importPackage", () => {
   const rust = readFileSync(new URL("../src-tauri/src/unity_import.rs", import.meta.url), "utf8");
-  const code = rust.split("#[cfg(test)]")[0];
+  // 個別のテスト用ヘルパーの後にある起動処理も含める。
+  const code = rust.split(/#\[cfg\(test\)\]\s*mod tests\s*\{/)[0];
   assert.match(code, /"-openfile"/);
   assert.doesNotMatch(code, /"-importPackage"/);
   assert.doesNotMatch(code, /Command::new\("(cmd|sh|bash|powershell)/);

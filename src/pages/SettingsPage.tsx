@@ -34,6 +34,7 @@ import {
 import { jumpToAppLocation } from "../appSearchJump";
 
 const REPOSITORY_URL = "https://github.com/KeisXR/VRCLibMan";
+const AV_SCAN_PRIVACY = "セキュリティ製品の設定によっては、外部への照会や、検査したファイルのサンプル提出が行われることがあります。";
 
 const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
   (entry) => entry.href === "#/settings" || entry.href === "#/settings/agent-permissions",
@@ -713,6 +714,25 @@ export function SettingsPage() {
               </header>
               <h3 className="settings-subhead">エディタ</h3>
               <UnitySettings onNotify={notify} onFail={fail} />
+              {settings.windowsAvScanSupported && (
+                <SettingRow
+                  id="settings-unity-av-scan"
+                  label="Windows のセキュリティ製品による追加検査"
+                  help="Unity に渡す前に、パッケージ内のスクリプトや DLL などの内容を Windows のセキュリティ製品に渡します。既定ではオフです。"
+                  note={<span id="settings-unity-av-privacy">{AV_SCAN_PRIVACY}</span>}
+                >
+                  <label className="switch-label">
+                    <input
+                      aria-label="Windows のセキュリティ製品による追加検査"
+                      aria-describedby="settings-unity-av-privacy"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.windowsAvScan}
+                      onChange={(e) => changeSettings({ windowsAvScan: e.target.checked })}
+                    />
+                  </label>
+                </SettingRow>
+              )}
               <h3 className="settings-subhead">Unity の中から使う</h3>
               <UnityBridgeSettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">プロジェクト同期</h3>
@@ -843,6 +863,9 @@ export function SettingsPage() {
                 <summary>プライバシー</summary>
                 <p>本アプリには、利用者の情報を開発者へ送信する機能はありません。</p>
                 <p>アカウント情報・購入情報・設定は端末内で扱います。分類は端末内の規則だけで行い、商品情報を外部へ送りません。</p>
+                {settings.windowsAvScanSupported && (
+                  <p>「Unity」で追加検査をオンにすると、スクリプトや DLL などの内容を Windows のセキュリティ製品に渡します。{AV_SCAN_PRIVACY}</p>
+                )}
                 <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
                 <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
                 <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>

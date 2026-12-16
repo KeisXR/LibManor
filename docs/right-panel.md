@@ -1068,6 +1068,7 @@ Rust のテストの例（`browser_surface.rs` の `mod tests`）は次のとお
 | `src/components/rightPanelRegistry.tsx` | 種類と描画部品の対応 |
 | `src/components/PreviewPane.tsx`、`src/previewPane.ts` | プレビュータブ |
 | `src/components/FilesTab.tsx`、`src/fileBrowser.ts`、`src-tauri/src/file_browser.rs` | ファイルタブ |
+| `src/components/FileInspection.tsx`、`src-tauri/src/unity_handoff/cache.rs` | [静的検査](asset-security.md) の前回要約、詳細、手動・一括検査と比較。比較元はパネル内だけに保持する |
 | `src/components/BrowserPanel.tsx` | ページのタブ。表示域を測って送る（`useDockedArea`） |
 | `src/browserPanel.ts` | 丸め、重なり、ドラッグで隠す判定 |
 | `src/tabStrip.ts` | ドラッグの閾値、挿入位置と挿入線の位置、結果の判定 |

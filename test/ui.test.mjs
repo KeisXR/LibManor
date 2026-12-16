@@ -1535,7 +1535,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(!document.querySelector(".banner.notice")?.textContent.includes("見本の未取得.unitypackage"));
       assert.equal(document.querySelector(".banner.error"), null);
       const { openLocal } = await server.ssrLoadModule("/src/api.ts");
-      await openLocal("C:\\Assets\\Lime\\見本の本体.unitypackage");
+      await openLocal("C:\\Assets\\Lime\\eye_base.zip");
+      await assert.rejects(() => openLocal("C:\\Assets\\Lime\\見本の本体.unitypackage"), /検査/);
       await assert.rejects(() => openLocal("C:\\Windows\\notepad.exe"), /登録されていない/);
       await api.updateSettings({ builtinBrowser: false, routeDownloads: false });
       await refresh();

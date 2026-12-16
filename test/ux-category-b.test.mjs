@@ -357,7 +357,11 @@ test("B9: only one 「Unityで開く」 dialog runs at a time, and closing while
     api.unityEditors = async () => ({ selectedPath: "C:/Unity/Unity.exe", selectedMissing: false, editors: [] });
     api.unityInstances = async () => [];
     api.unityPackageCheck = async () => { throw new Error("no check"); };
-    api.prepareUnityPackages = async () => [{ name: "A.unitypackage", path: "C:/cache/A.unitypackage", size: 10 }];
+    api.prepareUnityPackages = async () => ({
+      operationId: "op-b9",
+      packages: [{ name: "A.unitypackage", size: 10, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] }],
+    });
+    api.cancelUnityPackages = async () => {};
     api.launchUnityPackages = async () => { throw new Error("Unity が起動していません"); };
     api.productUnityProjects = async () => [{ id: "p1", name: "LimeOutfit", path: "C:/VRC/Lime", version: "2022.3.22f1", state: "ok", running: "closed" }];
     let finishOpen;

@@ -2,14 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { openSettingsSection } from "../anchorScroll";
-import { api, listenProgress } from "../api";
+import { api, listenProgress, openLocal } from "../api";
 import { useModalFocus } from "../keyboard";
 import { formatBytes } from "../media";
+import type { NoticeAction } from "../notice";
 import type {
   PackageCheck,
   PreparedUnityPackage,
   UnityInstance,
   UnityLaunchMode,
+  UnityPackageFinding,
   UnityPackageList,
   UnityProject,
   UnityTarget,
@@ -17,20 +19,35 @@ import type {
 import { openProductByBoothId } from "../productNavigation";
 import { ProgressTrack, errorText } from "../ui";
 import {
+  AV_SCAN_LABELS,
   UNITY_MISSING,
   UNITY_NOT_SET,
+  canAutoLaunchPrepared,
+  createUnityRequestId,
   destinationFolder,
+  displayEntry,
+  initialInspectSelection,
+  inspectDisplayOrder,
+  isOutsideLibraryError,
   isUnityLooseName,
   isUnityNotRunning,
+  isUnityPackageName,
   launchedMessage,
   missingNeedsText,
   needsUnityTarget,
+  normalizePreparedPackages,
   onlyEntry,
   preferredUnityInstance,
+  sanitizeDisplayText,
+  selectableListing,
   selectedEntries,
+  selectedInspectIndices,
+  selectionNeedsConfirmation,
+  takeWindowsAvHint,
   unityEditorReady,
   unityInstanceDetail,
   unityOpenPlan,
+  validateLaunchResult,
 } from "../unityOpen";
 
 type DialogState =
@@ -49,6 +66,8 @@ type DialogState =
     }
   | {
       step: "working";
+      phase: "check" | "prepare" | "launch";
+      back?: { list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode };
       message: string;
       current?: number;
       total?: number;
@@ -87,7 +106,40 @@ type DialogState =
       keep: Set<string>;
       mode: UnityLaunchMode;
     }
-  | { step: "waiting"; prepared: PreparedUnityPackage[]; next: number; mode: UnityLaunchMode; target: UnityTarget | null };
+  | {
+      step: "inspect";
+      showAvHint: boolean;
+      requestId: string;
+      operationId: string;
+      list: UnityPackageList;
+      boothId: string | null;
+      entries: string[];
+      packages: PreparedUnityPackage[];
+      /** 渡すパッケージの 0 始まり番号。stop は含まれない。 */
+      selected: Set<number>;
+      mode: UnityLaunchMode;
+      target: UnityTarget | null;
+      destination?: string;
+    }
+  | {
+      step: "waiting";
+      showAvHint: boolean;
+      requestId: string;
+      operationId: string;
+      list: UnityPackageList;
+      boothId: string | null;
+      entries: string[];
+      packages: PreparedUnityPackage[];
+      /** 選択済みの 0 始まり番号（昇順）。 */
+      selectedIndices: number[];
+      /** 先頭から渡し終えた件数。再開時は selectedIndices.slice(sentCount) を渡す。 */
+      sentCount: number;
+      /** 人の確認を経て開始した受け渡しか。 */
+      confirmed: boolean;
+      mode: UnityLaunchMode;
+      target: UnityTarget | null;
+      destination?: string;
+    };
 
 function targetOf(instance: UnityInstance): UnityTarget {
   return { window: instance.window, pid: instance.pid };
@@ -100,6 +152,8 @@ export interface UnityOpenTarget {
   boothId?: string | null;
   /** 圧縮ファイルの中の 1 件だけを開くとき、圧縮ファイル内のパス。 */
   entry?: string;
+  /** "system" のときは OS の関連付けで開く意図を尊重し、既定 Unity の選択を省いて検査後に開く。 */
+  mode?: UnityLaunchMode;
 }
 
 export function openUnitySettings() {
@@ -112,35 +166,151 @@ export function openUnitySettings() {
  */
 let unityOpenOwner: { id: symbol; busy: () => boolean } | null = null;
 
+const INLINE_PATH_LIMIT = 5;
+const AV_HINT = "設定の「Unity」で、Windows のセキュリティ製品による追加検査をオンにできます。";
+
+// 表示上のまとまりだけを選ぶ。未知の要確認項目は必ず最初から見せる。
+const EDITOR_FINDINGS = new Set(["editor_script", "assembly_editor", "edit_callback", "build_callback"]);
+
+export function InspectFindings({ findings }: { findings: UnityPackageFinding[] }) {
+  const urgent = findings.filter(f => f.review && !EDITOR_FINDINGS.has(f.kind));
+  const editor = findings.filter(f => f.review && EDITOR_FINDINGS.has(f.kind));
+  const info = findings.filter(f => !f.review);
+  const list = (items: UnityPackageFinding[]) => (
+    <ul className="unity-inspect-findings">
+      {items.map((finding, index) => (
+        <InspectFindingItem key={`${finding.kind}:${index}`} finding={finding} />
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      {urgent.length > 0 && list(urgent)}
+      {editor.length > 0 && (
+        <details className="unity-inspect-more">
+          <summary className="warn-text">要確認 ・ 編集・ビルド時のコード（{editor.length} 種類）</summary>
+          {list(editor)}
+        </details>
+      )}
+      {info.length > 0 && (
+        <details className="unity-inspect-more">
+          <summary>参考情報（{info.length} 種類）</summary>
+          {list(info)}
+        </details>
+      )}
+    </>
+  );
+}
+
+function InspectFindingItem({ finding }: { finding: UnityPackageFinding }) {
+  const shown = finding.paths.slice(0, INLINE_PATH_LIMIT);
+  const rest = finding.paths.slice(INLINE_PATH_LIMIT);
+  const omitted = Math.max(0, finding.count - finding.paths.length);
+  return (
+    <li className="unity-inspect-finding">
+      <span className={finding.review ? "unity-inspect-finding-head warn-text" : "unity-inspect-finding-head"}>
+        {finding.review ? "要確認" : "情報"} ・ {sanitizeDisplayText(finding.label)} {finding.count} 件
+      </span>
+      {shown.length > 0 && (
+        <ul className="unity-inspect-paths">
+          {shown.map((path, index) => (
+            <li key={`${index}:${path}`}>
+              <code className="unity-inspect-path">{sanitizeDisplayText(path)}</code>
+            </li>
+          ))}
+        </ul>
+      )}
+      {rest.length > 0 && (
+        <details className="unity-inspect-more">
+          <summary>残りのパスを表示（{rest.length} 件）</summary>
+          <ul className="unity-inspect-paths">
+            {rest.map((path, index) => (
+              <li key={`${index}:${path}`}>
+                <code className="unity-inspect-path">{sanitizeDisplayText(path)}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {omitted > 0 && <p className="meta unity-inspect-reason">ほか {omitted} 件</p>}
+    </li>
+  );
+}
+
+interface LaunchBatchArgs {
+  gen: number;
+  requestId: string;
+  operationId: string;
+  list: UnityPackageList;
+  boothId: string | null;
+  entries: string[];
+  packages: PreparedUnityPackage[];
+  selectedIndices: number[];
+  sentCount: number;
+  confirmed: boolean;
+  mode: UnityLaunchMode;
+  target: UnityTarget | null;
+  destination?: string;
+}
+
 /**
  * 「Unityで開く」の流れ。1 件で既定の Unity があればダイアログなしで開き、
  * 2 件以上なら選ぶダイアログ、既定の Unity が無ければ設定への誘導と関連付けで開く案内を出す。
+ * 準備後は必ず事前検査を受け、要確認・停止が含まれるときは独立した検査結果画面で確認する。
  * 呼び出し側は `dialog` をどこかに置くだけでよい（body へ portal で出す）。
  */
-export function useUnityOpen({ notify, fail }: { notify: (message: string) => void; fail: (message: string) => void }) {
-  const [dialog, setDialog] = useState<DialogState | null>(null);
+export function useUnityOpen({ notify, fail }: { notify: (message: string, action?: NoticeAction) => void; fail: (message: string) => void }) {
+  const [dialog, renderDialog] = useState<DialogState | null>(null);
   const running = useRef(false);
   const self = useRef(Symbol("unity-open")).current;
   const dialogRef = useRef(dialog);
-  dialogRef.current = dialog;
+  const missingRef = useRef(false);
+  // React が次に描画するまでの間にも、再入・キャンセルの判断は最新の状態で行う。
+  const setDialog = useCallback((update: React.SetStateAction<DialogState | null>) => {
+    const next = typeof update === "function" ? update(dialogRef.current) : update;
+    dialogRef.current = next;
+    renderDialog(next);
+  }, []);
+  /** キャンセル・やり直し・再開始ごとに進める世代番号。旧応答からの起動や画面復帰を防ぐ。 */
+  const generationRef = useRef(0);
+  /** 準備中または保留中の操作に紐づく requestId。閉じたとき・戻ったとき・終了時に放棄する。 */
+  const activeRequestRef = useRef<string | null>(null);
+
+  const isCurrent = useCallback((gen: number) => generationRef.current === gen, []);
+
+  const cancelPendingRequest = useCallback((requestId?: string | null) => {
+    const targetId = requestId ?? activeRequestRef.current;
+    if (targetId && activeRequestRef.current === targetId) {
+      activeRequestRef.current = null;
+    }
+    if (targetId) {
+      void api.cancelUnityPackages(targetId).catch(() => {});
+    }
+  }, []);
+
   useEffect(
     () => () => {
+      generationRef.current += 1;
+      const pending = activeRequestRef.current;
+      activeRequestRef.current = null;
+      if (pending) void api.cancelUnityPackages(pending).catch(() => {});
       if (unityOpenOwner?.id === self) unityOpenOwner = null;
     },
     [self],
   );
-  const workingNow = dialog?.step === "working";
+
+  const preparingNow = dialog?.step === "working" && dialog.phase === "prepare";
 
   useEffect(() => {
-    if (!workingNow) return;
+    if (!preparingNow) return;
     let alive = true;
     let stop = () => {};
     void listenProgress((progress) => {
       if (!alive || progress.job !== "unity-prepare" || progress.state !== "running") return;
       setDialog((current) =>
-        current?.step === "working"
+        current?.step === "working" && current.phase === "prepare"
           ? {
-              step: "working",
+              ...current,
               message: progress.message || current.message,
               current: progress.current,
               total: progress.total,
@@ -156,35 +326,118 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
       alive = false;
       stop();
     };
-  }, [workingNow]);
+  }, [preparingNow, setDialog]);
 
   const launchFrom = useCallback(
-    async (
-      prepared: PreparedUnityPackage[],
-      start: number,
-      mode: UnityLaunchMode,
-      target: UnityTarget | null,
-      destination?: string,
-    ) => {
-      const total = prepared.length;
+    async ({
+      gen,
+      requestId,
+      operationId,
+      list,
+      boothId,
+      entries,
+      packages,
+      selectedIndices,
+      sentCount,
+      confirmed,
+      mode,
+      target,
+      destination,
+    }: LaunchBatchArgs) => {
+      const total = selectedIndices.length;
+      const remaining = selectedIndices.slice(sentCount);
+      if (remaining.length === 0) {
+        throw new Error("渡す Unity パッケージがありません");
+      }
       setDialog({
         step: "working",
-        message: total > 1 ? `Unity に渡しています（${start + 1}/${total}）` : "Unity に渡しています",
+        phase: "launch",
+        message:
+          total > 1
+            ? mode === "system"
+              ? `関連付けで開いています（${sentCount + 1}/${total}）`
+              : `Unity に渡しています（${sentCount + 1}/${total}）`
+            : mode === "system"
+              ? "関連付けで開いています"
+              : "Unity に渡しています",
       });
-      const result = await api.launchUnityPackages(prepared.slice(start).map((item) => item.path), mode, target);
-      const done = start + result.launched;
+      const rawResult = await api.launchUnityPackages(operationId, remaining, confirmed, mode, target);
+      if (!isCurrent(gen)) return;
+      const result = validateLaunchResult(rawResult, remaining.length);
+      if (!result) {
+        throw new Error("Unity への受け渡し結果を正しく確認できませんでした");
+      }
+      const done = sentCount + result.launched;
       if (done < total) {
-        setDialog({ step: "waiting", prepared, next: done, mode, target });
+        setDialog({
+          step: "waiting",
+          showAvHint: takeWindowsAvHint(packages),
+          requestId,
+          operationId,
+          list,
+          boothId,
+          entries,
+          packages,
+          selectedIndices,
+          sentCount: done,
+          confirmed,
+          mode,
+          target,
+          destination,
+        });
         return;
       }
+      if (activeRequestRef.current === requestId) activeRequestRef.current = null;
       setDialog(null);
-      notify(
-        destination
-          ? `${launchedMessage(total, mode)}。取り込むと ${destinationFolder(destination)} に入ります`
-          : launchedMessage(total, mode),
-      );
+      const message = destination
+        ? `${launchedMessage(total, mode)}。取り込むと ${displayEntry(destinationFolder(destination))} に入ります`
+        : launchedMessage(total, mode);
+      if (takeWindowsAvHint(packages)) {
+        notify(`${message}。${AV_HINT}`, {
+          label: "追加検査の設定",
+          run: () => openSettingsSection("settings-unity-av-scan"),
+        });
+      } else notify(message);
     },
-    [notify],
+    [isCurrent, notify, setDialog],
+  );
+
+  const handleFailure = useCallback(
+    async (
+      gen: number,
+      requestId: string | null,
+      err: unknown,
+      context: { list: UnityPackageList; entries: string[]; boothId: string | null; mode: UnityLaunchMode },
+    ) => {
+      if (!isCurrent(gen)) return;
+      cancelPendingRequest(requestId);
+      const message = errorText(err);
+      // Unity が起動していないとき、商品を入れられそうなプロジェクト（対応アバターに結び付けたもの、
+      // ワールドの商品ならワールドのプロジェクト）があれば、それを開く操作を出す。
+      // 開いたあとに自動では渡さない（起動に時間がかかり、いつ受け取れるかを外から確かめられないため）。
+      const projects =
+        context.boothId && isUnityNotRunning(message)
+          ? (await api.productUnityProjects(context.boothId).catch(() => [])).filter((project) => project.state === "ok")
+          : [];
+      if (!isCurrent(gen)) return;
+      if (projects.length > 0) {
+        setDialog({
+          step: "notRunning",
+          message,
+          projects,
+          list: context.list,
+          entries: context.entries,
+          boothId: context.boothId,
+          mode: context.mode,
+          openingProjectId: null,
+          launchError: null,
+        });
+      } else {
+        setDialog(null);
+        fail(sanitizeDisplayText(message));
+      }
+    },
+    [cancelPendingRequest, fail, isCurrent, setDialog],
   );
 
   const run = useCallback(
@@ -198,15 +451,26 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
       checked = false,
     ) => {
       if (running.current || entries.length === 0) return;
+      const gen = ++generationRef.current;
       running.current = true;
+      setDialog({
+        step: "working",
+        phase: "check",
+        message: "渡す先と必要なファイルを確認しています",
+        back: { list, boothId, entries, mode },
+      });
+      let requestId: string | null = null;
       try {
         if (mode === "unity" && !asked) {
           // Unity が 2 つ以上開いていると、-openfile ではどれに届くかを選べない。先に渡す先を選んでもらう。
-          const instances = await api.unityInstances().catch(() => []);
+          const instances = await api.unityInstances();
+          if (!isCurrent(gen)) return;
+          if (instances.length === 1) target = targetOf(instances[0]!);
           if (needsUnityTarget(instances)) {
             const linkedProjects = boothId
               ? (await api.productUnityProjects(boothId).catch(() => [])).filter((project) => project.state === "ok")
               : [];
+            if (!isCurrent(gen)) return;
             const preferredWindow = preferredUnityInstance(instances, linkedProjects);
             setDialog({
               step: "target",
@@ -225,6 +489,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           // 渡す先のプロジェクトが決まるとき、もう入っている・足りないものがある・要らない同梱版がある、と
           // 分かっていれば知らせる（止めはしない）。前に調べた結果と、いまの vpm-manifest.json から決まる。
           const check = await api.unityPackageCheck(list.path, entries, boothId, target).catch(() => null);
+          if (!isCurrent(gen)) return;
           if (check) {
             const bundled = new Set(check.bundled.map((item) => item.entry));
             const keep = new Set(entries.filter((entry) => !bundled.has(entry)));
@@ -232,104 +497,240 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
             return;
           }
         }
+        requestId = createUnityRequestId();
+        activeRequestRef.current = requestId;
         setDialog({
           step: "working",
+          phase: "prepare",
+          back: { list, boothId, entries, mode },
           message:
             list.kind === "zip"
-              ? "圧縮ファイルから取り出しています"
+              ? "圧縮ファイルから取り出して検査しています"
               : list.kind === "loose" || list.kind === "looseZip"
-                ? "Unity パッケージにしています"
-                : "Unity に渡しています",
+                ? "Unity パッケージにして検査しています"
+                : "パッケージを検査しています",
         });
-        const prepared = await api.prepareUnityPackages(list.path, entries, boothId);
-        await launchFrom(prepared, 0, mode, target, list.destination);
-      } catch (err) {
-        const message = errorText(err);
-        // Unity が起動していないとき、商品を入れられそうなプロジェクト（対応アバターに結び付けたもの、
-        // ワールドの商品ならワールドのプロジェクト）があれば、それを開く操作を出す。
-        // 開いたあとに自動では渡さない（起動に時間がかかり、いつ受け取れるかを外から確かめられないため）。
-        const projects =
-          boothId && isUnityNotRunning(message)
-            ? (await api.productUnityProjects(boothId).catch(() => [])).filter((project) => project.state === "ok")
-            : [];
-        if (projects.length > 0) {
-          setDialog({ step: "notRunning", message, projects, list, entries, boothId, mode, openingProjectId: null, launchError: null });
-        } else {
-          setDialog(null);
-          fail(message);
+        const rawPrepared = await api.prepareUnityPackages(list.path, entries, boothId, mode, target, requestId);
+        if (!isCurrent(gen)) {
+          // 準備中に閉じられた・別操作へ移ったあとの遅延応答は起動に使わず破棄する。
+          void api.cancelUnityPackages(requestId).catch(() => {});
+          return;
         }
+        const prepared = normalizePreparedPackages(rawPrepared);
+        if (!prepared || prepared.packages.length !== (list.kind === "looseZip" ? 1 : entries.length)) {
+          throw new Error("検査結果を正しく確認できませんでした。安全のため受け渡しを中止しました");
+        }
+        if (!canAutoLaunchPrepared(prepared)) {
+          setDialog({
+            step: "inspect",
+            showAvHint: takeWindowsAvHint(prepared.packages),
+            requestId,
+            operationId: prepared.operationId,
+            list,
+            boothId,
+            entries,
+            packages: prepared.packages,
+            selected: initialInspectSelection(prepared.packages),
+            mode,
+            target,
+            destination: list.destination,
+          });
+          return;
+        }
+        const indices = prepared.packages.map((_, index) => index);
+        await launchFrom({
+          gen,
+          requestId,
+          operationId: prepared.operationId,
+          list,
+          boothId,
+          entries,
+          packages: prepared.packages,
+          selectedIndices: indices,
+          sentCount: 0,
+          confirmed: false,
+          mode,
+          target,
+          destination: list.destination,
+        });
+      } catch (err) {
+        await handleFailure(gen, requestId, err, { list, entries, boothId, mode });
       } finally {
-        running.current = false;
+        if (isCurrent(gen)) running.current = false;
       }
     },
-    [fail, launchFrom],
+    [handleFailure, isCurrent, launchFrom, setDialog],
+  );
+
+  const launchInspected = useCallback(
+    async (state: Extract<DialogState, { step: "inspect" }>) => {
+      if (running.current) return;
+      const indices = selectedInspectIndices(state.packages, state.selected);
+      if (indices.length === 0) return;
+      const confirmed = selectionNeedsConfirmation(state.packages, indices);
+      const keptEntries =
+        state.list.kind === "zip" && state.entries.length === state.packages.length
+          ? indices.map((index) => state.entries[index]!).filter((entry) => entry !== undefined)
+          : state.entries;
+      const gen = ++generationRef.current;
+      running.current = true;
+      try {
+        await launchFrom({
+          gen,
+          requestId: state.requestId,
+          operationId: state.operationId,
+          list: state.list,
+          boothId: state.boothId,
+          entries: keptEntries,
+          packages: state.packages,
+          selectedIndices: indices,
+          sentCount: 0,
+          confirmed,
+          mode: state.mode,
+          target: state.target,
+          destination: state.destination,
+        });
+      } catch (err) {
+        await handleFailure(gen, state.requestId, err, {
+          list: state.list,
+          entries: keptEntries,
+          boothId: state.boothId,
+          mode: state.mode,
+        });
+      } finally {
+        if (isCurrent(gen)) running.current = false;
+      }
+    },
+    [handleFailure, isCurrent, launchFrom],
   );
 
   const resume = useCallback(
-    async (prepared: PreparedUnityPackage[], next: number, mode: UnityLaunchMode, target: UnityTarget | null) => {
+    async (state: Extract<DialogState, { step: "waiting" }>) => {
       if (running.current) return;
+      const gen = ++generationRef.current;
       running.current = true;
       try {
-        await launchFrom(prepared, next, mode, target);
+        await launchFrom({
+          gen,
+          requestId: state.requestId,
+          operationId: state.operationId,
+          list: state.list,
+          boothId: state.boothId,
+          entries: state.entries,
+          packages: state.packages,
+          selectedIndices: state.selectedIndices,
+          sentCount: state.sentCount,
+          confirmed: state.confirmed,
+          mode: state.mode,
+          target: state.target,
+          destination: state.destination,
+        });
       } catch (err) {
+        if (!isCurrent(gen)) return;
+        cancelPendingRequest(state.requestId);
         setDialog(null);
-        fail(errorText(err));
+        fail(sanitizeDisplayText(errorText(err)));
       } finally {
-        running.current = false;
+        if (isCurrent(gen)) running.current = false;
       }
     },
-    [fail, launchFrom],
+    [cancelPendingRequest, fail, isCurrent, launchFrom, setDialog],
   );
 
   const open = useCallback(
     async (target: UnityOpenTarget) => {
-      if (running.current) return;
+      if (running.current || dialogRef.current !== null) return;
       // ほかの場所の「Unityで開く」がまだ進んでいる（ダイアログが出ている）ときは始めない。
       if (unityOpenOwner && unityOpenOwner.id !== self && unityOpenOwner.busy()) return;
       unityOpenOwner = { id: self, busy: () => running.current || dialogRef.current !== null };
+      missingRef.current = false;
+      const gen = ++generationRef.current;
       running.current = true;
-      let direct: { list: UnityPackageList; entries: string[]; boothId: string | null } | null = null;
-      try {
-        const [listed, status] = await Promise.all([
-          api.unityPackages(target.path, target.boothId ?? null),
-          api.unityEditors().catch(() => null),
-        ]);
+      let direct: { list: UnityPackageList; entries: string[]; boothId: string | null; mode: UnityLaunchMode } | null = null;
+      const boothId = target.boothId ?? null;
+      const selection = (listed: UnityPackageList) => {
+        if (!selectableListing(listed)) {
+          throw new Error("圧縮ファイルの一覧が不完全か、同じ名前の項目が重複しているため、渡すものを特定できません");
+        }
         const list = target.entry != null ? onlyEntry(listed, target.entry) : listed;
         if (!list) throw new Error("選んだファイルが圧縮ファイルの中に見つかりません");
-        // 選んだ Unity へ直接渡すときは既定の Unity を使わない。既定が無くても Unity が 2 つ以上
-        // 開いていれば、関連付けに回さず渡す先を選ばせる。
-        const ready =
-          unityEditorReady(status) || needsUnityTarget(await api.unityInstances().catch(() => []));
-        const missing = Boolean(status?.selectedPath.trim() && status.selectedMissing);
-        const boothId = target.boothId ?? null;
-        const plan = unityOpenPlan(list, ready);
-        if (plan.kind === "none") {
-          fail(list.truncated
-            ? "圧縮ファイルの項目が多く、中身をすべて確認できませんでした。必要な素材をライブラリに展開してから開いてください"
-            : "この圧縮ファイルに Unity パッケージ（.unitypackage）や対応する素材（PNG・PSD・FBX など）が見つかりません");
-        } else if (plan.kind === "direct") {
-          direct = { list, entries: plan.entries, boothId };
-        } else if (plan.kind === "loose") {
-          setDialog({ step: "loose", list, boothId, entries: plan.entries, mode: ready ? "unity" : "system", missing });
-        } else if (plan.kind === "setup") {
-          setDialog({ step: "setup", list, boothId, entries: plan.entries, missing });
+        return list;
+      };
+      try {
+        if (target.mode === "system") {
+          // ファイル名や「開く」から単体 .unitypackage を開く経路: 関連付けの意図を尊重しつつ必ず検査を通す。
+          let listed: UnityPackageList;
+          try {
+            listed = await api.unityPackages(target.path, boothId);
+          } catch (err) {
+            if (!isCurrent(gen)) return;
+            const message = errorText(err);
+            if (isOutsideLibraryError(message)) {
+              // 許可ルート外の登録済みファイルは Rust の汎用 open に委ねて保存先案内を受け取る（汎用 open は直接開かない）。
+              try {
+                await openLocal(target.path);
+                if (isCurrent(gen)) fail(sanitizeDisplayText(message));
+              } catch (localErr) {
+                if (isCurrent(gen)) fail(sanitizeDisplayText(errorText(localErr)));
+              }
+              return;
+            }
+            fail(sanitizeDisplayText(message));
+            return;
+          }
+          if (!isCurrent(gen)) return;
+          const list = selection(listed);
+          if (list.packages.length !== 1) {
+            fail("関連付けで開くファイルを 1 件に特定できません");
+            return;
+          }
+          direct = { list, entries: [list.packages[0]!.entry], boothId, mode: "system" };
         } else {
-          const checked = new Set(list.kind === "looseZip" ? list.packages.map((item) => item.entry) : []);
-          setDialog({ step: "choose", list, boothId, checked, mode: ready ? "unity" : "system", missing });
+          const [listed, status] = await Promise.all([
+            api.unityPackages(target.path, boothId),
+            api.unityEditors().catch(() => null),
+          ]);
+          if (!isCurrent(gen)) return;
+          const list = selection(listed);
+          // 選んだ Unity へ直接渡すときは既定の Unity を使わない。既定が無くても Unity が 2 つ以上
+          // 開いていれば、関連付けに回さず渡す先を選ばせる。
+          const instances = await api.unityInstances().catch(() => []);
+          if (!isCurrent(gen)) return;
+          const ready = unityEditorReady(status) || needsUnityTarget(instances);
+          const missing = Boolean(status?.selectedPath.trim() && status.selectedMissing);
+          missingRef.current = missing;
+          const plan = unityOpenPlan(list, ready);
+          if (plan.kind === "none") {
+            fail("この圧縮ファイルに Unity パッケージ（.unitypackage）や対応する素材（PNG・PSD・FBX など）が見つかりません");
+          } else if (plan.kind === "direct") {
+            direct = { list, entries: plan.entries, boothId, mode: "unity" };
+          } else if (plan.kind === "loose") {
+            setDialog({ step: "loose", list, boothId, entries: plan.entries, mode: ready ? "unity" : "system", missing });
+          } else if (plan.kind === "setup") {
+            setDialog({ step: "setup", list, boothId, entries: plan.entries, missing });
+          } else {
+            const checked = new Set(list.kind === "looseZip" ? list.packages.map((item) => item.entry) : []);
+            setDialog({ step: "choose", list, boothId, checked, mode: ready ? "unity" : "system", missing });
+          }
         }
       } catch (err) {
-        fail(errorText(err));
+        if (isCurrent(gen)) fail(sanitizeDisplayText(errorText(err)));
       } finally {
-        running.current = false;
+        if (isCurrent(gen)) running.current = false;
       }
-      if (direct) await run(direct.list, direct.entries, direct.boothId, "unity");
+      if (direct && isCurrent(gen)) await run(direct.list, direct.entries, direct.boothId, direct.mode);
     },
-    [fail, run, self],
+    [fail, isCurrent, run, self, setDialog],
   );
 
   const close = useCallback(() => {
-    if (!running.current) setDialog(null);
-  }, []);
+    const current = dialogRef.current;
+    if (current?.step === "working" && current.phase === "launch") return;
+    generationRef.current += 1;
+    running.current = false;
+    cancelPendingRequest();
+    setDialog(null);
+  }, [cancelPendingRequest, setDialog]);
 
   const element: ReactNode = dialog ? (
     <UnityOpenDialog
@@ -350,6 +751,17 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
             return { ...current, keep };
           }
           return current;
+        })
+      }
+      onToggleInspect={(index) =>
+        setDialog((current) => {
+          if (current?.step !== "inspect") return current;
+          const pkg = current.packages[index];
+          if (!pkg || pkg.action === "stop") return current;
+          const selected = new Set(current.selected);
+          if (selected.has(index)) selected.delete(index);
+          else selected.add(index);
+          return { ...current, selected };
         })
       }
       onBulkToggle={(entries, select) =>
@@ -377,10 +789,10 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         void run(dialog.list, dialog.entries, dialog.boothId, "unity", targetOf(instance), true);
       }}
       onResume={() => {
-        if (dialog.step === "waiting") void resume(dialog.prepared, dialog.next, dialog.mode, dialog.target);
+        if (dialog.step === "waiting") void resume(dialog);
       }}
       onSettings={() => {
-        setDialog(null);
+        close();
         openUnitySettings();
       }}
       onSendReviewed={() => {
@@ -388,27 +800,28 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         const entries = dialog.entries.filter((entry) => dialog.keep.has(entry));
         void run(dialog.list, entries, dialog.boothId, "unity", dialog.target, true, true);
       }}
+      onSendInspected={() => {
+        if (dialog.step !== "inspect") return;
+        void launchInspected(dialog);
+      }}
       onBackToChoose={() => {
-        if (
-          dialog.step !== "target" &&
-          dialog.step !== "review" &&
-          dialog.step !== "notRunning" &&
-          dialog.step !== "launching"
-        ) {
-          return;
-        }
-        if (dialog.list.packages.length < 2) return;
+        if (dialogRef.current !== dialog || dialog.step === "waiting" || dialog.step === "choose" || dialog.step === "setup") return;
+        const previous = dialog.step === "working" ? dialog.back : dialog;
+        if (!previous || previous.list.packages.length < 2) return;
+        generationRef.current += 1;
+        running.current = false;
+        cancelPendingRequest();
         setDialog({
           step: "choose",
-          list: dialog.list,
-          boothId: dialog.boothId,
-          checked: new Set(dialog.entries),
-          mode: dialog.mode,
-          missing: false,
+          list: previous.list,
+          boothId: previous.boothId,
+          checked: new Set(previous.entries),
+          mode: previous.mode,
+          missing: missingRef.current,
         });
       }}
       onOpenNeedProduct={(boothId) => {
-        setDialog(null);
+        close();
         void openProductByBoothId(boothId, fail);
       }}
       onSendAfterLaunch={() => {
@@ -417,10 +830,12 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
       }}
       onOpenProject={(project) => {
         if (dialog.step !== "notRunning") return;
+        const gen = generationRef.current;
         const { list, entries, boothId, mode, projects } = dialog;
         setDialog({ ...dialog, openingProjectId: project.id, launchError: null });
         void api.openUnityProject(project.id).then(
           (result) => {
+            if (!isCurrent(gen)) return;
             // 待っている間に閉じた・ほかの操作へ進んだときは開き直さない（失敗のときと同じ）。
             setDialog((current) =>
               current?.step === "notRunning" && current.openingProjectId === project.id
@@ -438,6 +853,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
             );
           },
           (err: unknown) => {
+            if (!isCurrent(gen)) return;
             setDialog((current) =>
               current?.step === "notRunning"
                 ? { ...current, openingProjectId: null, launchError: errorText(err) }
@@ -456,6 +872,7 @@ function UnityOpenDialog({
   state,
   onClose,
   onToggle,
+  onToggleInspect,
   onBulkToggle,
   onImport,
   onPickTarget,
@@ -467,10 +884,12 @@ function UnityOpenDialog({
   onBackToChoose,
   onOpenNeedProduct,
   onSendReviewed,
+  onSendInspected,
 }: {
   state: DialogState;
   onClose: () => void;
   onToggle: (entry: string) => void;
+  onToggleInspect: (index: number) => void;
   onBulkToggle: (entries: string[], select: boolean) => void;
   onImport: (entries: string[], mode: UnityLaunchMode) => void;
   onPickTarget: (window: string) => void;
@@ -482,10 +901,13 @@ function UnityOpenDialog({
   onBackToChoose: () => void;
   onOpenNeedProduct: (boothId: string) => void;
   onSendReviewed: () => void;
+  onSendInspected: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const [packageQuery, setPackageQuery] = useState("");
   const working = state.step === "working";
+  const workingPhase = state.step === "working" ? state.phase : "";
+  const lockClose = state.step === "working" && state.phase === "launch";
   const choosePath = state.step === "choose" ? state.list.path : "";
   useEffect(() => {
     setPackageQuery("");
@@ -493,20 +915,22 @@ function UnityOpenDialog({
   // Tab で背後の画面へ出ない。閉じたら押したボタンへフォーカスを戻す。
   useModalFocus(panel);
   useEffect(() => {
-    const target = panel.current?.querySelector<HTMLElement>("input, button:not([disabled])");
-    if (target) target.focus();
+    const target =
+      panel.current?.querySelector<HTMLElement>("[data-initial-focus]:not([disabled])") ??
+      panel.current?.querySelector<HTMLElement>("input:not([disabled]), button:not([disabled])");
+    if (target) target.focus({ preventScroll: state.step === "inspect" });
     else panel.current?.focus();
-  }, [state.step]);
+  }, [state.step, workingPhase]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || working) return;
+      if (event.key !== "Escape" || event.defaultPrevented || lockClose) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, working]);
+  }, [onClose, lockClose]);
   if (typeof document === "undefined") return null;
 
   let body: ReactNode;
@@ -515,10 +939,152 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">Unityで開く</h2>
         <p className="meta" role="status">
-          {state.message}
+          {sanitizeDisplayText(state.message)}
           {state.fromProgress ? "" : "…"}
         </p>
-        <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={state.message} />
+        <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={sanitizeDisplayText(state.message)} />
+        {state.phase !== "launch" && (
+          <div className="row-actions">
+            {state.back && state.back.list.packages.length >= 2 && (
+              <button className="button secondary" type="button" onClick={onBackToChoose}>
+                戻る
+              </button>
+            )}
+            <button className="button secondary" type="button" data-initial-focus="true" onClick={onClose}>
+              中止
+            </button>
+          </div>
+        )}
+      </>
+    );
+  } else if (state.step === "inspect") {
+    const { packages, selected, mode, list } = state;
+    const stopCount = packages.filter((pkg) => pkg.action === "stop").length;
+    const reviewCount = packages.filter((pkg) => pkg.action === "review").length;
+    const highReview = packages.some((pkg) => pkg.level === "high" && pkg.action === "review");
+    const selectableCount = packages.length - stopCount;
+    const selectedIndices = selectedInspectIndices(packages, selected);
+    const selectedHasReview = selectionNeedsConfirmation(packages, selectedIndices);
+    const canBack = list.packages.length >= 2;
+    const countSuffix = packages.length > 1 && selectedIndices.length > 0 ? `（${selectedIndices.length}件）` : "";
+    const heading =
+      selectableCount === 0
+        ? mode === "system"
+          ? "関連付けで開けません"
+          : "Unity に渡せません"
+        : mode === "system"
+          ? "関連付けで開く前に"
+          : "Unity に渡す前に";
+    const summary =
+      stopCount > 0 && reviewCount > 0
+        ? `選択した ${packages.length} 件のうち、${stopCount} 件は渡せず、${reviewCount} 件は確認が必要です。`
+        : stopCount > 0
+          ? packages.length === 1
+            ? packages[0].avScan === "detected" || packages[0].avScan === "blocked"
+              ? "Windows のセキュリティ製品による追加検査で受け渡しを停止しました。"
+              : "このパッケージは中身や配置先を正しく確認できなかったため渡せません。"
+            : `選択した ${packages.length} 件のうち、${stopCount} 件は渡せません。`
+          : packages.length === 1
+            ? "このパッケージには確認が必要な項目が含まれています。"
+            : `選択した ${packages.length} 件のうち、${reviewCount} 件に確認が必要な項目が含まれています。`;
+    const primaryLabel = selectedHasReview
+      ? mode === "system"
+        ? `内容を確認して関連付けで開く${countSuffix}`
+        : `内容を確認して Unity に渡す${countSuffix}`
+      : mode === "system"
+        ? `関連付けで開く${countSuffix}`
+        : `Unity に渡す${countSuffix}`;
+    body = (
+      <>
+        <h2 id="unity-open-title">{heading}</h2>
+        <div className="unity-inspect-body" role="region" aria-label="検査の詳細" tabIndex={0}>
+          <p className="meta">{summary}</p>
+          {state.showAvHint && <p className="meta">{AV_HINT}</p>}
+          {highReview && (
+            <p className="meta warn-text">
+              高リスクのパッケージは初期選択から外しています。所見と配布元の説明を確認し、必要なものだけを選んでください。
+            </p>
+          )}
+          <ul className="unity-open-list unity-inspect-list" aria-label="検査結果">
+            {inspectDisplayOrder(packages).map((index) => {
+              const pkg = packages[index];
+              const isStop = pkg.action === "stop";
+              const isReview = pkg.action === "review";
+              const isChecked = !isStop && selected.has(index);
+              const displayName = displayEntry(pkg.name);
+              const reason = sanitizeDisplayText(pkg.reason);
+              return (
+                <li key={`${index}:${pkg.name}`} className={isStop ? "is-stop" : undefined}>
+                  <div className="unity-inspect-row-head">
+                    <label className="unity-open-choice">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={isStop}
+                        aria-describedby={`unity-inspect-status-${index}`}
+                        onChange={() => onToggleInspect(index)}
+                      />
+                      <span className="download-name" title={displayName}>
+                        {displayName}
+                      </span>
+                    </label>
+                    <span className="unity-inspect-meta">
+                      {isStop ? (
+                        <span className="badge unity-inspect-stop">渡せません</span>
+                      ) : isReview ? (
+                        <span className="badge attention">要確認</span>
+                      ) : (
+                        <span className="badge">追加確認なし</span>
+                      )}
+                      <span className="meta">{formatBytes(pkg.size)}</span>
+                    </span>
+                  </div>
+                  <div className="unity-inspect-details">
+                    <p className="meta unity-inspect-status" id={`unity-inspect-status-${index}`}>
+                      <span className={pkg.level === "high" ? "error-text" : undefined}>
+                        {pkg.level === "high" ? "高リスク" : pkg.level === "notice" ? "注意" : "情報"}
+                      </span>
+                      <span className={pkg.coverage === "partial" ? "warn-text" : undefined}>
+                        {pkg.coverage === "partial" ? "検査範囲に未確認の部分あり" : "対象範囲の検査完了"}
+                      </span>
+                      <span>追加検査 {AV_SCAN_LABELS[pkg.avScan]}</span>
+                    </p>
+                    {reason && (
+                      <p className={isStop ? "meta error-text unity-inspect-reason" : "meta unity-inspect-reason"}>
+                        {reason}
+                      </p>
+                    )}
+                    <InspectFindings findings={pkg.findings} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="meta unity-inspect-note">
+            配置先や C# のソース、関連設定を実行せずに調べます。DLL・ネイティブプラグインの内部は静的解析の対象外です。
+            検査を完了しても安全は保証されません。取り込む項目は Unity の Import 画面でも確認してください。
+          </p>
+        </div>
+        <div className="row-actions">
+          {selectableCount > 0 && (
+            <button
+              className="button primary"
+              type="button"
+              disabled={selectedIndices.length === 0}
+              onClick={onSendInspected}
+            >
+              {primaryLabel}
+            </button>
+          )}
+          {canBack && (
+            <button className="button secondary" type="button" onClick={onBackToChoose}>
+              戻る
+            </button>
+          )}
+          <button className="button secondary" type="button" data-initial-focus="true" onClick={onClose}>
+            中止
+          </button>
+        </div>
       </>
     );
   } else if (state.step === "review") {
@@ -530,7 +1096,7 @@ function UnityOpenDialog({
     const canBack = list.packages.length >= 2;
     body = (
       <>
-        <h2 id="unity-open-title">{check.projectName} に渡す前に</h2>
+        <h2 id="unity-open-title">{displayEntry(check.projectName)} に渡す前に</h2>
         {check.installed && (
           <p className="meta">
             この商品は、このプロジェクトにもう入っています（前に調べた結果）。もう一度渡すと、Unity の Import 画面で同じファイルを上書きするかを選べます。
@@ -538,12 +1104,12 @@ function UnityOpenDialog({
         )}
         {needs.packages && (
           <p className="note note-strong unity-open-needs">
-            このプロジェクトに無いもの: {needs.packages}。無いまま取り込むと、マテリアルがピンク色になったり、コンポーネントが「Missing」になったりします。ALCOM で追加してから取り込んでください。
+            このプロジェクトに無いもの: {sanitizeDisplayText(needs.packages)}。無いまま取り込むと、マテリアルがピンク色になったり、コンポーネントが「Missing」になったりします。ALCOM で追加してから取り込んでください。
           </p>
         )}
         {needs.versions && (
           <p className="note note-strong unity-open-needs">
-            このプロジェクトの {needs.versions} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。
+            このプロジェクトの {sanitizeDisplayText(needs.versions)} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。
           </p>
         )}
         {productNeeds.length > 0 && (
@@ -557,10 +1123,10 @@ function UnityOpenDialog({
                     type="button"
                     onClick={() => onOpenNeedProduct(need.boothId!)}
                   >
-                    「{need.name}」
+                    「{displayEntry(need.name)}」
                   </button>
                 ) : (
-                  `「${need.name}」`
+                  `「${displayEntry(need.name)}」`
                 )}
               </span>
             ))}{" "}
@@ -576,11 +1142,11 @@ function UnityOpenDialog({
                 <li key={entry} className={owner ? "unity-open-bundled" : undefined}>
                   <label className="unity-open-choice">
                     <input type="checkbox" checked={keep.has(entry)} onChange={() => onToggle(entry)} />
-                    <span className="download-name" title={entry || undefined}>{item?.name ?? entry}</span>
+                    <span className="download-name" title={displayEntry(entry) || undefined}>{displayEntry(item?.name ?? entry)}</span>
                   </label>
                   {owner && (
                     <span className="meta">
-                      このプロジェクトには {owner} が入っています。同じものを重ねて取り込むとシェーダーが壊れることがあるので、取り込む必要はありません。
+                      このプロジェクトには {displayEntry(owner)} が入っています。同じものを重ねて取り込むとシェーダーが壊れることがあるので、取り込む必要はありません。
                     </span>
                   )}
                 </li>
@@ -613,11 +1179,11 @@ function UnityOpenDialog({
         <p className="meta">
           ここから候補のプロジェクトを開けます。選んだファイルはそのまま引き継ぎます。
         </p>
-        {state.launchError && <p className="meta warn-text" role="alert">{state.launchError}</p>}
+        {state.launchError && <p className="meta warn-text" role="alert">{sanitizeDisplayText(state.launchError)}</p>}
         <ul className="file-list unity-open-list">
           {state.projects.map((project) => (
             <li key={project.id}>
-              <span className="download-name" title={project.path}>{project.name}</span>
+              <span className="download-name" title={displayEntry(project.path)}>{displayEntry(project.name)}</span>
               <button
                 className="button primary"
                 type="button"
@@ -648,8 +1214,8 @@ function UnityOpenDialog({
         <h2 id="unity-open-title">{state.alreadyOpen ? "プロジェクトは開いています" : "Unity の起動を待っています"}</h2>
         <p className="meta">
           {state.alreadyOpen
-            ? `${state.project.name} はすでに Unity で開いています。準備ができたら「Unity に渡す」を押してください。`
-            : `${state.project.name} を Unity で開いています。起動したら「Unity に渡す」を押してください。`}
+            ? `${displayEntry(state.project.name)} はすでに Unity で開いています。準備ができたら「Unity に渡す」を押してください。`
+            : `${displayEntry(state.project.name)} を Unity で開いています。起動したら「Unity に渡す」を押してください。`}
         </p>
         {state.entries.length > 1 && (
           <p className="meta">{state.entries.length} 件のファイルを選択中です。</p>
@@ -692,12 +1258,12 @@ function UnityOpenDialog({
                     checked={chosen === instance.window}
                     onChange={() => onPickTarget(instance.window)}
                   />
-                  <span className="download-name" title={instance.editorPath || undefined}>
-                    {instance.project}
+                  <span className="download-name" title={displayEntry(instance.editorPath || "") || undefined}>
+                    {displayEntry(instance.project)}
                   </span>
                   {isPreferred && <span className="badge">結び付けたプロジェクト</span>}
                 </label>
-                {detail && <span className="meta">{detail}</span>}
+                {detail && <span className="meta">{sanitizeDisplayText(detail)}</span>}
               </li>
             );
           })}
@@ -718,24 +1284,28 @@ function UnityOpenDialog({
       </>
     );
   } else if (state.step === "waiting") {
-    const rest = state.prepared.length - state.next;
+    const remainingIndices = state.selectedIndices.slice(state.sentCount);
     body = (
       <>
-        <h2 id="unity-open-title">Unity の起動を待っています</h2>
+        <h2 id="unity-open-title">{state.sentCount === 0 ? "Unity の Import が終わるのを待っています" : "Unity の起動を待っています"}</h2>
         <p className="meta">
-          {state.next} 件を渡しました。Unity が起動して最初の Import 画面を閉じたら、残りの {rest} 件を渡してください。
+          {state.sentCount > 0 && `${state.sentCount} 件を渡しました。`}Unity の Import 画面を閉じたら、残りの {remainingIndices.length} 件を渡してください。
         </p>
+        {state.showAvHint && <p className="meta">{AV_HINT}</p>}
         <ul className="file-list unity-open-list">
-          {state.prepared.slice(state.next).map((item, index) => (
-            <li key={`${index}:${item.path}`}>
-              <span className="download-name">{item.name}</span>
-              <span className="meta">{formatBytes(item.size)}</span>
-            </li>
-          ))}
+          {remainingIndices.map((pkgIndex) => {
+            const item = state.packages[pkgIndex]!;
+            return (
+              <li key={pkgIndex}>
+                <span className="download-name">{displayEntry(item.name)}</span>
+                <span className="meta">{formatBytes(item.size)}</span>
+              </li>
+            );
+          })}
         </ul>
         <div className="row-actions">
           <button className="button primary" type="button" onClick={onResume}>
-            続きを Unity に渡す
+            {state.mode === "system" ? "続きを関連付けで開く" : "続きを Unity に渡す"}
           </button>
           <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
@@ -745,13 +1315,13 @@ function UnityOpenDialog({
     );
   } else if (state.step === "loose") {
     const item = state.list.packages[0]!;
-    const destination = state.list.destination ?? "";
+    const destination = displayEntry(state.list.destination ?? "");
     body = (
       <>
         <h2 id="unity-open-title">Unity に渡すファイル</h2>
         <ul className="file-list unity-open-list">
           <li>
-            <span className="download-name">{item.name}</span>
+            <span className="download-name">{displayEntry(item.name)}</span>
             <span className="meta">{formatBytes(item.size)}</span>
           </li>
         </ul>
@@ -790,7 +1360,7 @@ function UnityOpenDialog({
         <h2 id="unity-open-title">Unityで開く</h2>
         <ul className="file-list unity-open-list">
           <li>
-            <span className="download-name">{item.name}</span>
+            <span className="download-name">{displayEntry(item.name)}</span>
             <span className="meta">{formatBytes(item.size)}</span>
           </li>
         </ul>
@@ -832,7 +1402,7 @@ function UnityOpenDialog({
           <>
             <p className="meta">選んだファイルを 1 つのパッケージにまとめます。Unity の Import 画面で確認してから取り込めます。</p>
             <p className="meta unity-open-label">Unity の中で入る場所（圧縮ファイル内のフォルダを保持）</p>
-            <p className="unity-open-destination" title={list.destination}>{list.destination}</p>
+            <p className="unity-open-destination" title={displayEntry(list.destination ?? "")}>{displayEntry(list.destination ?? "")}</p>
           </>
         ) : (
           <p className="meta">
@@ -877,7 +1447,7 @@ function UnityOpenDialog({
             <li key={item.entry}>
               <label className="unity-open-choice">
                 <input type="checkbox" checked={checked.has(item.entry)} onChange={() => onToggle(item.entry)} />
-                <span className="download-name" title={item.entry}>{item.name}</span>
+                <span className="download-name" title={displayEntry(item.entry)}>{displayEntry(item.name)}</span>
               </label>
               <span className="meta">{formatBytes(item.size)}</span>
             </li>
@@ -889,7 +1459,6 @@ function UnityOpenDialog({
             {materials ? "検索で隠れている選択済みのファイルが" : "検索で隠れている選択済みのパッケージが"} {chosen.length - filteredCheckedCount} 件あります。これも Unity に渡します。
           </p>
         )}
-        {list.truncated && <p className="meta">圧縮ファイルの項目が多いため、先頭の一部だけを表示しています。</p>}
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
@@ -914,12 +1483,12 @@ function UnityOpenDialog({
       // The dialog is portaled, but React still bubbles its clicks to the row that opened it.
       onClick={(event) => event.stopPropagation()}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!lockClose && event.target === event.currentTarget) onClose();
       }}
     >
       <section
         ref={panel}
-        className="panel unity-open-dialog"
+        className={state.step === "inspect" ? "panel unity-open-dialog unity-inspect-dialog" : "panel unity-open-dialog"}
         role="dialog"
         aria-modal="true"
         aria-labelledby="unity-open-title"
@@ -983,4 +1552,33 @@ export function unityNoticeAction(
   target: UnityOpenTarget,
 ): { label: string; run: () => void } {
   return { label: "Unityで開く", run: () => void open(target) };
+}
+
+/**
+ * ファイル名や「開く」ボタンから手元ファイルを開く共通フック。
+ * 単体の `.unitypackage` は OS の関連付け意図を尊重しつつ必ず事前検査経由（`mode: "system"`）で開き、
+ * それ以外のファイル・フォルダは従来どおり `openLocal` を使う。
+ */
+export function useOpenLocalFile({
+  notify,
+  fail,
+  openInUnity,
+}: {
+  notify: (message: string) => void;
+  fail: (message: string) => void;
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
+}) {
+  const localUnity = useUnityOpen({ notify, fail });
+  const openFile = useCallback(
+    (file: { path: string; isDir?: boolean }, boothId: string | null = null) => {
+      if (!file.isDir && isUnityPackageName(file.path)) {
+        const launcher = openInUnity ?? localUnity.open;
+        void launcher({ path: file.path, boothId, mode: "system" });
+        return;
+      }
+      void openLocal(file.path).catch((err: unknown) => fail(errorText(err)));
+    },
+    [fail, localUnity.open, openInUnity],
+  );
+  return { openFile, dialog: openInUnity ? null : localUnity.dialog };
 }

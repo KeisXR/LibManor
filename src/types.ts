@@ -321,6 +321,9 @@ export interface Settings {
   routeDownloads: boolean;
   /** 実行環境が常駐とログイン起動を利用できるか。設定では変更しない。 */
   backgroundSupported: boolean;
+  /** Windows 版のみ。セキュリティ製品の検査可否は検査時に確認する。 */
+  windowsAvScanSupported: boolean;
+  windowsAvScan: boolean;
   backgroundMode: boolean;
   launchAtLogin: boolean;
   classificationDismissedVersion: number;
@@ -416,7 +419,7 @@ export interface ZipEntry {
   path: string;
   dir: boolean;
   size: number;
-  /** パッケージを含まない圧縮ファイルで、Unity に包んで渡せる素材。 */
+  /** パッケージを含まない zip で、Unity に包んで渡せる素材。 */
   unityLoose?: boolean;
 }
 
@@ -957,11 +960,57 @@ export interface UnityPackageList {
   destination?: string;
 }
 
-/** Unity に渡すファイル。zip 内のものはアプリのキャッシュ（unity-import/<商品ID>/）に取り出したもの */
+/** 検査結果による受け渡しの扱い。proceed のみ追加確認なしで渡せる。stop は選択不可。 */
+export type UnityPackageAction = "proceed" | "review" | "stop";
+export type UnityPackageLevel = "info" | "notice" | "high";
+export type UnityPackageCoverage = "complete" | "partial";
+export type UnityAvScan =
+  | "disabled" | "unsupported" | "noTargets"
+  | "clean" | "notDetected" | "review" | "detected" | "blocked"
+  | "partial" | "unavailable";
+
+/** 準備時の事前検査で見つかった所見。ファイル由来の文字列はテキストとしてのみ表示する。 */
+export interface UnityPackageFinding {
+  kind: string;
+  label: string;
+  count: number;
+  paths: string[];
+  review: boolean;
+}
+
+/** 準備・検査済みの Unity パッケージ。実体パスは画面へ返さない。 */
 export interface PreparedUnityPackage {
   name: string;
-  path: string;
   size: number;
+  action: UnityPackageAction;
+  level: UnityPackageLevel;
+  coverage: UnityPackageCoverage;
+  avScan: UnityAvScan;
+  reason: string;
+  findings: UnityPackageFinding[];
+}
+
+export interface InspectionEntry {
+  id: string;
+  checked: number;
+  report: PreparedUnityPackage;
+  comparable: boolean;
+  changes: string[] | null;
+}
+
+export interface InspectionPage {
+  state: "missing" | "outdated" | "ready" | "empty" | "limit" | "timeout" | "unlisted" | "failed";
+  freshness: "available" | "changed" | "offline";
+  checked: number;
+  total: number;
+  items: InspectionEntry[];
+  previous: InspectionEntry[];
+}
+
+/** `prepare_unity_packages` の応答。受け渡しはこの `operationId` と 0 始まりの番号で行う。 */
+export interface PreparedUnityPackages {
+  operationId: string;
+  packages: PreparedUnityPackage[];
 }
 
 export interface UnityLaunchResult {

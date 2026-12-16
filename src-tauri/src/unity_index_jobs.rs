@@ -40,10 +40,10 @@ struct Worker {
 /// 0 でない間、バックグラウンドワーカーは次のファイル／次のプロジェクトの前で譲る。
 static FOREGROUND_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
-struct ForegroundGuard;
+pub(crate) struct ForegroundGuard;
 
 impl ForegroundGuard {
-    fn acquire() -> Self {
+    pub(crate) fn acquire() -> Self {
         FOREGROUND_WAITERS.fetch_add(1, Ordering::SeqCst);
         Self
     }
@@ -451,6 +451,14 @@ pub(crate) fn refresh_index(
     connection: &mut rusqlite::Connection,
     background: bool,
 ) -> Result<usize, String> {
+    refresh_sources(app, connection, background).map(|(read, _)| read)
+}
+
+fn refresh_sources(
+    app: &AppHandle,
+    connection: &mut rusqlite::Connection,
+    background: bool,
+) -> Result<(usize, Picked), String> {
     let candidates = {
         let state = app.state::<AppState>();
         let library = state
@@ -513,7 +521,7 @@ pub(crate) fn refresh_index(
     if read > 0 || removed > 0 {
         let _ = app.emit(CHANGED_EVENT, ());
     }
-    Ok(read)
+    Ok((read, picked))
 }
 
 enum NextWait {
@@ -540,13 +548,13 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         return Ok(NextWait::Retry(BUSY_RETRY));
     }
     index_dirty.store(false, Ordering::SeqCst);
-    {
+    let picked = {
         let _pass = store::PASS
             .lock()
             .map_err(|_| "索引を更新できません".to_string())?;
         let mut connection = store::open(&index_path(app)?)?;
-        refresh_index(app, &mut connection, true)?;
-    }
+        refresh_sources(app, &mut connection, true)?.1
+    };
     if busy(app) || foreground_waiting() {
         return Ok(NextWait::Retry(BUSY_RETRY));
     }
@@ -561,8 +569,20 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         &deferred,
         now,
     );
+    let finish = || {
+        let pause = || busy(app) || foreground_waiting() || index_dirty.load(Ordering::SeqCst);
+        // 先読みはプロジェクト照合の後。PASS やライブラリのロックを持たない。
+        let finished = crate::unity_handoff::cache::prefetch(app, &picked, pause);
+        if index_dirty.load(Ordering::SeqCst) {
+            NextWait::Now
+        } else if matches!(finished, Ok(false)) {
+            NextWait::Retry(BUSY_RETRY)
+        } else {
+            idle_wait(next_deferred)
+        }
+    };
     if targets.is_empty() {
-        return Ok(idle_wait(next_deferred));
+        return Ok(finish());
     }
     let total = targets.len() as u32;
     let progress = ProgressGuard::new(app.clone(), PROJECT_SYNC_JOB).background();
@@ -620,7 +640,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         }
     }
     progress.done_with(done, format!("Unity プロジェクト {done} 件を照合しました"));
-    Ok(idle_wait(next_deferred))
+    Ok(finish())
 }
 
 /// ワーカーを始める。起動の少しあとに 1 回、以降は `wake` や定期チェックで起きる。

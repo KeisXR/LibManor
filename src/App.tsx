@@ -34,7 +34,7 @@ import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
 import { SidebarAvatars, useSidebarAvatars } from "./components/SidebarAvatars";
 import { sidebarAvatarCurrent } from "./sidebarAvatars";
-import { useUnityOpen } from "./components/UnityOpenDialog";
+import { useUnityOpen, type UnityOpenTarget } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
 import type { AssetUpdateStatus, LibraryStats } from "./types";
@@ -117,6 +117,8 @@ interface ShellValue {
     run: () => Promise<void>;
     refresh: () => void;
   };
+  /** 検査付きの Unity / 関連付け起動（単体 .unitypackage の「開く」経路もここへ統一する）。 */
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
 }
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -516,8 +518,8 @@ export default function App() {
     [assetUpdate.status, assetUpdate.running, assetUpdate.run, assetUpdate.refresh],
   );
   const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible, assetUpdate: assetUpdateValue }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible, assetUpdateValue],
+    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible, assetUpdate: assetUpdateValue, openInUnity: unityOpen.open }),
+    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible, assetUpdateValue, unityOpen.open],
   );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
