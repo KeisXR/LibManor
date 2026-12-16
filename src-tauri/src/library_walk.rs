@@ -441,6 +441,10 @@ fn merge_product(existing: &mut Value, incoming: &Value) {
     for (key, value) in source {
         match key.as_str() {
             "receivedGift" => {}
+            // 同じ取り込みで表示が食い違ったときは、明示された「非公開」を優先する。
+            "unpublished" if value.as_bool() == Some(true) => {
+                target.insert(key.clone(), Value::Bool(true));
+            }
             "isAdult" => {
                 if adult {
                     target.insert(key.clone(), Value::Bool(true));
@@ -1402,6 +1406,7 @@ mod tests {
                 "boothId": "424242",
                 "title": "有料版と無料版",
                 "isAdult": false,
+                "unpublished": false,
                 "isFree": false,
                 "descriptionSnippet": "残ってはいけない説明",
                 "category": "3Dキャラクター",
@@ -1420,6 +1425,7 @@ mod tests {
                 "boothId": "424242",
                 "title": "有料版と無料版",
                 "isAdult": true,
+                "unpublished": true,
                 "isFree": true,
                 "descriptionSnippet": "",
                 "variations": [{"name": "通常", "owned": true}, {"name": "試供品", "owned": false}],
@@ -1431,6 +1437,7 @@ mod tests {
         assert_eq!(collected.product_count(), 1);
         let merged = &collected.products[0];
         assert_eq!(merged["isAdult"], true);
+        assert_eq!(merged["unpublished"], true);
         assert_eq!(merged["isFree"], false);
         assert_eq!(merged["descriptionSnippet"], "");
         assert!(merged.get("category").is_none());

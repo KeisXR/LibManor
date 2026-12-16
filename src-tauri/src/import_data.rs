@@ -102,7 +102,7 @@ fn merge_incoming_product(existing: &mut IncomingProduct, incoming: IncomingProd
     if existing.is_free.is_none() {
         existing.is_free = incoming.is_free;
     }
-    if existing.unpublished.is_none() {
+    if existing.unpublished.is_none() || incoming.unpublished == Some(true) {
         existing.unpublished = incoming.unpublished;
     }
     // The purchase library is read first; a product that also appears there is not a gift.
@@ -661,6 +661,12 @@ mod tests {
 
     #[test]
     fn unpublished_flag_is_optional_and_separate_from_not_found() {
+        let duplicate = parse_export(
+            r#"{"products":[{"boothId":"424242","title":"衣装","unpublished":false},
+                            {"boothId":"424242","title":"衣装","unpublished":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(duplicate.products[0].unpublished, Some(true));
         let hidden = parse_export(
             r#"{"boothId":"424242","title":"ダミー衣装","unpublished":true,"isFree":true}"#,
         )

@@ -1001,7 +1001,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await route("#/assets/accessory");
         await wait(() => main().textContent.includes("非公開の見本アクセサリ"));
         const hidden = [...main().querySelectorAll(".item")].find((node) => node.textContent.includes("非公開の見本アクセサリ"));
-        assert.ok(hidden.classList.contains("item-unpublished"));
+        assert.ok(!hidden.classList.contains("item-unpublished"));
         assert.ok([...hidden.querySelectorAll(".badge")].some((node) => node.textContent === "非公開"));
         const booth = [...hidden.querySelectorAll("button")].find((node) => node.textContent === "BOOTH");
         assert.ok(booth && !booth.disabled);
@@ -1011,7 +1011,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await route("#/worlds/free");
         await wait(() => main().textContent.includes("未入手の無料ワールド小物"));
         const hiddenWorld = [...main().querySelectorAll(".item")].find((node) => node.textContent.includes("未入手の無料ワールド小物"));
-        assert.ok(hiddenWorld.classList.contains("item-unpublished"));
+        assert.ok(!hiddenWorld.classList.contains("item-unpublished"));
         assert.ok([...hiddenWorld.querySelectorAll(".badge")].some((node) => node.textContent === "非公開"));
         assert.ok([...hiddenWorld.querySelectorAll(".badge")].some((node) => node.textContent === "無料"));
         assert.equal(document.querySelector('.genre-rail-nav a[aria-current="page"]')?.getAttribute("href"), "#/worlds/free");
@@ -1019,7 +1019,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await route("#/avatar/lime");
         await wait(() => main().textContent.includes("非公開の見本アクセサリ"));
         const detailCard = [...main().querySelectorAll(".item")].find((node) => node.textContent.includes("非公開の見本アクセサリ"));
-        assert.ok(detailCard.classList.contains("item-unpublished"));
+        assert.ok(!detailCard.classList.contains("item-unpublished"));
+        assert.ok([...detailCard.querySelectorAll(".badge")].some((node) => node.textContent === "非公開"));
         assert.ok([...detailCard.querySelectorAll("button")].some((node) => node.textContent === "BOOTH" && !node.disabled));
 
         const { selectedGenre, filterItems } = await server.ssrLoadModule("/src/components/GenreBrowser.tsx");

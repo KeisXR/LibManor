@@ -2199,10 +2199,6 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 /* 何も選んでいないプレビュー: 右上の小さな案内。ドラッグとつまみで退避でき、大きさは固定（floatingPanel.ts）。 */
 .right-panel-float.compact .right-panel-body { overflow: hidden; }
 body.right-panel-moving { user-select: none; }
-.item.item-unpublished > .thumb,
-.item.item-unpublished > div:not(.row-actions) {
-  opacity: 0.55;
-}
 
 .drop {
   border: 0;

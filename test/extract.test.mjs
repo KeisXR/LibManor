@@ -265,9 +265,9 @@ test("free downloads tab marks null isFree and keeps unpublished cards", () => {
   assert.match(products[0].url, /\/items\/424242$/);
   assert.equal(products[1].title, "ダミー通常");
   assert.equal(products[1].isFree, true);
-  assert.equal(products[1].unpublished, undefined);
+  assert.equal(products[1].unpublished, false);
   assert.equal(products[2].isFree, false);
-  assert.equal(products[2].unpublished, undefined);
+  assert.equal(products[2].unpublished, false);
 
   const page2 = `<!doctype html><body>
     <div class="bg-white">
@@ -281,7 +281,7 @@ test("free downloads tab marks null isFree and keeps unpublished cards", () => {
   assert.equal(second.length, 1);
   assert.equal(second[0].boothId, "737373");
   assert.equal(second[0].isFree, true);
-  assert.equal(second[0].unpublished, undefined);
+  assert.equal(second[0].unpublished, false);
 
   const attributed = `<!doctype html><body>
     <div class="bg-white" data-product-id="808080">
@@ -302,6 +302,20 @@ test("free downloads tab marks null isFree and keeps unpublished cards", () => {
   const gifts = extractPage(first.document, "https://accounts.booth.pm/library/gifts");
   assert.equal(gifts[0].isFree, undefined);
   assert.equal(gifts[0].unpublished, true);
+});
+
+test("only a linked library card clears a previous unpublished flag", () => {
+  const url = "https://accounts.booth.pm/library";
+  const card = '<article><a href="/items/424242"><img class="l-library-item-thumbnail" alt="衣装"></a></article>';
+  const read = (html, href = url) => extractPage(parseHTML(`<!doctype html><html><body>${html}</body></html>`).document, href);
+  const [shown] = read(card);
+  assert.equal(shown.unpublished, false);
+  assert.equal(read(card, "https://accounts.booth.pm/")[0].unpublished, undefined);
+  assert.deepEqual(read(card.replace('href="/items/424242"', "")), []);
+  const hidden = card.replace("</article>", "<span>非公開</span></article>");
+  assert.equal(read(card + hidden)[0].unpublished, true);
+  assert.equal(read(hidden + card)[0].unpublished, true);
+  assert.equal(mergeProduct({ boothId: shown.boothId }, shown).unpublished, false);
 });
 
 test("other booth pages export nothing", () => {

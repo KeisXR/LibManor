@@ -708,7 +708,7 @@
     };
     if (fields.isFree === true || fields.isFree === false) product.isFree = fields.isFree;
     if (fields.isAdult === true || fields.isAdult === false) product.isAdult = fields.isAdult;
-    if (fields.unpublished === true) product.unpublished = true;
+    if (typeof fields.unpublished === "boolean") product.unpublished = fields.unpublished;
     if (fields.category && typeof fields.category === "object") product.category = fields.category;
     if (Array.isArray(fields.tags)) product.tags = fields.tags;
     return product;
@@ -962,7 +962,8 @@
     if (!base.thumbnailUrl && incoming.thumbnailUrl) base.thumbnailUrl = incoming.thumbnailUrl;
     if (!base.url && incoming.url) base.url = incoming.url;
     if (base.isFree == null && (incoming.isFree === true || incoming.isFree === false)) base.isFree = incoming.isFree;
-    if (incoming.unpublished === true && base.unpublished !== true) base.unpublished = true;
+    if (incoming.unpublished === true) base.unpublished = true;
+    else if (base.unpublished == null && incoming.unpublished === false) base.unpublished = false;
     if (incoming.isAdult === true) base.isAdult = true;
     else if (base.isAdult == null && incoming.isAdult === false) base.isAdult = false;
     if (base.isAdult === true) {
@@ -1136,7 +1137,8 @@
       downloads: facts.downloads,
       isFree: readFree(scope, false),
       isAdult: readAdult(scope, false) === true ? true : null,
-      unpublished: unpublished ? true : null,
+      // ライブラリで商品リンクのある通常カードを読み直したときは、以前の「非公開」を解除する。
+      unpublished: unpublished || isLibraryUrl(baseHref) ? unpublished : null,
     });
   }
 
