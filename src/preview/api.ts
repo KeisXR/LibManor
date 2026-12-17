@@ -2080,8 +2080,6 @@ const previewUnityEditors: UnityEditor[] = [
   { version: "2022.3.6f1", path: "C:\\Program Files\\Unity\\Hub\\Editor\\2022.3.6f1\\Editor\\Unity.exe", source: "folder" },
 ];
 let previewUnitySelected = "";
-/** 見本: Unity がまだ起動していない状態から始める。 */
-let previewUnityWarm = false;
 interface PreviewPreparedOp {
   operationId: string;
   requestId: string;
@@ -2721,18 +2719,13 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       }
       if (mode === "unity") {
         if (!previewUnitySelected) throw new Error("既定の Unity が設定されていません。設定の「Unity」で選ぶか、関連付けで開いてください");
-        // 見本: 3 件以上を渡すと、Unity の起動待ちで 1 件目のあとに止まる様子を見せる。
-        if (indices.length >= 3 && !previewUnityWarm) {
-          previewUnityWarm = true;
-          op.sent.add(indices[0]!);
-          return { launched: 1, waiting: true } as T;
-        }
       }
-      previewUnityWarm = true;
-      for (const index of indices) op.sent.add(index);
-      previewUnityOps.delete(operationId);
-      return { launched: indices.length, waiting: false } as T;
+      op.sent.add(indices[0]!);
+      if (indices.length === 1) previewUnityOps.delete(operationId);
+      return { launched: 1, waiting: indices.length > 1 } as T;
     }
+    case "unity_import_status":
+      return "manual" as T;
     case "set_unity_editor": {
       const path = String(args.path ?? "").trim();
       if (path && !previewUnityEditors.some((editor) => editor.path === path)) throw new Error("Unity 本体（Unity.exe）を選んでください");

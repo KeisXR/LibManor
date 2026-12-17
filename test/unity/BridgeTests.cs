@@ -1,22 +1,280 @@
 // scripts/check_unity_bridge.py で一時プロジェクトの同じアセンブリにだけ加える。
 using System;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
 using UnityEditor;
 using UnityEngine;
 
 namespace VRCLibMan.Editor
 {
+    [InitializeOnLoad]
     public static class BridgeTests
     {
-        static int checks;
+        const string QueueKey = "VRCLibMan.ImportQueue";
+        const string DesktopKey = "VRCLibMan.ImportQueue.DesktopResult";
+        const string CompletedKey = "VRCLibMan.ImportQueue.Completed";
+        const string StoppedKey = "VRCLibMan.ImportQueue.Stopped";
+
+        const string PhaseKey = "VRCLibMan.BridgeTests.Phase";
+        const string ChecksKey = "VRCLibMan.BridgeTests.Checks";
+        const string PreDomainKey = "VRCLibMan.BridgeTests.PreDomain";
+        const string BeforeReloadKey = "VRCLibMan.BridgeTests.BeforeReload";
+        const string ExpectedDesktopKey = "VRCLibMan.BridgeTests.ExpectedDesktop";
+        const string DeadlineKey = "VRCLibMan.BridgeTests.DeadlineMs";
+        const string BeforeReloadStateKey = "VRCLibMan.BridgeTests.BeforeReloadState";
+
+        const string TextStamp = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const string UnicodeTextStamp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string Script1Stamp = "cccccccccccccccccccccccccccccccc";
+        const string Script2Stamp = "dddddddddddddddddddddddddddddddd";
+        const string Script3Stamp = "11111111111111111111111111111111";
+        const string Script4Stamp = "22222222222222222222222222222222";
+        const string AfterReloadStamp = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        const string CorruptStamp = "ffffffffffffffffffffffffffffffff";
+
+        const string PostReloadCallbackKey = "VRCLibMan.BridgeTests.PostReloadCallback";
+
+        static readonly string CurrentDomainId = Guid.NewGuid().ToString("N");
+
+        static BridgeTests()
+        {
+            var phase = SessionState.GetString(PhaseKey, "");
+            if (string.IsNullOrEmpty(phase)) return;
+            if (!Application.isBatchMode || Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") != "app.vrclibman.bridge.test")
+                return;
+            if (phase == "Phase3WaitReload")
+            {
+                AssetDatabase.importPackageCompleted += name =>
+                {
+                    if (ImportQueue.DesktopStamp(name) == Script1Stamp)
+                        SessionState.SetString(PostReloadCallbackKey, name);
+                };
+            }
+            EditorApplication.delayCall += ResumeAfterReload;
+        }
+
+        static int Checks
+        {
+            get => SessionState.GetInt(ChecksKey, 0);
+            set => SessionState.SetInt(ChecksKey, value);
+        }
 
         static void Check(bool ok, string test)
         {
             if (!ok) throw new Exception("Bridge test failed: " + test);
-            checks++;
+            Checks = Checks + 1;
+        }
+
+        static void Log(string message)
+        {
+            Debug.Log("[BridgeTests] " + message);
+        }
+
+        static void ClearTestState()
+        {
+            SessionState.EraseString(PhaseKey);
+            SessionState.EraseInt(ChecksKey);
+            SessionState.EraseString(PreDomainKey);
+            SessionState.EraseString(BeforeReloadKey);
+            SessionState.EraseString(ExpectedDesktopKey);
+            SessionState.EraseString(DeadlineKey);
+            SessionState.EraseString(BeforeReloadStateKey);
+            SessionState.EraseString(PostReloadCallbackKey);
+            SessionState.EraseString(QueueKey);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+        }
+
+        static void Fail(Exception error)
+        {
+            Debug.LogException(error);
+            ClearTestState();
+            EditorApplication.Exit(1);
+        }
+
+        static void Fail(string reason)
+        {
+            Fail(new Exception("Bridge test failed: " + reason));
+        }
+
+        static long NowMs()
+        {
+            return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+
+        static void SetDeadlineSeconds(double seconds)
+        {
+            SessionState.SetString(DeadlineKey, (NowMs() + (long)(seconds * 1000)).ToString());
+        }
+
+        static bool PastDeadline()
+        {
+            var raw = SessionState.GetString(DeadlineKey, "0");
+            return long.TryParse(raw, out var ms) && ms > 0 && NowMs() >= ms;
+        }
+
+        static string ProjectFile(string name)
+        {
+            return Path.GetFullPath(Path.Combine(Application.dataPath, "..", name));
+        }
+
+        static string Sha256File(string path)
+        {
+            using (var sha = SHA256.Create())
+                return Bridge.ToHex(sha.ComputeHash(File.ReadAllBytes(path)));
+        }
+
+        static string BuildQueueJson(string[] paths, string[] names, string[] sha256s, int index = 0,
+            bool opening = false, bool opened = false, bool completed = false, long ttlMs = 120000)
+        {
+            var expiresAtMs = NowMs() + ttlMs;
+            var expiresAtTicks = System.Diagnostics.Stopwatch.GetTimestamp() +
+                ttlMs * System.Diagnostics.Stopwatch.Frequency / 1000;
+            var escapedPaths = string.Join(",", paths.Select(JsonEscape));
+            var escapedNames = string.Join(",", names.Select(JsonEscape));
+            var escapedShas = string.Join(",", sha256s.Select(JsonEscape));
+            return "{\"paths\":[" + escapedPaths + "],\"names\":[" + escapedNames + "],\"sha256s\":[" + escapedShas +
+                "],\"index\":" + index + ",\"expiresAtMs\":" + expiresAtMs + ",\"expiresAtTicks\":" + expiresAtTicks +
+                ",\"opening\":" + (opening ? "true" : "false") +
+                ",\"opened\":" + (opened ? "true" : "false") +
+                ",\"completed\":" + (completed ? "true" : "false") + "}";
+        }
+
+        static string JsonEscape(string value)
+        {
+            return "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        static string ReadStaticDesktopResult()
+        {
+            var field = typeof(ImportQueue).GetField("desktopResult", BindingFlags.Static | BindingFlags.NonPublic);
+            Check(field != null, "ImportQueue.desktopResult field exists");
+            return (string)field.GetValue(null);
+        }
+
+        static string BuildExpectedDesktopResultJson(string stamp, int pid, string outcome)
+        {
+            var type = typeof(ImportQueue).GetNestedType("DesktopResult", BindingFlags.NonPublic);
+            Check(type != null, "ImportQueue.DesktopResult type exists");
+            var instance = Activator.CreateInstance(type);
+            type.GetField("stamp").SetValue(instance, stamp);
+            type.GetField("pid").SetValue(instance, pid);
+            type.GetField("outcome").SetValue(instance, outcome);
+            return JsonUtility.ToJson(instance);
+        }
+
+        static void AssertDisposableTestProject(bool requireFixtureFile)
+        {
+            var root = Directory.GetParent(Application.dataPath);
+            Check(Application.isBatchMode, "batchmode required for automatic import tests");
+            Check(Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") == "app.vrclibman.bridge.test",
+                "isolated test identifier");
+            Check(!Bridge.HasToken(), "no token file in test identifier (never connect to real endpoint)");
+            Check(root != null && root.Name == "VRCLibManQueueCheck" &&
+                root.Parent != null && root.Parent.Name.StartsWith("vrclibman-bridge-"),
+                "disposable project path");
+            if (requireFixtureFile)
+            {
+                Check(File.Exists("Assets/VRCLibManFixture.txt") &&
+                    File.ReadAllText("Assets/VRCLibManFixture.txt") == "VRCLibMan import test",
+                    "disposable fixture marker");
+            }
+        }
+
+        // Optional manual smoke check in a fresh test project. Both items contain only text.
+        public static void RunInteractive()
+        {
+            var root = Directory.GetParent(Application.dataPath);
+            Check(root.Name == "VRCLibManQueueCheck" && root.Parent.Name.StartsWith("vrclibman-bridge-") &&
+                File.ReadAllText("Assets/VRCLibManFixture.txt") == "VRCLibMan import test", "test project");
+            Environment.SetEnvironmentVariable("VRCLIBMAN_IDENTIFIER", "app.vrclibman.bridge.test");
+            var items = new PreparedItem[2];
+            for (var i = 0; i < items.Length; i++)
+            {
+                var name = "QueueTest-" + (i + 1);
+                var asset = "Assets/" + name + ".txt";
+                var path = ProjectFile(name + ".unitypackage");
+                Check(!File.Exists(asset), "new test asset");
+                File.WriteAllText(asset, name);
+                AssetDatabase.ImportAsset(asset, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ExportPackage(asset, path, ExportPackageOptions.Default);
+                Check(File.Exists(path) && AssetDatabase.DeleteAsset(asset), "prepare " + name);
+                items[i] = new PreparedItem { name = name, path = path, sha256 = Sha256File(path) };
+            }
+            int completed = 0;
+            AssetDatabase.importPackageCompleted += name =>
+            {
+                if (name.Contains("QueueTest-" + (completed + 1))) completed++;
+                Debug.Log("QueueTest observed completions: " + completed);
+            };
+            var deadline = EditorApplication.timeSinceStartup + 240;
+            void CheckQueue()
+            {
+                if (EditorApplication.timeSinceStartup < deadline && ImportQueue.Active(out _, out _, out _)) return;
+                EditorApplication.update -= CheckQueue;
+                var passed = completed == 2 && ImportQueue.ConsumeCompleted() &&
+                    File.Exists("Assets/QueueTest-1.txt") && File.Exists("Assets/QueueTest-2.txt");
+                if (passed) Debug.Log("VRCLibMan bridge checks passed: interactive imports 1 and 2 (Unity " + Application.unityVersion + ")");
+                else Debug.LogError("QueueTest failed: " + ImportQueue.ConsumeStopMessage());
+                EditorApplication.Exit(passed ? 0 : 1);
+            }
+            Check(ImportQueue.Enqueue(items, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300000), "enqueue pair");
+            EditorApplication.update += CheckQueue;
+        }
+
+        // Pass 1 in scripts/check_unity_bridge.py: export authentic Unity .unitypackage fixtures.
+        public static void ExportFixtures()
+        {
+            try
+            {
+                ClearTestState();
+                AssertDisposableTestProject(true);
+                var exports = new[]
+                {
+                    ("Assets/VRCLibManScriptFixture1.cs", "VRCLibMan-" + Script1Stamp + "-ScriptFixture.1.unitypackage"),
+                    ("Assets/VRCLibManScriptFixture2.cs", "VRCLibMan-" + Script2Stamp + "-ScriptFixture.2.unitypackage"),
+                    ("Assets/VRCLibManScriptFixture3.cs", "VRCLibMan-" + Script3Stamp + "-ScriptFixture.3.unitypackage"),
+                    ("Assets/VRCLibManScriptFixture4.cs", "VRCLibMan-" + Script4Stamp + "-ScriptFixture.4.unitypackage"),
+                    ("Assets/VRCLibManAfterReload.txt", "VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage"),
+                };
+                foreach (var (asset, fileName) in exports)
+                {
+                    var dest = ProjectFile(fileName);
+                    Check(File.Exists(asset), "export source exists: " + asset);
+                    AssetDatabase.ExportPackage(asset, dest, ExportPackageOptions.Default);
+                    Check(File.Exists(dest), "exported fixture exists: " + fileName);
+                    Check(AssetDatabase.DeleteAsset(asset), "delete exported source: " + asset);
+                }
+                AssetDatabase.SaveAssets();
+                ClearTestState();
+                Debug.Log("VRCLibMan bridge fixtures exported: " + exports.Length);
+            }
+            catch (Exception e)
+            {
+                Fail(e);
+            }
         }
 
         public static void Run()
+        {
+            try
+            {
+                ClearTestState();
+                AssertDisposableTestProject(true);
+                RunUnitChecks();
+                Log("Phase 0 unit checks passed: " + Checks);
+                StartPhase1TextRoundTrip();
+            }
+            catch (Exception e)
+            {
+                Fail(e);
+            }
+        }
+
+        static void RunUnitChecks()
         {
             var request = Guid.NewGuid().ToString("N");
             var operation = Guid.NewGuid().ToString("N");
@@ -132,7 +390,7 @@ namespace VRCLibMan.Editor
             Check(view.SelectedIndices().SequenceEqual(new[] { 0, 3, 4 }), "original selection indices");
             var prepared = new PreparedItem { name = "a.unitypackage", path = "a.unitypackage", size = 12, sha256 = new string('a', 64) };
             var reply = new PrepareReply { importProtocol = Bridge.ImportProtocol, operationId = operation, packages = new[] { prepared } };
-            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var now = NowMs();
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing expiry");
             reply.expiresAtMs = now - 1;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "expired prepare");
@@ -147,21 +405,1005 @@ namespace VRCLibMan.Editor
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing hash");
             Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs), "reject queue without hash");
 
-            const string queue = "VRCLibMan.ImportQueue";
             var saved = "{\"paths\":[\"abc\"],\"names\":[\"sample\"],\"sha256s\":[\"" + new string('a', 64) +
                 "\"],\"index\":0,\"expiresAtMs\":" + reply.expiresAtMs + ",\"expiresAtTicks\":" +
                 (System.Diagnostics.Stopwatch.GetTimestamp() + 60 * System.Diagnostics.Stopwatch.Frequency) + "}";
-            SessionState.SetString(queue, saved);
+            SessionState.SetString(QueueKey, saved);
             Check(ImportQueue.Active(out _, out _, out _), "valid restored queue");
-            SessionState.SetString(queue, saved.Replace(reply.expiresAtMs.ToString(), (now - 1).ToString()));
+            SessionState.SetString(QueueKey, saved.Replace(reply.expiresAtMs.ToString(), (now - 1).ToString()));
             Check(!ImportQueue.Active(out _, out _, out _), "expired restored queue");
-            SessionState.SetString(queue, saved.Substring(0, saved.LastIndexOf(':') + 1) + "0}");
+            SessionState.SetString(QueueKey, saved.Substring(0, saved.LastIndexOf(':') + 1) + "0}");
             Check(!ImportQueue.Active(out _, out _, out _), "expired monotonic deadline");
-            SessionState.SetString(queue, "{}");
+            var opened = saved.Replace("\"index\":0", "\"index\":0,\"opened\":true");
+            SessionState.SetString(QueueKey, opened);
+            ImportQueue.Finished("other", "completed");
+            ImportQueue.Finished("other", "cancelled");
+            Check(SessionState.GetString(QueueKey, "") == opened, "ignore other package callbacks");
+            ImportQueue.Finished(@"C:\stage\abc.unitypackage", "completed");
+            var marked = SessionState.GetString(QueueKey, "");
+            Check(marked.Contains("\"completed\":true") && marked.Contains("\"index\":0"), "completion persisted before advancing");
+            ImportQueue.Finished("abc", "failed");
+            Check(SessionState.GetString(QueueKey, "") == marked, "first terminal result wins");
+            foreach (var outcome in new[] { "failed", "cancelled" })
+            {
+                SessionState.SetString(QueueKey, opened);
+                ImportQueue.Finished("abc", outcome);
+                Check(!ImportQueue.Active(out _, out _, out _) && ImportQueue.ConsumeStopMessage() != null,
+                    "stop on " + outcome);
+            }
+            double since = -1;
+            Check(!ImportQueue.Settled(1, false, ref since), "do not open at completion callback");
+            Check(!ImportQueue.Settled(4, true, ref since), "compilation resets quiet time");
+            Check(!ImportQueue.Settled(5, false, ref since) && !ImportQueue.Settled(5.9, false, ref since) &&
+                ImportQueue.Settled(6, false, ref since), "wait for consecutive idle time after compilation");
+            Check(ImportQueue.DesktopStamp("unrelated.unitypackage") == null &&
+                ImportQueue.DesktopStamp("VRCLibMan-" + new string('z', 32) + "-foo") == null, "reject unrelated names");
+            SessionState.SetString(QueueKey, "{}");
             Check(!ImportQueue.Active(out _, out _, out _), "invalid queue");
-            Check(SessionState.GetString(queue, "") == "{}", "OnGUI read preserves state");
-            SessionState.EraseString(queue);
-            Debug.Log("VRCLibMan bridge checks passed: " + checks + " (Unity " + Application.unityVersion + ")");
+            Check(SessionState.GetString(QueueKey, "") == "{}", "OnGUI read preserves state");
+            SessionState.EraseString(QueueKey);
+
+            // --- Expanded contract checks for continuous import, notifications, and edge cases ---
+
+            // 1. DesktopStamp parsing edge cases.
+            var validStamp = "0123456789abcdef0123456789abcdef";
+            Check(ImportQueue.DesktopStamp(@"C:\stage\春服 (v2.1)-VRCLibMan-" + validStamp + ".unitypackage") == validStamp,
+                "readable name precedes the stamp in new desktop handoffs");
+            Check(ImportQueue.DesktopStamp("Ribbon-VRCLibMan-" + validStamp) == validStamp,
+                "new receipt name without extension");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + validStamp + "-") == null &&
+                ImportQueue.DesktopStamp("-VRCLibMan-" + validStamp) == null,
+                "reject missing labels on either side of stamp");
+            Check(ImportQueue.DesktopStamp("Ribbon-VRCLibMan-" + validStamp.ToUpperInvariant()) == null &&
+                ImportQueue.DesktopStamp("VRCLibMan-" + validStamp.ToUpperInvariant() + "-Ribbon") == null,
+                "accept only stamps in the format sent by the app");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + validStamp + "-Outfit.1.unitypackage") == validStamp,
+                "stamp from filename with dot");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + validStamp + "-Outfit.1") == validStamp,
+                "stamp from stem only");
+            Check(ImportQueue.DesktopStamp(@"C:\Users\Test\Temp\VRCLibMan-" + validStamp + "-衣装 (v2).unitypackage") == validStamp,
+                "stamp from Windows path with Unicode and spaces");
+            Check(ImportQueue.DesktopStamp("/tmp/stage/VRCLibMan-" + validStamp + "-Item.UNITYPACKAGE") == validStamp,
+                "stamp from Unix path with uppercase extension");
+            Check(ImportQueue.DesktopStamp(null) == null && ImportQueue.DesktopStamp("") == null,
+                "reject null and empty stamp");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + new string('a', 31) + "-short") == null,
+                "reject 31-char stamp");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + new string('a', 33) + "-long") == null,
+                "reject 33-char stamp");
+            Check(ImportQueue.DesktopStamp("VRCLibMan-" + validStamp) == null,
+                "reject missing dash after stamp");
+            Check(ImportQueue.DesktopStamp("vrclibman-" + validStamp + "-lower") == null,
+                "reject lowercase VRCLibMan prefix");
+            Check(ImportQueue.DesktopStamp("copy-VRCLibMan-" + validStamp + "-mid") == null,
+                "reject non-leading VRCLibMan prefix");
+
+            // 2. DesktopResult payload schema matches Rust Receipt (#[serde(deny_unknown_fields)]).
+            var desktopResultType = typeof(ImportQueue).GetNestedType("DesktopResult", BindingFlags.NonPublic);
+            Check(desktopResultType != null, "DesktopResult nested type exists");
+            var fieldNames = desktopResultType.GetFields(BindingFlags.Public | BindingFlags.Instance)
+                .Select(f => f.Name).OrderBy(n => n).ToArray();
+            Check(fieldNames.SequenceEqual(new[] { "outcome", "pid", "stamp" }),
+                "DesktopResult has exact fields {stamp, pid, outcome}");
+            int currentPid;
+            using (var proc = System.Diagnostics.Process.GetCurrentProcess()) currentPid = proc.Id;
+            foreach (var outcome in new[] { "completed", "cancelled", "failed" })
+            {
+                var payload = BuildExpectedDesktopResultJson(validStamp, currentPid, outcome);
+                var expected = "{\"stamp\":\"" + validStamp + "\",\"pid\":" + currentPid + ",\"outcome\":\"" + outcome + "\"}";
+                Check(payload == expected, "DesktopResult JSON shape for " + outcome);
+            }
+
+            // 3. Without token (Unity integration off), Finished never queues DesktopKey for HTTP post.
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            ImportQueue.Finished("VRCLibMan-" + validStamp + "-DesktopItem.unitypackage", "cancelled");
+            Check(SessionState.GetString(DesktopKey, "") == "" && !ImportQueue.ConsumeCompleted(),
+                "no DesktopKey or rescan on desktop cancel without token");
+            ImportQueue.Finished("VRCLibMan-" + validStamp + "-DesktopItem.unitypackage", "failed");
+            Check(SessionState.GetString(DesktopKey, "") == "" && !ImportQueue.ConsumeCompleted(),
+                "no DesktopKey or rescan on desktop failure without token");
+            ImportQueue.Finished("VRCLibMan-" + validStamp + "-DesktopItem.unitypackage", "completed");
+            Check(SessionState.GetString(DesktopKey, "") == "" && ImportQueue.ConsumeCompleted(),
+                "no DesktopKey without token, but completed requests rescan");
+
+            // 4. Unrelated same-name notifications & multi-item queue boundaries.
+            var dummySha = new string('a', 64);
+            var twoItemOpened = BuildQueueJson(
+                new[] { @"C:\stage\package-first111.unitypackage", @"C:\stage\package-second222.unitypackage" },
+                new[] { "CommonName.unitypackage", "CommonName.unitypackage" },
+                new[] { dummySha, dummySha },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.SetString(QueueKey, twoItemOpened);
+            // Display name matches ("CommonName"), but staged filename stem differs ("package-first111").
+            ImportQueue.Finished("CommonName", "completed");
+            ImportQueue.Finished("CommonName", "cancelled");
+            ImportQueue.Finished("CommonName", "failed");
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
+                "ignore unrelated callback matching display name instead of staged stem");
+            // Next queued item's stem arrives while index 0 is active.
+            ImportQueue.Finished("package-second222", "completed");
+            ImportQueue.Finished("package-second222", "cancelled");
+            ImportQueue.Finished("package-second222", "failed");
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
+                "ignore callback for next queued item while waiting for current");
+            // Case mismatch rejected (Ordinal comparison).
+            ImportQueue.Finished("PACKAGE-FIRST111", "completed");
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
+                "case mismatch ignored on staged stem");
+            foreach (var result in new[] { "completed", "cancelled", "failed" })
+                ImportQueue.Finished(@"C:\other\package-first111", result);
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
+                "same filename from another directory cannot advance or cancel an active import");
+            ImportQueue.Finished("C:/stage/package-first111", "completed");
+            Check(SessionState.GetString(QueueKey, "").Contains("\"completed\":true"),
+                "full paths with Unity separators match Windows staged paths");
+            SessionState.SetString(QueueKey, twoItemOpened);
+            // Reject Enqueue while another queue is active.
+            var validPrepared = new PreparedItem { name = "x", path = "x.unitypackage", size = 1, sha256 = dummySha };
+            Check(!ImportQueue.Enqueue(new[] { validPrepared }, NowMs() + 60000),
+                "reject Enqueue while queue active");
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
+                "rejected Enqueue preserves active queue");
+
+            // Same stem BEFORE opened/opening (verifying phase) must be ignored.
+            var preOpenState = BuildQueueJson(
+                new[] { @"C:\stage\package-first111.unitypackage" },
+                new[] { "Item1" },
+                new[] { dummySha },
+                index: 0, opening: false, opened: false, completed: false);
+            SessionState.SetString(QueueKey, preOpenState);
+            ImportQueue.Finished("package-first111", "completed");
+            ImportQueue.Finished("package-first111", "cancelled");
+            ImportQueue.Finished("package-first111", "failed");
+            Check(SessionState.GetString(QueueKey, "") == preOpenState,
+                "ignore same-stem callbacks before item is opened");
+            Check(ImportQueue.Active(out var pos, out var total, out var cur, out var verifying) &&
+                pos == 1 && total == 1 && cur == "Item1" && verifying,
+                "Active reports verifying=true before opened");
+
+            // Same stem AFTER completed must ignore late cancel/fail.
+            SessionState.SetString(QueueKey, twoItemOpened);
+            ImportQueue.Finished("package-first111", "completed");
+            var completedState = SessionState.GetString(QueueKey, "");
+            Check(completedState.Contains("\"completed\":true") && completedState.Contains("\"index\":0"),
+                "multi-item completion persisted at index 0");
+            ImportQueue.Finished("package-first111", "cancelled");
+            ImportQueue.Finished("package-first111", "failed");
+            Check(SessionState.GetString(QueueKey, "") == completedState && ImportQueue.ConsumeStopMessage() == null,
+                "late cancel and fail after completion are ignored");
+
+            // Cancel and fail on multi-item queue stop ALL remaining items and report Japanese reason.
+            SessionState.SetString(QueueKey, twoItemOpened);
+            ImportQueue.Finished("package-first111", "cancelled");
+            var cancelMsg = ImportQueue.ConsumeStopMessage();
+            Check(!ImportQueue.Active(out _, out _, out _) && !ImportQueue.ConsumeCompleted() &&
+                cancelMsg != null && cancelMsg.Contains("CommonName.unitypackage") && cancelMsg.Contains("キャンセル"),
+                "cancel stops multi-item queue with item name and Japanese reason");
+            SessionState.SetString(QueueKey, twoItemOpened);
+            ImportQueue.Finished("package-first111", "failed");
+            var failMsg = ImportQueue.ConsumeStopMessage();
+            Check(!ImportQueue.Active(out _, out _, out _) && !ImportQueue.ConsumeCompleted() &&
+                failMsg != null && failMsg.Contains("CommonName.unitypackage") && failMsg.Contains("失敗"),
+                "failure stops multi-item queue with item name and Japanese reason");
+
+            // User manual stop (Clear) erases queue and requests project rescan without stop error.
+            SessionState.SetString(QueueKey, twoItemOpened);
+            ImportQueue.Clear();
+            Check(!ImportQueue.Active(out _, out _, out _) && ImportQueue.ConsumeCompleted() &&
+                ImportQueue.ConsumeStopMessage() == null,
+                "Clear stops remaining queue and requests rescan");
+
+            // opening=true without issuing (simulating crash/reload mid-ImportPackage) stops safely.
+            var stuckOpening = BuildQueueJson(
+                new[] { @"C:\stage\package-first111.unitypackage" },
+                new[] { "Item1" },
+                new[] { dummySha },
+                index: 0, opening: true, opened: false, completed: false);
+            SessionState.SetString(QueueKey, stuckOpening);
+            Check(!ImportQueue.Active(out _, out _, out _), "opening=true without issuing not active");
+            Check(SessionState.GetString(QueueKey, "") == stuckOpening, "Active read does not mutate opening=true");
+            ImportQueue.Finished("other", "completed"); // triggers Load(stopOnInvalid: true)
+            var openingStop = ImportQueue.ConsumeStopMessage();
+            Check(SessionState.GetString(QueueKey, "") == "" && openingStop != null && openingStop.Contains("停止"),
+                "opening=true without issuing stops queue safely");
+
+            // NeedsManualAdvance and OpenNext guard.
+            SessionState.SetString(QueueKey, twoItemOpened);
+            Check(!ImportQueue.NeedsManualAdvance, "NeedsManualAdvance false before window wait");
+            ImportQueue.OpenNext();
+            Check(SessionState.GetString(QueueKey, "") == twoItemOpened, "OpenNext no-op when NeedsManualAdvance is false");
+            Check(typeof(EditorWindow).Assembly.GetType("UnityEditor.PackageImport") != null,
+                "UnityEditor.PackageImport type detected on Unity 2022.3");
+
+            SessionState.EraseString(QueueKey);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+        }
+
+        // --- Phase 1: Real Unity text-only ExportPackage -> ImportPackage round-trip ---
+        static void StartPhase1TextRoundTrip()
+        {
+            AssertDisposableTestProject(true);
+            const string asset = "Assets/VRCLibManFixture.txt";
+            var fixture = "VRCLibMan-" + TextStamp + "-Fixture.1.unitypackage";
+            var path = ProjectFile(fixture);
+            AssetDatabase.ExportPackage(asset, path, ExportPackageOptions.Default);
+            Check(File.Exists(path) && AssetDatabase.DeleteAsset(asset), "prepare text round-trip");
+            var queueJson = BuildQueueJson(
+                new[] { path },
+                new[] { "Fixture.1.unitypackage" },
+                new[] { Sha256File(path) },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.SetString(QueueKey, queueJson);
+            string reported = null;
+            void OnCompleted(string name) { reported = name; }
+            var deadline = EditorApplication.timeSinceStartup + 30;
+            void Watch()
+            {
+                if (EditorApplication.timeSinceStartup < deadline &&
+                    (reported == null || !File.Exists(asset) || ImportQueue.Active(out _, out _, out _)))
+                    return;
+                EditorApplication.update -= Watch;
+                AssetDatabase.importPackageCompleted -= OnCompleted;
+                try
+                {
+                    Check(reported != null, "Phase 1 text importPackageCompleted fired");
+                    Check(ImportQueue.DesktopStamp(reported) == TextStamp,
+                        "Unity callback preserves handoff stamp (" + reported + ")");
+                    Check(File.Exists(asset), "fixture imported");
+                    Check(ImportQueue.ConsumeCompleted(), "real Unity completion advanced queue");
+                    Log("Phase 1 passed (text round-trip): reported=" + reported + ", checks=" + Checks);
+                    StartPhase1bUnicodeFilenameRoundTrip();
+                }
+                catch (Exception e)
+                {
+                    Fail(e);
+                }
+            }
+            AssetDatabase.importPackageCompleted += OnCompleted;
+            EditorApplication.update += Watch;
+            AssetDatabase.ImportPackage(path, false);
+        }
+
+        // --- Phase 1b: Real Unity importPackageCompleted with Japanese + spaces + parens filename ---
+        static void StartPhase1bUnicodeFilenameRoundTrip()
+        {
+            AssertDisposableTestProject(true);
+            const string asset = "Assets/VRCLibManFixture.txt";
+            var fixture = "VRCLibMan-" + UnicodeTextStamp + "-衣装 テスト (v1.2).unitypackage";
+            var path = ProjectFile(fixture);
+            AssetDatabase.ExportPackage(asset, path, ExportPackageOptions.Default);
+            Check(File.Exists(path) && AssetDatabase.DeleteAsset(asset), "prepare Unicode text round-trip");
+            var queueJson = BuildQueueJson(
+                new[] { path },
+                new[] { "衣装 テスト (v1.2).unitypackage" },
+                new[] { Sha256File(path) },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.SetString(QueueKey, queueJson);
+            string reported = null;
+            void OnCompleted(string name) { reported = name; }
+            var deadline = EditorApplication.timeSinceStartup + 30;
+            void Watch()
+            {
+                if (EditorApplication.timeSinceStartup < deadline &&
+                    (reported == null || !File.Exists(asset) || ImportQueue.Active(out _, out _, out _)))
+                    return;
+                EditorApplication.update -= Watch;
+                AssetDatabase.importPackageCompleted -= OnCompleted;
+                try
+                {
+                    Check(reported != null, "Phase 1b Unicode importPackageCompleted fired");
+                    Check(ImportQueue.DesktopStamp(reported) == UnicodeTextStamp,
+                        "Unity callback preserves handoff stamp with Unicode/spaces filename (" + reported + ")");
+                    Check(File.Exists(asset), "Unicode fixture imported");
+                    Check(ImportQueue.ConsumeCompleted(), "Unicode real Unity completion advanced queue");
+                    Log("Phase 1b passed (Unicode filename round-trip): reported=" + reported + ", checks=" + Checks);
+                    StartPhase2CorruptFailure();
+                }
+                catch (Exception e)
+                {
+                    Fail(e);
+                }
+            }
+            AssetDatabase.importPackageCompleted += OnCompleted;
+            EditorApplication.update += Watch;
+            AssetDatabase.ImportPackage(path, false);
+        }
+
+        // --- Phase 2: Real Unity importPackageFailed on corrupt .unitypackage ---
+        static void StartPhase2CorruptFailure()
+        {
+            AssertDisposableTestProject(true);
+            var corruptPath = ProjectFile("VRCLibMan-" + CorruptStamp + "-CorruptFixture.unitypackage");
+            var secondPath = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            Check(File.Exists(corruptPath) && File.Exists(secondPath), "Phase 2 fixtures exist");
+            Check(!File.Exists("Assets/VRCLibManAfterReload.txt"), "AfterReload asset not yet imported");
+
+            var queueJson = BuildQueueJson(
+                new[] { corruptPath, secondPath },
+                new[] { "CorruptFixture.unitypackage", "AfterReload.unitypackage" },
+                new[] { Sha256File(corruptPath), Sha256File(secondPath) },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.SetString(QueueKey, queueJson);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+
+            string failedName = null;
+            string failedReason = null;
+            void OnFailed(string name, string reason)
+            {
+                failedName = name;
+                failedReason = reason;
+            }
+            var deadline = EditorApplication.timeSinceStartup + 20;
+            void Watch()
+            {
+                if (EditorApplication.timeSinceStartup < deadline && failedName == null)
+                    return;
+                EditorApplication.update -= Watch;
+                AssetDatabase.importPackageFailed -= OnFailed;
+                try
+                {
+                    Log("Phase 2 importPackageFailed: name=" + (failedName ?? "<null>") +
+                        ", reason=" + (failedReason ?? "<null>"));
+                    Check(failedName != null, "real Unity importPackageFailed fired on corrupt archive");
+                    Check(ImportQueue.DesktopStamp(failedName) == CorruptStamp,
+                        "importPackageFailed callback preserves handoff stamp (" + failedName + ")");
+                    Check(!ImportQueue.Active(out _, out _, out _),
+                        "real importPackageFailed stops multi-item queue");
+                    var stopMsg = ImportQueue.ConsumeStopMessage();
+                    Check(stopMsg != null && stopMsg.Contains("CorruptFixture.unitypackage") && stopMsg.Contains("失敗"),
+                        "real importPackageFailed records Japanese stop message (" + stopMsg + ")");
+                    Check(!ImportQueue.ConsumeCompleted(),
+                        "failed import does not mark queue completed");
+                    Check(!File.Exists("Assets/VRCLibManAfterReload.txt"),
+                        "second item was not imported after first item failed");
+                    Log("Phase 2 passed (real importPackageFailed): checks=" + Checks);
+                    StartPhase3ScriptCompileAndReload();
+                }
+                catch (Exception e)
+                {
+                    Fail(e);
+                }
+            }
+            AssetDatabase.importPackageFailed += OnFailed;
+            EditorApplication.update += Watch;
+            AssetDatabase.ImportPackage(corruptPath, false);
+        }
+
+        // --- Phase 3: Real C# script import -> compilation + Domain Reload -> post-reload completion & Advance ---
+        static void StartPhase3ScriptCompileAndReload()
+        {
+            AssertDisposableTestProject(true);
+            var script1Path = ProjectFile("VRCLibMan-" + Script1Stamp + "-ScriptFixture.1.unitypackage");
+            var afterPath = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            Check(File.Exists(script1Path) && File.Exists(afterPath), "Phase 3 fixtures exist");
+            Check(!File.Exists("Assets/VRCLibManScriptFixture1.cs"), "ScriptFixture1 not yet imported");
+            Check(Type.GetType("VRCLibMan.BridgeTestFixture.ImportedScriptFixture1, Assembly-CSharp") == null,
+                "ImportedScriptFixture1 not yet compiled");
+
+            // Queue 2 items: [ScriptFixture.1 (opened=true), AfterReload (valid SHA-256)].
+            var queueJson = BuildQueueJson(
+                new[] { script1Path, afterPath },
+                new[] { "ScriptFixture.1.unitypackage", "AfterReload.unitypackage" },
+                new[] { Sha256File(script1Path), Sha256File(afterPath) },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.SetString(QueueKey, queueJson);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+            SessionState.EraseString(PostReloadCallbackKey);
+
+            SessionState.SetString(PreDomainKey, CurrentDomainId);
+            SessionState.SetString(BeforeReloadKey, "");
+            SessionState.SetString(PhaseKey, "Phase3WaitReload");
+            SetDeadlineSeconds(60);
+
+            AssemblyReloadEvents.beforeAssemblyReload += () =>
+            {
+                SessionState.SetString(BeforeReloadKey, "1");
+                Log("Phase 3 beforeAssemblyReload fired; QueueKey=" + SessionState.GetString(QueueKey, ""));
+            };
+
+            EditorApplication.update += WatchPreReloadTimeout;
+            AssetDatabase.ImportPackage(script1Path, false);
+        }
+
+        static void WatchPreReloadTimeout()
+        {
+            if (!PastDeadline()) return;
+            EditorApplication.update -= WatchPreReloadTimeout;
+            Fail("Timed out waiting for Domain Reload in phase " + SessionState.GetString(PhaseKey, "") +
+                " (script1=" + File.Exists("Assets/VRCLibManScriptFixture1.cs") +
+                ", script2=" + File.Exists("Assets/VRCLibManScriptFixture2.cs") +
+                ", script3=" + File.Exists("Assets/VRCLibManScriptFixture3.cs") +
+                ", script4=" + File.Exists("Assets/VRCLibManScriptFixture4.cs") +
+                ", after=" + File.Exists("Assets/VRCLibManAfterReload.txt") +
+                ", isCompiling=" + EditorApplication.isCompiling +
+                ", isUpdating=" + EditorApplication.isUpdating +
+                ", queue=" + SessionState.GetString(QueueKey, "") +
+                ", desktop=" + SessionState.GetString(DesktopKey, "") +
+                ", stop=" + SessionState.GetString(StoppedKey, "") + ")");
+        }
+
+        static void ResumeAfterReload()
+        {
+            var phase = SessionState.GetString(PhaseKey, "");
+            try
+            {
+                AssertDisposableTestProject(true);
+                var preDomain = SessionState.GetString(PreDomainKey, "");
+                var beforeReload = SessionState.GetString(BeforeReloadKey, "");
+                Log("Resumed after reload: phase=" + phase +
+                    ", domainChanged=" + (CurrentDomainId != preDomain) +
+                    ", beforeReload=" + beforeReload +
+                    ", callback=" + SessionState.GetString(PostReloadCallbackKey, "") +
+                    ", queue=" + SessionState.GetString(QueueKey, "") +
+                    ", desktop=" + SessionState.GetString(DesktopKey, ""));
+
+                if (phase == "Phase3WaitReload")
+                {
+                    Check(CurrentDomainId != preDomain && beforeReload == "1",
+                        "Phase 3 real Domain Reload occurred");
+                    Check(File.Exists("Assets/VRCLibManScriptFixture1.cs"),
+                        "ScriptFixture1.cs extracted");
+                    var compiledType = Type.GetType("VRCLibMan.BridgeTestFixture.ImportedScriptFixture1, Assembly-CSharp");
+                    Check(compiledType != null && (int)compiledType.GetField("Version").GetValue(null) == 1,
+                        "ScriptFixture1 compiled and loaded in new AppDomain");
+
+                    var postCallback = SessionState.GetString(PostReloadCallbackKey, "");
+                    if (!string.IsNullOrEmpty(postCallback))
+                    {
+                        Check(ImportQueue.DesktopStamp(postCallback) == Script1Stamp,
+                            "post-reload importPackageCompleted preserved handoff stamp (" + postCallback + ")");
+                    }
+                    var persistedQueue = SessionState.GetString(QueueKey, "");
+                    Check(persistedQueue.Contains("\"index\":0") && persistedQueue.Contains("\"completed\":true"),
+                        "ImportQueue recorded completion across Domain Reload without premature advance");
+                    Check(ImportQueue.Active(out var pos, out var total, out var cur) &&
+                        pos == 1 && total == 2 && cur == "ScriptFixture.1.unitypackage",
+                        "ImportQueue.Active reports item 1/2 immediately after reload");
+
+                    // Late cancel/fail for item 0 right after reload must be ignored while settling.
+                    ImportQueue.Finished("VRCLibMan-" + Script1Stamp + "-ScriptFixture.1", "cancelled");
+                    ImportQueue.Finished("VRCLibMan-" + Script1Stamp + "-ScriptFixture.1", "failed");
+                    Check(SessionState.GetString(QueueKey, "") == persistedQueue &&
+                        ImportQueue.ConsumeStopMessage() == null,
+                        "late cancel/fail after Domain Reload ignored while settling");
+
+                    SessionState.SetString(PhaseKey, "Phase3WaitAdvance");
+                    SetDeadlineSeconds(30);
+                    EditorApplication.update += WatchPhase3Advance;
+                    return;
+                }
+
+                if (phase == "Phase4DesktopReload")
+                {
+                    Check(CurrentDomainId != preDomain && beforeReload == "1",
+                        "Phase 4 real Domain Reload occurred");
+                    var compiledType = Type.GetType("VRCLibMan.BridgeTestFixture.ImportedScriptFixture2, Assembly-CSharp");
+                    Check(compiledType != null && (int)compiledType.GetField("Version").GetValue(null) == 2,
+                        "ScriptFixture2 compiled and loaded in new AppDomain");
+                    var expectedDesktop = SessionState.GetString(ExpectedDesktopKey, "");
+                    Check(SessionState.GetString(DesktopKey, "") == expectedDesktop,
+                        "DesktopResult payload persisted in SessionState across Domain Reload");
+                    Check(ReadStaticDesktopResult() == expectedDesktop,
+                        "ImportQueue static constructor restored desktopResult across Domain Reload");
+                    // Unrelated package callback must not clobber the pending DesktopResult.
+                    ImportQueue.Finished("unrelated.unitypackage", "completed");
+                    RecordTestReceipt(Script2Stamp, "cancelled");
+                    RecordTestReceipt(Script2Stamp, "failed");
+                    RecordTestReceipt(Script1Stamp, "completed");
+                    Check(SessionState.GetString(DesktopKey, "") == expectedDesktop &&
+                        ReadStaticDesktopResult() == expectedDesktop,
+                        "late cancellations, failures and another stamp cannot replace the restored completion");
+                    SessionState.SetString(PhaseKey, "Phase4WaitDesktopSettle");
+                    SetDeadlineSeconds(15);
+                    EditorApplication.update += WatchPhase4DesktopSettle;
+                    return;
+                }
+
+                if (phase == "Phase5OpeningReload")
+                {
+                    Check(CurrentDomainId != preDomain && beforeReload == "1",
+                        "Phase 5 real Domain Reload occurred");
+                    var compiledType = Type.GetType("VRCLibMan.BridgeTestFixture.ImportedScriptFixture3, Assembly-CSharp");
+                    Check(compiledType != null && (int)compiledType.GetField("Version").GetValue(null) == 3,
+                        "ScriptFixture3 compiled and loaded in new AppDomain");
+                    SessionState.SetString(PhaseKey, "Phase5WaitStop");
+                    SetDeadlineSeconds(15);
+                    EditorApplication.update += WatchPhase5OpeningStop;
+                    return;
+                }
+
+                if (phase == "Phase6PreOpenReload")
+                {
+                    Check(CurrentDomainId != preDomain && beforeReload == "1",
+                        "Phase 6 real Domain Reload occurred");
+                    var compiledType = Type.GetType("VRCLibMan.BridgeTestFixture.ImportedScriptFixture4, Assembly-CSharp");
+                    Check(compiledType != null && (int)compiledType.GetField("Version").GetValue(null) == 4,
+                        "ScriptFixture4 compiled and loaded in new AppDomain");
+                    SessionState.SetString(PhaseKey, "Phase6WaitMismatchStop");
+                    SetDeadlineSeconds(20);
+                    EditorApplication.update += WatchPhase6MismatchStop;
+                    return;
+                }
+
+                Fail("Unexpected resume phase: " + phase);
+            }
+            catch (Exception e)
+            {
+                Fail(e);
+            }
+        }
+
+        static bool phase3SawIndex1;
+
+        static void WatchPhase3Advance()
+        {
+            try
+            {
+                var queue = SessionState.GetString(QueueKey, "");
+                if (!phase3SawIndex1 && queue.Contains("\"index\":1"))
+                {
+                    phase3SawIndex1 = true;
+                    Log("Phase 3 advanced to index 1 after post-reload settle; queue=" + queue);
+                }
+
+                var stopMsg = SessionState.GetString(StoppedKey, "");
+                var active = ImportQueue.Active(out var pos, out var total, out var cur, out var verifying);
+                var afterExists = File.Exists("Assets/VRCLibManAfterReload.txt");
+                if (phase3SawIndex1 &&
+                    ((!active && afterExists) || (active && pos == 2 && !verifying) || !string.IsNullOrEmpty(stopMsg)))
+                {
+                    EditorApplication.update -= WatchPhase3Advance;
+                    Log("Phase 3 item 1 outcome: active=" + active + ", pos=" + pos + "/" + total +
+                        ", verifying=" + verifying + ", afterExists=" + afterExists +
+                        ", stopMsg=" + (stopMsg ?? "") + ", queue=" + queue);
+                    Check(phase3SawIndex1, "ImportQueue advanced from index 0 to index 1 after post-reload settle");
+                    Check(string.IsNullOrEmpty(stopMsg),
+                        "item 1 SHA-256 verification and ImportPackage call did not fail (" + stopMsg + ")");
+
+                    if (!active && afterExists)
+                    {
+                        Check(ImportQueue.ConsumeCompleted(),
+                            "Phase 3 completed full 2-item queue across Domain Reload");
+                        Log("Phase 3 passed (full 2-item auto-completion): checks=" + Checks);
+                        StartPhase4DesktopResultAcrossReload();
+                    }
+                    else
+                    {
+                        Check(active && pos == 2 && total == 2 && !verifying &&
+                            queue.Contains("\"index\":1") && queue.Contains("\"opened\":true"),
+                            "Phase 3 verified item 1 SHA-256 and transitioned item 1 to opened=true");
+                        Check(!ImportQueue.NeedsManualAdvance,
+                            "NeedsManualAdvance stays false immediately after item 1 opened");
+                        var afterPath = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+                        Log("Phase 3 item 1 reached opened=true; completing item 1 in batchmode.");
+                        StartPhase3CompleteItem1(afterPath);
+                    }
+                    return;
+                }
+
+                if (PastDeadline())
+                {
+                    EditorApplication.update -= WatchPhase3Advance;
+                    Fail("Phase 3 timed out waiting for advance: index1=" + phase3SawIndex1 +
+                        ", active=" + active + ", pos=" + pos + ", verifying=" + verifying +
+                        ", queue=" + queue + ", stop=" + stopMsg);
+                }
+            }
+            catch (Exception e)
+            {
+                EditorApplication.update -= WatchPhase3Advance;
+                Fail(e);
+            }
+        }
+
+        static int PackageImportWindowCount()
+        {
+            var type = typeof(EditorWindow).Assembly.GetType("UnityEditor.PackageImport");
+            return type == null ? 0 : Resources.FindObjectsOfTypeAll(type).Length;
+        }
+
+        static void ClosePackageImportWindows()
+        {
+            var type = typeof(EditorWindow).Assembly.GetType("UnityEditor.PackageImport");
+            if (type == null) return;
+            foreach (var obj in Resources.FindObjectsOfTypeAll(type))
+            {
+                if (obj is EditorWindow window) window.Close();
+            }
+        }
+
+        static void StartPhase3CompleteItem1(string afterPath)
+        {
+            // ImportPackage(path, true) opens UnityEditor.PackageImport asynchronously after unpacking.
+            // First confirm that ImportQueue.UpdateVerify() genuinely opened the dialog in Unity,
+            // then close the headless dialog so batchmode ImportPackage can complete and settle item 1.
+            var dialogDeadline = EditorApplication.timeSinceStartup + 15;
+            void WaitForDialog()
+            {
+                var openDialogs = PackageImportWindowCount();
+                if (openDialogs == 0 && EditorApplication.timeSinceStartup < dialogDeadline) return;
+                EditorApplication.update -= WaitForDialog;
+                try
+                {
+                    Log("Phase 3 item 1 PackageImport windows observed: " + openDialogs);
+                    Check(openDialogs > 0, "ImportQueue.UpdateVerify() opened UnityEditor.PackageImport for item 1 after reload");
+                    // Unrelated callback while PackageImport dialog is open must not affect item 1.
+                    var queueBefore = SessionState.GetString(QueueKey, "");
+                    ImportQueue.Finished("unrelated-package", "completed");
+                    ImportQueue.Finished("unrelated-package", "cancelled");
+                    Check(SessionState.GetString(QueueKey, "") == queueBefore &&
+                        ImportQueue.Active(out var pos, out var total, out _, out var verifying) &&
+                        pos == 2 && total == 2 && !verifying,
+                        "unrelated callbacks ignored while item 1 PackageImport dialog is open");
+                    ClosePackageImportWindows();
+                    Check(PackageImportWindowCount() == 0, "headless PackageImport window closed");
+                    // Closing the headless PackageImport window directly does not fire importPackageCancelled
+                    // and must not mark item 1 completed on its own.
+                    Check(ImportQueue.Active(out pos, out total, out _, out verifying) &&
+                        pos == 2 && total == 2 && !verifying &&
+                        SessionState.GetString(QueueKey, "") == queueBefore,
+                        "closing dialog without callback does not falsely complete item 1");
+                    CompleteItem1NonInteractive(afterPath);
+                }
+                catch (Exception e)
+                {
+                    Fail(e);
+                }
+            }
+            EditorApplication.update += WaitForDialog;
+        }
+
+        static void CompleteItem1NonInteractive(string afterPath)
+        {
+            string reported = null;
+            void OnCompleted(string name)
+            {
+                if (ImportQueue.DesktopStamp(name) == AfterReloadStamp) reported = name;
+            }
+            var deadline = EditorApplication.timeSinceStartup + 30;
+            void Watch()
+            {
+                if (EditorApplication.timeSinceStartup < deadline &&
+                    (reported == null || !File.Exists("Assets/VRCLibManAfterReload.txt") ||
+                     ImportQueue.Active(out _, out _, out _)))
+                {
+                    return;
+                }
+                EditorApplication.update -= Watch;
+                AssetDatabase.importPackageCompleted -= OnCompleted;
+                try
+                {
+                    Log("Phase 3 item 1 watch done: reported=" + (reported ?? "<null>") +
+                        ", file=" + File.Exists("Assets/VRCLibManAfterReload.txt") +
+                        ", active=" + ImportQueue.Active(out _, out _, out _) +
+                        ", dialogs=" + PackageImportWindowCount() +
+                        ", queue=" + SessionState.GetString(QueueKey, "") +
+                        ", stop=" + SessionState.GetString(StoppedKey, ""));
+                    Check(reported != null && ImportQueue.DesktopStamp(reported) == AfterReloadStamp,
+                        "Phase 3 item 1 importPackageCompleted preserved stamp");
+                    Check(File.Exists("Assets/VRCLibManAfterReload.txt"),
+                        "Phase 3 item 1 asset extracted after Domain Reload");
+                    Check(!ImportQueue.Active(out _, out _, out _),
+                        "Phase 3 2-item queue finished cleanly after Domain Reload");
+                    Check(ImportQueue.ConsumeCompleted(),
+                        "Phase 3 ConsumeCompleted true after full 2-item queue");
+                    Check(ImportQueue.ConsumeStopMessage() == null,
+                        "Phase 3 finished with no stop error");
+                    Log("Phase 3 passed (full 2-item queue across compile + Domain Reload): checks=" + Checks);
+                    StartPhase4DesktopResultAcrossReload();
+                }
+                catch (Exception e)
+                {
+                    Fail(e);
+                }
+            }
+            AssetDatabase.importPackageCompleted += OnCompleted;
+            EditorApplication.update += Watch;
+            AssetDatabase.ImportPackage(afterPath, false);
+        }
+
+        // --- Phase 4: DesktopResult payload survives real Domain Reload and clears after post-reload settle ---
+        static void StartPhase4DesktopResultAcrossReload()
+        {
+            AssertDisposableTestProject(true);
+            var script2Path = ProjectFile("VRCLibMan-" + Script2Stamp + "-ScriptFixture.2.unitypackage");
+            Check(File.Exists(script2Path), "Phase 4 ScriptFixture2 exists");
+            Check(!File.Exists("Assets/VRCLibManScriptFixture2.cs"), "ScriptFixture2 not yet imported");
+            Check(!Bridge.HasToken(), "Phase 4 verifies zero token file so TryPostSilent never connects to 127.0.0.1:17321");
+
+            int currentPid;
+            using (var proc = System.Diagnostics.Process.GetCurrentProcess()) currentPid = proc.Id;
+            var expectedDesktop = BuildExpectedDesktopResultJson(Script2Stamp, currentPid, "completed");
+
+            SessionState.EraseString(QueueKey);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+
+            SessionState.SetString(PreDomainKey, CurrentDomainId);
+            SessionState.SetString(BeforeReloadKey, "");
+            SessionState.SetString(ExpectedDesktopKey, expectedDesktop);
+            SessionState.SetString(PhaseKey, "Phase4DesktopReload");
+            SetDeadlineSeconds(60);
+
+            AssemblyReloadEvents.beforeAssemblyReload += () =>
+            {
+                SessionState.SetString(BeforeReloadKey, "1");
+                var payload = SessionState.GetString(ExpectedDesktopKey, "");
+                if (!string.IsNullOrEmpty(payload))
+                {
+                    SessionState.SetString(DesktopKey, payload);
+                    Log("Phase 4 injected DesktopKey in beforeAssemblyReload: " + payload);
+                }
+            };
+
+            EditorApplication.update += WatchPreReloadTimeout;
+            AssetDatabase.ImportPackage(script2Path, false);
+        }
+
+        // Exercise the same persistence step used after checking the tag and token.
+        // Never create credentials: the real Poll loop must have no endpoint to contact.
+        static void RecordTestReceipt(string stamp, string outcome)
+        {
+            if (Bridge.HasToken() || !Application.isBatchMode)
+                throw new InvalidOperationException("Desktop receipts require the isolated bridge test");
+            var remember = typeof(ImportQueue).GetMethod("RememberDesktopResult", BindingFlags.Static | BindingFlags.NonPublic);
+            remember.Invoke(null, new object[] { stamp, outcome });
+        }
+
+        static string pendingStop;
+
+        static void WatchPhase4DesktopSettle()
+        {
+            try
+            {
+                var desktop = SessionState.GetString(DesktopKey, "");
+                if (desktop == "")
+                {
+                    Check(ReadStaticDesktopResult() == "", "ImportQueue cleared static desktopResult after post-reload settle");
+                    if (pendingStop == null)
+                        Check(ImportQueue.ConsumeCompleted(), "desktop completion requests a rescan");
+                    else
+                        Check(!ImportQueue.ConsumeCompleted(), "desktop " + pendingStop + " must not request a rescan");
+
+                    if (pendingStop != "failed")
+                    {
+                        pendingStop = pendingStop == null ? "cancelled" : "failed";
+                        RecordTestReceipt(Script1Stamp, pendingStop);
+                        RecordTestReceipt(Script1Stamp, "completed");
+                        int pid;
+                        using (var process = System.Diagnostics.Process.GetCurrentProcess()) pid = process.Id;
+                        var expected = BuildExpectedDesktopResultJson(Script1Stamp, pid, pendingStop);
+                        Check(SessionState.GetString(DesktopKey, "") == expected && ReadStaticDesktopResult() == expected,
+                            "late completion cannot replace desktop " + pendingStop);
+                        SetDeadlineSeconds(15);
+                        return;
+                    }
+                    EditorApplication.update -= WatchPhase4DesktopSettle;
+                    Log("Phase 4 passed (DesktopResult survival & post-reload settle): checks=" + Checks);
+                    StartPhase5OpeningAcrossReload();
+                    return;
+                }
+                if (PastDeadline())
+                {
+                    EditorApplication.update -= WatchPhase4DesktopSettle;
+                    Fail("Phase 4 timed out waiting for DesktopKey settle: desktop=" + desktop);
+                }
+            }
+            catch (Exception e)
+            {
+                EditorApplication.update -= WatchPhase4DesktopSettle;
+                Fail(e);
+            }
+        }
+
+        // --- Phase 5: opening=true persisted across real Domain Reload must stop queue safely ---
+        static void StartPhase5OpeningAcrossReload()
+        {
+            AssertDisposableTestProject(true);
+            var script3Path = ProjectFile("VRCLibMan-" + Script3Stamp + "-ScriptFixture.3.unitypackage");
+            Check(File.Exists(script3Path), "Phase 5 ScriptFixture3 exists");
+            Check(!File.Exists("Assets/VRCLibManScriptFixture3.cs"), "ScriptFixture3 not yet imported");
+
+            var dummySha = new string('a', 64);
+            var openingJson = BuildQueueJson(
+                new[] { @"C:\stage\package-midopen.unitypackage" },
+                new[] { "MidOpen.unitypackage" },
+                new[] { dummySha },
+                index: 0, opening: true, opened: false, completed: false);
+
+            SessionState.EraseString(QueueKey);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+
+            SessionState.SetString(PreDomainKey, CurrentDomainId);
+            SessionState.SetString(BeforeReloadKey, "");
+            SessionState.SetString(BeforeReloadStateKey, openingJson);
+            SessionState.SetString(PhaseKey, "Phase5OpeningReload");
+            SetDeadlineSeconds(60);
+
+            AssemblyReloadEvents.beforeAssemblyReload += () =>
+            {
+                SessionState.SetString(BeforeReloadKey, "1");
+                var stateToInject = SessionState.GetString(BeforeReloadStateKey, "");
+                if (!string.IsNullOrEmpty(stateToInject))
+                {
+                    SessionState.SetString(QueueKey, stateToInject);
+                    SessionState.EraseString(BeforeReloadStateKey);
+                }
+            };
+
+            EditorApplication.update += WatchPreReloadTimeout;
+            AssetDatabase.ImportPackage(script3Path, false);
+        }
+
+        static void WatchPhase5OpeningStop()
+        {
+            try
+            {
+                var stopMsg = ImportQueue.ConsumeStopMessage();
+                if (stopMsg != null)
+                {
+                    EditorApplication.update -= WatchPhase5OpeningStop;
+                    Log("Phase 5 stop message after reload: " + stopMsg);
+                    Check(!ImportQueue.Active(out _, out _, out _), "Phase 5 queue stopped");
+                    Check(SessionState.GetString(QueueKey, "") == "", "Phase 5 QueueKey erased");
+                    Check(stopMsg.Contains("安全のため取り込みを停止しました"),
+                        "Phase 5 stopped with safety message for opening=true across reload");
+                    Check(!ImportQueue.ConsumeCompleted(), "Phase 5 did not mark Completed");
+                    Log("Phase 5 passed (opening=true across reload safe-stop): checks=" + Checks);
+                    StartPhase6PreOpenResumeAndMismatchStop();
+                    return;
+                }
+                if (PastDeadline())
+                {
+                    EditorApplication.update -= WatchPhase5OpeningStop;
+                    Fail("Phase 5 timed out waiting for opening=true stop: queue=" +
+                        SessionState.GetString(QueueKey, ""));
+                }
+            }
+            catch (Exception e)
+            {
+                EditorApplication.update -= WatchPhase5OpeningStop;
+                Fail(e);
+            }
+        }
+
+        // --- Phase 6: pre-open (opened=false) resumes BeginVerifyCurrent() after real Domain Reload
+        // and stops safely when SHA-256 does not match ---
+        static void StartPhase6PreOpenResumeAndMismatchStop()
+        {
+            AssertDisposableTestProject(true);
+            var script4Path = ProjectFile("VRCLibMan-" + Script4Stamp + "-ScriptFixture.4.unitypackage");
+            var afterPath = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            Check(File.Exists(script4Path) && File.Exists(afterPath), "Phase 6 fixtures exist");
+            Check(!File.Exists("Assets/VRCLibManScriptFixture4.cs"), "ScriptFixture4 not yet imported");
+
+            var wrongSha = new string('0', 64);
+            Check(Sha256File(afterPath) != wrongSha, "tampered SHA-256 differs from actual");
+            var preOpenJson = BuildQueueJson(
+                new[] { afterPath },
+                new[] { "TamperedAfterReload.unitypackage" },
+                new[] { wrongSha },
+                index: 0, opening: false, opened: false, completed: false);
+
+            SessionState.EraseString(QueueKey);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+
+            SessionState.SetString(PreDomainKey, CurrentDomainId);
+            SessionState.SetString(BeforeReloadKey, "");
+            SessionState.SetString(BeforeReloadStateKey, preOpenJson);
+            SessionState.SetString(PhaseKey, "Phase6PreOpenReload");
+            SetDeadlineSeconds(60);
+
+            AssemblyReloadEvents.beforeAssemblyReload += () =>
+            {
+                SessionState.SetString(BeforeReloadKey, "1");
+                var stateToInject = SessionState.GetString(BeforeReloadStateKey, "");
+                if (!string.IsNullOrEmpty(stateToInject))
+                {
+                    SessionState.SetString(QueueKey, stateToInject);
+                    SessionState.EraseString(BeforeReloadStateKey);
+                }
+            };
+
+            EditorApplication.update += WatchPreReloadTimeout;
+            AssetDatabase.ImportPackage(script4Path, false);
+        }
+
+        static void WatchPhase6MismatchStop()
+        {
+            try
+            {
+                var stopMsg = ImportQueue.ConsumeStopMessage();
+                if (stopMsg != null)
+                {
+                    EditorApplication.update -= WatchPhase6MismatchStop;
+                    Log("Phase 6 stop message after reload: " + stopMsg);
+                    Check(!ImportQueue.Active(out _, out _, out _), "Phase 6 queue stopped on SHA-256 mismatch");
+                    Check(SessionState.GetString(QueueKey, "") == "", "Phase 6 QueueKey erased");
+                    Check(stopMsg.Contains("TamperedAfterReload.unitypackage") && stopMsg.Contains("一致しない"),
+                        "Phase 6 resumed verification after reload and stopped on SHA-256 mismatch");
+                    Check(!ImportQueue.ConsumeCompleted(), "Phase 6 did not mark Completed");
+                    Log("Phase 6 passed (post-reload resume + SHA-256 mismatch stop): checks=" + Checks);
+                    StartPhase7WindowWaitTimeoutStop();
+                    return;
+                }
+                if (PastDeadline())
+                {
+                    EditorApplication.update -= WatchPhase6MismatchStop;
+                    Fail("Phase 6 timed out waiting for SHA-256 mismatch stop: queue=" +
+                        SessionState.GetString(QueueKey, ""));
+                }
+            }
+            catch (Exception e)
+            {
+                EditorApplication.update -= WatchPhase6MismatchStop;
+                Fail(e);
+            }
+        }
+
+        // --- Phase 7: opened=true without PackageImport window stops safely after WindowWaitSeconds (15s) ---
+        static void StartPhase7WindowWaitTimeoutStop()
+        {
+            AssertDisposableTestProject(true);
+            var afterPath = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            var queueJson = BuildQueueJson(
+                new[] { afterPath },
+                new[] { "UnseenDialog.unitypackage" },
+                new[] { Sha256File(afterPath) },
+                index: 0, opening: false, opened: true, completed: false);
+            SessionState.EraseString(DesktopKey);
+            SessionState.EraseBool(CompletedKey);
+            SessionState.EraseString(StoppedKey);
+            SessionState.SetString(QueueKey, queueJson);
+            SessionState.SetString(PhaseKey, "Phase7WindowWait");
+            SetDeadlineSeconds(25);
+            EditorApplication.update += WatchPhase7WindowWaitStop;
+        }
+
+        static void WatchPhase7WindowWaitStop()
+        {
+            try
+            {
+                var stopMsg = ImportQueue.ConsumeStopMessage();
+                if (stopMsg != null)
+                {
+                    EditorApplication.update -= WatchPhase7WindowWaitStop;
+                    Log("Phase 7 window-wait stop message: " + stopMsg);
+                    Check(!ImportQueue.Active(out _, out _, out _), "Phase 7 queue stopped after WindowWaitSeconds");
+                    Check(SessionState.GetString(QueueKey, "") == "", "Phase 7 QueueKey erased");
+                    Check(stopMsg.Contains("Import 画面の表示や取り込みの終了を確認できません"),
+                        "Phase 7 stopped with missing-dialog safety message");
+                    Check(!ImportQueue.ConsumeCompleted(), "Phase 7 did not mark Completed");
+
+                    var totalChecks = Checks;
+                    ClearTestState();
+                    Debug.Log("VRCLibMan bridge checks passed: " + totalChecks + " (Unity " + Application.unityVersion + ")");
+                    EditorApplication.Exit(0);
+                    return;
+                }
+                if (PastDeadline())
+                {
+                    EditorApplication.update -= WatchPhase7WindowWaitStop;
+                    Fail("Phase 7 timed out waiting for WindowWaitSeconds stop: queue=" +
+                        SessionState.GetString(QueueKey, ""));
+                }
+            }
+            catch (Exception e)
+            {
+                EditorApplication.update -= WatchPhase7WindowWaitStop;
+                Fail(e);
+            }
         }
     }
 }

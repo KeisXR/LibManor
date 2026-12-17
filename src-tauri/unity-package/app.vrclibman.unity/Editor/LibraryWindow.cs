@@ -197,14 +197,14 @@ namespace VRCLibMan.Editor
             }
             // Import 画面を順に開いているあいだ（照合中を含む）、進んだら件数を出し直す。
             var queue = ImportQueue.Active(out var position, out var total, out _, out var verifying)
-                ? position + "/" + total + (verifying ? ":v" : "")
+                ? position + "/" + total + (verifying ? ":v" : ImportQueue.NeedsManualAdvance ? ":m" : "")
                 : "";
             if (queue != queueShown)
             {
                 queueShown = queue;
                 Repaint();
             }
-            // キュー全件の Import 画面が閉じたあと（スクリプトを含まない衣装などでも）、自動で調べ直す。
+            // キュー全件の取り込みを確認したあと（スクリプトを含まない衣装などでも）、自動で調べ直す。
             if (pending == null && !EditorApplication.isCompiling && !EditorApplication.isUpdating && ImportQueue.ConsumeCompleted())
             {
                 Scan();
@@ -1165,20 +1165,19 @@ namespace VRCLibMan.Editor
         void DrawQueue()
         {
             if (!ImportQueue.Active(out var position, out var total, out var current, out var verifying)) return;
-            if (!verifying && total <= 1 && !ImportQueue.NeedsManualAdvance) return;
+            var manual = ImportQueue.NeedsManualAdvance;
             using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
             {
                 var label = verifying
                     ? (total > 1
                         ? "取り込み前の整合性を確認しています（" + position + " / " + total + "）: " + current
                         : "取り込み前の整合性を確認しています: " + current)
-                    : "Import 画面を順に開いています（" + position + " / " + total + "）: " + current;
+                    : (manual ? "Unity で取り込みが完了したことを確認してください" : "Import の完了と Unity の更新を待っています")
+                        + "（" + position + " / " + total + "） " + current;
                 EditorGUILayout.LabelField(label, EditorStyles.wordWrappedLabel);
-                // Import 画面が閉じたかを確かめられない版の Unity でだけ、本人が進める
-                // （確かめられるときは、閉じて取り込みが終わったら自動で進む）。
                 using (new EditorGUI.DisabledScope(verifying || EditorApplication.isCompiling || EditorApplication.isUpdating))
                 {
-                    if (ImportQueue.NeedsManualAdvance && GUILayout.Button(position == total ? "完了" : "次を開く", GUILayout.Width(80))) ImportQueue.OpenNext();
+                    if (manual && GUILayout.Button("完了を確認", GUILayout.Width(90))) ImportQueue.OpenNext();
                 }
                 if (GUILayout.Button(total > 1 ? "残りをやめる" : "やめる", GUILayout.Width(90))) ImportQueue.Clear();
             }

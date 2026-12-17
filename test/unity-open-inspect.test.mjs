@@ -301,9 +301,9 @@ test("M0: rejects incomplete listings and keeps the single Unity target on a zer
     assert.equal(prepares.length, 1);
     assert.deepEqual(prepares[0][1], [pick.entry]);
     assert.deepEqual(prepares[0][4], target);
-    assert.match(document.body.textContent, /Import が終わるのを待っています/);
+    assert.match(document.body.textContent, /Unity が処理中です/);
     api.unityInstances = async () => [{ window: "999", pid: 88 }];
-    await act(async () => { click(window, buttonNamed("続きを Unity に渡す")); });
+    await act(async () => { click(window, buttonNamed("もう一度渡す")); });
     assert.deepEqual(launches, Array(2).fill(["same-operation", [0], false, "unity", target]));
     assert.equal(cancelled.length, 0);
     assert.equal(document.querySelector(".unity-open-overlay"), null);
@@ -544,6 +544,7 @@ test("Phase 2: wait/resume sends only remaining unsent indices, and closing wait
         { name: "D.unitypackage", size: 40, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] },
       ],
     });
+    api.unityImportStatus = async () => "manual";
     let callNum = 0;
     api.launchUnityPackages = async (operationId, indices, confirmed, mode, target) => {
       launchCalls.push({ operationId, indices, confirmed, mode, target });
@@ -581,14 +582,14 @@ test("Phase 2: wait/resume sends only remaining unsent indices, and closing wait
     assert.deepEqual(launchCalls[0].indices, [0, 1, 3]);
     assert.equal(launchCalls[0].confirmed, true);
     const waitText = document.body.textContent;
-    assert.match(waitText, /Unity の起動を待っています/);
+    assert.match(waitText, /Import の完了を待っています/);
     assert.match(waitText, /B\.unitypackage/);
     assert.match(waitText, /D\.unitypackage/);
     assert.doesNotMatch(waitText, /C\.unitypackage/);
 
     // Resume sends ONLY remaining [1, 3].
     await act(async () => {
-      click(window, buttonNamed("続きを Unity に渡す"));
+      click(window, buttonNamed("Import の完了を確認して次へ"));
       await wait();
     });
     assert.deepEqual(launchCalls[1], {
@@ -624,6 +625,71 @@ test("Phase 2: wait/resume sends only remaining unsent indices, and closing wait
     });
     assert.equal(document.querySelector(".unity-open-overlay"), null);
     assert.equal(cancelled.length, 1);
+  });
+});
+
+test("Unity handoff: wait for the matching completion, stop on failure/cancellation, ignore late receipts", async () => {
+  await withDom(async ({ server, act, createElement, root, window }) => {
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { useUnityOpen } = await server.ssrLoadModule("/src/components/UnityOpenDialog.tsx");
+    const sent = [], errors = [], cancelled = [], checks = [], notices = [];
+    const packages = ["A", "B", "C"].map(label => ({
+      entry: label + ".unitypackage", name: label + ".unitypackage", size: 100,
+    }));
+    api.unityPackages = async () => ({ path: "pack.zip", kind: "zip", packages, truncated: false });
+    api.unityEditors = async () => ({ selectedPath: "Unity.exe", selectedMissing: false, editors: [] });
+    api.unityInstances = async () => [];
+    api.unityPackageCheck = async () => null;
+    api.prepareUnityPackages = async () => ({ operationId: "batch", packages: packages.map(pkg =>
+      ({ ...pkg, action: "proceed", level: "info", coverage: "complete", avScan: "disabled", reason: "", findings: [] })) });
+    api.launchUnityPackages = async (id, indices) => {
+      sent.push(indices);
+      return { launched: 1, waiting: indices.length > 1 };
+    };
+    api.cancelUnityPackages = async id => cancelled.push(id);
+    let respond;
+    api.unityImportStatus = async (id, next) => {
+      checks.push([id, next]);
+      return new Promise(resolve => { respond = resolve; });
+    };
+    let unity;
+    function Host() {
+      unity = useUnityOpen({ notify: m => notices.push(m), fail: m => errors.push(m) });
+      return unity.dialog;
+    }
+    await act(async () => { root.render(createElement(Host)); });
+    const start = async () => {
+      sent.length = 0;
+      await act(async () => { await unity.open({ path: "pack.zip" }); });
+      await act(async () => { click(window, buttonNamed("すべて選択")); });
+      await act(async () => { click(window, buttonNamed("Unity に渡す（3件）")); await wait(); });
+      assert.deepEqual(sent, [[0, 1, 2]]);
+      assert.deepEqual(checks.at(-1), ["batch", 1]);
+    };
+    await start();
+    await act(async () => { respond("pending"); });
+    assert.match(document.body.textContent, /完了通知/);
+    assert.equal(buttonNamed("Import の完了を確認して次へ"), undefined);
+    assert.equal(sent.length, 1);
+    await act(async () => { respond("completed"); });
+    assert.deepEqual(sent, [[0, 1, 2], [1, 2]]);
+    assert.deepEqual(checks.at(-1), ["batch", 2]);
+    await act(async () => { respond("completed"); });
+    assert.deepEqual(sent, [[0, 1, 2], [1, 2], [2]]);
+    assert.equal(notices.length, 1);
+    for (const result of ["failed", "cancelled"]) {
+      await start();
+      await act(async () => { respond(result); });
+      assert.equal(sent.length, 1);
+      assert.match(errors.at(-1), /残りの受け渡しを停止/);
+    }
+    await start();
+    await act(async () => { click(window, buttonNamed("キャンセル")); });
+    await act(async () => { respond("completed"); });
+    assert.equal(sent.length, 1);
+    assert.equal(errors.length, 2);
+    assert.equal(cancelled.length, 3);
+    assert.equal(notices.length, 1);
   });
 });
 

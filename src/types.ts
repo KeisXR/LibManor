@@ -1063,7 +1063,7 @@ export interface PreparedUnityPackages {
 export interface UnityLaunchResult {
   /** 先頭から渡し終えた件数 */
   launched: number;
-  /** Unity の起動を待つため途中で止めた */
+  /** Unity の処理中、または渡したパッケージの完了確認待ち */
   waiting: boolean;
 }
 

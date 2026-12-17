@@ -1,6 +1,6 @@
 // 選んだパッケージの Import 画面を 1 件ずつ開く。
 // Unity の Import 画面は 1 枚だけなので、続けて ImportPackage を呼ぶと最後のものしか残らない。
-// 1 件を取り込むかキャンセルして画面が閉じたら、次を開く。取り込むかどうかは、それぞれ本人が決める。
+// 完了通知を受けて更新・コンパイルが落ち着いてから次へ進む。キャンセル・失敗時は以降を停止。
 // スクリプトを取り込むと Unity はスクリプトを読み直し、static の値が消えるので、順番と SHA-256 は SessionState に置く
 // （エディタを閉じると消える）。各件を開く直前に別スレッドで SHA-256 を照合し、不一致や旧形式のキューは停止する。
 using System;
@@ -18,6 +18,7 @@ namespace VRCLibMan.Editor
     internal static class ImportQueue
     {
         const string StateKey = "VRCLibMan.ImportQueue";
+        const string DesktopKey = "VRCLibMan.ImportQueue.DesktopResult";
         const string CompletedKey = "VRCLibMan.ImportQueue.Completed";
         const string StoppedKey = "VRCLibMan.ImportQueue.Stopped";
         // 表示と終了のどちらも確認できなければ、次を開かず停止する。
@@ -26,7 +27,7 @@ namespace VRCLibMan.Editor
         const string Expired = "検査結果の有効期限が切れました。残りのパッケージをもう一度選んで検査してください。";
         const string OldQueueStoppedMessage = "以前の形式または不正な取り込み待ちが見つかったため、安全のため取り込みを停止しました。もう一度取り込み直してください。";
 
-        /// キューの全件が閉じた直後に発火する（スクリプト再読み込みをまたぐ場合は ConsumeCompleted で拾う）。
+        /// キュー終了後の再検査を知らせる（スクリプト再読み込みをまたぐ場合は ConsumeCompleted で拾う）。
         public static event Action AllCompleted;
 
         /// 整合性の不一致や旧形式キューで停止したときに発火する（再読み込みをまたぐ場合は ConsumeStopMessage で拾う）。
@@ -46,6 +47,7 @@ namespace VRCLibMan.Editor
             public bool opening;
             // index の Import 画面を開いたか。
             public bool opened;
+            public bool completed;
         }
 
         enum VerifyOutcome
@@ -68,10 +70,11 @@ namespace VRCLibMan.Editor
             public Task<VerifyOutcome> Task;
         }
 
-        /// Unity の Import 画面の型。見つからない版の Unity では、閉じたかを画面で確かめず、
-        /// 取り込み・キャンセルの知らせ（と窓の「次を開く」）だけで進む。
+        /// Import 画面が残っている間は次を開かない。画面の消失だけでは完了扱いにしない。
         static readonly Type PackageImportWindow = typeof(EditorWindow).Assembly.GetType("UnityEditor.PackageImport");
 
+        static string desktopResult;
+        static double quietSince = -1;
         static double openedAt;
         static bool issuing;
         static bool windowSeen;
@@ -82,21 +85,10 @@ namespace VRCLibMan.Editor
         static ImportQueue()
         {
             AssemblyReloadEvents.beforeAssemblyReload += CancelVerifyJob;
-            AssetDatabase.importPackageCompleted += name =>
-            {
-                // Unity から直接取り込んだときも、次の表示で実ファイルを照合し直す。
-                var state = Load(out var stoppedInvalid);
-                if (state == null)
-                {
-                    if (!stoppedInvalid) RequestScan();
-                }
-                else
-                {
-                    Finished(name);
-                }
-            };
-            AssetDatabase.importPackageCancelled += Finished;
-            AssetDatabase.importPackageFailed += (name, _) => Finished(name);
+            desktopResult = SessionState.GetString(DesktopKey, "");
+            AssetDatabase.importPackageCompleted += name => Finished(name, "completed");
+            AssetDatabase.importPackageCancelled += name => Finished(name, "cancelled");
+            AssetDatabase.importPackageFailed += (name, _) => Finished(name, "failed");
             EditorApplication.update += OnEditorUpdate;
             // スクリプトの読み直しのあと。開く前に読み直しが入ったものは、ここで照合から再開する。
             EditorApplication.delayCall += () =>
@@ -177,17 +169,28 @@ namespace VRCLibMan.Editor
             return PackageImportWindow != null && Resources.FindObjectsOfTypeAll(PackageImportWindow).Length > 0;
         }
 
-        /// Import 画面が閉じたかを確かめられない版の Unity か。そのときだけ、窓に「次を開く」を出す。
-        /// 確かめられるときに本人が進めると、閉じたあと取り込んでいる途中で次を開いてしまうため。
-        public static bool NeedsManualAdvance => PackageImportWindow == null;
+        public static bool NeedsManualAdvance
+        {
+            get
+            {
+                var state = Load(out _, false);
+                return state != null && state.opened && !state.completed && !issuing &&
+                    (windowSeen || PackageImportWindow == null) && openedAt > 0 &&
+                    EditorApplication.timeSinceStartup - openedAt >= WindowWaitSeconds;
+            }
+        }
 
-        /// 確かめられないときに、本人が押して次へ進む。照合中・取り込み・スクリプトの読み直しの途中では進めない。
+        // A missing callback never counts as a success. The user can explicitly confirm
+        // completion on Editors where the notification is unavailable.
         public static void OpenNext()
         {
-            if (!NeedsManualAdvance || EditorApplication.isCompiling || EditorApplication.isUpdating || verifyJob != null) return;
+            if (!NeedsManualAdvance || EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                ImportWindowOpen() || verifyJob != null) return;
             var state = Load(out _);
-            if (state == null || !state.opened) return;
-            Advance(state);
+            if (state == null || !state.opened || state.completed) return;
+            state.completed = true;
+            Save(state);
+            quietSince = -1;
         }
 
         /// 残りを開かない（いま開いている Import 画面はそのまま）。
@@ -231,17 +234,105 @@ namespace VRCLibMan.Editor
             return message;
         }
 
-        static void Finished(string packageName)
+        // Unity versions can report the stem, a filename, or a full path.
+        static string PackageStem(string value, bool includeDirectory = false)
         {
-            var state = Load(out _);
-            if (state == null || !state.opened) return;
-            // ほかの取り込みの知らせでは進まない。
-            if (!string.Equals(packageName, Path.GetFileNameWithoutExtension(state.paths[state.index]), StringComparison.Ordinal)) return;
-            Advance(state);
+            if (string.IsNullOrEmpty(value)) return "";
+            var path = value.Replace('\\', '/');
+            var leaf = includeDirectory ? path : path.Substring(path.LastIndexOf('/') + 1);
+            const string ext = ".unitypackage";
+            return leaf.EndsWith(ext, StringComparison.OrdinalIgnoreCase) ? leaf.Substring(0, leaf.Length - ext.Length) : leaf;
+        }
+
+        static bool MatchesPackage(string callback, string expected)
+        {
+            // Older editors may give just a stem. When both paths are available a
+            // matching leaf in a different directory must not advance this queue.
+            bool HasDirectory(string path) => !string.IsNullOrEmpty(path) && (path.Contains("/") || path.Contains("\\"));
+            bool includeDirectory = HasDirectory(callback) && HasDirectory(expected);
+            return !string.IsNullOrEmpty(callback) && string.Equals(PackageStem(callback, includeDirectory),
+                PackageStem(expected, includeDirectory), StringComparison.Ordinal);
+        }
+
+        internal static string DesktopStamp(string name)
+        {
+            const string prefix = "VRCLibMan-";
+            var stem = PackageStem(name);
+            // Unity truncates the right side of the package title. Keep the chosen name first.
+            const string marker = "-" + prefix;
+            int offset = stem.LastIndexOf(marker, StringComparison.Ordinal);
+            string stamp;
+            if (offset > 0 && stem.Length == offset + marker.Length + 32)
+                stamp = stem.Substring(offset + marker.Length);
+            else if (stem.StartsWith(prefix, StringComparison.Ordinal) && stem.Length > prefix.Length + 33 &&
+                stem[prefix.Length + 32] == '-')
+                stamp = stem.Substring(prefix.Length, 32); // Previously staged files.
+            else return null;
+            return Guid.TryParseExact(stamp, "N", out var id) && id.ToString("N") == stamp ? stamp : null;
+        }
+
+        [Serializable]
+        class DesktopResult
+        {
+            public string stamp;
+            public int pid;
+            public string outcome;
+        }
+
+        static void RememberDesktopResult(string stamp, string outcome)
+        {
+            // A single desktop handoff waits for a receipt before sending the next
+            // package. Keep the first terminal event across duplicate events/reloads.
+            if (!string.IsNullOrEmpty(desktopResult)) return;
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+                desktopResult = JsonUtility.ToJson(new DesktopResult { stamp = stamp, pid = process.Id, outcome = outcome });
+            SessionState.SetString(DesktopKey, desktopResult);
+            quietSince = -1;
+        }
+
+        internal static void Finished(string packageName, string outcome)
+        {
+            // Only tagged app handoffs are acknowledged. Never send an arbitrary package name or path.
+            var stamp = DesktopStamp(packageName);
+            if (stamp != null && Bridge.HasToken()) RememberDesktopResult(stamp, outcome);
+            var state = Load(out var invalid);
+            if (state == null)
+            {
+                if (!invalid && outcome == "completed" && string.IsNullOrEmpty(desktopResult)) RequestScan();
+                return;
+            }
+            // ImportPackage can call back before returning. The event must survive that return
+            // and any script reload. A closed dialog or another package is never a completion.
+            if ((!state.opened && !state.opening) || state.completed ||
+                !MatchesPackage(packageName, state.paths[state.index])) return;
+            if (outcome != "completed")
+            {
+                StopQueue("「" + state.names[state.index] + "」の取り込み" +
+                    (outcome == "cancelled" ? "をキャンセルした" : "に失敗した") + "ため、残りの取り込みを停止しました。");
+                return;
+            }
+            state.completed = true;
+            state.opened = true;
+            state.opening = false;
+            Save(state);
+            quietSince = -1;
+        }
+
+        // The editor can enter refresh/compilation *after* importPackageCompleted. Require a
+        // continuous idle period after the actual callback, and start over after every reload.
+        internal static bool Settled(double now, bool busy, ref double since)
+        {
+            if (busy || since < 0 || now < since)
+            {
+                since = busy ? -1 : now;
+                return false;
+            }
+            return now - since >= 1.0;
         }
 
         static void OnEditorUpdate()
         {
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating) quietSince = -1;
             UpdateVerify();
             Poll();
         }
@@ -252,26 +343,43 @@ namespace VRCLibMan.Editor
             if (now - lastPoll < PollSeconds) return;
             lastPoll = now;
             var state = Load(out _);
-            if (state == null || state.opening) return;
-            if (!state.opened)
+            if (state == null && string.IsNullOrEmpty(desktopResult)) return;
+            var busy = issuing || EditorApplication.isCompiling || EditorApplication.isUpdating;
+            var windowOpen = !busy && ImportWindowOpen();
+            if (!string.IsNullOrEmpty(desktopResult) || (state != null && state.completed))
             {
-                if (verifyJob == null && !EditorApplication.isCompiling && !EditorApplication.isUpdating)
+                if (!Settled(now, busy || windowOpen, ref quietSince)) return;
+                if (!string.IsNullOrEmpty(desktopResult))
                 {
-                    BeginVerifyCurrent();
+                    var json = desktopResult;
+                    SessionState.EraseString(DesktopKey);
+                    desktopResult = "";
+                    Task.Run(() => Bridge.TryPostSilent("import-result", json));
+                    if (state == null && JsonUtility.FromJson<DesktopResult>(json)?.outcome == "completed") RequestScan();
                 }
+                if (state != null && state.completed) Advance(state);
                 return;
             }
-            if (PackageImportWindow == null) return;
-            if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
-            if (openedAt == 0) openedAt = now;
-            if (ImportWindowOpen()) windowSeen = true;
-            else if (windowSeen) Advance(state);
-            else if (now - openedAt >= WindowWaitSeconds)
+            if (state == null || state.opening || busy) return;
+            if (!state.opened)
+            {
+                if (verifyJob == null && !windowOpen) BeginVerifyCurrent();
+                return;
+            }
+            if (windowOpen)
+            {
+                windowSeen = true;
+                openedAt = now;
+            }
+            else if (openedAt == 0) openedAt = now;
+            else if (!windowSeen && PackageImportWindow != null && now - openedAt >= WindowWaitSeconds)
                 StopQueue("Import 画面の表示や取り込みの終了を確認できません。残りの取り込みを停止しました。");
         }
 
         static void Advance(State state)
         {
+            if (!state.completed) return;
+            state.completed = false;
             state.index++;
             state.opened = false;
             if (state.index >= state.paths.Length)
@@ -301,7 +409,7 @@ namespace VRCLibMan.Editor
 
         static void BeginVerifyCurrent()
         {
-            if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating || !string.IsNullOrEmpty(desktopResult)) return;
             var state = Load(out _);
             if (state == null || state.opened || state.opening) return;
             var index = state.index;
@@ -370,6 +478,8 @@ namespace VRCLibMan.Editor
                         }
                         AssetDatabase.ImportPackage(job.Path, true);
                         if (job.Generation != verifyGeneration) return;
+                        state = Load(out _);
+                        if (state == null || state.completed) return;
                         windowSeen = ImportWindowOpen();
                         openedAt = EditorApplication.timeSinceStartup;
                         state.opening = false;
@@ -469,6 +579,7 @@ namespace VRCLibMan.Editor
             var count = state.paths.Length;
             if (count == 0 || state.names.Length != count || state.sha256s.Length != count) return false;
             if (state.index < 0 || state.index >= count) return false;
+            if (state.completed && (!state.opened || state.opening)) return false;
             for (var i = 0; i < count; i++)
             {
                 if (string.IsNullOrEmpty(state.paths[i]) || !Bridge.IsLowerSha256Hex(state.sha256s[i])) return false;

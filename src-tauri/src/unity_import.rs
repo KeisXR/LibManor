@@ -28,8 +28,6 @@ pub(crate) const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// この時間を過ぎても終わらないときは、そのプロセスがエディタ本体として起動したとみなし、
 /// 残りは利用者が「続きを渡す」を押してから渡す。
 pub(crate) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(20);
-/// 続けて渡すときの間隔。Import 画面が順に出るように少し空ける。
-pub(crate) const HANDOFF_GAP: Duration = Duration::from_millis(1200);
 
 const NOT_PACKAGE: &str = "ZIP・7z・RAR か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
 const OUTSIDE: &str = "ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity で開けます";
@@ -80,7 +78,7 @@ pub(crate) struct PreparedPackage {
 pub(crate) struct LaunchResult {
     /// 渡し終えた件数。先頭から数える。
     pub launched: usize,
-    /// Unity の起動を待つため、ここで止めた。残りは `launched` 件目から。
+    /// 受け渡し中または前の Import の完了確認待ち。残りは `launched` 件目から。
     pub waiting: bool,
 }
 
@@ -731,22 +729,19 @@ pub(crate) fn running_instances() -> Vec<UnityInstance> {
 /// 選んだ Unity の窓に、`-openfile` と同じ方法でパッケージを渡す。
 /// `-openfile` は起動中のエディタを窓で探してパスを WM_COPYDATA で送るが、
 /// 複数あるとどれに届くかを選べない。同じことを、選んだ窓に対して行う。
-/// Unity は Import 画面を閉じるまで返事をしない。返事を待つのは別のスレッドで、
-/// 少し待っても返事が無ければ（画面を出している）、残りは利用者が画面を閉じてから渡す。
+/// 窓の応答は取り込み完了を意味しない。次のファイルは別の呼び出しで渡す。
 #[cfg(test)]
 fn launch_into_instance(
     target: &UnityTarget,
     packages: &[PathBuf],
-    gap: Duration,
     verify: impl FnMut(usize) -> Result<(), String>,
 ) -> Result<LaunchResult, String> {
-    launch_into_instance_tracked(target, packages, gap, verify, || Ok(()), &mut 0)
+    launch_into_instance_tracked(target, packages, verify, || Ok(()), &mut 0)
 }
 
 pub(crate) fn launch_into_instance_tracked(
     target: &UnityTarget,
     packages: &[PathBuf],
-    gap: Duration,
     mut verify: impl FnMut(usize) -> Result<(), String>,
     before_send: impl Fn() -> Result<(), String>,
     sent: &mut usize,
@@ -757,45 +752,35 @@ pub(crate) fn launch_into_instance_tracked(
             waiting: true,
         });
     }
-    let mut launched = 0;
-    for (index, package) in packages.iter().enumerate() {
-        verify(index)?;
-        // 大きいファイルの照合中や前の Import 画面を待つ間に窓が閉じる場合がある。
-        let window = match editor_windows::confirm(target) {
-            Err(e) if e == TARGET_BUSY => {
-                return Ok(LaunchResult {
-                    launched,
-                    waiting: true,
-                });
-            }
-            result => result?,
-        };
-        before_send()?;
-        let answered = match editor_windows::send_path(window, package) {
-            Err(e) if e == STILL_IMPORTING => {
-                return Ok(LaunchResult {
-                    launched,
-                    waiting: true,
-                });
-            }
-            result => result?,
-        };
-        *sent += 1;
-        launched += 1;
-        if index + 1 == packages.len() {
-            break;
-        }
-        if !answered {
+    let Some(package) = packages.first() else {
+        return Err("開くパッケージがありません".into());
+    };
+    verify(0)?;
+    let window = match editor_windows::confirm(target) {
+        Err(e) if e == TARGET_BUSY => {
             return Ok(LaunchResult {
-                launched,
+                launched: 0,
                 waiting: true,
             });
         }
-        std::thread::sleep(gap);
+        result => result?,
+    };
+    before_send()?;
+    match editor_windows::send_path(window, package) {
+        Err(e) if e == STILL_IMPORTING => {
+            return Ok(LaunchResult {
+                launched: 0,
+                waiting: true,
+            });
+        }
+        result => {
+            result?;
+        }
     }
+    *sent = 1;
     Ok(LaunchResult {
-        launched,
-        waiting: false,
+        launched: 1,
+        waiting: packages.len() > 1,
     })
 }
 
@@ -1057,86 +1042,63 @@ pub(crate) fn openfile_command(editor: &Path, package: &Path) -> Command {
     command
 }
 
-/// 先頭から順に Unity へ渡す。起動中のエディタに渡すプロセスはすぐ終わるので、終わったら次へ進む。
-/// 終わらないときは、エディタ本体が起動したとみなしてここで止める。
+/// -openfile の転送プロセスがすぐ終了しても、Unity の Import はまだ進行中の場合がある。
 #[cfg(test)]
 fn launch_with_editor(
     editor: &Path,
     packages: &[PathBuf],
     handoff_timeout: Duration,
-    gap: Duration,
     verify: impl FnMut(usize) -> Result<(), String>,
 ) -> Result<LaunchResult, String> {
-    launch_with_editor_tracked(
-        editor,
-        packages,
-        handoff_timeout,
-        gap,
-        verify,
-        &mut 0,
-        &mut 0,
-    )
+    launch_with_editor_tracked(editor, packages, handoff_timeout, verify, &mut 0, &mut 0)
 }
 
 pub(crate) fn launch_with_editor_tracked(
     editor: &Path,
     packages: &[PathBuf],
     handoff_timeout: Duration,
-    gap: Duration,
     mut verify: impl FnMut(usize) -> Result<(), String>,
     sent: &mut usize,
     retained: &mut usize,
 ) -> Result<LaunchResult, String> {
-    let mut launched = 0;
-    for (index, package) in packages.iter().enumerate() {
-        verify(index)?;
-        let mut child = openfile_command(editor, package).spawn().map_err(|_| {
-            "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
-        })?;
-        *retained += 1;
-        let last = index + 1 == packages.len();
-        let started = std::time::Instant::now();
-        let finished = loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break true,
-                Ok(Some(_)) => {
-                    return Err(
-                        "Unity が異常終了しました。Unity の起動状態と設定を確かめてください".into(),
-                    );
-                }
-                Ok(None) if started.elapsed() >= handoff_timeout => break false,
-                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-                Err(_) => {
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                    return Err(
-                        "Unity の起動状態を確認できませんでした。Unity の画面を確かめてください"
-                            .into(),
-                    );
-                }
+    let Some(package) = packages.first() else {
+        return Err("開くパッケージがありません".into());
+    };
+    verify(0)?;
+    let mut child = openfile_command(editor, package).spawn().map_err(|_| {
+        "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
+    })?;
+    *retained += 1;
+    let started = std::time::Instant::now();
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break true,
+            Ok(Some(_)) => {
+                return Err(
+                    "Unity が異常終了しました。Unity の起動状態と設定を確かめてください".into(),
+                );
             }
-        };
-        launched += 1;
-        *sent = launched;
-        if !finished {
-            // エディタ本体として動き続けるプロセス。終わるまで別スレッドで待つ。
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            if !last {
-                return Ok(LaunchResult {
-                    launched,
-                    waiting: true,
+            Ok(None) if started.elapsed() >= handoff_timeout => break false,
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
                 });
+                return Err(
+                    "Unity の起動状態を確認できませんでした。Unity の画面を確かめてください".into(),
+                );
             }
-        } else if !last {
-            std::thread::sleep(gap);
         }
+    };
+    *sent = 1;
+    if !finished {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(LaunchResult {
-        launched,
-        waiting: false,
+        launched: 1,
+        waiting: packages.len() > 1,
     })
 }
 
@@ -1617,13 +1579,8 @@ mod tests {
                 pid: 1,
             };
             assert_eq!(
-                launch_into_instance(
-                    &target,
-                    &[PathBuf::from("a.unitypackage")],
-                    Duration::ZERO,
-                    |_| Ok(())
-                )
-                .unwrap_err(),
+                launch_into_instance(&target, &[PathBuf::from("a.unitypackage")], |_| Ok(()))
+                    .unwrap_err(),
                 TARGET_GONE
             );
         }
@@ -1668,7 +1625,6 @@ mod tests {
                 &editor,
                 &packages[..count],
                 Duration::from_secs(5),
-                Duration::ZERO,
                 |_| Ok(()),
                 &mut sent,
                 &mut retained,
@@ -1686,7 +1642,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn launches_one_after_another_and_stops_when_the_editor_keeps_running() {
+    fn editor_exit_or_timeout_never_releases_the_second_package() {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root("launch");
         let log = root.join("log.txt");
@@ -1701,40 +1657,25 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
         let packages = vec![root.join("a b.unitypackage"), root.join("c.unitypackage")];
-        let result = launch_with_editor(
-            &quick,
-            &packages,
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-            |_| Ok(()),
-        )
-        .unwrap();
+        let result =
+            launch_with_editor(&quick, &packages, Duration::from_secs(5), |_| Ok(())).unwrap();
         assert_eq!(
             result,
             LaunchResult {
-                launched: 2,
-                waiting: false
+                launched: 1,
+                waiting: true
             }
         );
         let text = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
-            vec![
-                format!("-openfile|{}", packages[0].display()),
-                format!("-openfile|{}", packages[1].display()),
-            ]
+            vec![format!("-openfile|{}", packages[0].display()),]
         );
         let slow = root.join("slow-editor");
         std::fs::write(&slow, "#!/bin/sh\nsleep 2\n").unwrap();
         std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let result = launch_with_editor(
-            &slow,
-            &packages,
-            Duration::from_millis(300),
-            Duration::from_millis(10),
-            |_| Ok(()),
-        )
-        .unwrap();
+        let result =
+            launch_with_editor(&slow, &packages, Duration::from_millis(300), |_| Ok(())).unwrap();
         assert_eq!(
             result,
             LaunchResult {

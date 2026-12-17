@@ -129,6 +129,19 @@ impl Drop for Batch {
     }
 }
 
+// Unity uses the staged filename as its Import window title and clips the right side.
+fn package_label(name: &str) -> Option<String> {
+    let safe = import::safe_file_name(name)?;
+    Some(
+        Path::new(&safe)
+            .file_stem()?
+            .to_str()?
+            .chars()
+            .take(40)
+            .collect(),
+    )
+}
+
 fn checked_path(root: &Path, package: &PreparedPackage) -> Result<PathBuf, String> {
     let path = Path::new(&package.path);
     let resolved = fs::canonicalize(path).map_err(|_| CHANGED)?;
@@ -512,6 +525,28 @@ impl Batch {
         }
     }
 
+    // Unity supplies only the package name in its callbacks. Tag just the private staged
+    // copy, never the source. The report (and therefore the UI) keeps the original name.
+    // Failures here only turn off automatic continuation, never skip the pre-send checks.
+    pub(crate) fn tag_import(&mut self, index: usize) -> Option<String> {
+        let file = &mut self.items.get_mut(index)?.file.package;
+        let original = checked_path(self.root.path(), file).ok()?;
+        let stamp = crate::mcp_api::generate_token();
+        let label = package_label(&file.name)?;
+        let dir = tempfile::Builder::new()
+            .prefix("send-")
+            .tempdir_in(self.root.path())
+            .ok()?;
+        let tagged = dir
+            .path()
+            .join(format!("{label}-VRCLibMan-{stamp}.unitypackage"));
+        let path = tagged.to_str()?.to_owned();
+        fs::rename(&original, tagged).ok()?;
+        let _ = dir.keep();
+        file.path = path;
+        Some(stamp)
+    }
+
     pub(crate) fn verify(&self, index: usize) -> Result<(), String> {
         let stop = || self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline;
         let item = self.items.get(index).ok_or(EXPIRED)?;
@@ -584,7 +619,22 @@ impl Batch {
     }
 }
 
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ImportOutcome {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+struct ImportReceipt {
+    pid: u32,
+    stamp: String,
+    outcome: Option<ImportOutcome>,
+}
+
 struct Pending {
+    receipt: Option<ImportReceipt>,
     owner: Owner,
     request_id: Option<String>,
     expires: Instant,
@@ -708,6 +758,7 @@ impl Registry {
                 expires: Instant::now() + TTL,
                 cancelled: cancelled.clone(),
                 ready: None,
+                receipt: None,
             },
         );
         Ok((id, cancelled))
@@ -780,6 +831,56 @@ impl Registry {
         }
     }
 
+    pub(crate) fn watch_import(&self, id: &str, pid: u32, stamp: String) -> Result<(), String> {
+        let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
+        let job = pending.get_mut(id).ok_or(EXPIRED)?;
+        job.receipt = Some(ImportReceipt {
+            pid,
+            stamp,
+            outcome: None,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn report_import(&self, pid: u32, stamp: &str, outcome: ImportOutcome) {
+        let Ok(mut pending) = self.0.lock() else {
+            return;
+        };
+        for job in pending.values_mut() {
+            if let Some(receipt) = &mut job.receipt
+                && receipt.pid == pid
+                && receipt.stamp == stamp
+                && receipt.outcome.is_none()
+                && job.expires > Instant::now()
+                && !job.cancelled.load(Ordering::Acquire)
+            {
+                receipt.outcome = Some(outcome);
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn import_status(&self, id: &str, next: usize) -> Result<&'static str, String> {
+        let pending = self.0.lock().map_err(|_| EXPIRED)?;
+        let job = pending.get(id).ok_or(EXPIRED)?;
+        let batch = job.ready.as_ref().ok_or(EXPIRED)?;
+        batch.check_live()?;
+        if !matches!(job.owner, Owner::Desktop(..))
+            || batch.remaining.as_ref().and_then(|ids| ids.first()) != Some(&next)
+        {
+            return Err(EXPIRED.into());
+        }
+        let Some(receipt) = &job.receipt else {
+            return Ok("manual");
+        };
+        Ok(match receipt.outcome {
+            None => "pending",
+            Some(ImportOutcome::Completed) => "completed",
+            Some(ImportOutcome::Cancelled) => "cancelled",
+            Some(ImportOutcome::Failed) => "failed",
+        })
+    }
+
     pub(crate) fn take(
         &self,
         id: &str,
@@ -794,6 +895,13 @@ impl Registry {
         }
         let batch = job.ready.as_ref().ok_or(EXPIRED)?;
         batch.check_selection(indices, confirmed)?;
+        if matches!(
+            job.receipt.as_ref().and_then(|r| r.outcome),
+            Some(ImportOutcome::Failed | ImportOutcome::Cancelled)
+        ) {
+            return Err("前の Import が完了しなかったため、残りの受け渡しを停止しました".into());
+        }
+        job.receipt = None;
         job.ready.take().ok_or_else(|| EXPIRED.to_string())
     }
 
@@ -1094,8 +1202,9 @@ fn prepare_source(
         let failed = "検査用のコピーを作れません。ファイルと空き容量を確かめてください";
         fs::create_dir_all(dest).map_err(|_| failed)?;
         let mut input = File::open(source).map_err(|_| failed)?;
+        let label = package_label(&file.name).unwrap_or_else(|| "package".into());
         let mut copy = tempfile::Builder::new()
-            .prefix("package-")
+            .prefix(&format!("{label}-"))
             .suffix(".unitypackage")
             .tempfile_in(dest)
             .map_err(|_| failed)?;
@@ -1487,6 +1596,68 @@ mod tests {
                 registry.cancel(&id, &owner);
             }
         }
+    }
+
+    #[test]
+    fn standalone_and_last_package_keep_a_recognizable_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = make_batch(dir.path(), &["Assets/first.png", "Assets/last.png"]);
+        for (i, path) in batch.paths(&[0, 1]).iter().enumerate() {
+            let leaf = path.file_name().unwrap().to_str().unwrap();
+            assert!(leaf.starts_with(&format!("{i}-")) && leaf.ends_with(".unitypackage"));
+            assert_ne!(path, &dir.path().join(format!("{i}.unitypackage")));
+        }
+        assert_eq!(
+            package_label("春服 (v2.1).unitypackage").as_deref(),
+            Some("春服 (v2.1)")
+        );
+    }
+
+    #[test]
+    fn import_receipts_match_exactly_one_send_and_never_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owner::Desktop(LaunchMode::Unity, None);
+        let registry = Registry::default();
+        let (id, _) = registry.start(owner.clone(), None).unwrap();
+        let batch = make_batch(
+            dir.path(),
+            &["Assets/a.png", "Assets/b.png", "Assets/c.png"],
+        );
+        registry.finish(id.clone(), Ok(batch)).unwrap();
+        let mut batch = registry.take(&id, &owner, &[0, 1, 2], true).unwrap();
+        let tag = batch.tag_import(0).unwrap();
+        assert!(
+            batch.paths(&[0])[0]
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with(&format!("-VRCLibMan-{tag}.unitypackage"))
+        );
+        assert!(dir.path().join("0.unitypackage").is_file());
+        assert!(!batch.names()[0].contains(&tag));
+        registry.watch_import(&id, 42, tag.clone()).unwrap();
+        batch.sending(0).unwrap();
+        registry.resume(&id, batch, &[1, 2]).unwrap();
+        assert!(registry.import_status(&id, 2).is_err());
+        registry.report_import(41, &tag, ImportOutcome::Completed);
+        registry.report_import(42, "other", ImportOutcome::Completed);
+        assert_eq!(registry.import_status(&id, 1).unwrap(), "pending");
+        registry.report_import(42, &tag, ImportOutcome::Completed);
+        registry.report_import(42, &tag, ImportOutcome::Cancelled);
+        assert_eq!(registry.import_status(&id, 1).unwrap(), "completed");
+        let mut batch = registry.take(&id, &owner, &[1, 2], true).unwrap();
+        let next = batch.tag_import(1).unwrap();
+        registry.watch_import(&id, 42, next.clone()).unwrap();
+        batch.sending(1).unwrap();
+        registry.report_import(42, &tag, ImportOutcome::Completed);
+        registry.resume(&id, batch, &[2]).unwrap();
+        assert_eq!(registry.import_status(&id, 2).unwrap(), "pending");
+        registry.report_import(42, &next, ImportOutcome::Failed);
+        assert_eq!(registry.import_status(&id, 2).unwrap(), "failed");
+        assert!(registry.take(&id, &owner, &[2], true).is_err());
+        registry.cancel(&id, &owner);
+        assert!(registry.import_status(&id, 2).is_err());
     }
 
     #[test]

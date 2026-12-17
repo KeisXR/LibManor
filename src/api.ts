@@ -689,6 +689,8 @@ export const api = {
   /** 起動中の Unity エディタの窓。2 つ以上あれば渡す先を選ばせる。 */
   unityInstances: () => call<UnityInstance[]>("unity_instances"),
   /** 準備済みの操作 ID と選択番号（0 始まり昇順）で Unity へ渡す。Unity の起動を待つときは途中で止まる。 */
+  unityImportStatus: (operationId: string, nextIndex: number) =>
+    call<"manual" | "pending" | "completed" | "cancelled" | "failed">("unity_import_status", { operationId, nextIndex }),
   launchUnityPackages: (
     operationId: string,
     indices: number[],

@@ -1838,7 +1838,6 @@ impl Destination {
             Self::Window { target, .. } => unity::launch_into_instance_tracked(
                 target,
                 &packages,
-                unity::HANDOFF_GAP,
                 verify,
                 || {
                     authorize()?;
@@ -1850,27 +1849,22 @@ impl Destination {
                 path,
                 &packages,
                 unity::HANDOFF_TIMEOUT,
-                unity::HANDOFF_GAP,
                 verify,
                 &mut sent,
                 &mut retained,
             ),
             Self::System => (|| {
-                for (index, package) in packages.iter().enumerate() {
-                    if index > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
-                    }
-                    verify(index)?;
-                    app.opener()
-                        .open_path(package.display().to_string(), None::<&str>)
-                        .map_err(|_| {
-                            "関連付けで開けませんでした。設定を確かめてください".to_string()
-                        })?;
-                    sent += 1;
-                }
+                let package = packages.first().ok_or("開くパッケージがありません")?;
+                verify(0)?;
+                app.opener()
+                    .open_path(package.display().to_string(), None::<&str>)
+                    .map_err(|_| {
+                        "関連付けで開けませんでした。設定を確かめてください".to_string()
+                    })?;
+                sent = 1;
                 Ok(unity::LaunchResult {
                     launched: sent,
-                    waiting: false,
+                    waiting: packages.len() > 1,
                 })
             })(),
         };
@@ -1887,9 +1881,20 @@ impl Destination {
     }
 }
 
+#[tauri::command(async)]
+pub fn unity_import_status(
+    view: tauri::Webview,
+    registry: State<'_, Registry>,
+    operation_id: String,
+    next_index: usize,
+) -> Result<&'static str, String> {
+    require_main(&view)?;
+    registry.import_status(&operation_id, next_index)
+}
+
 /// 取り出した Unity パッケージを先頭から順に開く。`mode` は "unity"（設定の既定 Unity で
 /// `-openfile`）か "system"（OS の関連付け）。"unity" で `target` があれば、選んだ Unity の窓へ直接渡す。
-/// Unity の起動を待つときは途中で止まり、残りは呼び直す。
+/// 1 回につき先頭の 1 件だけを渡す。完了確認後に残りを呼び直す。
 #[tauri::command]
 pub async fn launch_unity_packages(
     view: tauri::Webview,
@@ -1907,6 +1912,22 @@ pub async fn launch_unity_packages(
         let owner = Owner::Desktop(mode, target);
         let mut batch = registry.take(&operation_id, &owner, &indices, confirmed)?;
         let destination = batch.destination.clone().ok_or(DESTINATION_CHANGED)?;
+        if indices.len() > 1
+            && let Destination::Window {
+                target,
+                registered: Some(_),
+                ..
+            } = &destination
+            && {
+                let state = app.state::<AppState>();
+                db(&state)
+                    .and_then(|connection| crate::unity_bridge::enabled(&connection))
+                    .unwrap_or(false)
+            }
+            && let Some(stamp) = batch.tag_import(indices[0])
+        {
+            registry.watch_import(&operation_id, target.pid, stamp)?;
+        }
         let (_, result) = destination.send(&app, &mut batch, &indices, || Ok(()));
         if let Ok(launched) = &result
             && launched.launched < indices.len()
@@ -2501,6 +2522,12 @@ pub(crate) fn agent_import_to_unity(
         "waiting": waiting,
         "packages": &batch.names()[..sent],
     });
+    if waiting {
+        reply["remaining"] = json!(&batch.names()[sent..]);
+        reply["message"] = json!(
+            "Unity で前の処理が完了したことを利用者に確認してから、未送信の分だけを指定してください"
+        );
+    }
     if let Some(error) = error {
         reply["error"] = json!(error);
     }
