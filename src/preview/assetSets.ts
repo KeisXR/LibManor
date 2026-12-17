@@ -1,5 +1,5 @@
 // Browser-only fixtures. Desktop persistence and reconciliation live in db/asset_sets.rs.
-import type { AssetSet, SetAction, SetDiff, SetEntry, SetFolder, SetMutation } from "../assetSetTypes";
+import type { AssetSet, AvatarSetDraft, AvatarSetSelection, SetAction, SetDiff, SetEntry, SetFolder, SetMutation } from "../assetSetTypes";
 
 type Folder = SetFolder & { base: SetEntry[] };
 type Example = AssetSet & { folders: Folder[] };
@@ -8,6 +8,58 @@ let serial = 0;
 const id = () => "demo-" + ++serial;
 export const listSets = () => structuredClone([...sets.values()].sort((a,b) => b.updated - a.updated));
 export const getSet = (key: string): AssetSet => structuredClone(get(key));
+
+/** Opt-in example for the desktop review. No Unity connection or saved startup state. */
+let showReview = typeof location !== "undefined" && new URLSearchParams(location.search).get("avatarSet") === "1";
+const reviewId = "preview-spring";
+const savedDrafts = new Map<string, AvatarSetDraft>();
+
+export function queueSavedAvatar(draft: Omit<AvatarSetDraft, "id">): string {
+  const key = id();
+  savedDrafts.set(key, { ...draft, id: key });
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("avatar-set-pending"));
+  return key;
+}
+
+export function previewAvatarSets(products: { boothId: string; title: string }[]): AvatarSetDraft[] {
+  const saved = structuredClone([...savedDrafts.values()]);
+  if (!showReview) return saved;
+  const rows = [
+    ["5058077", "アバター本体", false, true],
+    ["8800101", "着せ替えでオンになる衣装", true, false],
+    ["8800102", "髪のメッシュが一致", true, false],
+    ["8800120", "使用中のテクスチャが一致", true, false],
+    ["8800103", "非表示で切り替えを確認できず", false, false],
+  ] as const;
+  return [{
+    id: reviewId, name: "マヌカ 春服", projectId: "a1b2c3d4e5f60004", projectName: "Manuka-Old",
+    avatarId: "manuka", warnings: [], unmatched: 96,
+    unmatchedByKind: { prefab: 5, controller: 5, clip: 86 },
+    items: rows.flatMap(([boothId, reason, selected, body]) => {
+      const product = products.find(p => p.boothId === boothId);
+      return product ? [{ boothId, title: product.title, reason, body, selected, files: [], evidence: [reason] }] : [];
+    }),
+    tools: [{ kind: "faceEmo", name: "FaceEmo", relation: "both", boothId: null }],
+  }, ...saved];
+}
+
+export function dismissPreviewAvatarSet(id: string) {
+  savedDrafts.delete(id);
+  if (id === reviewId) showReview = false;
+}
+
+export function createPreviewAvatarSet(selection: AvatarSetSelection, drafts: AvatarSetDraft[]): SetMutation {
+  const draft = drafts.find(d => d.id === selection.id);
+  const entries = draft?.items.filter(item => selection.boothIds.includes(item.boothId))
+    .map(({ boothId, files }) => ({ boothId, files }));
+  if (!draft || !entries?.length || entries.length !== selection.boothIds.length) throw new Error("商品を確認してください");
+  const result = changeSet({ type: "create", name: selection.name, avatarIds: selection.avatarId ? [selection.avatarId] : [] });
+  const set = get(result.id);
+  set.entries = entries;
+  set.tools = draft.tools.filter(tool => selection.toolKinds.includes(tool.kind));
+  dismissPreviewAvatarSet(selection.id);
+  return { ...result, changed: [structuredClone(set)] };
+}
 
 function get(key: string) {
   const s = sets.get(key);

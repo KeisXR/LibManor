@@ -11,7 +11,7 @@
 
 ## 方針
 
-- **プロジェクトのフォルダには原則書き込まない。** 読むのは一覧、版、パッケージの記録、`.meta` の GUID だけ（例外として、利用者が明示的に「Unity エディタ拡張を追加」を実行したときだけ `Packages/manifest.json` に同梱パッケージのローカル参照を足す）。
+- **プロジェクトのフォルダには原則書き込まない。** 利用者が同梱の Unity 拡張の追加または参照の修復を選んだ場合に限り、`Packages/manifest.json` の `app.vrclibman.unity` の参照を設定する。
 - **プロジェクトの作成・パッケージの追加と更新・バックアップ・移行はしない。** ALCOM / VCC の仕事で、複製しても価値が無い。足りないものは「ALCOM で追加する」と案内するだけにする。
 - **ALCOM に無い価値は「プロジェクト × 自分のライブラリ」。** 段階 1 だけでは ALCOM の一部の複製なので、段階 1 は段階 2 の入れ物として薄く作る。
 - **アバターへの着せ付け・配置はしない。** Modular Avatar などの領分で、失敗の責任を負えない。
@@ -129,7 +129,7 @@ CREATE INDEX unity_project_avatars_by_avatar ON unity_project_avatars(avatar_id)
 | `link_unity_project_avatar` | `projectId`, `avatarId`, `linked` | 一覧 |
 | `set_unity_project_thumbnail` | `projectId`, `sourcePath` | 専用サムネイルを保存して一覧を返す（PNG/JPEG/WebP、幅 1200px 上限、`project_thumbs`） |
 | `clear_unity_project_thumbnail` | `projectId` | 専用サムネイルを外して一覧を返す |
-| `install_unity_bridge_to_project` | `projectId` | Unity の中から使うを有効化・展開し、選んだプロジェクトの `Packages/manifest.json` に `app.vrclibman.unity` の `file:` 参照を書き足して一覧を返す |
+| `install_unity_bridge_to_project` | `projectId`, `repair?` | 連携を有効化し、同梱版を展開する。通常は未導入時だけ参照を追加する。`repair: true` で個別に確認した場合は別 OS の管理パスを現在の端末の参照に置き換える |
 | `install_unity_bridge_to_all_projects` | なし | 隠していない未導入のプロジェクトすべてへ一括で追加し、最新の一覧と追加件数・失敗一覧を返す |
 | `open_unity_project` | `projectId` | `{ alreadyOpen }`（失敗は日本語のエラー） |
 
@@ -387,10 +387,16 @@ GUID は版が変わっても、中身を書き換えても同じなので、GUI
 
 ## 段階 4: Unity のエディタ拡張
 
+**アバターからマイセットを作る**。プロジェクト詳細の「アバターからセット作成」または「マイセット → 保存済みアバターから」で、保存済みシーンと Prefab から 1 体を選べる。Unity の起動や拡張の追加は不要。未保存の変更も含める場合は「マイセット → Unity から作成」で準備手順を確認し、Unity の Hierarchy で 1 体を右クリックして「VRCLibMan → このアバターからマイセットを作る…」を実行する。[操作ガイド](asset-sets-guide.md#21-選んだアバターからマイセットを作る) と [判定方法](avatar-to-set.md) を参照。
+
+- `POST /unity/avatar-set` は下記の認証と Origin 制限を使う。1 回の本文上限は 16 KiB。最初の要求で登録プロジェクトを確認し、同じ要求 ID のデータを順番に受け取る。1 体につき最大 256 分割、参照 16,384 件、ツール情報 16 件まで。同時に 4 件まで受け付け、受信は 180 秒、確認は 15 分で期限切れになる。
+- 最終分の受信後、Rust がライブラリと照合してメイン画面へ `avatar-set-pending` を通知する。Unity 側からの送信だけではセットを作成できない。メイン画面で確認された商品のみ再照合して保存する。使用ツールは通常の一括 Import の対象から外す。
+
 Unity の中に VRCLibMan の窓（メニューの Tools > VRCLibMan）を出し、いま開いているプロジェクトに入っている商品と、まだ入っていない対応アセットを並べ、押した商品のパッケージを Import 画面に渡す。2026-11-28 に「見て取り込むまで」を作った。
 
 - `src-tauri/unity-package/app.vrclibman.unity` をアプリに同梱し、同じソースと版から [VPM 用の ZIP と一覧](updater.md#unity-エディタ拡張の-vpm-配布) も生成する。`scripts/check-release-version.mjs` がアプリと拡張の版を照合する。**[VPM 経由の導入・更新](../how-to-use.md#vpm-で導入する)** は VCC / ALCOM で行う。アプリは一覧や ZIP を取得せず、`vpm-manifest.json` を書き換えない。どの導入経路でもパッケージ名は同じで、導入済みなら直接追加の案内は出さない。
-- **同梱版**は、設定の「Unity の中から使う」をオンにするか、「プロジェクト」画面から「Unity エディタ拡張を追加」を押すと、`unity_bridge::status` がアプリのローカルデータの `unity-package/app.vrclibman.unity` へ写す（ブラウザ拡張と同じく、`package.json` を最後に置き換え、前回写したファイルのうち新しい版に無いものだけを消す。オフにしてもフォルダは消さない）。アプリから直接追加すると `Packages/manifest.json` にローカル参照を追記する。ALCOM の「ユーザーパッケージ」にこのフォルダを足して使うこともできる。
+- **同梱版**は「Unity の中から使う」がオンのときに展開する。配布版はローカルデータの `unity-package/app.vrclibman.unity`、開発版は `unity-package-dev/app.vrclibman.unity` を使う。同じ版でもスクリプトやメタファイルの内容の変更、追加、削除を検出し、前回展開したファイルだけを整理する。オフにしてもフォルダは残る。ALCOM のユーザーパッケージにもこのフォルダを指定できる。
+- **Unity 拡張の参照切れ** は別 OS の既知の管理パスが残る場合に表示する。参照先のパスにはアクセスしない。一覧の `⋯` かプロジェクト詳細から **Unity 拡張の参照を修復** を押すと、確認後にそのプロジェクトの参照を置き換える。`bridgeInstalled` は真のまま、`bridgeNeedsRepair` を立てて一括追加から外す。VPM 管理・埋め込み・独自の参照は修復対象外。変更直前にも導入状態と manifest を確かめる。別の端末とファイルを共有する場合は、絶対パスを共有できない点に注意する。
 - **通信**: 受信口 `127.0.0.1:17321` の `/unity/*`（`unity_bridge.rs`）。`/mcp/` と同じ条件（`Origin` のある要求は 403、POST だけ、設定でオン（`unity_bridge_enabled`、既定オフ）のときだけ、専用のコード `unity_bridge_token` を Bearer で。5 回続けて違えば 30 秒断る）。コードはオンのときだけアプリデータの `unity-token` に置き、拡張はそれを読む（Windows は `%APPDATA%`、Mac は `~/Library/Application Support`、Linux は XDG のデータフォルダの `app.vrclibman.desktop`）。調べる・取り出すあいだは待つので、別のスレッドで答え、同時に 1 件だけ受ける（2 件目は 409）。記録は問い合わせの種類だけ。
 - **受信口が本物かの確かめ**（`/unity/hello`）: アプリが止まっている間は、別のプロセス（別の OS ユーザーを含む）が 17321 番を先に開け、コードを盗んだり、任意のパッケージのパスを Import 画面へ渡させたりできる。そこで拡張（`Bridge.cs`）は、コードを付けた要求の前に `System.Security.Cryptography.RandomNumberGenerator` で 32 バイトの nonce を作って `POST /unity/hello` に `{"nonce":"<16 進数 64 文字>"}` を送り（Authorization なし）、返った `{"proof":"<16 進数 64 文字>"}` が `HMAC-SHA256(鍵 = unity-token の文字列のバイト列, 文 = "vrclibman-unity-server-proof-v1" || nonce の 32 バイト)` と一致するか（`HMACSHA256`、自前の定数時間の比較）を確かめ、合ったときだけコードを送る。確かめた結果は 3 秒だけ使い、接続できない・応答が読めない・401 のときに捨てる（確かめた相手が答えた 404 などでは捨てない。サムネイルの無い商品が続くたびに確かめ直すと、hello の上限 1 秒 20 回に当たってサムネイルや検索が「混み合っています」で失敗するため）。ドメインの読み直し（スクリプトの再コンパイルなど）でも static が初期化されるので確かめ直す。証明が無い・合わない、または hello が 404 などで断られたときは、コードを送らずに「127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してから「読み直す」を押してください（古い版の VRCLibMan なら、アプリを更新してください）」と出す（hello の 403 は「設定で「Unity の中から使う」をオンに」、429 / 503 は「混み合っています」。相手の本文の文は見せない）。hello の無い古いアプリは 404 を返すので、新しい拡張は使えない（アプリを更新する）。古い拡張は hello を呼ばずに今までどおり使える。受信口側の条件（Origin・POST・設定・本文 256 バイト・締め出しに数えない・1 秒 20 回まで・コードの有無を漏らさない）とラベルの決まりは `/mcp/hello` と同じ（[AI エージェント連携](mcp.md#受信口が本物かの確かめmcphello)）。拡張は応答の本文を 8 MiB までしか読まない（いちばん大きいのはプロジェクト・検索の JSON。サムネイルは 96px の PNG）。
 - **問い合わせ**: `project`（前に調べた結果と、まだ入っていない対応アセット。調べ直さない）、`scan`（調べ直してから同じもの）、`files`（商品の手元のファイルと中の Unity パッケージ。`mcp_api::product_files` と同じ場所の判定で、ライブラリかリモートの中のものだけ）、`check`（渡す前の確かめ。「Unityで開く」と同じ `commands::package_check` に、足りないものを確かめられたか（`checked`）と、確かめられなかったわけ（`uncheckedReason`: `project` は調べていない・古い・途中まで、`package` はファイルの中身をまだ索引で読んでいない）を添える。`package_needs` は知らないパッケージにも「足りないもの無し」を返すので、`unity_index_store::needs_known` で区別する。単体のファイル（画像・音声・モデルなど）は外を指さないので、プロジェクトの結果が新しければ確かめられたとする。`entries` が空のときはファイルそのもの（名前が空）として見る）、`inspect`（複数のファイルと選んだ項目を `files` でまとめて受ける。操作単位で取り出して検査し、操作 ID と検査結果を返す）、`prepare`（同じプロジェクトの操作 ID・選択番号・確認結果を検証し、選んだパッケージと SHA-256 を返す。受け渡しでプロジェクトの結果を古いとする。`cancel` で中止できる。旧形式の要求は受け付けない）、`search`（ライブラリ全体を検索する。従来の `kind` と `query` に加え、`category`（商品カテゴリのキー、未分類は `uncategorized`）、`genre`（ジャンルのキー）、`avatar`（所持アバターの ID）を任意で指定できる。全条件を適用してから件数を数え、ページを切り出す。`genres` と `avatars` の選択肢はページや検索語に依存しない。MCP の `search_library` と同じ規則（`mcp_api::search_library_page`、`search.rs`）で 1 回 50 件まで。言葉が空のときは種類ごとの一覧を返し、`offset` で続きを頼める（全件数 `total` も返す）。このプロジェクトに入っている商品には、前に調べた結果から印を添える。古い・調べていないときは添えない。打つたびに呼ばれるので、プロジェクトの一覧は読み直さず、フォルダから id を決めて索引の結果だけを読む）、`thumb`（商品の小さいサムネイル。保存してあればそれを、無ければアプリの画面と同じく BOOTH の画像サーバーから Cookie なしで取り（保存しない）、Unity が読めない webp も含めて一辺 96px の PNG にして返す。500 枚までメモリに覚える。年齢制限の商品と除外した商品は返さない。打つたびの検索を待たせないよう、受信口はほかの問い合わせとは別の枠で 1 件ずつ答える）、`open`（アプリのメイン画面を前に出し、商品かプロジェクトの画面を開く。商品は ID を確かめ、登録済みで除外していないものだけ（`extension_library::app_route`）、プロジェクトは一覧にあるものだけ。行き先はアプリが組み立て、拡張からは受け取らない）。プロジェクトは `Application.dataPath` の親のフォルダで送り、一覧（ALCOM と手で足したもの）にあるものだけ受ける。返す形は Unity の `JsonUtility` が読めるよう、省略と null を避ける（`importable_files`）。

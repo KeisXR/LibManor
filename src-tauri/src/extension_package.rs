@@ -76,6 +76,18 @@ fn valid_version(version: &str) -> bool {
         })
 }
 
+// 旧ブランチの開発版で新しいライブラリを開いても、普段のブラウザ拡張は巻き戻さない。
+fn newer_extension(installed: &str, bundled: &str) -> bool {
+    let key = |version: &str| {
+        let mut fields = [0_u32; 4];
+        for (field, part) in fields.iter_mut().zip(version.split('.')) {
+            *field = part.parse().unwrap_or_default();
+        }
+        fields
+    };
+    valid_version(installed) && valid_version(bundled) && key(installed) > key(bundled)
+}
+
 /// 拡張が自分を読み込み直すかを決めるため、`/health` で知らせる版。展開していなければ無し。
 pub fn installed_version(app: &AppHandle) -> Option<String> {
     manifest_version(&managed_dir(app).ok()?)
@@ -109,6 +121,13 @@ pub fn refresh(app: &AppHandle, uses_extension: bool) -> Result<bool, String> {
         return Ok(false);
     }
     if current.installed_version.is_none() && !uses_extension {
+        return Ok(false);
+    }
+    if cfg!(debug_assertions)
+        && let (Some(installed), Some(bundled)) =
+            (&current.installed_version, &current.bundled_version)
+        && newer_extension(installed, bundled)
+    {
         return Ok(false);
     }
     install(app)?;
@@ -324,6 +343,10 @@ mod tests {
 
     #[test]
     fn only_numeric_chrome_versions_are_accepted() {
+        assert!(newer_extension("1.1.0", "1.0.0"));
+        assert!(newer_extension("1.10", "1.9.9"));
+        assert!(!newer_extension("1.1", "1.1.0.0"));
+        assert!(!newer_extension("1.0.9", "1.1"));
         assert!(valid_version("0.8.3"));
         assert!(valid_version("1.2.3.4"));
         for bad in ["", "1.0.0-beta", "1..2", "1.2.3.4.5", "v1"] {

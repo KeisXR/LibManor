@@ -5,7 +5,9 @@ import { extractSetMetadata } from "../assetSetImport";
 import type { AssetSet, SetController, SetEntry, SetFolder, SetTarget } from "../assetSetTypes";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { SetDialogFrame } from "../components/SetDialogFrame";
+import { toolRelation } from "../components/AvatarSetReview";
 import { useUnityOpen } from "../components/UnityOpenDialog";
+import { jumpToAppLocation } from "../appSearchJump";
 import { confirmAction } from "../confirm";
 import { popoverOpensUp } from "../popoverPlacement";
 import { openProductByBoothId } from "../productNavigation";
@@ -92,6 +94,7 @@ function formatTargets(set: AssetSet, avatarMap: ReadonlyMap<string, AvatarCard>
 function formatSetSummary(set: AssetSet, avatarMap: ReadonlyMap<string, AvatarCard>): string {
   const parts = [formatTargets(set, avatarMap), `${uniqueItemCount(set)}点`];
   if (set.folders.length > 0) parts.push(`フォルダ ${set.folders.length}`);
+  if (set.tools?.length) parts.push(`使用ツール ${set.tools.length}件`);
   return parts.join(" ・ ");
 }
 
@@ -101,6 +104,7 @@ function setSearchHaystack(
   items: Record<string, ItemView>,
 ): string {
   const chunks: string[] = [set.name];
+  for (const tool of set.tools ?? []) chunks.push(tool.name);
   if (set.avatarIds.length === 0) {
     chunks.push("汎用");
   } else {
@@ -583,6 +587,7 @@ function AssetSetsListView({
   generic?: boolean;
 }) {
   const [tab, setTab] = useState<ListTab>(() => (generic ? "generic" : "all"));
+  const [showUnityGuide, setShowUnityGuide] = useState(false);
   const [avatarFilter, setAvatarFilter] = useState<string>(() => (generic ? "" : avatarId ?? ""));
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
@@ -680,15 +685,51 @@ function AssetSetsListView({
             <h1>マイセット</h1>
             <span className="count" data-testid="sets-count">{countText}</span>
           </div>
-          <button
-            type="button"
-            className="button primary as-btn-with-icon"
-            onClick={() => controller.form(createOptions)}
-          >
-            <Icon name="plus" />
-            <span>新規セット</span>
-          </button>
+          <div className="avatar-set-actions">
+            {controller.openSavedAvatars && (
+              <button type="button" className="button primary as-btn-with-icon"
+                title="Unity を起動せず、プロジェクトのシーンや Prefab から作成します。"
+                onClick={() => {
+                  setShowUnityGuide(false);
+                  controller.openSavedAvatars?.();
+                }}>
+                <Icon name="folder" />
+                <span>保存済みアバターから</span>
+              </button>
+            )}
+            <button type="button" className="button secondary as-btn-with-icon" aria-expanded={showUnityGuide}
+              onClick={() => setShowUnityGuide(visible => !visible)}>
+              <Icon name="unity" />
+              <span>Unity から作成</span>
+            </button>
+            <button
+              type="button"
+              className={controller.openSavedAvatars ? "button secondary as-btn-with-icon" : "button primary as-btn-with-icon"}
+              onClick={() => controller.form(createOptions)}
+            >
+              <Icon name="plus" />
+              <span>新規セット</span>
+            </button>
+          </div>
         </div>
+
+        {showUnityGuide && (
+          <aside className="as-section avatar-set-guide" aria-label="Unity から作成する手順">
+            <h2 className="as-section-title">開いている Unity から連携して作成する</h2>
+            <ol>
+              <li>設定で「Unity の中から使う」をオンにし、プロジェクトに VRCLibMan のエディタ拡張を追加します。</li>
+              <li>Unity の Hierarchy でアバターを右クリックし、<strong>VRCLibMan → このアバターからマイセットを作る…</strong> を選びます。</li>
+              <li>ここに開く確認画面で対象アバターと商品を確認し、作成ボタンを押します。</li>
+            </ol>
+            <div className="avatar-set-actions">
+              <button className="button secondary" onClick={() => {
+                setShowUnityGuide(false);
+                jumpToAppLocation("#/settings", "settings-unity-bridge", "settings-unity");
+              }}>Unity の設定へ</button>
+              <button className="button" onClick={() => setShowUnityGuide(false)}>閉じる</button>
+            </div>
+          </aside>
+        )}
 
         {error && (
           <div className="banner error as-inline-error" role="alert">
@@ -1632,7 +1673,8 @@ function AssetSetDetailView({
               })
             )}
             <span className="meta">
-              合計 {totalUnique}点{set.folders.length > 0 ? ` ・ 派生フォルダ ${set.folders.length}` : ""}
+              {set.tools?.length ? "商品" : "合計"} {totalUnique}点{set.folders.length > 0 ? ` ・ 派生フォルダ ${set.folders.length}` : ""}
+              {set.tools?.length ? ` ・ 使用ツール ${set.tools.length}件` : ""}
             </span>
           </div>
 
@@ -1731,6 +1773,24 @@ function AssetSetDetailView({
           </div>
         </div>
       </header>
+
+      {!!set.tools?.length && (
+        <details className="as-section avatar-set-tools">
+          <summary className="as-section-title">使用ツール <span className="count">{set.tools.length}件</span></summary>
+          <p className="meta">Unity への一括 Import には含めません。設定の内容は保存されません。</p>
+          {set.tools.map(tool => (
+            <div key={tool.kind} className="avatar-set-tool">
+              <span className="avatar-set-description">
+                <strong>{tool.name}</strong>
+                <span className="meta">{toolRelation(tool)}</span>
+              </span>
+              {tool.boothId && <button className="button secondary"
+                aria-label={`${tool.name}の商品を見る`}
+                onClick={() => void openProductByBoothId(tool.boothId!, setError)}>商品を見る</button>}
+            </div>
+          ))}
+        </details>
+      )}
 
       <section
         className={`as-section${isEditingRoot ? " is-editing" : ""}${rootDragOver ? " is-drag-over" : ""}`}

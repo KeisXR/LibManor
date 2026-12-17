@@ -23,9 +23,9 @@ export const PROJECT_KIND_LABEL: Record<UnityProject["kind"], string> = {
 /** 同梱している Unity エディタ拡張のパッケージ名（Rust の `unity_bridge::PACKAGE_NAME` と一致）。 */
 export const UNITY_BRIDGE_PACKAGE = "app.vrclibman.unity";
 
-/** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。 */
-export function hasUnityBridgePackage(project: Pick<UnityProject, "bridgeInstalled" | "packages">): boolean {
-  return project.bridgeInstalled === true || project.packages.some((item) => item.name === UNITY_BRIDGE_PACKAGE);
+/** 登録済みの参照は、修復が必要な場合も一括追加の対象から外す。 */
+export function hasUnityBridgePackage(project: Pick<UnityProject, "bridgeInstalled" | "bridgeNeedsRepair" | "packages">): boolean {
+  return project.bridgeNeedsRepair === true || project.bridgeInstalled === true || project.packages.some((item) => item.name === UNITY_BRIDGE_PACKAGE);
 }
 
 /** 名前・パス・結び付けたアバターと種類で絞る。空白区切りはすべてを含むもの。 */

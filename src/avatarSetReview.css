@@ -1,0 +1,125 @@
+/* Unity から届いた候補。長い一覧でもプロジェクト名と作成する件数を残す。 */
+.avatar-set-actions,
+.avatar-set-tool,
+.avatar-set-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.avatar-set-guide ol {
+  padding-inline-start: 1.5em;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.avatar-set-guide strong,
+.avatar-set-description strong { font-weight: 600; }
+.avatar-set-tools .meta { margin: 0; }
+.avatar-set-tool {
+  justify-content: space-between;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.set-dialog.avatar-set-review[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 94vw);
+  max-height: 92vh;
+  padding: var(--space-5);
+}
+.avatar-set-review :is(header, footer) { flex: none; }
+.avatar-set-review header { margin: 0; }
+.avatar-set-source { margin: var(--space-1) 0 var(--space-3); }
+.avatar-set-source .badge { margin-left: auto; }
+.avatar-set-saved-source { flex-basis: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.avatar-set-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  margin: calc(-1 * var(--space-1));
+}
+.avatar-set-body fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
+.avatar-set-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+}
+.avatar-set-fields .field { margin: 0; }
+.avatar-set-review .avatar-set-body input:not([type="checkbox"]) {
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 13.5px;
+  line-height: 20px;
+  background: var(--surface);
+}
+.avatar-set-review .avatar-set-body input[type="search"] { margin-top: var(--space-3); }
+.avatar-set-notice {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.avatar-set-notice p { margin: 0 0 var(--space-1); }
+.avatar-set-notice summary { font-weight: 500; cursor: pointer; }
+.avatar-set-notice[open] summary { margin-bottom: var(--space-2); }
+.avatar-set-notice strong { font-weight: 500; }
+.avatar-set-review h3,
+.avatar-set-extra > summary {
+  font-weight: 600;
+  font-size: 14px;
+  margin: 0;
+  padding: var(--space-3) 0 var(--space-2);
+}
+.avatar-set-extra { margin-top: var(--space-2); border-top: 1px solid var(--line); }
+.avatar-set-extra p { margin: 0 0 var(--space-2); }
+.avatar-set-candidates { list-style: none; margin: 0; padding: 0; }
+.avatar-set-candidates > li + li { border-top: 1px solid var(--line); }
+.avatar-set-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.avatar-set-choice:hover { background: var(--hover); }
+.avatar-set-choice input[type="checkbox"] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  cursor: inherit;
+  accent-color: var(--button);
+}
+.avatar-set-choice .thumb { flex: none; }
+.avatar-set-description {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.45;
+}
+.avatar-set-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.avatar-set-files .badge { max-width: 100%; white-space: normal; }
+.avatar-set-evidence {
+  padding: 0 0 var(--space-2) calc(24px + var(--space-3));
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.avatar-set-evidence ul { padding-inline-start: 1.5em; margin: var(--space-1) 0; }
+.avatar-set-review footer { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.avatar-set-review footer .meta { margin-right: auto; }
+.avatar-set-review [role="alert"] { margin: var(--space-3) 0 0; }
+@media (max-width: 540px) {
+  .set-dialog.avatar-set-review[open] { padding: var(--space-3); }
+  .avatar-set-fields { grid-template-columns: minmax(0, 1fr); }
+  .avatar-set-review footer .meta { width: 100%; }
+  .avatar-set-choice { gap: var(--space-2); }
+}

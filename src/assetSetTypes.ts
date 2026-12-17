@@ -1,10 +1,28 @@
-import type { AvatarCard, ItemView } from "./types";
+import type { AvatarCard, ItemView, UnityProject } from "./types";
 
 export type SetEntry = { boothId: string; files: string[] };
 export type SetFolder = { id: string; name: string; parentId: string | null; pending?: number; parentDeleted?: boolean; entries: SetEntry[] };
+export type SetTool = {
+  kind: string; name: string; relation: "both" | "target" | "output"; boothId: string | null;
+};
+export type SavedAvatar = {
+  key: string; name: string; source: string; kind: "scene" | "prefab"; active: boolean;
+};
+export type SavedAvatarList = { avatars: SavedAvatar[]; warnings: string[] };
+export type AvatarSetDraft = {
+  id: string; name: string; projectId: string; projectName: string; avatarId: string | null;
+  savedSource?: string | null;
+  items: Array<SetEntry & { title: string; selected: boolean; body: boolean; reason: string; evidence: string[]; fileHint?: string | null }>;
+  tools: SetTool[]; warnings: string[]; unmatched: number;
+  unmatchedByKind?: Partial<Record<"prefab" | "mesh" | "material" | "texture" | "clip" | "controller", number>>;
+};
+export type AvatarSetSelection = {
+  id: string; name: string; avatarId: string | null; boothIds: string[]; toolKinds: string[];
+};
 export type AssetSet = {
   id: string; name: string; avatarIds: string[]; pinned: boolean; coverPath: string | null;
   created?: number; updated: number; entries: SetEntry[]; folders: SetFolder[];
+  tools?: SetTool[];
 };
 export type SetTarget = { setId: string; folderId?: string };
 type SetFields = { name: string; avatarIds: string[] };
@@ -43,4 +61,5 @@ export interface SetController {
   form: (options?: { setId?: string; avatarId?: string }) => void;
   sync: (setId: string, folderId: string) => void;
   openUnityImport?: (set: AssetSet) => void;
+  openSavedAvatars?: (project?: UnityProject) => void;
 }

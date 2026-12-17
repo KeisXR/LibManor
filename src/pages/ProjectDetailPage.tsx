@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseProjectThumbnail, onUnityIndexChanged, revealInFolder } from "../api";
+import { useAssetSets } from "../assetSets";
 import { useShell } from "../App";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
@@ -32,6 +33,7 @@ const SUGGESTION_PAGE = 30;
 
 /** プロジェクトの詳細（docs/unity-projects.md の段階 2）。入っている商品を GUID の一致で見せる。読むだけ。 */
 export function ProjectDetailPage({ id }: { id: string }) {
+  const openSavedAvatars = useAssetSets()?.openSavedAvatars;
   const { fail, notify, progressBoard } = useShell();
   const { list, apply } = useUnityProjects();
   const bgSync = backgroundSyncProgress(progressBoard);
@@ -370,6 +372,9 @@ export function ProjectDetailPage({ id }: { id: string }) {
         </div>
         {project && (
           <div className="button-row">
+            {openSavedAvatars && project.state === "ok" && project.kind !== "world" && (
+              <button className="button secondary" type="button" onClick={() => openSavedAvatars(project)}>アバターからセット作成</button>
+            )}
             <button className="button primary" type="button" disabled={!canOpenProject(project) || opening === project.id} onClick={() => void open(project)}>
               {project.running === "open" ? "開いています" : "開く"}
             </button>
@@ -403,7 +408,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
             ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（再確認が必要です）" : ""}`
             : "読み込んでいます…"}
       </p>
-      {!bridgeHintDismissed && project && project.state === "ok" && !hasUnityBridgePackage(project) && (
+      {!bridgeHintDismissed && project && project.state === "ok" && (project.bridgeNeedsRepair || !hasUnityBridgePackage(project)) && (
         <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} onDismiss={dismissBridgeHint} />
       )}
       {error && <p className="note note-strong">{error}</p>}

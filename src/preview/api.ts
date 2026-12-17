@@ -1,5 +1,5 @@
-import { changeSet, getSet, listSets, setDiff } from "./assetSets";
-import type { SetAction } from "../assetSetTypes";
+import { changeSet, createPreviewAvatarSet, dismissPreviewAvatarSet, getSet, listSets, previewAvatarSets, setDiff } from "./assetSets";
+import type { AvatarSetSelection, SetAction } from "../assetSetTypes";
 import { previewBrowserState, previewBrowserPanelSnapshot, previewBrowserAction, previewSaveBookmark, previewDeleteBookmark, previewOpenBrowser, previewCloseBrowser } from "./browser";
 import extensionManifest from "../../extension/manifest.json";
 import { previewListDirectory, previewListZip, previewPrepareUnityPackages, previewUnityPackages } from "./files";
@@ -2230,6 +2230,9 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
   if (projectSync) return projectSync.value as T;
   switch (command) {
     case "list_asset_sets": return listSets() as T;
+    case "pending_avatar_sets": return previewAvatarSets(activeProducts()) as T;
+    case "dismiss_avatar_set": return dismissPreviewAvatarSet(String(args.id)) as T;
+    case "create_avatar_set": return createPreviewAvatarSet(args.selection as AvatarSetSelection, previewAvatarSets(activeProducts())) as T;
     case "change_asset_set": return changeSet(args.action as SetAction) as T;
     case "asset_set_diff": return setDiff(String(args.setId), String(args.folderId)) as T;
     case "asset_set_items": {

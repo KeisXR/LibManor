@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
 import { useShell } from "../App";
-import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
+import { UnityBridgePrompt, repairUnityBridge, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
 import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
@@ -117,7 +117,7 @@ export function ProjectsPage() {
     () => visibleOk.filter((project) => !hasUnityBridgePackage(project)),
     [visibleOk],
   );
-  const installedBridgeCount = visibleOk.length - uninstalledBridge.length;
+  const installedBridgeCount = visibleOk.filter((project) => hasUnityBridgePackage(project) && !project.bridgeNeedsRepair).length;
   const showBridgeBanner = !bridgeHintDismissed && uninstalledBridge.length > 0;
 
   const dismissBridgeHint = () => {
@@ -166,6 +166,9 @@ export function ProjectsPage() {
     });
 
   const installBridge = async (project: UnityProject) => {
+    if (project.bridgeNeedsRepair) {
+      return run(project.id, () => repairUnityBridge(project, apply, notify));
+    }
     if (
       !(await confirmAction(
         `「${project.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
@@ -216,7 +219,7 @@ export function ProjectsPage() {
       <div className="page-head">
         <div>
           <h1>プロジェクト</h1>
-          <p>ALCOM や VCC のプロジェクトを、アバターと結び付けて開けます。原則読み取り専用で、エディタ拡張の追加を選んだときだけ参照を足します。</p>
+          <p>ALCOM や VCC のプロジェクトを、アバターと結び付けて開けます。原則読み取り専用で、エディタ拡張の追加・修復を選んだときだけ参照を変更します。</p>
         </div>
         <div className="button-row">
           <button className="button secondary" type="button" onClick={reload} disabled={loading}>
@@ -504,6 +507,9 @@ function ProjectEntry({
   const thumb = resolveProjectThumb(project, avatarsById);
   const hasCustomThumb = Boolean(project.thumbnailPath);
   const canInspect = project.state === "ok";
+  const repairBadge = canInspect && project.bridgeNeedsRepair && (
+    <span className="badge attention">Unity 拡張の参照切れ</span>
+  );
 
   useEffect(() => {
     if (!menuOpen) setLinkPickerOpen(false);
@@ -626,7 +632,7 @@ function ProjectEntry({
               サムネイルを外す
             </button>
           )}
-          {canInspect && !hasUnityBridgePackage(project) && (
+          {canInspect && (project.bridgeNeedsRepair || !hasUnityBridgePackage(project)) && (
             <button
               type="button"
               role="menuitem"
@@ -636,7 +642,7 @@ function ProjectEntry({
                 onInstallBridge();
               }}
             >
-              Unity エディタ拡張を追加
+              {project.bridgeNeedsRepair ? "Unity 拡張の参照を修復" : "Unity エディタ拡張を追加"}
             </button>
           )}
           <div className="project-menu-sep" role="separator" />
@@ -742,8 +748,9 @@ function ProjectEntry({
             {project.state === "ok" && <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>}
           </div>
           <p className="meta project-meta">{metaParts.join("・")}</p>
-          {(project.source !== "alcom" || project.hidden) && (
+          {(project.source !== "alcom" || project.hidden || repairBadge) && (
             <div className="project-flags">
+              {repairBadge}
               {project.source !== "alcom" && (
                 <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
               )}
@@ -790,6 +797,7 @@ function ProjectEntry({
             <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
           )}
           {project.hidden && <span className="badge">隠しています</span>}
+          {repairBadge}
           {avatarChips}
         </div>
         <p className="meta project-meta">{metaParts.join("・")}</p>

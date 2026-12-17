@@ -3,7 +3,7 @@
 //! - 一覧は ALCOM / VCC の `settings.json` の `userProjects` と、利用者が手で足したフォルダ。
 //!   ALCOM の一覧は DB に写さず、毎回読む。
 //! - プロジェクトのフォルダは読むだけ。`ProjectSettings/ProjectVersion.txt` と
-//!   `Packages/vpm-manifest.json` のほかは開かない。
+//!   `Packages` のパッケージ情報だけを読む。外部の `file:` 参照先は開かない。
 //! - 開くのは、プロジェクトの版とちょうど同じ版の Unity だけ。違う版で開くと Unity が
 //!   プロジェクトを変換し、元に戻せないため。
 //! - プロジェクトの名前とパスはログに書かない。
@@ -103,6 +103,8 @@ pub(crate) struct UnityProject {
     pub installed_count: Option<u32>,
     /// このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。
     pub bridge_installed: bool,
+    /// 別の OS のローカル参照。導入済みのまま扱い、一括追加では書き換えない。
+    pub bridge_needs_repair: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -252,15 +254,55 @@ pub(crate) struct ProjectFacts {
     pub kind: &'static str,
     pub packages: Vec<VpmPackage>,
     pub modified: Option<i64>,
-    pub bridge_installed: bool,
+    pub bridge: BridgeInstallation,
 }
 
-/// このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。
-/// `vpm-manifest.json`・`Packages/app.vrclibman.unity/package.json`・`Packages/manifest.json` のいずれかにあれば真。
-pub(crate) fn has_bridge_package(path: &Path, packages: &[VpmPackage]) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeInstallation {
+    Missing,
+    Present,
+    ForeignReference,
+}
+
+/// 管理下の既知の絶対パスだけを対象とする。任意の file: パスや共有先を読みに行かない。
+pub(crate) fn foreign_bridge_reference(reference: &str, os: Os) -> bool {
+    use crate::unity_bridge::{DEV_PACKAGE_FOLDER, PACKAGE_FOLDER, PACKAGE_NAME};
+    let Some(path) = reference.strip_prefix("file:") else {
+        return false;
+    };
+    let path = path.trim_end_matches('/');
+    let Some((base, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some((base, folder)) = base.rsplit_once('/') else {
+        return false;
+    };
+    if name != PACKAGE_NAME
+        || !matches!(folder, PACKAGE_FOLDER | DEV_PACKAGE_FOLDER)
+        || path.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return false;
+    }
+    let Some(base) = base.strip_suffix("/app.vrclibman.desktop") else {
+        return false;
+    };
+    if base.starts_with("/Users/") && base.ends_with("/Library/Application Support") {
+        os != Os::Macos
+    } else if base.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && base.get(1..3) == Some(":/")
+        && base.ends_with("/AppData/Local")
+    {
+        os != Os::Windows
+    } else {
+        base.starts_with("/home/") && base.ends_with("/.local/share") && os != Os::Linux
+    }
+}
+
+fn bridge_installation(path: &Path, vpm: Option<&str>) -> BridgeInstallation {
+    use BridgeInstallation::*;
     let name = crate::unity_bridge::PACKAGE_NAME;
-    if packages.iter().any(|package| package.name == name) {
-        return true;
+    if vpm.is_some_and(|json| vpm_has_bridge(json).unwrap_or(false)) {
+        return Present;
     }
     if path
         .join("Packages")
@@ -268,18 +310,37 @@ pub(crate) fn has_bridge_package(path: &Path, packages: &[VpmPackage]) -> bool {
         .join("package.json")
         .is_file()
     {
-        return true;
+        return Present;
     }
-    std::fs::read_to_string(path.join(UPM_MANIFEST))
+    let reference = std::fs::read_to_string(path.join(UPM_MANIFEST))
         .ok()
         .and_then(|json| serde_json::from_str::<serde_json::Value>(strip_bom(&json)).ok())
-        .and_then(|value| {
-            value
-                .get("dependencies")
-                .and_then(|deps| deps.as_object())
-                .map(|deps| deps.contains_key(name))
-        })
-        .unwrap_or(false)
+        .and_then(|root| root.get("dependencies")?.get(name).cloned());
+    match reference {
+        None => Missing,
+        Some(serde_json::Value::String(value))
+            if foreign_bridge_reference(&value, Os::current()) =>
+        {
+            ForeignReference
+        }
+        Some(_) => Present,
+    }
+}
+
+/// locked にまだ現れていない追加直後の VPM 依存も保護する。
+pub(crate) fn vpm_has_bridge(json: &str) -> Option<bool> {
+    let value = serde_json::from_str::<serde_json::Value>(strip_bom(json)).ok()?;
+    let root = value.as_object()?;
+    for key in ["locked", "dependencies"] {
+        if let Some(section) = root.get(key)
+            && section
+                .as_object()?
+                .contains_key(crate::unity_bridge::PACKAGE_NAME)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// フォルダを読む。プロジェクトの形でなければ `None`。
@@ -291,10 +352,12 @@ pub(crate) fn read_project(path: &Path) -> Option<ProjectFacts> {
         .ok()
         .and_then(|text| parse_project_version(&text))
         .unwrap_or_default();
-    let (kind, packages) = std::fs::read_to_string(path.join(VPM_MANIFEST))
-        .map(|json| parse_vpm_manifest(&json))
+    let vpm = std::fs::read_to_string(path.join(VPM_MANIFEST)).ok();
+    let (kind, packages) = vpm
+        .as_deref()
+        .map(parse_vpm_manifest)
         .unwrap_or(("unknown", Vec::new()));
-    let bridge_installed = has_bridge_package(path, &packages);
+    let bridge = bridge_installation(path, vpm.as_deref());
     let modified = std::fs::metadata(path.join("Assets"))
         .and_then(|meta| meta.modified())
         .ok()
@@ -305,7 +368,7 @@ pub(crate) fn read_project(path: &Path) -> Option<ProjectFacts> {
         kind,
         packages,
         modified,
-        bridge_installed,
+        bridge,
     })
 }
 
@@ -504,7 +567,10 @@ pub(crate) fn build_list(
                     .get(id.as_str())
                     .and_then(|(_, source)| (*source).clone()),
                 installed_count: None,
-                bridge_installed: facts.is_some_and(|facts| facts.bridge_installed),
+                bridge_installed: facts
+                    .is_some_and(|facts| facts.bridge != BridgeInstallation::Missing),
+                bridge_needs_repair: facts
+                    .is_some_and(|facts| facts.bridge == BridgeInstallation::ForeignReference),
                 version,
             }
         })
@@ -873,6 +939,7 @@ mod tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         };
         let editors = vec![editor("2022.3.6f1"), editor("2022.3.22f1")];
         assert_eq!(
@@ -920,6 +987,7 @@ mod tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         };
         let list = || {
             vec![
@@ -1108,7 +1176,10 @@ mod tests {
             "2022.3.22f1",
             Some(r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"}}}"#),
         );
-        assert!(!read_project(&plain).unwrap().bridge_installed);
+        assert_eq!(
+            read_project(&plain).unwrap().bridge,
+            BridgeInstallation::Missing
+        );
 
         let via_vpm = make_project(
             root.path(),
@@ -1118,7 +1189,10 @@ mod tests {
                 r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"},"app.vrclibman.unity":{"version":"0.9.3"}}}"#,
             ),
         );
-        assert!(read_project(&via_vpm).unwrap().bridge_installed);
+        assert_eq!(
+            read_project(&via_vpm).unwrap().bridge,
+            BridgeInstallation::Present
+        );
 
         let via_folder = make_project(root.path(), "ViaFolder", "2022.3.22f1", None);
         std::fs::create_dir_all(via_folder.join("Packages/app.vrclibman.unity")).unwrap();
@@ -1127,7 +1201,10 @@ mod tests {
             r#"{"name":"app.vrclibman.unity","version":"0.9.3"}"#,
         )
         .unwrap();
-        assert!(read_project(&via_folder).unwrap().bridge_installed);
+        assert_eq!(
+            read_project(&via_folder).unwrap().bridge,
+            BridgeInstallation::Present
+        );
 
         let via_upm = make_project(root.path(), "ViaUpm", "2022.3.22f1", None);
         std::fs::create_dir_all(via_upm.join("Packages")).unwrap();
@@ -1136,6 +1213,38 @@ mod tests {
             r#"{"dependencies":{"app.vrclibman.unity":"file:C:/example"}}"#,
         )
         .unwrap();
-        assert!(read_project(&via_upm).unwrap().bridge_installed);
+        assert_eq!(
+            read_project(&via_upm).unwrap().bridge,
+            BridgeInstallation::Present
+        );
+        let mac = "file:/Users/kei/Library/Application Support/app.vrclibman.desktop/unity-package/app.vrclibman.unity";
+        let win = "file:C:/Users/kei/AppData/Local/app.vrclibman.desktop/unity-package-dev/app.vrclibman.unity";
+        assert!(foreign_bridge_reference(mac, Os::Windows));
+        assert!(!foreign_bridge_reference(mac, Os::Macos));
+        assert!(foreign_bridge_reference(win, Os::Macos));
+        assert!(!foreign_bridge_reference(win, Os::Windows));
+        assert!(!foreign_bridge_reference(
+            &mac.replace("/kei/", "/../"),
+            Os::Windows
+        ));
+        let reference = if cfg!(target_os = "macos") { win } else { mac };
+        std::fs::write(
+            via_upm.join(UPM_MANIFEST),
+            format!(r#"{{"dependencies":{{"app.vrclibman.unity":"{reference}"}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            read_project(&via_upm).unwrap().bridge,
+            BridgeInstallation::ForeignReference
+        );
+        std::fs::write(
+            via_upm.join(VPM_MANIFEST),
+            r#"{"locked":{},"dependencies":{"app.vrclibman.unity":{"version":"1.1.0"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_project(&via_upm).unwrap().bridge,
+            BridgeInstallation::Present
+        );
     }
 }

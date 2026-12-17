@@ -1,4 +1,4 @@
-import type { AssetSet, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
+import type { AssetSet, AvatarSetDraft, AvatarSetSelection, SavedAvatarList, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { readWithTimeout } from "./ipcRecovery";
 import { createPanelReporter } from "./panelReporter";
@@ -396,6 +396,12 @@ export function listenProgress(onProgress: (progress: JobProgress) => void): Pro
 
 export const api = {
   assetSets: () => call<AssetSet[]>("list_asset_sets"),
+  pendingAvatarSets: () => call<AvatarSetDraft[]>("pending_avatar_sets"),
+  listSavedAvatars: (projectId: string) => call<SavedAvatarList>("list_saved_avatars", { projectId }),
+  prepareSavedAvatarSet: (projectId: string, avatarKey: string) =>
+    call<string>("prepare_saved_avatar_set", { projectId, avatarKey }),
+  createAvatarSet: (selection: AvatarSetSelection) => call<SetMutation>("create_avatar_set", { selection }),
+  dismissAvatarSet: (id: string) => call<void>("dismiss_avatar_set", { id }),
   assetSetItems: (ids: string[]) => call<ItemView[]>("asset_set_items", { ids }),
   assetSetDiff: (setId: string, folderId: string) => call<SetDiff>("asset_set_diff", { setId, folderId }),
   changeAssetSet: (action: SetAction) => call<SetMutation>("change_asset_set", { action }),
@@ -735,9 +741,9 @@ export const api = {
     call<UnityProjectList>("set_unity_project_thumbnail", { projectId, sourcePath }),
   clearUnityProjectThumbnail: (projectId: string) =>
     call<UnityProjectList>("clear_unity_project_thumbnail", { projectId }),
-  /** 同梱の Unity エディタ拡張を有効化し、プロジェクトの Packages/manifest.json に直接追加する。 */
-  installUnityBridgeToProject: (projectId: string) =>
-    call<UnityProjectList>("install_unity_bridge_to_project", { projectId }),
+  /** 同梱の Unity エディタ拡張を有効化し、参照を追加する。修復を確認したときだけ既存の参照を更新する。 */
+  installUnityBridgeToProject: (projectId: string, repair = false) =>
+    call<UnityProjectList>("install_unity_bridge_to_project", repair ? { projectId, repair } : { projectId }),
   /** 隠していない未導入のプロジェクトすべてに Unity エディタ拡張を一括追加する。 */
   installUnityBridgeToAllProjects: () =>
     call<BulkInstallBridgeResult>("install_unity_bridge_to_all_projects"),

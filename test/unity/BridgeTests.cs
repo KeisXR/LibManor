@@ -266,6 +266,8 @@ namespace VRCLibMan.Editor
                 AssertDisposableTestProject(true);
                 RunUnitChecks();
                 Log("Phase 0 unit checks passed: " + Checks);
+                AvatarSetTests.Run(Check);
+                Log("Avatar set checks passed: " + Checks);
                 StartPhase1TextRoundTrip();
             }
             catch (Exception e)
@@ -274,8 +276,26 @@ namespace VRCLibMan.Editor
             }
         }
 
+        static class SdkPanelFixture
+        {
+            public static UnityEngine.Object window;
+        }
+
         static void RunUnitChecks()
         {
+            Check(!ProjectThumbnail.HasSdkWindow(typeof(SdkPanelFixture)), "Skip SDK lookup while the panel is closed");
+            SdkPanelFixture.window = new GameObject("Panel lifetime");
+            try
+            {
+                Check(ProjectThumbnail.HasSdkWindow(typeof(SdkPanelFixture)), "Allow SDK lookup with a live window");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(SdkPanelFixture.window);
+            }
+            Check(!ProjectThumbnail.HasSdkWindow(typeof(SdkPanelFixture)), "Skip destroyed SDK windows before deferred hooks");
+            SdkPanelFixture.window = null;
+
             var request = Guid.NewGuid().ToString("N");
             var operation = Guid.NewGuid().ToString("N");
             var inspect = new InspectReply

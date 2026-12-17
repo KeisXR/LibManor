@@ -1791,6 +1791,7 @@ mod tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         };
         let value =
             unity_project_reply(&connection, &project, &contents, &["8104".into()]).unwrap();

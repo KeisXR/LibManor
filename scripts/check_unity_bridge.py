@@ -82,11 +82,14 @@ def prepare_project(root):
         built.extractall(package)
     # Compile the test alongside the internal editor types, only in this throwaway copy.
     tests = build_vpm.ROOT / "test/unity"
-    shutil.copyfile(tests / "BridgeTests.cs", package / "Editor/BridgeTests.cs")
+    for source in ("BridgeTests.cs", "AvatarSetTests.cs"):
+        shutil.copyfile(tests / source, package / "Editor" / source)
     (project / "Assets").mkdir()
+    # Serialized stand-ins for optional avatar packages. No dependencies on the user's project.
+    shutil.copytree(tests / "AvatarFixtures", project / "Assets/AvatarFixtures")
     (project / "ProjectSettings").mkdir()
     (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n")
-    modules = {"com.unity.modules." + name: "1.0.0" for name in ("imageconversion", "imgui", "jsonserialize")}
+    modules = {"com.unity.modules." + name: "1.0.0" for name in ("animation", "imageconversion", "imgui", "jsonserialize")}
     (project / "Packages/manifest.json").write_text(json.dumps({"dependencies": modules}))
     (project / "Assets/VRCLibManFixture.txt").write_text("VRCLibMan import test")
     write_fixture_sources(project)
