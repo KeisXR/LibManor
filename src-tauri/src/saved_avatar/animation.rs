@@ -107,7 +107,7 @@ enum Node {
     Controller,
     Machine,
     State,
-    Edge,
+    Edge(i64),
     Motion,
 }
 
@@ -154,6 +154,34 @@ impl Graph {
                 id = doc.id;
             }
         }
+        // Exit の遷移は子ではなく親のマシンに記録される。子の入口に着いただけではたどらない。
+        let mut owners = HashMap::new();
+        let mut exits = HashMap::new();
+        for (&machine, &(class, body)) in &nodes {
+            if class != 1107 {
+                continue;
+            }
+            for item in items(body, "m_ChildStates") {
+                let (state, source) = reference(field(item, "m_State").unwrap_or(""));
+                if state != 0 && source.is_empty() && owners.insert(state, machine).is_some() {
+                    self.result.incomplete = true;
+                    return;
+                }
+            }
+            for pair in items(body, "m_StateMachineTransitions") {
+                let (child, source) = reference(field(pair, "first").unwrap_or(""));
+                if child != 0 && source.is_empty() && exits.insert(child, (machine, pair)).is_some()
+                {
+                    self.result.incomplete = true;
+                    return;
+                }
+            }
+            if exits.len() + owners.len() > MAX_NODES {
+                self.result.incomplete = true;
+                return;
+            }
+        }
+        let mut exited = HashSet::new();
         let mut pending = VecDeque::from([(id, start)]);
         let mut visited = HashSet::new();
         while let Some((id, kind)) = pending.pop_front() {
@@ -209,15 +237,23 @@ impl Graph {
                     follow(field(body, "m_DefaultState").unwrap_or(""), Node::State);
                     for key in ["m_AnyStateTransitions", "m_EntryTransitions"] {
                         for edge in items(body, key) {
-                            follow(edge, Node::Edge);
+                            follow(edge, Node::Edge(id));
                         }
                     }
                 }
-                (Node::Edge, 1101 | 1109) => {
-                    if ["m_Mute", "m_IsExit"]
-                        .iter()
-                        .all(|key| field(body, key).is_none_or(|v| v == "0"))
-                    {
+                (Node::Edge(owner), 1101 | 1109) => {
+                    if field(body, "m_Mute").is_some_and(|v| v != "0") {
+                        continue;
+                    }
+                    if field(body, "m_IsExit").is_some_and(|v| v != "0") {
+                        if exited.insert(owner)
+                            && let Some(&(parent, pair)) = exits.get(&owner)
+                        {
+                            for edge in items(pair, "second") {
+                                follow(edge, Node::Edge(parent));
+                            }
+                        }
+                    } else {
                         follow(field(body, "m_DstState").unwrap_or(""), Node::State);
                         follow(
                             field(body, "m_DstStateMachine").unwrap_or(""),
@@ -228,7 +264,7 @@ impl Graph {
                 (Node::State, 1102) => {
                     follow(field(body, "m_Motion").unwrap_or(""), Node::Motion);
                     for edge in items(body, "m_Transitions") {
-                        follow(edge, Node::Edge);
+                        follow(edge, Node::Edge(owners.get(&id).copied().unwrap_or(0)));
                     }
                 }
                 (Node::Motion, 206) => {
@@ -470,6 +506,77 @@ BlendTree:
         assert_eq!(result.enabled, ["Outfit/衣装"]);
         assert_eq!(result.renderers, [("Body".into(), 137)]);
         assert_eq!(result.materials, [("Body".into(), MAT.into())]);
+    }
+
+    #[test]
+    fn nested_exit_follows_only_reachable_unmuted_machine_transitions() {
+        let controller = format!(
+            "{START}{}",
+            r#"  m_StateMachineTransitions:
+  - first: {fileID: 11}
+    second:
+    - {fileID: 31}
+--- !u!1102 &1
+AnimatorState:
+  m_Transitions:
+  - {fileID: 20}
+--- !u!1101 &20
+AnimatorStateTransition:
+  m_DstStateMachine: {fileID: 12}
+--- !u!1107 &11
+AnimatorStateMachine:
+  m_StateMachineTransitions:
+  - first: {fileID: 12}
+    second:
+    - {fileID: 30}
+--- !u!1107 &12
+AnimatorStateMachine:
+  m_ChildStates:
+  - serializedVersion: 1
+    m_State: {fileID: 3}
+  m_DefaultState: {fileID: 3}
+--- !u!1102 &3
+AnimatorState:
+  m_Transitions:
+  - {fileID: 21}
+--- !u!1101 &21
+AnimatorStateTransition:
+  m_IsExit: 1
+  m_Mute: 0
+--- !u!1109 &30
+AnimatorTransition:
+  m_IsExit: 1
+--- !u!1109 &31
+AnimatorTransition:
+  m_DstState: {fileID: 2}
+  m_Mute: 0
+--- !u!1102 &2
+AnimatorState:
+  m_Motion: {fileID: 7400000, guid: 22222222222222222222222222222222, type: 2}
+"#
+        );
+        let inspect = |text: &str| {
+            run(
+                CONTROLLER,
+                &[
+                    (CONTROLLER, "A.controller", text),
+                    (CLIP, "C.anim", CLIP_DATA),
+                ],
+            )
+        };
+        let result = inspect(&controller);
+        assert!(!result.incomplete);
+        assert_eq!(result.enabled, ["Outfit/衣装"]);
+        assert_eq!(result.materials, [("Body".into(), MAT.into())]);
+        for muted in [
+            controller.replacen("m_Mute: 0", "m_Mute: 1", 1),
+            controller.replace(
+                "m_DstState: {fileID: 2}\n  m_Mute: 0",
+                "m_DstState: {fileID: 2}\n  m_Mute: 1",
+            ),
+        ] {
+            assert!(inspect(&muted).clips.is_empty());
+        }
     }
 
     #[test]

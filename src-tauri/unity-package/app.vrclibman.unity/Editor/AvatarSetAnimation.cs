@@ -159,14 +159,47 @@ namespace VRCLibMan.Editor
         {
             var visited = new HashSet<Object>();
             var pending = new Stack<Object>();
-            void Follow(AnimatorTransitionBase edge)
+            // Exit の次の遷移は親マシンが持つ。所属だけを先に調べ、到達した Exit で初めて展開する。
+            var owners = new Dictionary<Object, AnimatorStateMachine>();
+            var machines = new Stack<AnimatorStateMachine>();
+            foreach (var layer in controller.layers)
+                if (layer.syncedLayerIndex < 0 && layer.stateMachine)
+                {
+                    pending.Push(layer.stateMachine);
+                    machines.Push(layer.stateMachine);
+                }
+            var indexed = new HashSet<AnimatorStateMachine>();
+            while (machines.Count > 0)
             {
-                if (!edge || edge.mute || edge.isExit) return;
+                var current = machines.Pop();
+                if (!indexed.Add(current)) continue;
+                foreach (var child in current.states)
+                    if (child.state) owners[child.state] = current;
+                foreach (var child in current.stateMachines)
+                    if (child.stateMachine)
+                    {
+                        owners[child.stateMachine] = current;
+                        machines.Push(child.stateMachine);
+                    }
+            }
+            var exited = new HashSet<AnimatorStateMachine>();
+            void Follow(AnimatorTransitionBase edge, AnimatorStateMachine owner)
+            {
+                if (!edge || edge.mute) return;
+                if (edge.isExit)
+                {
+                    if (!owner || !exited.Add(owner) || !owners.TryGetValue(owner, out var parent)) return;
+                    foreach (var next in parent.GetStateMachineTransitions(owner))
+                    {
+                        if (!next) continue;
+                        owners[next] = parent;
+                        pending.Push(next);
+                    }
+                    return;
+                }
                 if (edge.destinationState) pending.Push(edge.destinationState);
                 if (edge.destinationStateMachine) pending.Push(edge.destinationStateMachine);
             }
-            foreach (var layer in controller.layers)
-                if (layer.syncedLayerIndex < 0 && layer.stateMachine) pending.Push(layer.stateMachine);
             while (pending.Count > 0)
             {
                 var node = pending.Pop();
@@ -174,13 +207,15 @@ namespace VRCLibMan.Editor
                 if (node is AnimatorStateMachine machine)
                 {
                     pending.Push(machine.defaultState);
-                    foreach (var edge in machine.anyStateTransitions) Follow(edge);
-                    foreach (var edge in machine.entryTransitions) Follow(edge);
+                    foreach (var edge in machine.anyStateTransitions) Follow(edge, machine);
+                    foreach (var edge in machine.entryTransitions) Follow(edge, machine);
                 }
+                else if (node is AnimatorTransition exit) Follow(exit, owners[exit]);
                 else if (node is AnimatorState state)
                 {
                     pending.Push(state.motion);
-                    foreach (var edge in state.transitions) Follow(edge);
+                    owners.TryGetValue(state, out var owner);
+                    foreach (var edge in state.transitions) Follow(edge, owner);
                 }
                 else if (node is BlendTree tree)
                     foreach (var child in tree.children) pending.Push(child.motion);
