@@ -16,6 +16,9 @@ const BAD: &str = "アバターの撮影情報を確認できません。一覧�
 const OFFLINE: &str = "Unity 拡張を有効にして、対象のシーンを開き、保存してからお試しください";
 const STORE: &str = "アバターの画像を保存できませんでした";
 const HOLD: Duration = Duration::from_secs(60);
+// A slow queue can outlive presence. Remember explicit retakes across a fresh
+// query, without authorizing offline uploads or keeping the avatar online.
+const RETAKE_HOLD: Duration = Duration::from_secs(15 * 60);
 const EVENT: &str = "avatar-portrait-changed";
 
 #[derive(Serialize, Debug)]
@@ -260,8 +263,9 @@ pub(crate) fn manual(
     let mut live = registry.live.lock().map_err(|_| BAD)?;
     if let Some(image) = image {
         store(base, project, &id, &image, None)?;
-        if let Some(row) = live.get_mut(&id).filter(|r| active(r, project)) {
+        if let Some(row) = live.get_mut(&id).filter(|r| r.project == project) {
             row.requested = false;
+            row.awaiting = false;
         }
     } else if let Some(previous) = pictures(base, project, &id)?.manual {
         fs::remove_file(previous).map_err(|_| STORE)?;
@@ -358,7 +362,10 @@ fn plan(
     if targets.len() > 128 {
         return Err(BAD.into());
     }
-    live.retain(|_, row| row.seen.elapsed() < HOLD);
+    live.retain(|_, row| {
+        let age = row.seen.elapsed();
+        age < HOLD || (row.requested && age < RETAKE_HOLD)
+    });
     let mut unique = HashSet::new();
     let mut jobs = vec![];
     for target in targets {
@@ -374,7 +381,7 @@ fn plan(
     for (index, (id, images)) in jobs.into_iter().enumerate() {
         let revision = &targets[index].revision;
         let old = live.get(&id);
-        connected |= old.is_none();
+        connected |= old.is_none_or(|row| !active(row, project));
         let requested = old.is_some_and(|row| row.requested) && images.manual.is_none();
         let awaiting = requested
             || (images.manual.is_none()
@@ -534,6 +541,30 @@ mod tests {
         );
         assert!(plan(base, PROJECT, &mut live, &[target(1, V1)]).unwrap().0 == vec![0]);
         live.get_mut(&id).unwrap().seen -= HOLD;
+        assert!(expected(&mut live, PROJECT, &id, V1).is_err());
+    }
+
+    #[test]
+    fn retake_survives_a_slow_queue_but_still_requires_a_fresh_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let id = target(1, V1).id(PROJECT).unwrap();
+        let mut live = HashMap::new();
+        store(base, PROJECT, &id, &image(1), Some(V1)).unwrap();
+        let refresh =
+            |live: &mut HashMap<String, Live>| plan(base, PROJECT, live, &[target(1, V1)]).unwrap();
+        assert_eq!(refresh(&mut live), (vec![], true));
+        live.get_mut(&id).unwrap().requested = true;
+        assert_eq!(refresh(&mut live), (vec![0], false));
+        live.get_mut(&id).unwrap().seen -= HOLD;
+        plan(base, PROJECT, &mut live, &[target(2, V1)]).unwrap();
+        assert!(!active(&live[&id], PROJECT));
+        assert!(expected(&mut live, PROJECT, &id, V1).is_err());
+        assert_eq!(refresh(&mut live), (vec![0], true));
+        assert!(expected(&mut live, PROJECT, &id, V1).is_ok());
+        assert!(expected(&mut live, PROJECT, &id, V2).is_err());
+        live.get_mut(&id).unwrap().seen -= RETAKE_HOLD;
+        assert_eq!(refresh(&mut live), (vec![], true));
         assert!(expected(&mut live, PROJECT, &id, V1).is_err());
     }
 

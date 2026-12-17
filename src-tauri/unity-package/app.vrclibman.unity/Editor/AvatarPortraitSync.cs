@@ -9,6 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -30,6 +31,8 @@ namespace VRCLibMan.Editor
         internal const double FailureEventCooldownSeconds = 3.0;
         internal const double BasePollIntervalSeconds = 15.0;
         internal const double MaxBackoffSeconds = 120.0;
+        // 本体のオンライン判定は 60 秒。通信と画像検査にも時間を残す。
+        const double RenewAfterSeconds = 30;
         const int MaxHierarchyDepth = 64;
         const string ZeroHex32 = "00000000000000000000000000000000";
 
@@ -82,6 +85,7 @@ namespace VRCLibMan.Editor
         {
             public string Json;
             public List<AvatarCandidate> Items;
+            public Stopwatch Age;
         }
 
         sealed class CachedSceneAvatars
@@ -100,12 +104,12 @@ namespace VRCLibMan.Editor
         // ---- 状態管理（メインスレッド専用） ----
 
         static readonly Dictionary<int, CachedSceneAvatars> SceneCache = new Dictionary<int, CachedSceneAvatars>();
-        static readonly Queue<AvatarCandidate> CaptureQueue = new Queue<AvatarCandidate>();
+        static readonly Queue<(AvatarCandidate Candidate, Stopwatch Age)> CaptureQueue = new Queue<(AvatarCandidate, Stopwatch)>();
         static List<ListChunk> pendingChunks;
         static int pendingChunkIndex;
         static string activeProject;
         static Task<PostOutcome> pendingListTask;
-        static Task<PostOutcome> pendingUploadTask;
+        static Task<bool> pendingUploadTask;
 
         static bool pendingSceneEvent;
         static double eventDeadline;
@@ -337,7 +341,9 @@ namespace VRCLibMan.Editor
                 return;
             }
 
-            var json = pendingChunks[pendingChunkIndex].Json;
+            var chunk = pendingChunks[pendingChunkIndex];
+            chunk.Age = Stopwatch.StartNew();
+            var json = chunk.Json;
             pendingListTask = PostAsync(ListRoute, json, Bridge.Post);
         }
 
@@ -358,7 +364,7 @@ namespace VRCLibMan.Editor
             }
 
             for (var i = 0; i < indices.Count; i++)
-                CaptureQueue.Enqueue(chunk.Items[indices[i]]);
+                CaptureQueue.Enqueue((chunk.Items[indices[i]], chunk.Age));
 
             pendingChunkIndex++;
             if (pendingChunkIndex < pendingChunks.Count)
@@ -376,24 +382,53 @@ namespace VRCLibMan.Editor
         {
             while (CaptureQueue.Count > 0)
             {
-                var candidate = CaptureQueue.Dequeue();
+                var (candidate, age) = CaptureQueue.Dequeue();
                 if (!ReverifyCandidate(candidate)) continue;
 
                 var png = AvatarPortraitCapture.CaptureAvatarPng(candidate.GameObject);
                 if (png == null || png.Length == 0 || png.Length > AvatarPortraitCapture.HardMaxPngBytes)
                     continue;
 
-                var json = BuildUploadJson(activeProject, candidate, png);
-                pendingUploadTask = PostAsync(UploadRoute, json, Bridge.Post);
+                // 1 体の描画中に期限を超える場合もある。古い依頼を再送する前に保存状態を確認する。
+                if (age.Elapsed.TotalSeconds >= RenewAfterSeconds && !ReverifyCandidate(candidate)) continue;
+                pendingUploadTask = UploadAsync(activeProject, candidate, png, () => age.Elapsed.TotalSeconds, Bridge.Post);
                 return;
             }
 
             FinishSyncSuccess(now);
         }
 
-        static void HandleUploadOutcome(PostOutcome outcome, double now)
+        internal static Task<bool> UploadAsync(string project, AvatarCandidate candidate, byte[] png,
+            Func<double> ageSeconds, Func<string, string, string> post)
         {
-            if (!outcome.Ok || !ParseUploadOk(outcome.Body))
+            // ワーカーには Unity オブジェクトを渡さず、撮影した個体と同じ保存状態だけを問い合わせる。
+            var item = new AvatarCandidate { Source = candidate.Source, ObjectId = candidate.ObjectId, Revision = candidate.Revision };
+            return Task.Run(() =>
+            {
+                try
+                {
+                    var json = BuildUploadJson(project, item, png);
+                    if (ageSeconds() >= RenewAfterSeconds)
+                    {
+                        var chunks = BuildListChunks(project, new List<AvatarCandidate> { item });
+                        if (chunks.Count != 1) return false;
+                        var indices = ParseCaptureIndices(post(ListRoute, chunks[0].Json), 1);
+                        if (indices == null) return false;
+                        // 手動画像の設定などで不要になった場合も、後続の撮影を続ける。
+                        if (indices.Count == 0) return true;
+                    }
+                    return ParseUploadOk(post(UploadRoute, json));
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            });
+        }
+
+        static void HandleUploadOutcome(bool success, double now)
+        {
+            if (!success)
             {
                 FailSyncCycle(now);
                 return;

@@ -442,6 +442,39 @@ namespace VRCLibMan.Editor
             Check(decodedPng.Length >= 8 && decodedPng[0] == 0x89 && decodedPng[1] == 0x50 && decodedPng[2] == 0x4E && decodedPng[3] == 0x47,
                 "uploaded base64 decodes to PNG header");
 
+            // The production worker's clock includes earlier captures and the render itself.
+            var renewalCalls = new List<string>();
+            var refreshed = "";
+            var renewalReply = "{\"capture\":[0]}";
+            bool Upload(double elapsed) => AvatarPortraitSync.UploadAsync(projectPath, inactiveCand, decodedPng,
+                () => elapsed, (route, json) =>
+                {
+                    renewalCalls.Add(route);
+                    if (route == AvatarPortraitSync.ListRoute)
+                    {
+                        refreshed = json;
+                        return renewalReply;
+                    }
+                    uploadedJson = json;
+                    return "{\"ok\":true}";
+                }).GetAwaiter().GetResult();
+            Check(Upload(29) && Upload(30) && Upload(95), "quick, queued and slow portraits all delivered");
+            Check(renewalCalls.SequenceEqual(new[] { "avatar-portrait", "avatar-portraits", "avatar-portrait",
+                "avatar-portraits", "avatar-portrait" }), "only aging captures refresh before upload");
+            var renewal = JsonUtility.FromJson<AvatarPortraitSync.AvatarPortraitsRequest>(refreshed);
+            Check(renewal.project == projectPath && renewal.avatars.Length == 1 &&
+                renewal.avatars[0].objectId == inactiveCand.ObjectId && renewal.avatars[0].revision == inactiveCand.Revision &&
+                renewal.avatars[0].source == ScenePath, "renewal targets the rendered revision only");
+            Check(uploadedJson == AvatarPortraitSync.BuildUploadJson(projectPath, inactiveCand, decodedPng),
+                "renewal reuses the original PNG");
+            renewalCalls.Clear();
+            renewalReply = "{\"capture\":[]}";
+            Check(Upload(70) && Upload(2) && renewalCalls.SequenceEqual(new[] { "avatar-portraits", "avatar-portrait" }),
+                "a withdrawn request is skipped and the next avatar can upload");
+            renewalCalls.Clear();
+            renewalReply = "{}";
+            Check(!Upload(90) && renewalCalls.SequenceEqual(new[] { "avatar-portraits" }), "invalid renewal fails closed");
+
             // Dirtying scene between avatar-portraits and capture must skip capture via re-verification
             var skippedUploads = 0;
             var okAfterDirty = RunSyncOnceForTest(projectPath, (route, json) =>
