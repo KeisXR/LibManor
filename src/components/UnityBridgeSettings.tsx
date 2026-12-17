@@ -61,7 +61,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         id="settings-unity-bridge"
         label="Unity の中から使う"
         badge={<span className="badge">ローカルのみ</span>}
-        help="Unity のメニュー「Tools > VRCLibMan」から、導入状況の確認やアセットの取り込みができます。"
+        help="Unity のメニュー「Tools > VRCLibMan」から、導入状況の確認やアセットの取り込みができます。対応する拡張では、シーンを開いたときや保存したときにアバターごとの画像を撮影し、この PC に保存します。"
         note={status?.enabled ? "このアプリを起動している間だけ使えます。" : undefined}
       >
         <label className="switch-label"><input aria-label="Unity の中から使う" role="switch" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggle(e.target.checked)} /></label>

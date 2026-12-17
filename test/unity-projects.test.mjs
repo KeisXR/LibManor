@@ -236,7 +236,7 @@ test("the screen listens to the event name the Rust side sends, and drops late s
 test("the sidebar, route and search index know the projects page", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   assert.match(app, /href: "#\/projects", label: "プロジェクト", icon: "projects"/);
-  assert.match(app, /route\.page === "projects" && \(route\.id \? <ProjectDetailPage id=\{route\.id\} \/> : <ProjectsPage \/>\)/);
+  assert.match(app, /<ProjectDetailPage .*view=\{route\.projectView\} avatarKey=\{route\.projectAvatarKey\}/);
   assert.match(app, /parts\[0\] === "projects" && parts\[1\]/);
   const index = readFileSync(new URL("../src/appSearchIndex.ts", import.meta.url), "utf8");
   assert.match(index, /key: "nav:projects".*href: "#\/projects"/);
@@ -444,7 +444,14 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
   };
   await withModules(
     ["/src/App.tsx", "/src/pages/ProjectsPage.tsx", "/src/pages/ProjectDetailPage.tsx"],
-    async ({ ShellProvider }, { ProjectsPage }, { ProjectDetailPage }) => {
+    async ({ ShellProvider, parseRoute }, { ProjectsPage }, { ProjectDetailPage }) => {
+      assert.deepEqual(parseRoute("#/projects/a%20b/assets"), {page:"projects", id:"a b", projectView:"assets"});
+      assert.deepEqual(parseRoute("#/projects/a%20b/avatar/row%2F1"), {page:"projects", id:"a b", projectAvatarKey:"row/1"});
+      const inspectLinks = selector => {
+        const links = document.querySelectorAll(selector + " .project-installed-link");
+        assert.equal(links.length, projects.length);
+        assert.ok([...links].every(link => parseRoute(link.getAttribute("href")).projectView === "assets"));
+      };
       const root = createRoot(document.getElementById("root"));
       const show = (page) => act(async () => root.render(createElement(ShellProvider, { value: shell }, page)));
       const button = (label) => [...document.querySelectorAll("button")].find((el) => el.textContent === label);
@@ -452,10 +459,12 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
       const label = "Unity 拡張の参照を修復";
       try {
         await show(createElement(ProjectsPage));
+        inspectLinks(".project-row");
         assert.equal(document.querySelectorAll(".project-row .badge.attention").length, 1);
         assert.deepEqual([...document.querySelectorAll(".project-bridge-select option")].map((el) => el.value), ["new1", "new2"]);
         assert.ok(button("すべてに追加（2 件）"));
         await click(button("カード"));
+        inspectLinks(".project-card");
         assert.equal(document.querySelectorAll(".project-card .badge.attention").length, 1);
         await click(document.querySelector('[aria-label="Other の操作"]'));
         assert.ok(!button(label) && !button("Unity エディタ拡張を追加"));
@@ -466,7 +475,7 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
         assert.match(prompts[0], /「Unity の中から使う」をオン/);
         assert.match(prompts[0], /別の PC.*再設定/);
 
-        await show(createElement(ProjectDetailPage, { id: moved.id }));
+        await show(createElement(ProjectDetailPage, { id: moved.id, view: "manage" }));
         assert.match(document.querySelector(".project-bridge-banner").textContent, /別の環境/);
         assert.ok(!button("このプロジェクトに追加"));
         await click(button(label));
@@ -483,7 +492,7 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
         assert.deepEqual(requests[1], { projectId: moved.id, repair: true });
         assert.match(notices[0], /参照を修復しました/);
         assert.equal(document.querySelector(".project-bridge-banner"), null);
-        await show(createElement(ProjectDetailPage, { id: "new1" }));
+        await show(createElement(ProjectDetailPage, { id: "new1", view: "manage" }));
         await click(button("このプロジェクトに追加"));
         assert.deepEqual(requests[2], { projectId: "new1" });
         assert.equal(errors.length, 1);

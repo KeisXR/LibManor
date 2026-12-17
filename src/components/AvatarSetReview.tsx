@@ -168,9 +168,9 @@ function MatchDetails({ draft, onRescan }: { draft: AvatarSetDraft; onRescan: ()
       {!assets && !animation && <p>素材 {draft.unmatched}件</p>}
       {animation && <p className="meta">1つのギミックや表情ツールから、多数のアニメーションが作られることがあります。</p>}
     </>}
-    <p>{draft.items.length > 0 && "選んだ商品だけで作成できます。"}探している商品がない場合はプロジェクトの詳細で「調べ直す」を押し、
+    <p>{draft.items.length > 0 && "選んだ商品だけで作成できます。"}探している商品がない場合は「導入済みアセット」で「調べ直す」を押し、
       {draft.savedSource ? "「アバターからセット作成」からもう一度選んでください。" : "Unity からもう一度アバターを選んでください。"}</p>
-    <button type="button" className="button secondary" onClick={onRescan}>確認を閉じてプロジェクトの詳細へ</button>
+    <button type="button" className="button secondary" onClick={onRescan}>確認を閉じて導入済みアセットへ</button>
   </details>;
 }
 
@@ -227,7 +227,7 @@ export function AvatarSetReview({ draft, waiting, avatars, items, save, onDone, 
         location.hash = "#/sets/" + encodeURIComponent(id);
       } else {
         await api.dismissAvatarSet(draft.id);
-        if (project) location.hash = projectDetailHref(draft.projectId);
+        if (project) location.hash = projectDetailHref(draft.projectId, "assets");
       }
       onDone(draft.id);
     } catch (e) {

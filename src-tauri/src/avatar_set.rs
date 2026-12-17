@@ -352,6 +352,32 @@ fn resolve(app: &AppHandle, input: &Input) -> Result<Matches, String> {
     Ok(result)
 }
 
+// Browsing a project must not occupy a review slot or open a save dialog.
+pub(crate) fn inspect_saved(
+    app: &AppHandle,
+    project: (String, String),
+    evidence: crate::saved_avatar::Evidence,
+) -> Result<Draft, String> {
+    let input = Input {
+        saved_source: Some(evidence.source),
+        project,
+        name: evidence.name,
+        next: 0,
+        refs: evidence.refs,
+        tools: evidence.tools,
+    };
+    let mut matches = resolve(app, &input)?;
+    matches.warnings.extend(evidence.warnings);
+    Ok(Draft {
+        id: String::new(),
+        saved_source: input.saved_source,
+        project_id: input.project.0,
+        project_name: input.project.1,
+        name: input.name,
+        matches,
+    })
+}
+
 // A saved scene is another source of observations, with the same limits,
 // review lifetime and revalidation at commit. The bridge cannot cancel these IDs.
 pub(crate) fn receive_saved(

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseProjectThumbnail, onUnityIndexChanged, revealInFolder } from "../api";
-import { useAssetSets } from "../assetSets";
 import { useShell } from "../App";
+import { useAssetSets } from "../assetSets";
+import { ProjectAvatars } from "../components/ProjectAvatars";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { mediaSrc } from "../media";
+import { readBridgeHintDismissed, writeBridgeHintDismissed } from "../projectAvatars";
 import { useRemoteProductProbe } from "../remoteProductProbe";
 import { matchesSearch } from "../searchUtils";
 import { GENRE_LABEL } from "../types";
@@ -20,6 +22,9 @@ import {
   hasUnityBridgePackage,
   needsScan,
   projectProductHref,
+  projectDetailHref,
+  projectAvatarHref,
+  type ProjectView,
   projectSections,
   projectStateNote,
   resolveProjectThumb,
@@ -27,18 +32,22 @@ import {
   versionLines,
   vpmPackageLabel,
 } from "../unityProjects";
+import "../projectDetail.css";
 
 /** 「まだ入っていない対応アセット」を一度に出す件数。 */
 const SUGGESTION_PAGE = 30;
 
 /** プロジェクトの詳細（docs/unity-projects.md の段階 2）。入っている商品を GUID の一致で見せる。読むだけ。 */
-export function ProjectDetailPage({ id }: { id: string }) {
-  const openSavedAvatars = useAssetSets()?.openSavedAvatars;
+export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { id: string; view?: ProjectView; avatarKey?: string }) {
   const { fail, notify, progressBoard } = useShell();
+  const openSavedAvatars = useAssetSets()?.openSavedAvatars;
   const { list, apply } = useUnityProjects();
   const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
   const project = list?.projects.find((item) => item.id === id) ?? null;
+  const hasAvatars = project?.state === "ok" && project.kind !== "world";
+  const viewingAvatar = hasAvatars && !view && !!selectedAvatarKey;
+  const showAssets = view === "assets" || (!view && !!project && !hasAvatars);
   const [contents, setContents] = useState<ProjectContents | null>(null);
   const [allAvatars, setAllAvatars] = useState<AvatarCard[]>([]);
   const [avatarsById, setAvatarsById] = useState<Map<string, AvatarCard>>(new Map());
@@ -46,30 +55,21 @@ export function ProjectDetailPage({ id }: { id: string }) {
   const [thumbBusy, setThumbBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => {
-    try {
-      return window.sessionStorage.getItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => readBridgeHintDismissed(id));
   const autoScanned = useRef<string | null>(null);
 
   useEffect(() => {
-    try {
-      setBridgeHintDismissed(window.sessionStorage.getItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`) === "1");
-    } catch {
-      setBridgeHintDismissed(false);
-    }
+    setBridgeHintDismissed(readBridgeHintDismissed(id));
   }, [id]);
 
   const dismissBridgeHint = () => {
     setBridgeHintDismissed(true);
-    try {
-      window.sessionStorage.setItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`, "1");
-    } catch {
-      // sessionStorage が使えない環境では画面状態だけ閉じる。
-    }
+    writeBridgeHintDismissed(id, true);
+  };
+
+  const reopenBridgeHint = () => {
+    setBridgeHintDismissed(false);
+    writeBridgeHintDismissed(id, false);
   };
 
   useEffect(() => {
@@ -178,8 +178,8 @@ export function ProjectDetailPage({ id }: { id: string }) {
   }, [suggestions, suggestionsQuery]);
   // 見せている分だけ、リモートにあるファイルを確かめる（アバター詳細と同じ）。
   const shownSuggestionItems = useMemo(
-    () => filteredSuggestions.slice(0, shownSuggestions),
-    [filteredSuggestions, shownSuggestions],
+    () => showAssets ? filteredSuggestions.slice(0, shownSuggestions) : [],
+    [showAssets, filteredSuggestions, shownSuggestions],
   );
   const suggestionProbe = useRemoteProductProbe(shownSuggestionItems);
   const probedSuggestions = useMemo(
@@ -190,7 +190,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
     ? probedSuggestions.get(selectedId) ?? suggestions.find((item) => item.boothId === selectedId) ?? null
     : null;
   const clearSelection = useCallback(() => setSelectedId(null), []);
-  const publishedSuggestion = previewOpen ? selectedSuggestion : null;
+  const publishedSuggestion = showAssets && previewOpen ? selectedSuggestion : null;
   useEffect(() => {
     publishPreview?.({ item: publishedSuggestion, clear: clearSelection });
   }, [publishPreview, publishedSuggestion, clearSelection]);
@@ -199,7 +199,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
   useEffect(() => {
     setSuggestions([]);
     setShownSuggestions(SUGGESTION_PAGE);
-    if (!contents || contents.scannedAt == null || !avatarKey) return;
+    if (!showAssets || !contents || contents.scannedAt == null || contents.stale || !avatarKey) return;
     let cancelled = false;
     api.unityProjectSuggestions(id).then(
       (value) => {
@@ -210,7 +210,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, contents, avatarKey]);
+  }, [id, contents, avatarKey, showAssets]);
 
   const setAvatarLink = async (avatarId: string, linked: boolean) => {
     const avatarName = project?.avatars.find((avatar) => avatar.id === avatarId)?.name;
@@ -273,6 +273,9 @@ export function ProjectDetailPage({ id }: { id: string }) {
       </section>
     );
   }
+  const installedCount = contents
+    ? contents.scannedAt != null && !contents.stale ? sections?.installed.length : undefined
+    : project?.installedCount;
   const note = project ? projectStateNote(project) : null;
   const thumb = project ? resolveProjectThumb(project, avatarsById) : null;
   const linkedAvatarIds = new Set(project?.avatars.map((avatar) => avatar.id) ?? []);
@@ -283,104 +286,81 @@ export function ProjectDetailPage({ id }: { id: string }) {
 
   return (
     <section className="project-detail">
-      <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
-      <div className="page-head">
-        <div className="project-detail-head-main">
-          {project && (
-            <div className="project-detail-thumb" title={thumb?.label}>
-              {thumb?.src ? (
-                <img className="project-thumb-img" src={thumb.src} alt="" />
-              ) : (
-                <span className="project-thumb-placeholder" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    {project.kind === "world" ? (
-                      <>
-                        <circle cx="12" cy="12" r="9" />
-                        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
-                      </>
-                    ) : (
-                      <>
-                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
-                        <path d="M12 10.5l3 1.7v3.4l-3 1.7-3-1.7v-3.4l3-1.7z" />
-                      </>
-                    )}
-                  </svg>
-                </span>
+      {!viewingAvatar && (
+        <>
+          <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
+          <div className="page-head">
+            <div className="project-detail-head-main">
+              {project && (
+                <div className="project-detail-thumb" title={thumb?.label}>
+                  {thumb?.src ? (
+                    <img className="project-thumb-img" src={thumb.src} alt="" />
+                  ) : (
+                    <span className="project-thumb-placeholder" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        {project.kind === "world" ? (
+                          <>
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+                          </>
+                        ) : (
+                          <>
+                            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                            <path d="M12 10.5l3 1.7v3.4l-3 1.7-3-1.7v-3.4l3-1.7z" />
+                          </>
+                        )}
+                      </svg>
+                    </span>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-          <div>
-            <h1>{project?.name ?? "プロジェクト"}</h1>
-            {project && (
-              <p>
-                {[PROJECT_KIND_LABEL[project.kind], project.version && `Unity ${project.version}`, note].filter(Boolean).join("・")}
-              </p>
-            )}
-            {project && project.kind !== "world" && (
-              <div className="project-detail-avatars">
-                {project.avatars.map((avatar) => (
-                  <span className="chip project-avatar" key={avatar.id}>
-                    <a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a>
-                    <button
-                      className="chip-remove"
-                      type="button"
-                      aria-label={`${avatar.name} の結び付けを外す`}
-                      title="結び付けを外す"
-                      disabled={linkBusy}
-                      onClick={() => void setAvatarLink(avatar.id, false)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-                {linkableAvatars.length > 0 && (
-                  <select
-                    className="project-avatar-add"
-                    aria-label={`${project.name} にアバターを結び付ける`}
-                    value=""
-                    disabled={linkBusy}
-                    onChange={(event) => {
-                      if (event.target.value) void setAvatarLink(event.target.value, true);
-                    }}
-                  >
-                    <option value="">
-                      {project.avatars.length === 0 ? "アバターを結び付ける…" : "ほかのアバターも結び付ける…"}
-                    </option>
-                    {ownedLinkable.length > 0 && (
-                      <optgroup label="所持アバター">
-                        {ownedLinkable.map((avatar) => (
-                          <option key={avatar.id} value={avatar.id}>
-                            {avatar.displayName}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {unownedLinkable.length > 0 && (
-                      <optgroup label="未所持アバター">
-                        {unownedLinkable.map((avatar) => (
-                          <option key={avatar.id} value={avatar.id}>
-                            {avatar.displayName}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+              <div>
+                <h1>{project?.name ?? "プロジェクト"}</h1>
+                {project && (
+                  <p>
+                    {[PROJECT_KIND_LABEL[project.kind], project.version && `Unity ${project.version}`, note].filter(Boolean).join("・")}
+                  </p>
                 )}
+              </div>
+            </div>
+            {project && (
+              <div className="button-row">
+                <button className="button primary" type="button" disabled={!canOpenProject(project) || opening === project.id} onClick={() => void open(project)}>
+                  {project.running === "open" ? "開いています" : "Unityで開く"}
+                </button>
               </div>
             )}
           </div>
-        </div>
-        {project && (
+        </>
+      )}
+
+      {project && (
+        <nav className="tabs project-detail-nav" aria-label="プロジェクトの内容">
+          {viewingAvatar ? (
+            <a className="button back-link project-roster-return" href={projectDetailHref(id)} title={project.name}>
+              <span>{project.name}</span>の改変アバター一覧へ戻る
+            </a>
+          ) : hasAvatars && (
+            <a href={projectDetailHref(id)} className={!view ? "tab active" : "tab"} aria-current={!view ? "page" : undefined}>
+              改変アバター
+            </a>
+          )}
+          <a href={projectDetailHref(id, "assets")} className={showAssets ? "tab active" : "tab"} aria-current={showAssets ? "page" : undefined}>
+            導入済みアセット
+            {installedCount != null && <span className="tab-count">{installedCount}</span>}
+          </a>
+          <a href={projectDetailHref(id, "manage")} className={view === "manage" ? "tab active" : "tab"} aria-current={view === "manage" ? "page" : undefined}>
+            管理
+            {project.bridgeNeedsRepair && <span className="warn-text">拡張の参照切れ</span>}
+          </a>
+        </nav>
+      )}
+      {error && <p className="note note-strong">{error}</p>}
+
+      {project && view === "manage" && (
+        <div className="project-management">
+          <h2>プロジェクト</h2>
           <div className="button-row">
-            {openSavedAvatars && project.state === "ok" && project.kind !== "world" && (
-              <button className="button secondary" type="button" onClick={() => openSavedAvatars(project)}>アバターからセット作成</button>
-            )}
-            <button className="button primary" type="button" disabled={!canOpenProject(project) || opening === project.id} onClick={() => void open(project)}>
-              {project.running === "open" ? "開いています" : "開く"}
-            </button>
-            <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan(true)}>
-              {scanning ? "調べています…" : "調べ直す"}
-            </button>
             <button
               className="button secondary"
               type="button"
@@ -398,144 +378,237 @@ export function ProjectDetailPage({ id }: { id: string }) {
               </button>
             )}
           </div>
-        )}
-      </div>
-
-      <p className="meta project-scan-note" role="status">
-        {scanning
-          ? "ライブラリの Unity パッケージと、このプロジェクトの Assets を照らし合わせています…"
-          : contents
-            ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（再確認が必要です）" : ""}`
-            : "読み込んでいます…"}
-      </p>
-      {!bridgeHintDismissed && project && project.state === "ok" && (project.bridgeNeedsRepair || !hasUnityBridgePackage(project)) && (
-        <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} onDismiss={dismissBridgeHint} />
-      )}
-      {error && <p className="note note-strong">{error}</p>}
-      {contents && contents.scannedAt != null && !contents.complete && !contents.stale && !scanning && (
-        <p className="note note-strong">プロジェクトが大きいか、読めないファイルがあったため、途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。</p>
-      )}
-
-      {bodies.map((product) =>
-        product.link?.avatarId ? (
-          <p className="note project-body-suggestion" key={product.boothId}>
-            <span>このプロジェクトに「{product.title}」が入っています。このアバターと結び付けると、アバター詳細から開けて、対応アセットの印も出ます。</span>
-            <button className="button secondary" type="button" onClick={() => void linkBody(product.link!.avatarId!)}>
-              結び付ける
-            </button>
-          </p>
-        ) : null,
-      )}
-
-      {contents?.scannedAt != null && contents.stale && !scanning && (
-        <p className="note">
-          {bgSync
-            ? "裏でプロジェクトを照らし合わせています。終わると自動で更新されます。"
-            : "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。裏で順に調べ直します（今すぐ確認するときは「調べ直す」を押してください）。"}
-        </p>
-      )}
-
-      {/* 古い結果からは何も言わない（入っている・入っていないのどちらも）。調べ直すと出る。 */}
-      {sections && contents?.scannedAt != null && !contents.stale && (
-        <>
-          <ProductSection
-            title="入っている商品"
-            products={filteredInstalled}
-            totalCount={sections.installed.length}
-            searchQuery={installedQuery}
-            onSearchChange={setInstalledQuery}
-            searchPlaceholder="入っている商品を絞り込む"
-            empty={
-              installedQuery.trim()
-                ? "条件に合う商品はありません。"
-                : "ライブラリの商品で、このプロジェクトに入っていると分かったものはありません。"
-            }
-          />
-          {suggestions.length > 0 && (
-            <details className="generic project-section project-suggestions">
-              <summary>まだ入っていない対応アセット（{suggestions.length}）</summary>
-              <p className="meta">
-                結び付けたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
-              </p>
-              <div className="toolbar project-section-filter">
-                <input
-                  className="search"
-                  type="search"
-                  aria-label="まだ入っていない対応アセットを絞り込む"
-                  placeholder="商品名・ショップ名で絞り込み"
-                  value={suggestionsQuery}
-                  onChange={(event) => {
-                    setSuggestionsQuery(event.target.value);
-                    setShownSuggestions(SUGGESTION_PAGE);
-                  }}
-                />
-                {suggestionsQuery.trim() && (
-                  <button className="button secondary" type="button" onClick={() => setSuggestionsQuery("")}>
-                    条件を外す
+          {project.kind !== "world" && <h2>対象アバター</h2>}
+          {project.kind !== "world" && (
+            <div className="project-detail-avatars">
+              {project.avatars.map((avatar) => (
+                <span className="chip project-avatar" key={avatar.id}>
+                  <a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a>
+                  <button
+                    className="chip-remove"
+                    type="button"
+                    aria-label={`${avatar.name} の結び付けを外す`}
+                    title="結び付けを外す"
+                    disabled={linkBusy}
+                    onClick={() => void setAvatarLink(avatar.id, false)}
+                  >
+                    ×
                   </button>
-                )}
-              </div>
-              {filteredSuggestions.length === 0 ? (
-                <p className="meta">条件に合うアセットはありません。</p>
-              ) : (
-                shownSuggestionItems.map((item) => (
-                  <ItemCard
-                    key={item.boothId}
-                    item={probedSuggestions.get(item.boothId) ?? item}
-                    remoteProbeStatus={suggestionProbe.statusFor(item.boothId)}
-                    onRetryRemoteProbe={() => suggestionProbe.retryProbe([item.boothId])}
-                    selectable={previewOpen}
-                    selected={previewOpen && item.boothId === selectedId}
-                    onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
-                  />
-                ))
+                </span>
+              ))}
+              {linkableAvatars.length > 0 && (
+                <select
+                  className="project-avatar-add"
+                  aria-label={`${project.name} にアバターを結び付ける`}
+                  value=""
+                  disabled={linkBusy}
+                  onChange={(event) => {
+                    if (event.target.value) void setAvatarLink(event.target.value, true);
+                  }}
+                >
+                  <option value="">
+                    {project.avatars.length === 0 ? "アバターを結び付ける…" : "ほかのアバターも結び付ける…"}
+                  </option>
+                  {ownedLinkable.length > 0 && (
+                    <optgroup label="所持アバター">
+                      {ownedLinkable.map((avatar) => (
+                        <option key={avatar.id} value={avatar.id}>
+                          {avatar.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {unownedLinkable.length > 0 && (
+                    <optgroup label="未所持アバター">
+                      {unownedLinkable.map((avatar) => (
+                        <option key={avatar.id} value={avatar.id}>
+                          {avatar.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
               )}
-              {filteredSuggestions.length > shownSuggestions && (
-                <button className="button secondary" type="button" onClick={() => setShownSuggestions((count) => count + SUGGESTION_PAGE)}>
-                  さらに表示（残り {filteredSuggestions.length - shownSuggestions} 件）
+            </div>
+          )}
+          {bodies.map((product) =>
+            product.link?.avatarId ? (
+              <p className="note project-body-suggestion" key={product.boothId}>
+                <span>このプロジェクトに「{product.title}」が入っています。このアバターと結び付けると、アバター詳細から開けて、対応アセットの印も出ます。</span>
+                <button className="button secondary" type="button" onClick={() => void linkBody(product.link!.avatarId!)}>
+                  結び付ける
                 </button>
-              )}
-            </details>
-          )}
-          {sections.partial.length > 0 && (
-            <ProductSection
-              title="一部が入っています"
-              products={sections.partial}
-              lede="パッケージのファイルの一部だけが見つかりました。取り込んだあとに消したか、ほかの商品と同じファイルを使っている可能性があります。"
-            />
-          )}
-          {sections.bundled.length > 0 && (
-            <details className="generic project-section">
-              <summary>同梱されていた共通パッケージ（{sections.bundled.length}）</summary>
-              <p className="meta">
-                商品の zip に入っていた lilToon などの共通パッケージです。同じものを ALCOM で入れているプロジェクトでは、取り込む必要はありません。
               </p>
-              <ProductList products={sections.bundled} />
-            </details>
+            ) : null,
           )}
-          {sections.unknown.length > 0 && (
-            <details className="generic project-section">
-              <summary>判定できない商品（{sections.unknown.length}）</summary>
-              <p className="meta">この商品だけのファイルが無いため（ほかの商品と同じファイルだけ、など）、入っているかを判定できません。</p>
-              <ProductList products={sections.unknown} />
+          {openSavedAvatars && project.state === "ok" && project.kind !== "world" && (
+            <div className="button-row">
+              <button className="button secondary" type="button" onClick={() => openSavedAvatars(project)}
+                title="保存済みのシーンや Prefab から選びます。Unity の起動や拡張は不要です。">
+                アバターからセット作成
+              </button>
+            </div>
+          )}
+          {project.state === "ok" && (
+            <>
+              <h2>Unity エディタ拡張</h2>
+              {hasUnityBridgePackage(project) && !project.bridgeNeedsRepair ? (
+                <p className="meta">このプロジェクトに追加済みです。</p>
+              ) : bridgeHintDismissed ? (
+                <button className="button secondary" type="button" onClick={reopenBridgeHint}>Unity 拡張の導入案内を表示</button>
+              ) : (
+                <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} onDismiss={dismissBridgeHint} />
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {hasAvatars && !view && (
+        <ProjectAvatars
+          key={project.id}
+          project={project}
+          contents={contents}
+          avatarsById={avatarsById}
+          selectedKey={selectedAvatarKey ?? null}
+          onSelect={(key) => { window.location.hash = projectAvatarHref(id, key); }}
+          onRescanProject={() => void scan(true)}
+        />
+      )}
+
+      {showAssets && project && (
+        <>
+          <div className="project-detail-tools">
+            {contents?.scannedAt != null && !contents.stale && !!sections?.installed.length && (
+              <div className="toolbar project-section-filter">
+                <input className="search" type="search" value={installedQuery} aria-label="導入済みアセットを絞り込む"
+                  placeholder="商品名・ファイル名で絞り込む" onChange={(event) => setInstalledQuery(event.target.value)} />
+                {installedQuery.trim() && <span className="meta">{filteredInstalled.length} / {sections.installed.length}</span>}
+              </div>
+            )}
+            <p className="meta project-scan-note" role="status">
+              {scanning
+                ? "ライブラリの Unity パッケージと、このプロジェクトの Assets を照らし合わせています…"
+                : contents
+                  ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（再確認が必要です）" : ""}`
+                  : "読み込んでいます…"}
+            </p>
+            <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan(true)}>
+              {scanning ? "調べています…" : "調べ直す"}
+            </button>
+          </div>
+          {contents && contents.scannedAt != null && !contents.complete && !contents.stale && !scanning && (
+            <p className="note note-strong">プロジェクトが大きいか、読めないファイルがあったため、途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。</p>
+          )}
+
+          {contents?.scannedAt != null && contents.stale && !scanning && (
+            <p className="note">
+              {bgSync
+                ? "裏でプロジェクトを照らし合わせています。終わると自動で更新されます。"
+                : "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。裏で順に調べ直します（今すぐ確認するときは「調べ直す」を押してください）。"}
+            </p>
+          )}
+
+          {/* 古い結果からは何も言わない（入っている・入っていないのどちらも）。調べ直すと出る。 */}
+          {sections && contents?.scannedAt != null && !contents.stale && (
+            <>
+              <ProductSection
+                title="導入済みアセット"
+                hideHeading
+                products={filteredInstalled}
+                empty={
+                  installedQuery.trim()
+                    ? "条件に合う商品はありません。"
+                    : "ライブラリの商品で、このプロジェクトに入っていると分かったものはありません。"
+                }
+              />
+              {suggestions.length > 0 && (
+                <details className="generic project-section project-suggestions">
+                  <summary>まだ入っていない対応アセット（{suggestions.length}）</summary>
+                  <p className="meta">
+                    結び付けたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
+                  </p>
+                  <div className="toolbar project-section-filter">
+                    <input
+                      className="search"
+                      type="search"
+                      aria-label="まだ入っていない対応アセットを絞り込む"
+                      placeholder="商品名・ショップ名で絞り込み"
+                      value={suggestionsQuery}
+                      onChange={(event) => {
+                        setSuggestionsQuery(event.target.value);
+                        setShownSuggestions(SUGGESTION_PAGE);
+                      }}
+                    />
+                    {suggestionsQuery.trim() && (
+                      <button className="button secondary" type="button" onClick={() => setSuggestionsQuery("")}>
+                        条件を外す
+                      </button>
+                    )}
+                  </div>
+                  {filteredSuggestions.length === 0 ? (
+                    <p className="meta">条件に合うアセットはありません。</p>
+                  ) : (
+                    shownSuggestionItems.map((item) => (
+                      <ItemCard
+                        key={item.boothId}
+                        item={probedSuggestions.get(item.boothId) ?? item}
+                        remoteProbeStatus={suggestionProbe.statusFor(item.boothId)}
+                        onRetryRemoteProbe={() => suggestionProbe.retryProbe([item.boothId])}
+                        selectable={previewOpen}
+                        selected={previewOpen && item.boothId === selectedId}
+                        onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
+                      />
+                    ))
+                  )}
+                  {filteredSuggestions.length > shownSuggestions && (
+                    <button className="button secondary" type="button" onClick={() => setShownSuggestions((count) => count + SUGGESTION_PAGE)}>
+                      さらに表示（残り {filteredSuggestions.length - shownSuggestions} 件）
+                    </button>
+                  )}
+                </details>
+              )}
+              {sections.partial.length > 0 && (
+                <ProductSection
+                  title="一部が入っています"
+                  products={sections.partial}
+                  lede="パッケージのファイルの一部だけが見つかりました。取り込んだあとに消したか、ほかの商品と同じファイルを使っている可能性があります。"
+                />
+              )}
+              {sections.bundled.length > 0 && (
+                <details className="generic project-section">
+                  <summary>同梱されていた共通パッケージ（{sections.bundled.length}）</summary>
+                  <p className="meta">
+                    商品の zip に入っていた lilToon などの共通パッケージです。同じものを ALCOM で入れているプロジェクトでは、取り込む必要はありません。
+                  </p>
+                  <ProductList products={sections.bundled} />
+                </details>
+              )}
+              {sections.unknown.length > 0 && (
+                <details className="generic project-section">
+                  <summary>判定できない商品（{sections.unknown.length}）</summary>
+                  <p className="meta">この商品だけのファイルが無いため（ほかの商品と同じファイルだけ、など）、入っているかを判定できません。</p>
+                  <ProductList products={sections.unknown} />
+                </details>
+              )}
+            </>
+          )}
+
+          {project && project.packages.length > 0 && (
+            <details className="generic project-section project-vpm-packages">
+              <summary>入っているパッケージ（{project.packages.length}）</summary>
+              <p className="meta">ALCOM で入れたパッケージです（vpm-manifest.json）。追加や更新は ALCOM で行ってください。</p>
+              <ul className="project-packages">
+                {project.packages.map((item) => (
+                  <li key={item.name} className="meta">
+                    {vpmPackageLabel(item.name, contents?.packageNames)}
+                    {item.version && ` ${item.version}`}
+                  </li>
+                ))}
+              </ul>
             </details>
           )}
         </>
-      )}
-
-      {project && project.packages.length > 0 && (
-        <details className="generic project-section project-vpm-packages">
-          <summary>入っているパッケージ（{project.packages.length}）</summary>
-          <p className="meta">ALCOM で入れたパッケージです（vpm-manifest.json）。追加や更新は ALCOM で行ってください。</p>
-          <ul className="project-packages">
-            {project.packages.map((item) => (
-              <li key={item.name} className="meta">
-                {vpmPackageLabel(item.name, contents?.packageNames)}
-                {item.version && ` ${item.version}`}
-              </li>
-            ))}
-          </ul>
-        </details>
       )}
     </section>
   );
@@ -544,47 +617,20 @@ export function ProjectDetailPage({ id }: { id: string }) {
 function ProductSection({
   title,
   products,
-  totalCount,
-  searchQuery,
-  onSearchChange,
-  searchPlaceholder,
+  hideHeading,
   empty,
   lede,
 }: {
   title: string;
   products: ProjectProduct[];
-  totalCount?: number;
-  searchQuery?: string;
-  onSearchChange?: (value: string) => void;
-  searchPlaceholder?: string;
+  hideHeading?: boolean;
   empty?: string;
   lede?: string;
 }) {
-  const count = totalCount ?? products.length;
   return (
-    <div className="project-section">
-      <h2>
-        {title}
-        <span className="tab-count">{searchQuery?.trim() ? `${products.length} / ${count}` : count}</span>
-      </h2>
+    <div className="project-section" aria-label={title}>
+      {!hideHeading && <h2>{title}<span className="tab-count">{products.length}</span></h2>}
       {lede && <p className="meta">{lede}</p>}
-      {onSearchChange && count > 0 && (
-        <div className="toolbar project-section-filter">
-          <input
-            className="search"
-            type="search"
-            aria-label={`${title}を絞り込む`}
-            placeholder={searchPlaceholder ?? "商品名で絞り込み"}
-            value={searchQuery ?? ""}
-            onChange={(event) => onSearchChange(event.target.value)}
-          />
-          {searchQuery?.trim() && (
-            <button className="button secondary" type="button" onClick={() => onSearchChange("")}>
-              条件を外す
-            </button>
-          )}
-        </div>
-      )}
       {products.length === 0 && empty ? <p className="meta">{empty}</p> : <ProductList products={products} />}
     </div>
   );

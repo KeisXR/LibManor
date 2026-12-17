@@ -23,6 +23,7 @@ import {
   projectStateNote,
   resolveProjectThumb,
 } from "../unityProjects";
+import "../projectDetail.css";
 
 /** Unity プロジェクトの一覧（docs/unity-projects.md）。フォルダは読むだけ。 */
 export function ProjectsPage() {
@@ -219,7 +220,6 @@ export function ProjectsPage() {
       <div className="page-head">
         <div>
           <h1>プロジェクト</h1>
-          <p>ALCOM や VCC のプロジェクトを、アバターと結び付けて開けます。原則読み取り専用で、エディタ拡張の追加・修復を選んだときだけ参照を変更します。</p>
         </div>
         <div className="button-row">
           <button className="button secondary" type="button" onClick={reload} disabled={loading}>
@@ -261,13 +261,16 @@ export function ProjectsPage() {
         </div>
       )}
       {showBridgeBanner && (
-        <UnityBridgePrompt
-          scope="list"
-          projects={uninstalledBridge}
-          installedCount={installedBridgeCount}
-          onInstalled={apply}
-          onDismiss={dismissBridgeHint}
-        />
+        <details className="projects-bridge-options">
+          <summary>Unity エディタ拡張を管理（未導入 {uninstalledBridge.length} 件）</summary>
+          <UnityBridgePrompt
+            scope="list"
+            projects={uninstalledBridge}
+            installedCount={installedBridgeCount}
+            onInstalled={apply}
+            onDismiss={dismissBridgeHint}
+          />
+        </details>
       )}
       {list && !list.alcomFound && (
         <div className="empty">
@@ -527,13 +530,19 @@ function ProjectEntry({
   const metaParts = [
     viewMode === "list" && project.state === "ok" ? PROJECT_KIND_LABEL[project.kind] : null,
     viewMode === "list" && project.version ? `Unity ${project.version}` : null,
-    project.installedCount != null ? `導入済み ${project.installedCount} 件` : null,
     modified ? `更新 ${modified}` : null,
     note && note !== "開いています" ? note : null,
   ].filter(Boolean);
 
   const actionMenu = (
     <div className="project-menu-wrap" ref={menuWrapRef} onClick={(event) => event.stopPropagation()}>
+      {canInspect && (
+        <a className="button secondary project-installed-link" href={projectDetailHref(project.id, "assets")}
+          aria-label={`${project.name} の導入済みアセットを確認`} title="導入済みアセットを確認">
+          導入済みアセット
+          {project.installedCount != null && <span className="tab-count">{project.installedCount}</span>}
+        </a>
+      )}
       <button
         className="button secondary project-open-btn"
         type="button"
@@ -758,8 +767,8 @@ function ProjectEntry({
             </div>
           )}
           {avatarChips}
+          {project.version && <span className="meta project-version-label">Unity {project.version}</span>}
           <div className="project-card-foot">
-            <span className="meta project-version-label">{project.version ? `Unity ${project.version}` : ""}</span>
             {actionMenu}
           </div>
         </div>

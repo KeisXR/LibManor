@@ -48,6 +48,33 @@ fn read(dir: &TempDir) -> (Assets, Catalog) {
     let c = discover(&a, "test", |_, _| {});
     (a, c)
 }
+#[test]
+fn portrait_ids_follow_instances_across_save_rename_and_document_reordering() {
+    let dir = project();
+    let source = "Assets/demo.unity";
+    let one = instance(10, "同名", 0, AVATAR);
+    let two = instance(20, "同名", 0, AVATAR);
+    file(&dir, "demo.unity", "", &(one.clone() + &two));
+    let (_, first) = read(&dir);
+    let id = |a: &Avatar| a.portrait.as_ref().unwrap().portrait_id.clone();
+    assert_eq!(
+        id(&first.avatars[0]),
+        Portrait::new("test", source, 10 ^ 1).unwrap().portrait_id
+    );
+    assert_ne!(id(&first.avatars[0]), id(&first.avatars[1]));
+    assert_ne!(id(&first.avatars[0]), id(&first.avatars[2]));
+    file(
+        &dir,
+        "demo.unity",
+        "",
+        &(two + &one.replace("同名", "新しい名前")),
+    );
+    let (_, next) = read(&dir);
+    assert_eq!(id(&first.avatars[0]), id(&next.avatars[1]));
+    assert_eq!(id(&first.avatars[1]), id(&next.avatars[0]));
+    assert_ne!(first.avatars[0].key, next.avatars[1].key);
+}
+
 fn selected(a: &Assets, c: &Catalog, i: usize) -> Evidence {
     read_selected(a, "test", &c.avatars[i].key, |_, _| {}).unwrap()
 }
@@ -352,6 +379,36 @@ fn package_prefab_links_back_to_assets_without_becoming_a_product_or_source() {
     fs::write(&dep, part(1, "Modified", 0, 1)).unwrap();
     let (again, _) = read(&dir);
     assert!(read_selected(&again, "test", &c.avatars[0].key, |_, _| {}).is_err());
+}
+
+/// Compare an isolated Unity editor's GameObject IDs with the saved YAML.
+/// Each TSV row is name, Assets-relative scene path and GlobalObjectId's
+/// resolved local ID. Only pass data from disposable test projects.
+#[test]
+#[ignore = "requires a Unity portrait test project and its ids.tsv"]
+fn portrait_scene_smoke() {
+    let project = std::env::var_os("VRCLIBMAN_CHECK_PROJECT").unwrap();
+    let path = Path::new(&project);
+    let assets = Assets::scan(path, |_, _| {}).unwrap();
+    let list = discover(&assets, "test", |_, _| {});
+    let rows = fs::read_to_string(path.join("ids.tsv")).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for (i, line) in rows.lines().enumerate() {
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(fields.len(), 3);
+        let id = Portrait::new("test", fields[1], fields[2].parse().unwrap()).unwrap();
+        assert!(seen.insert(id.portrait_id.clone()));
+        assert!(
+            list.avatars.iter().any(|a| a.name == fields[0]
+                && a.source == fields[1]
+                && a.portrait
+                    .as_ref()
+                    .is_some_and(|v| v.portrait_id == id.portrait_id)),
+            "Unity row {i} did not match exactly"
+        );
+    }
+    assert!(!seen.is_empty());
+    println!("matched {} Unity objects", seen.len());
 }
 
 /// Opt-in local smoke test. No project names, titles or GUIDs are logged.

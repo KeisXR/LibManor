@@ -7,6 +7,7 @@ mod asset_set_import;
 mod asset_updates;
 mod auto_classify;
 mod av;
+mod avatar_portrait;
 mod avatar_set;
 mod avatar_set_match;
 mod booth_category;
@@ -167,6 +168,7 @@ pub fn run() {
             let _ = project_thumb::prune(&connection, &project_thumbs);
             app.manage(unity_handoff::Registry::default());
             app.manage(avatar_set::Inbox::default());
+            app.manage(avatar_portrait::Registry::default());
             app.manage(unity_handoff::cache::Manual::default());
             app.manage(AppState {
                 db: Mutex::new(connection),
@@ -327,6 +329,10 @@ pub fn run() {
             commands::change_asset_set,
             commands::pending_avatar_sets,
             commands::list_saved_avatars,
+            commands::inspect_saved_avatar,
+            commands::avatar_portraits,
+            commands::set_avatar_portrait,
+            commands::request_avatar_portrait,
             commands::prepare_saved_avatar_set,
             commands::dismiss_avatar_set,
             commands::create_avatar_set,

@@ -131,8 +131,14 @@ export function resolveProjectThumb(
 }
 
 /** プロジェクトの詳細（中身）の画面。 */
-export function projectDetailHref(projectId: string): string {
-  return `#/projects/${encodeURIComponent(projectId)}`;
+export type ProjectView = "assets" | "manage";
+
+export function projectDetailHref(projectId: string, view?: ProjectView): string {
+  return `#/projects/${encodeURIComponent(projectId)}${view ? "/" + view : ""}`;
+}
+
+export function projectAvatarHref(projectId: string, key: string): string {
+  return `${projectDetailHref(projectId)}/avatar/${encodeURIComponent(key)}`;
 }
 
 /** 一覧の行に添える、いまの状態の短い言葉。無ければ null。 */

@@ -69,7 +69,13 @@ test("Unity avatar set review and set provider", async t => {
       const { avatars } = await api.listSavedAvatars(id);
       assert.ok(avatars.some(a => !a.active));
       const prefab = avatars.find(a => a.kind === "prefab");
+      const preview = await api.inspectSavedAvatar(id, prefab.key);
+      assert.equal(preview.savedSource, prefab.source);
+      assert.ok(preview.items.length > 0);
       assert.deepEqual(await api.pendingAvatarSets(), []);
+      const portraits = await api.avatarPortraits(id, avatars.map(a => a.portraitId));
+      assert.equal(portraits.length, avatars.length);
+      assert.ok(portraits.every(p => !p.portraitOnline && !p.portraitManual));
       const key = await api.prepareSavedAvatarSet(id, prefab.key);
       const row = (await api.pendingAvatarSets()).find(d => d.id === key);
       assert.equal(row.savedSource, prefab.source);
@@ -225,8 +231,8 @@ test("Unity avatar set review and set provider", async t => {
       await wake();
       assert.ok(find("details.avatar-set-notice").hasAttribute("open"));
       assert.ok(apply().disabled);
-      await click(button("確認を閉じてプロジェクトの詳細へ"));
-      assert.equal(location.hash, "#/projects/project%2FA");
+      await click(button("確認を閉じて導入済みアセットへ"));
+      assert.equal(location.hash, "#/projects/project%2FA/assets");
       assert.equal(dismissed.at(-1), "empty");
       assert.equal(saved.length, 2);
     });
@@ -339,7 +345,7 @@ test("Unity avatar set review and set provider", async t => {
         return "offline";
       };
       await run(() => root.render(el(ShellProvider, { value: shell },
-        el(AssetSetsProvider, null, el(ProjectDetailPage, { id: firstProject.id })))));
+        el(AssetSetsProvider, null, el(ProjectDetailPage, { id: firstProject.id, view: "manage" })))));
       await click(button("アバターからセット作成"));
       assert.deepEqual(calls, ["one"]);
       assert.equal(document.querySelectorAll(".saved-picker-group").length, 2);

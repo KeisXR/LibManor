@@ -1139,7 +1139,10 @@ fn busy_slot(path: &str) -> Option<BusySlot> {
             message: "別の検査を中止しています。少し待ってからもう一度お試しください",
         }),
         // サムネイルはほかの問い合わせ（打つたびの検索）を待たせないよう、別の枠で 1 件ずつ答える。
-        "/unity/thumb" | "/unity/project-thumb" => Some(BusySlot {
+        "/unity/thumb"
+        | "/unity/project-thumb"
+        | "/unity/avatar-portrait"
+        | "/unity/avatar-portraits" => Some(BusySlot {
             flag: &UNITY_THUMB_BUSY,
             thread: "vrclibman-unity",
             message: "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",

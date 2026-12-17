@@ -1,0 +1,591 @@
+/* プロジェクト詳細の改変アバター一覧・個体詳細（src/components/ProjectAvatars.tsx）
+ * デザイントークンは src/styles.css（docs/design/tokens.css）の既存変数のみを使う。
+ * 朱のアクセントは src/styles.css の集約ブロックに任せ、ここでは指定しない（.tab.active 等を再利用する）。
+ */
+
+.pa-section {
+  margin-top: var(--space-5);
+}
+
+.pa-group h2 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 15px;
+  font-weight: 600;
+  margin: var(--space-5) 0 var(--space-2);
+}
+
+.pa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+
+.pa-toolbar .search {
+  flex: 1 1 220px;
+  min-width: 160px;
+  width: auto;
+}
+
+.pa-inactive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pa-inactive-toggle input[type="checkbox"] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--button);
+  cursor: pointer;
+}
+
+.pa-warnings {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.pa-warnings summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.pa-warnings p {
+  margin: var(--space-1) 0 0;
+}
+
+.pa-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.pa-state p {
+  margin: 0;
+}
+
+/* ---- 改変アバター一覧グリッド ---- */
+
+.pa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
+  gap: var(--space-3);
+}
+
+.pa-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color var(--motion) ease, border-color var(--motion) ease;
+}
+
+.pa-card:hover {
+  background: var(--hover);
+  border-color: var(--control-border);
+}
+
+/* 個体を見分ける画像がないときは、商品画像を大きく繰り返さない。 */
+.pa-grid.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+  gap: var(--space-2);
+}
+
+.is-compact .pa-card {
+  flex-direction: row;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-3);
+}
+
+.is-compact .pa-thumb {
+  width: 44px;
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+
+.is-compact .pa-thumb.is-booth img { padding: 0; }
+.is-compact .pa-card-body { padding: 0; gap: var(--space-1); }
+.pa-chevron { font-size: 20px; color: var(--faint); }
+
+.pa-card.is-inactive .pa-thumb img {
+  opacity: 0.72;
+}
+
+/* 4:3 サムネイル枠 */
+.pa-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-secondary);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  flex: none;
+}
+
+.pa-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* BOOTH 代替画像は手動・自動撮影との違いがひと目で分かるよう余白付きで収める */
+.pa-thumb.is-booth img {
+  object-fit: contain;
+  padding: 6px;
+  opacity: 0.88;
+}
+
+.pa-thumb-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--faint);
+}
+
+.pa-thumb-placeholder svg {
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pa-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  min-width: 0;
+  flex: 1;
+}
+
+.pa-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pa-card-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pa-card-source-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pa-card-dup {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.pa-badge-online {
+  flex: none;
+  font-size: 12px;
+  color: var(--good);
+}
+
+.pa-more-row {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-3);
+}
+
+/* ---- 選択中の個体詳細パネル ---- */
+
+.pa-image-settings {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pa-image-settings summary { cursor: pointer; width: fit-content; }
+.pa-image-settings[open] summary { margin-bottom: var(--space-2); }
+.pa-image-settings .pa-portrait-hint { margin-top: var(--space-2); }
+
+.pa-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.pa-detail-portrait-col {
+  flex: 0 0 148px;
+  width: 148px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pa-detail-portrait {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  background: var(--surface-secondary);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.pa-detail-portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pa-detail-portrait.is-booth img {
+  object-fit: contain;
+  padding: 8px;
+  opacity: 0.88;
+}
+
+.pa-detail-portrait-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pa-detail-info {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pa-detail-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pa-detail-title-row h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.pa-detail-source {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pa-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pa-detail-primary-col {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.pa-portrait-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-note);
+}
+
+.pa-action-error {
+  margin: var(--space-2) 0 0;
+}
+
+/* ---- 本体行・タブ・使用商品/使用ツール ---- */
+
+.pa-body-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.pa-body-strip strong {
+  font-weight: 600;
+}
+
+.pa-body-strip a {
+  font-weight: 600;
+}
+
+.pa-detail-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.pa-detail-tabs-bar .tabs {
+  margin: 0;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.pa-detail-tabs-bar .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pa-detail-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 280px;
+  min-width: 180px;
+}
+
+.pa-detail-search .search {
+  width: 100%;
+  min-width: 0;
+}
+
+.pa-detail-body {
+  margin-top: var(--space-3);
+}
+
+.pa-product-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pa-product-row {
+  padding-block: var(--space-2);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.pa-product-row + .pa-product-row { border-top: 1px solid var(--line); }
+
+.pa-product-thumb {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--surface-secondary);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.07);
+}
+
+.pa-product-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pa-product-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.pa-product-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.pa-product-files .badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pa-product-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.pa-evidence {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pa-evidence[open] { width: 100%; }
+
+.pa-evidence summary {
+  cursor: pointer;
+}
+
+.pa-evidence ul {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: 1.4em;
+}
+
+.pa-tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pa-tool-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.pa-tool-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-secondary);
+  color: var(--text-secondary);
+}
+
+.pa-tool-icon svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pa-tool-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pa-tool-info strong {
+  font-weight: 600;
+}
+
+.pa-tool-note {
+  margin: var(--space-2) 0 0;
+}
+
+.pa-unmatched {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.pa-unmatched summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.pa-unmatched p {
+  margin: var(--space-1) 0 0;
+}
+
+.pa-unmatched-actions {
+  margin-top: var(--space-2);
+}
+
+@container (max-width: 680px) {
+  .pa-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 156px), 1fr));
+    gap: var(--space-2);
+  }
+
+  .pa-detail-portrait-col {
+    flex-basis: 112px;
+    max-width: 100%;
+  }
+
+  .pa-detail-primary-col {
+    margin-left: 0;
+    width: 100%;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pa-card {
+    transition: none;
+  }
+}

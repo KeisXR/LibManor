@@ -24,6 +24,7 @@ import { ProjectSyncPage } from "./pages/ProjectSyncPage";
 import { ProjectSyncCloseNotice } from "./components/projectSync/ProjectSyncCloseNotice";
 import { useProjectSyncRoute } from "./projectSyncBackground";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import type { ProjectView } from "./unityProjects";
 import { AssetsPage } from "./pages/AssetsPage";
 import { SearchPage } from "./pages/SearchPage";
 import { PurchasesPage } from "./pages/PurchasesPage";
@@ -96,6 +97,8 @@ interface Route {
   purchaseView?: "history" | "summary";
   purchaseGroup?: string;
   purchaseYear?: number | null;
+  projectView?: ProjectView;
+  projectAvatarKey?: string;
 }
 
 function decodePart(value: string): string {
@@ -204,7 +207,12 @@ function readRoute(hash: string): Route {
   }
   // The former browser page was merged into import and settings; keep old links working.
   if (parts[0] === "browser") return { page: "import" };
-  if (parts[0] === "projects" && parts[1]) return { page: "projects", id: decodePart(parts[1]) };
+  if (parts[0] === "projects" && parts[1]) {
+    const project: Route = { page: "projects", id: decodePart(parts[1]) };
+    if (parts[2] === "assets" || parts[2] === "manage") project.projectView = parts[2];
+    if (parts[2] === "avatar" && parts[3]) project.projectAvatarKey = decodePart(parts[3]);
+    return project;
+  }
   if (parts[0] === "settings" && parts[1] === "agent-permissions") {
     return { page: "settings", id: "agent-permissions" };
   }
@@ -714,7 +722,9 @@ export default function App() {
           {route.page === "assets" && <AssetsPage />}
           {route.page === "worlds" && <WorldsPage />}
           {route.page === "sets" && <AssetSetsPage id={route.id} avatarId={route.avatarId} generic={route.generic} />}
-          {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
+          {route.page === "projects" && (route.id
+            ? <ProjectDetailPage key={route.id} id={route.id} view={route.projectView} avatarKey={route.projectAvatarKey} />
+            : <ProjectsPage />)}
           {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
           {route.page === "search" && <SearchPage />}
           {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}

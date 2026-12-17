@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { SavedAvatar, SetController } from "../assetSetTypes";
+import { getRecentSavedAvatars } from "../projectAvatars";
 import { matchesSearchTokens, searchTokens } from "../searchUtils";
 import type { UnityProject } from "../types";
 import { errorText } from "../ui";
@@ -116,7 +117,7 @@ function groupSources(avatars: SavedAvatar[], query: string, kind: "all" | Saved
   return [...groups.values()].sort((a, b) => Number(a[0].kind === "prefab") - Number(b[0].kind === "prefab"));
 }
 
-function AvatarPicker({ project, busy, cancelling, prepare, back, close, reload, error }: {
+function AvatarPicker({ project, busy, cancelling, prepare, back, close, reload, error, reuseCached }: {
   project: UnityProject;
   busy: boolean;
   cancelling: boolean;
@@ -125,8 +126,15 @@ function AvatarPicker({ project, busy, cancelling, prepare, back, close, reload,
   close: () => void;
   reload: () => void;
   error: string;
+  reuseCached?: boolean;
 }) {
-  const load = useCallback(() => api.listSavedAvatars(project.id), [project.id]);
+  const load = useCallback(() => {
+    if (reuseCached) {
+      const cached = getRecentSavedAvatars(project.id, api.listSavedAvatars);
+      if (cached) return cached;
+    }
+    return api.listSavedAvatars(project.id);
+  }, [project.id, reuseCached]);
   const { value, error: loadError } = useList(load);
   const [query, search] = useState("");
   const [kind, setKind] = useState<"all" | SavedAvatar["kind"]>("all");
@@ -246,7 +254,7 @@ export function SavedAvatarPicker({ initialProject, avatars, close, onPrepared }
     onClose={dismiss} closeDisabled={phase === "cancelling"} className="saved-avatar-picker">
     {project
       ? <AvatarPicker key={pass} project={project} busy={!!phase} cancelling={phase === "cancelling"}
-          prepare={prepare} error={error} close={dismiss}
+          prepare={prepare} error={error} close={dismiss} reuseCached={Boolean(initialProject) && pass === 0}
           reload={reload} back={initialProject ? undefined : () => { setError(""); choose(undefined); }} />
       : <ProjectPicker key={pass} avatars={avatars} query={query} search={search} choose={choose} reload={reload} close={dismiss} />}
   </SetDialogFrame>;
