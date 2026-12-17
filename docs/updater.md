@@ -16,31 +16,32 @@ Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。�
    npx tauri signer generate --write-keys /安全な保存先/vrclibman-updater.key
    ```
 
-2. GitHub リポジトリの Settings → Secrets and variables → Actions に登録します。
+2. GitHub の Environment `release-signing` を作り、利用できる ref を絞ってから署名情報を登録します。
+
+   1. Settings → Environments → `release-signing` を開き（一度も動かしていなければ作り）、「Deployment branches and tags」を「Selected branches and tags」にして、ブランチ `main` とタグ `v*` を足します。
+   2. 2 つの秘密情報は `release-signing` の Environment Secret、公開鍵は Settings → Secrets and variables → Actions の Variable として登録します。
 
    | 種類 | 名前 | 内容 |
    | --- | --- | --- |
-   | Secret | `TAURI_SIGNING_PRIVATE_KEY` | `.key` ファイルの内容 |
-   | Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成時のパスワード |
+   | Environment Secret | `TAURI_SIGNING_PRIVATE_KEY` | `.key` ファイルの内容 |
+   | Environment Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成時のパスワード |
    | Variable | `TAURI_UPDATER_PUBLIC_KEY` | `.key.pub` ファイルの内容 |
 
    Secrets を操作できる GitHub CLI で登録する場合は、値をコマンド行へ貼らずに渡します。
 
    ```sh
-   gh secret set TAURI_SIGNING_PRIVATE_KEY --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo KeisXR/VRCLibMan
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --env release-signing --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release-signing --repo KeisXR/VRCLibMan
    gh variable set TAURI_UPDATER_PUBLIC_KEY --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key.pub
    ```
 
-   秘密鍵を読むジョブ（`verify` と `build`）は GitHub の Environment `release-signing` で動きます。Environment を作っていなくても動きますが、そのままでは「Run workflow」をどのブランチで動かしても秘密鍵を読めます。main と `v*` タグだけに絞るには、次の設定をします。
+   3. リポジトリの Secret に同名の 2 項目がないことを確認し、残っていれば消します。残っていると、Environment を通らないワークフローからも読めます。
 
-   1. Settings → Environments → `release-signing` を開き（一度も動かしていなければ作り）、「Deployment branches and tags」を「Selected branches and tags」にして、ブランチ `main` とタグ `v*` を足します。
-   2. 2 つの Secret を Environment の Secret として登録し直します（上のコマンドに `--env release-signing` を足します）。
-   3. リポジトリの Secret からは 2 つとも消します。残っていると、Environment を通らないワークフローからも読めます。
+   秘密鍵を読むジョブ（`verify` と `build`）は `release-signing` で動きます。release ワークフローは「Run workflow」で選んだ ref が `main` でなければ、これらのジョブへ入る前に停止します。Environment 側でも main と `v*` タグだけに絞り、ワークフローの変更や別のワークフローに対する多層防御にします。
 
-   この設定のあとは、main 以外のブランチでの「Run workflow」は `verify` で止まります。
+   Environment の設定後も、「Run workflow」では必ずブランチ `main` を選びます。main 以外のブランチやタグを選んだ手動実行は、`verify` と `build` を開始しません。
 
-3. release ワークフローを「Run workflow」で試します。Artifacts の `updater-windows-x64` / `updater-macos-aarch64` に更新ファイル・`.sig`・検証用の公開鍵を保存します。タグも Release も作りません。
+3. release ワークフローを「Run workflow」で試します。ブランチは `main` を選びます。Artifacts の `updater-windows-x64` / `updater-macos-aarch64` に更新ファイル・`.sig`・検証用の公開鍵を保存します。タグも Release も作りません。
 4. 次の「版を公開する」に従って、署名付きの配布物を作ります。
 
 署名設定がない、または鍵が一致しない場合はリリースを失敗させます。公開済み Release の上書きはしません。公開鍵は CI の追加設定を通してアプリへ埋め込み、秘密鍵は署名工程だけに渡します。開発ビルド・通常の `cargo build` は、公開鍵を渡さなければアプリ内更新を無効として表示します。

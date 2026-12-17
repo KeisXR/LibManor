@@ -296,3 +296,29 @@ test("release workflows pin third-party actions to a commit", () => {
     }
   }
 });
+
+test("manual release dry-runs gate signing jobs to main", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/release.yml", import.meta.url),
+    "utf8",
+  );
+  for (const name of ["verify", "build"]) {
+    const header = `\n  ${name}:\n`;
+    const start = workflow.indexOf(header);
+    assert.notEqual(start, -1, name);
+    const rest = workflow.slice(start + header.length);
+    const next = rest.search(/\n  [A-Za-z][\w-]*:\n/);
+    const job = rest.slice(0, next === -1 ? undefined : next);
+    const environment = job.indexOf("\n    environment: release-signing");
+    assert.notEqual(environment, -1, `${name}: release-signing`);
+    const condition = job
+      .slice(0, environment)
+      .match(/^    if:[^\n]*(?:\n      .*\n?)*/m)?.[0];
+    assert.ok(condition, `${name}: job-level condition`);
+    assert.match(
+      condition,
+      /github\.event_name != 'workflow_dispatch' \|\| github\.ref == 'refs\/heads\/main'/,
+      `${name}: trusted manual ref guard must precede secret access`,
+    );
+  }
+});
