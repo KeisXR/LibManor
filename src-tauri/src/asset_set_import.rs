@@ -54,6 +54,7 @@ pub struct AssetSetImportEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetSetImportFile {
+    pub path_key: String,
     pub path: String,
     pub name: String,
     pub entries: Vec<AssetSetImportEntry>,
@@ -949,6 +950,7 @@ fn build_plan_with_cap(
             .into_iter()
             .enumerate()
             .map(|(fi, lf)| AssetSetImportFile {
+                path_key: path_key(&lf.display_path),
                 path: lf.display_path,
                 name: lf.name,
                 entries: lf
@@ -2460,6 +2462,7 @@ mod tests {
                 status: AssetSetImportStatus::Ready,
                 reason: "未導入のためインポート候補として選択しました".into(),
                 files: vec![AssetSetImportFile {
+                    path_key: path_key("C:/Lib/1234/Dress.unitypackage"),
                     path: "C:/Lib/1234/Dress.unitypackage".into(),
                     name: "Dress.unitypackage".into(),
                     entries: vec![AssetSetImportEntry {
@@ -2472,6 +2475,12 @@ mod tests {
         };
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["projectName"], "Demo");
+        let key = &value["items"][0]["files"][0]["pathKey"];
+        assert_eq!(key, &path_key("C:/Lib/1234/Dress.unitypackage"));
+        assert_eq!(
+            key == &path_key("C:/Lib/1234/dress.unitypackage"),
+            cfg!(windows)
+        );
         assert_eq!(value["items"][0]["boothId"], "1234");
         assert_eq!(value["items"][0]["title"], "衣装");
         assert_eq!(value["items"][0]["status"], "ready");
