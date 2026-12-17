@@ -48,10 +48,29 @@ import type { RightPanelGates, RightPanelKind, RightPanelTab, RightPanelTabs } f
 import type { BrowserAction, BrowserState } from "../types";
 import { BrowserPanelTab } from "./BrowserPanel";
 import type { ItemView } from "../types";
+import { ownValue } from "../lookup";
 import { errorText } from "../ui";
 import { ResizeSeparator } from "./ResizeSeparator";
 import { CloseGlyph, FolderGlyph, GlobeGlyph, PictureGlyph, PlusGlyph } from "./glyphs";
 import { RIGHT_PANEL_RENDERERS } from "./rightPanelRegistry";
+import { useAssetSets } from "../assetSets";
+import type { SetTarget } from "../assetSetTypes";
+import {
+  SET_SPLIT_RATIO,
+  clampSplitRatio,
+  findSet,
+  acceptProductDrop,
+  hasProductDrag,
+  planEditingFinish,
+  planEditingStart,
+  planPinEditing,
+  planUnpinEditing,
+  readDraggedProductId,
+  readDraggedProductTitle,
+  sameSetTarget,
+} from "../assetSetPanel";
+import type { EditingPanelSnapshot } from "../assetSetPanel";
+import { PinnedAssetSetPane, SetSplitSeparator } from "./AssetSetPanel";
 
 /** Shown on the add menu when the strip is full. Same count word as Rust's browser limit message. */
 const TAB_LIMIT_MESSAGE = `タブは${RIGHT_PANEL_MAX_TABS}個まで開けます。ほかのタブを閉じてから追加してください`;
@@ -97,6 +116,21 @@ export interface RightPanelValue extends RightPanelShell {
   previewActive: boolean;
   preview: PreviewSelection | null;
   publishPreview: (selection: PreviewSelection | null) => void;
+  /** Preview a product directly from a right-panel tool (such as the sets pane). */
+  previewItem: (item: ItemView) => void;
+  /** Whether the currently edited set is pinned at the bottom of the right panel. */
+  setPinned: boolean;
+  /** Whether the pinned bottom set pane is collapsed to its header bar. */
+  setCollapsed: boolean;
+  /** Height share of the pinned bottom set pane. */
+  setSplitRatio: number;
+  pinEditingSet: () => void;
+  unpinEditingSet: () => void;
+  toggleSetCollapsed: () => void;
+  setSetSplitRatio: (ratio: number) => void;
+  /** Set currently being browsed (view-only) in the Sets tab. */
+  browsedSetId: string | null;
+  setBrowsedSetId: (setId: string | null) => void;
   /** The asset screen's preview button: show the preview tab, close it if other tabs exist, or hide the panel when alone. */
   togglePreview: () => void;
   /** ファイルタブを開いて指定のフォルダまたは zip へ移動する。 */
@@ -286,10 +320,23 @@ export function useRightPanelState(fail: (message: string) => void, gates: Right
 function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
   const { gates, open, setOpen, fail, widenForPage } = shell;
   const builtinBrowser = gates.builtinBrowser === true;
+  const assetSets = useAssetSets();
+  const editing = assetSets?.editing ?? null;
   const [tabs, setTabs] = useState<RightPanelTabs>(defaultRightPanelTabs);
   const tabsRef = useRef(tabs);
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const previewRef = useRef<PreviewSelection | null>(null);
+  previewRef.current = preview;
+  const [directPreview, setDirectPreview] = useState<ItemView | null>(null);
+  const [setPinnedState, setSetPinnedState] = useState(false);
+  const [setCollapsed, setSetCollapsed] = useState(false);
+  const [setSplitRatioState, setSetSplitRatioState] = useState<number>(SET_SPLIT_RATIO.default);
+  const [browsedSetId, setBrowsedSetId] = useState<string | null>(null);
+  const prevEditingRef = useRef<SetTarget | null>(null);
+  const editingSnapshotRef = useRef<EditingPanelSnapshot | null>(null);
   const dirty = useRef(false);
+  const gatesRef = useRef(gates);
+  gatesRef.current = gates;
   const openRef = useRef(open);
   openRef.current = open;
   const setOpenRef = useRef(setOpen);
@@ -536,6 +583,7 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
   }, [closeTabById, gates, openKind, previewActive]);
 
   const publishPreview = useCallback((selection: PreviewSelection | null) => {
+    if (selection?.item != null) setDirectPreview(null);
     setPreview((current) => {
       if (current === selection) return current;
       if (current && selection && current.item === selection.item && current.clear === selection.clear) return current;
@@ -543,14 +591,99 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
     });
   }, []);
 
+  const clearDirectPreview = useCallback(() => setDirectPreview(null), []);
+
+  const previewItem = useCallback(
+    (item: ItemView) => {
+      previewRef.current?.clear();
+      setDirectPreview(item);
+      openKind("preview");
+    },
+    [openKind],
+  );
+
+  const effectivePreview = useMemo<PreviewSelection | null>(
+    () => (directPreview ? { item: directPreview, clear: clearDirectPreview } : preview),
+    [directPreview, clearDirectPreview, preview],
+  );
+
+  // Editing lifecycle:
+  // - null -> target: snapshot prior panel state, auto-open panel, pin set at bottom.
+  // - target -> null (controller.finish): unpin and restore prior panel state.
+  // - Closing the panel does NOT cancel editing.
+  useEffect(() => {
+    const prev = prevEditingRef.current;
+    prevEditingRef.current = editing;
+    if (!prev && editing) {
+      const { snapshot, nextTabs } = planEditingStart(openRef.current, tabsRef.current, gatesRef.current);
+      editingSnapshotRef.current = snapshot;
+      if (nextTabs !== tabsRef.current) saveTabs(() => nextTabs);
+      setSetPinnedState(true);
+      setSetCollapsed(false);
+      if (!openRef.current) setOpenRef.current(true);
+    } else if (prev && !editing) {
+      const snapshot = editingSnapshotRef.current;
+      editingSnapshotRef.current = null;
+      setSetPinnedState(false);
+      setSetCollapsed(false);
+      const { nextOpen, nextTabs } = planEditingFinish(tabsRef.current, snapshot);
+      if (nextTabs !== tabsRef.current) saveTabs(() => nextTabs);
+      if (nextOpen !== null && openRef.current !== nextOpen) setOpenRef.current(nextOpen);
+    } else if (prev && editing && !sameSetTarget(prev, editing)) {
+      setSetCollapsed(false);
+    }
+  }, [editing, saveTabs]);
+
+  const pinEditingSet = useCallback(() => {
+    setSetPinnedState(true);
+    setSetCollapsed(false);
+    const { nextTabs, addedPreviewId } = planPinEditing(tabsRef.current, gatesRef.current);
+    if (addedPreviewId && editingSnapshotRef.current && !editingSnapshotRef.current.addedPreviewId) {
+      editingSnapshotRef.current = { ...editingSnapshotRef.current, addedPreviewId };
+    }
+    if (nextTabs !== tabsRef.current) saveTabs(() => nextTabs);
+  }, [saveTabs]);
+
+  const unpinEditingSet = useCallback(() => {
+    setSetPinnedState(false);
+    setSetCollapsed(false);
+    if (prevEditingRef.current?.setId) setBrowsedSetId(prevEditingRef.current.setId);
+    saveTabs((current) => planUnpinEditing(current, gatesRef.current));
+  }, [saveTabs]);
+
+  const toggleSetCollapsed = useCallback(() => {
+    setSetCollapsed((value) => !value);
+  }, []);
+
+  const setSetSplitRatio = useCallback((next: number) => {
+    setSetSplitRatioState(clampSplitRatio(next));
+  }, []);
+
+  const setPinned = setPinnedState && editing != null && findSet(assetSets?.sets ?? [], editing.setId) != null;
+
+  // Keep docked native WebView bounds in sync whenever the pinned set changes the upper viewport height.
+  useEffect(() => {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(FLOAT_PANEL_MOVED_EVENT));
+  }, [setPinned, setCollapsed, setSplitRatioState]);
+
   return useMemo(
     () => ({
       ...shell,
       tabs,
       active,
       previewActive,
-      preview,
+      preview: effectivePreview,
       publishPreview,
+      previewItem,
+      setPinned,
+      setCollapsed,
+      setSplitRatio: setSplitRatioState,
+      pinEditingSet,
+      unpinEditingSet,
+      toggleSetCollapsed,
+      setSetSplitRatio,
+      browsedSetId,
+      setBrowsedSetId,
       togglePreview,
       openFilesAt,
       filesRequest,
@@ -571,8 +704,17 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       tabs,
       active,
       previewActive,
-      preview,
+      effectivePreview,
       publishPreview,
+      previewItem,
+      setPinned,
+      setCollapsed,
+      setSplitRatioState,
+      pinEditingSet,
+      unpinEditingSet,
+      toggleSetCollapsed,
+      setSetSplitRatio,
+      browsedSetId,
       togglePreview,
       openFilesAt,
       filesRequest,
@@ -647,9 +789,18 @@ function DockGlyph() {
   );
 }
 
+function SetGlyph() {
+  return (
+    <svg className="glyph" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <path d="M1.75 5.25h10.5l-1 6.5h-8.5zM3.25 3.5h7.5M5 1.75h4" />
+    </svg>
+  );
+}
+
 function TabGlyph({ kind }: { kind: RightPanelTab["kind"] }) {
   if (kind === "web") return <GlobeGlyph />;
   if (kind === "files") return <FolderGlyph />;
+  if (kind === "sets") return <SetGlyph />;
   return <PictureGlyph />;
 }
 
@@ -677,7 +828,7 @@ export function RightPanelLauncher({ panel }: { panel: RightPanelShell }) {
       className="right-panel-launcher"
       type="button"
       aria-label="右パネルを開く"
-      title={`右パネル（プレビュー・ファイル・ブラウザ）を開く（${RIGHT_PANEL_SHORTCUT_LABEL}）`}
+      title={`右パネル（プレビュー・ファイル・セット・ブラウザ）を開く（${RIGHT_PANEL_SHORTCUT_LABEL}）`}
       aria-keyshortcuts="Control+Shift+B"
       onClick={panel.toggle}
     >
@@ -834,6 +985,9 @@ function PanelHeader({
   start?: ReactNode;
 }) {
   const shown = visibleTabs(panel.tabs, panel.gates);
+  const assetSets = useAssetSets();
+  const [setsTabHot, setSetsTabHot] = useState(false);
+  const setsTabDropTarget = assetSets?.editing ?? (panel.browsedSetId ? { setId: panel.browsedSetId } : null);
   const webCount = shown.filter((tab) => tab.kind === "web").length;
   // 同じ名前のページが並ぶときは、見た目の番号を読み上げの名前にも足して区別できるようにする。
   const webLabelCounts = new Map<string, number>();
@@ -1085,11 +1239,13 @@ function PanelHeader({
             const name = isWeb && webCount > 1 && (webLabelCounts.get(label) ?? 0) > 1 ? `${label}（${webIndex}）` : label;
             const isDragging = dragFeedback?.id === tab.id;
             const isDetaching = isDragging && dragFeedback?.mode === "detach";
+            const isSetsDrop = tab.kind === "sets" && Boolean(assetSets && setsTabDropTarget);
             const tabClass = [
               "right-panel-tab",
               selected ? "active" : "",
               isDragging ? "dragging" : "",
               isDetaching ? "detaching" : "",
+              isSetsDrop && setsTabHot ? "drop-hot" : "",
             ]
               .filter(Boolean)
               .join(" ");
@@ -1103,6 +1259,38 @@ function PanelHeader({
                 data-tab-kind={tab.kind}
                 data-account-color={isWeb && tab.accountColor ? tab.accountColor : undefined}
                 key={tab.id}
+                onDragOver={
+                  isSetsDrop
+                    ? (event) => {
+                        if (!hasProductDrag(event.dataTransfer)) return;
+                        event.preventDefault();
+                        acceptProductDrop(event.dataTransfer);
+                        setSetsTabHot(true);
+                      }
+                    : undefined
+                }
+                onDragLeave={
+                  isSetsDrop
+                    ? (event) => {
+                        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                        setSetsTabHot(false);
+                      }
+                    : undefined
+                }
+                onDrop={
+                  isSetsDrop && assetSets && setsTabDropTarget
+                    ? (event) => {
+                        setSetsTabHot(false);
+                        const boothId = readDraggedProductId(event.dataTransfer);
+                        if (!boothId) return;
+                        event.preventDefault();
+                        const title = readDraggedProductTitle(event.dataTransfer) ?? ownValue(assetSets.items, boothId)?.title;
+                        void assetSets.drop(setsTabDropTarget, boothId, title).catch((err) =>
+                          panel.fail(errorText(err)),
+                        );
+                      }
+                    : undefined
+                }
                 onMouseDown={(event) => {
                   if (event.button === 1 && isWeb) event.preventDefault();
                 }}
@@ -1260,6 +1448,9 @@ function PanelBody({ panel, floating }: { panel: RightPanelValue; floating: bool
             <button className="button secondary" type="button" onClick={() => panel.openKind("files")}>
               ファイルを開く
             </button>
+            <button className="button secondary" type="button" onClick={() => panel.openKind("sets")}>
+              セットを開く
+            </button>
             {pageTabsAllowed(panel.gates) && (
               <button className="button secondary" type="button" onClick={panel.openPage}>
                 ブラウザを開く
@@ -1309,15 +1500,30 @@ const PanelSurface = memo(function PanelSurface({
   headStart?: ReactNode;
   topbar?: ReactNode;
 }) {
+  const panelClass = [
+    "right-panel",
+    floating ? "floating" : panel.maximized ? "maximized" : "",
+    panel.setPinned ? "has-pinned-set" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <aside
-      className={floating ? "right-panel floating" : panel.maximized ? "right-panel maximized" : "right-panel"}
+      className={panelClass}
       id="right-panel"
       aria-label="右パネル"
     >
       {panel.maximized && topbar ? <div className="topbar right-panel-topbar">{topbar}</div> : null}
       <PanelHeader panel={panel} floating={floating} dockable={dockable} onDismiss={onDismiss} start={headStart} />
       <PanelBody panel={panel} floating={floating} />
+      {panel.setPinned && (
+        <>
+          {!panel.setCollapsed && (
+            <SetSplitSeparator ratio={panel.setSplitRatio} onChange={panel.setSetSplitRatio} />
+          )}
+          <PinnedAssetSetPane panel={panel} />
+        </>
+      )}
     </aside>
   );
 });
@@ -1355,7 +1561,8 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
   const [live, setLive] = useState<FloatRect | null>(null);
   const gesture = useRef<FloatGesture | null>(null);
   // 何も選んでいないプレビューは、これから選ぶ一覧を覆わない小さな案内にする（ドラッグで退避可）。
-  const compact = panel.active?.kind === "preview" && !panel.preview?.item;
+  // 下にセットを固定している間は小さくしない。
+  const compact = panel.active?.kind === "preview" && !panel.preview?.item && !panel.setPinned;
   const compactRef = useRef(compact);
   compactRef.current = compact;
   const rect = compact

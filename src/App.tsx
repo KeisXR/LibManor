@@ -44,7 +44,7 @@ import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
 import { SidebarAvatars, useSidebarAvatars } from "./components/SidebarAvatars";
 import { sidebarAvatarCurrent } from "./sidebarAvatars";
-import { useUnityOpen, type UnityOpenTarget } from "./components/UnityOpenDialog";
+import { useUnityOpen, type UnityOpenTarget, type UnitySetOpenTarget } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
 import type { AssetUpdateStatus, BoothAccountsState, LibraryStats } from "./types";
@@ -68,6 +68,8 @@ import { SidebarClassificationHint } from "./components/SidebarClassificationHin
 import { NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
 import { RightPanelColumn, RightPanelLauncher, RightPanelProvider, useRightPanelState } from "./components/RightPanel";
 import { errorText } from "./ui";
+import { AssetSetsPage } from "./pages/AssetSetsPage";
+import { AssetSetsProvider, AssetSetIndicator } from "./assetSets";
 import { BrowserAutoClassification } from "./components/BrowserAutoClassification";
 import { useExtensionRoute } from "./extensionRoute";
 import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
@@ -79,9 +81,11 @@ import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
 
 export type { NoticeAction, NotifyOptions } from "./notice";
 
-type Page = "avatars" | "avatar" | "assets" | "worlds" | "projects" | "project-sync" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
+type Page = "avatars" | "avatar" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
 
 interface Route {
+  avatarId?: string;
+  generic?: boolean;
   page: Page;
   id?: string;
   fileBoothId?: string;
@@ -133,6 +137,8 @@ interface ShellValue {
   };
   /** 検査付きの Unity / 関連付け起動（単体 .unitypackage の「開く」経路もここへ統一する）。 */
   openInUnity?: (target: UnityOpenTarget) => Promise<void>;
+  /** マイセットの一括 Import（計画・依存関係確認・検査・順次受け渡し）。 */
+  openSetInUnity?: (target: UnitySetOpenTarget) => Promise<void>;
 }
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -172,6 +178,11 @@ function readRoute(hash: string): Route {
       id: decodePart(parts[1]),
       fileBoothId: parts[2] === "files" && parts[3] ? decodePart(parts[3]) : undefined,
     };
+  }
+  if (parts[0] === "sets") {
+    const params = new URLSearchParams(queryPart);
+    return { page: "sets", id: parts[1] ? decodePart(parts[1]) : undefined,
+      avatarId: params.get("avatar") ?? undefined, generic: params.get("generic") === "1" };
   }
   if (parts[0] === "assets" || parts[0] === "worlds") {
     if (parts[1] === "item" && parts[2]) return { page: parts[0], focus: decodePart(parts[2]) };
@@ -645,6 +656,7 @@ export default function App() {
       sidebarSearchVisible,
       assetUpdate: assetUpdateValue,
       openInUnity: unityOpen.open,
+      openSetInUnity: unityOpen.openSet,
     }),
     [
       revision,
@@ -663,6 +675,7 @@ export default function App() {
       sidebarSearchVisible,
       assetUpdateValue,
       unityOpen.open,
+      unityOpen.openSet,
     ],
   );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
@@ -677,6 +690,7 @@ export default function App() {
     { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || (route.page === "avatar" && sidebarAvatarId === null), count: stats?.ownedAvatars ?? 0, group: 1 },
     { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets", group: 1 },
     { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds", group: 1 },
+    { href: "#/sets", label: "マイセット", icon: "sets", active: route.page === "sets", group: 1 },
     { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 2 },
     ...(projectSyncEnabled ? [{ href: "#/project-sync", label: "プロジェクト同期", icon: "project-sync" as const, active: route.page === "project-sync", group: 2 as const }] : []),
     { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases", group: 2 },
@@ -699,6 +713,7 @@ export default function App() {
           )}
           {route.page === "assets" && <AssetsPage />}
           {route.page === "worlds" && <WorldsPage />}
+          {route.page === "sets" && <AssetSetsPage id={route.id} avatarId={route.avatarId} generic={route.generic} />}
           {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
           {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
           {route.page === "search" && <SearchPage />}
@@ -746,6 +761,7 @@ export default function App() {
     <div className="main" ref={contentRef} hidden={layout.panelMaximized}>
       <div className="topbar" ref={topbarRef}>
         <RightPanelLauncher panel={rightPanel} />
+        <AssetSetIndicator />
         {!layout.panelMaximized && topbarAlerts}
       </div>
       {routeContent}
@@ -800,6 +816,7 @@ export default function App() {
     <AppUpdaterProvider>
     <ShellContext.Provider value={shell}>
     <DownloadsProvider value={downloads}>
+    <AssetSetsProvider>
     <RightPanelProvider value={rightPanel}>
       <BrowserAutoClassification railInset={railInset} />
       <AssetUpdatePrompt />
@@ -897,7 +914,7 @@ export default function App() {
                     {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
                   </a>
                 </div>
-                {item.icon === "worlds" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId} />}
+                {item.icon === "sets" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId} />}
                 </Fragment>
               );
             })}
@@ -1012,6 +1029,7 @@ export default function App() {
         />
       </div>
     </RightPanelProvider>
+    </AssetSetsProvider>
     </DownloadsProvider>
     </ShellContext.Provider>
     </AppUpdaterProvider>

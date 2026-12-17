@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>マイセットの操作案 · VRCLibMan</title>
+<style>
+:root {
+  --paper:var(--card,#fff); --ink:var(--foreground,#1c1d22); --quiet:var(--muted-foreground,#666a75);
+  --rail:var(--secondary,#f7f7f8); --line:var(--border,#ebebef);
+  --edge:color-mix(in srgb,var(--ink) 15%,var(--paper)); --hover:color-mix(in srgb,var(--ink) 6%,transparent);
+  --mark:#b64a32; --focus:var(--mark); --art:url("asset-sets-sample.jpg");
+  --pad:clamp(14px,2.4vw,36px); --side:clamp(134px,17vw,212px);
+}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark;--paper:var(--card,#19191c);--ink:var(--foreground,#eeeef0);--quiet:var(--muted-foreground,#b0b0ba);--rail:var(--secondary,#131315);--line:var(--border,#303036);--mark:#d97757}
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.5 var(--font-sans,system-ui),"Yu Gothic UI",sans-serif}
+button,input,select{font:inherit;color:inherit;background:none;border:0;margin:0;padding:0;min-width:0}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px;min-height:30px;font-size:13px;white-space:nowrap}
+button:hover,.nav.active,.sel{background:var(--hover)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+button:disabled{opacity:.42;cursor:default}
+svg{width:17px;height:17px;flex:none;vertical-align:middle;display:inline-block}
+h1,h2,p{margin:0}h1{font-size:20px;line-height:1.4}h2{font-size:15px}b,h1,h2,strong{font-weight:600}
+small,.sub{font-size:12px;color:var(--quiet);font-weight:400}
+.flex,.between,.nav,.entry,.tool,.tileinfo,.hero,.tray,.line,.poprow{display:flex;align-items:center;gap:9px;min-width:0}
+.between{justify-content:space-between}.grow{flex:1;min-width:0}.cut{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.btn,.primary,select,.lookup{min-height:33px;border:1px solid var(--edge);padding:0 11px;border-radius:6px;font-size:13px;background:var(--paper)}
+.primary{background:var(--ink);color:var(--paper);font-weight:600;border-color:transparent}
+.primary:hover{background:color-mix(in srgb,var(--ink) 88%,var(--paper))}
+.icon{width:31px;flex:none;color:var(--quiet)}.icon:hover,.sel{color:var(--ink)}
+.app{display:grid;grid-template-columns:var(--side) minmax(0,1fr);position:relative;isolation:isolate}
+aside,main{height:728px}
+aside{background:var(--rail);padding:16px 8px 9px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:3px;overflow:auto}
+aside small{display:block;font-size:11px;letter-spacing:.04em;margin:20px 8px 5px}
+.brand{font-weight:600;font-size:14px;padding:3px 7px;letter-spacing:-.3px}.brand svg{width:21px;height:21px}
+.nav{justify-content:flex-start;position:relative;padding:7px 9px;gap:8px;min-height:35px;text-align:left}
+.nav small{margin:0 0 0 auto;letter-spacing:0}.nav.active{font-weight:600}.nav.active:before{content:"";height:19px;width:3px;position:absolute;left:1px;border-radius:2px;background:var(--mark)}
+.nav svg{color:var(--quiet)}.nav .art{width:22px;height:22px;border-radius:5px}
+aside footer{margin-top:auto;padding-top:15px}footer .nav{width:100%;color:var(--quiet);font-size:12px}
+main{position:relative;background:var(--paper);display:flex;flex-direction:column;overflow:hidden}
+#scroll{overflow:auto;overscroll-behavior:contain;flex:1;padding:var(--pad);scrollbar-width:thin}
+.count{color:var(--quiet);font-size:13px;font-weight:400;margin-left:5px}
+.tool{margin:16px 0 13px;gap:8px}.lookup{display:flex;align-items:center;gap:7px;color:var(--quiet);flex:1;min-width:0;padding:0 9px}.lookup:focus-within{outline:2px solid var(--focus)}input{width:100%;color:var(--ink)}.lookup input:focus-visible{outline:0}select{max-width:155px;padding:0 6px}
+.switch{display:flex;gap:1px;border:1px solid var(--edge);padding:2px;border-radius:7px}.switch button{min-height:27px;width:29px;border-radius:4px}
+.tabs{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--line);margin-bottom:15px;overflow:auto;scrollbar-width:none}
+.tabs button{position:relative;padding:0 10px 7px;min-height:34px;color:var(--quiet)}
+.tabs .active{color:var(--ink);font-weight:600}.tabs .active:after{content:"";position:absolute;bottom:1px;left:8px;right:8px;height:2px;background:var(--mark);border-radius:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(clamp(153px,18vw,215px),1fr));gap:14px 12px}
+.art{display:block;flex:none;overflow:hidden;border-radius:6px;position:relative;background:var(--rail);width:44px;aspect-ratio:1}
+.art:before{content:"";position:absolute;left:-2%;top:50%;width:104%;aspect-ratio:1;transform:translateY(-50%);background-image:var(--art);background-size:400% 400%;background-position:var(--x) var(--y)}
+.tile{border:1px solid var(--line);border-radius:9px;min-width:0;position:relative;overflow:hidden;background:var(--paper)}
+.tile:hover{border-color:var(--edge)}.tile>button:first-child{width:100%;display:block;overflow:hidden;text-align:left}.tile>button:first-child:focus-visible{outline-offset:-3px}
+.cover{display:block;width:100%;aspect-ratio:1.48;overflow:hidden;position:relative;background:var(--rail)}
+.cover>.art{width:100%;height:100%;border-radius:0}.cover>.art:before{top:54%}
+.mosaic{display:grid;grid-template-columns:1fr 1fr;gap:2px}.mosaic .art{width:100%;height:100%;min-height:0;border-radius:0;aspect-ratio:auto}
+.mosaic .art:first-child:nth-last-child(3){grid-row:span 2}.mosaic .art:first-child:nth-last-child(3):before,.mosaic .art:first-child:nth-last-child(2):before,.mosaic .art:nth-child(2):last-child:before{height:104%;width:auto;left:50%;transform:translate(-50%,-50%)}
+.cover.blank{display:grid;place-items:center;color:var(--quiet)}.blank svg{width:32px;height:32px}
+.tileinfo{padding:9px 31px 10px 10px}.tileinfo b{font-size:14px}.tileinfo small,.entry small,.hero small{display:block;margin-top:2px}
+.pin{position:absolute;top:7px;right:7px;min-height:26px;width:26px;background:var(--paper);opacity:0}
+.pin svg{width:15px;height:15px}.pin.held,.tile:hover .pin,.tile:focus-within .pin{opacity:1}.pin.held svg,.held svg{fill:currentColor}
+.tile .more{position:absolute;right:3px;bottom:14px;width:26px}
+.line{gap:6px;border-bottom:1px solid var(--line);padding:5px 0}.line .entry{padding:3px}.line .cover{width:52px;height:42px;border-radius:5px;flex:none}
+.entry{justify-content:flex-start;text-align:left;gap:11px;flex:1;font-size:14px}
+.back{color:var(--quiet);margin-bottom:14px}.hero{gap:17px;margin-bottom:20px}.hero>.cover,.hero>.art{width:clamp(94px,17vw,168px);aspect-ratio:1.15;border-radius:9px;flex:none}.hero h1{margin:4px 0 5px;font-size:22px;overflow-wrap:anywhere}.hero .flex{flex-wrap:wrap;gap:5px;margin-top:11px}
+.block{margin:17px 0}.block .between{margin-bottom:6px}.minor{color:var(--quiet);font-size:12px;padding:0 3px}
+.mini{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.mini button{border:1px solid var(--line);padding:5px;justify-content:flex-start;gap:8px}
+.mini .cover{width:39px;aspect-ratio:1;border-radius:4px;flex:none}
+.row{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:8px 9px;border-radius:7px;margin:7px 0}
+.row .entry{padding-right:5px}.row .btn{padding:0 8px;min-width:33px}.row.in{border-color:var(--edge)}.row.in .btn{background:var(--rail)}
+.row.in .btn:hover{background:var(--hover)}.row .art{width:49px}
+.tray{border-top:1px solid var(--edge);background:var(--paper);padding:11px var(--pad);flex-shrink:0;position:relative;gap:10px}
+.tray:before{content:"";position:absolute;top:12px;bottom:12px;left:6px;width:3px;border-radius:2px;background:var(--mark)}
+.tray .entry{font-size:13px}.tray .cover{width:43px;aspect-ratio:1;flex:none;border-radius:6px}.tray .flex{gap:3px}.tray .art{width:32px}.tray .cover .art{width:100%}
+#toast{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:12px;padding:6px 12px;background:var(--ink);color:var(--paper);border-radius:7px;font-size:12px;width:max-content;max-width:94%;box-shadow:0 3px 12px #0002}
+#toast button{color:inherit;font-weight:600;text-decoration:underline}#toast:empty,#modal:empty,#drop:empty{display:none}#tray:not(:empty)~#toast{bottom:86px}
+#modal{position:absolute;inset:0;z-index:5;background:#1010184f;display:grid;place-items:center}
+.dialog{width:min(348px,94%);max-height:88%;overflow:auto;background:var(--paper);color:var(--ink);padding:16px;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 35px #0002}
+.dialog header{margin-bottom:12px}.dialog .lookup{margin:8px 0 12px}.dialog select{width:100%;max-width:none;display:block;margin:5px 0 16px}.dialog .actions{margin-top:18px;justify-content:flex-end}
+.dialog .art.large{width:100%;aspect-ratio:1.45;margin:0 0 12px}
+.poprow{width:100%;text-align:left;justify-content:flex-start;padding:7px 5px}.poprow .cover{flex:none;width:36px;aspect-ratio:1;border-radius:4px}
+#choices{max-height:326px;overflow:auto}.danger{color:var(--destructive,#ae3528)}
+.empty{padding:40px 10px;text-align:center;color:var(--quiet);font-size:13px}
+#drop{position:absolute;inset:auto 8px 8px 8px;padding:12px;background:var(--paper);border-radius:10px;box-shadow:0 4px 25px #0003;border:1px solid var(--edge);z-index:6}
+#drop .target{border:1px dashed var(--edge);padding:12px 7px;flex:1;min-width:0;border-radius:6px;pointer-events:auto;font-size:12px}#drop .target *{pointer-events:none}
+#drop .over{outline:2px solid var(--mark);background:var(--hover)}
+@media(min-width:1000px){.grid{gap:20px 16px}.tileinfo{padding:11px 36px 13px 13px}.tileinfo b{font-size:15px}.row{padding:10px 14px}.nav{font-size:14px}.mini .cover{width:55px}.hero h1{font-size:27px}.app>aside,.app>main{height:830px}}
+@media(max-width:690px){.app{display:block}aside{height:47px;flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);padding:5px 8px;overflow:auto}aside small,aside .brand,aside .quick,aside footer{display:none}.nav{flex:none}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:9px}main{height:680px}.mini{grid-template-columns:repeat(2,minmax(0,1fr))}.mini button:nth-child(n+3),.tray .flex,.row .genre{display:none}.pin{opacity:1}.tool{flex-wrap:wrap}.tool .lookup{min-width:120px}.tabs button{font-size:12px;padding:0 7px 6px}.tabs{gap:1px}.hero{gap:10px}.hero h1{font-size:18px}.hero>.cover,.hero>.art{width:81px;aspect-ratio:1}.row .art{width:40px}.tray{gap:5px}.tray .cover{display:none}.row{gap:2px;padding:6px}.row .btn span{display:none}.tileinfo b,.row .entry{font-size:13px}.hero .btn{padding:0 7px}.btn,.primary{padding:0 8px}.tray .btn{font-size:12px}.line .date{display:none}}
+@media(max-width:420px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tool .lookup{flex-basis:100%}.tool .switch{margin-left:auto}.hero .primary{font-size:12px}.hero .icon{width:26px}.tileinfo{padding-left:7px}.tileinfo small{font-size:11px}}
+
+.nav .cut{min-width:0}
+#toast{pointer-events:none}
+#toast button{pointer-events:auto}
+#toast span{max-width:42ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .btn{width:98px;flex:none}
+.row.in .btn:hover{border-color:var(--edge)}
+#scroll{scrollbar-gutter:stable}
+#scroll:has(#shelf){scrollbar-gutter:auto}
+#shelf .tile,.line{content-visibility:auto;contain-intrinsic-size:auto 180px}
+#shelf .line{contain-intrinsic-size:auto 59px}
+:root{--side:clamp(144px,17vw,212px)}
+#shelf .tile:focus-within .pin{opacity:1}
+.more{z-index:1}
+#drop .target{text-align:center}
+.tray .entry{overflow:hidden}
+.dialog h2{overflow-wrap:anywhere}
+@media(max-width:690px){
+ .row .btn{width:33px}
+ aside footer{display:flex;margin:0 0 0 auto;padding:0}
+ aside footer .nav{font-size:11px;gap:3px;padding:4px}
+ aside footer .nav svg,aside footer small{display:none}
+ .nav{padding:6px;font-size:12px;gap:4px}
+ .nav svg{width:15px}
+}
+@media(max-width:560px){aside footer .nav:last-child{display:none}aside footer .nav:only-child{display:inline-flex}}
+@media(max-width:370px){.nav svg{display:none}.hero .icon{width:21px}}
+.fixed{position:sticky;top:calc(-1 * var(--pad));background:var(--paper);z-index:2;margin-top:calc(-1 * var(--pad));padding-top:var(--pad)}
+.fixed .tabs{margin-bottom:0}
+#shelf{margin-top:15px}
+input::placeholder{color:var(--quiet);opacity:1}
+@media (max-width:690px){#toast{font-size:11px}.hero .flex{gap:2px}}
+</style>
+<div class="app">
+<aside id="rail"></aside>
+<main><div id="scroll"></div><div id="tray"></div><div id="toast" role="status"></div><div id="drop"></div></main>
+<div id="modal"></div>
+</div>
+<script>
+// 架空のデータのみ。再読み込みで初期状態に戻る。
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const paths={
+ box:'M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M7 5l9 5',
+ user:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21a8 8 0 0 1 16 0',
+ plus:'M5 12h14M12 5v14',minus:'M5 12h14',check:'m4 12 5 5L20 6',close:'M6 6l12 12M6 18 18 6',
+ sets:'M2 8h20l-2 12H4zM5 5h14M8 2h8', grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ list:'M3 5h2M9 5h12M3 12h2M9 12h12M3 19h2M9 19h12',
+ pin:'m13 3 8 8-2 2-2-1-5 5-1 4-8-8 4-1 5-5-1-2zM7 17l-5 5',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+ more:'M4 12h.3m7.5 0h.3m7.5 0h.3',back:'M20 12H4m7-7-7 7 7 7',
+ arrow:'m9 5 7 7-7 7',edit:'M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4',
+ copy:'M8 8h12v13H8zM4 16V3h12',trash:'M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7',
+ reset:'M4 4v6h6M4 10a8 8 0 1 1 1 7',swap:'M3 8h17l-4-4M21 16H4l4 4',
+ photo:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M17 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0'
+};
+const icon=k=>k?'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(k==='more'?3.6:1.75)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>':'';
+const btn=(a,t,k='',cl='btn',label='')=>'<button data-act="'+a+'" class="'+cl+'" '+(label?'aria-label="'+esc(label)+'" title="'+esc(label)+'"':'')+'>'+icon(k)+t+'</button>';
+const ib=(a,k,label,c='')=>btn(a,'',k,'icon '+c,label);
+const art=(n,c='')=>'<span class="art '+c+'" aria-hidden="true" style="--x:'+(n%4)*100/3+'%;--y:'+Math.floor(n/4)*100/3+'%"></span>';
+const people=['ミナ','ユエ','コハル','スズ','リツ','ヒナ'];
+const products=[
+ ['セーラーワンピース','atelier umi','衣装'],['サテンのリボン','Fleur','アクセサリー'],['ミルクベレー','atelier umi','帽子'],['シルキーボブ','melt hair','髪型'],
+ ['クラシックサッチェル','午後の雑貨店','バッグ'],['星あかりの瞳','Lumière','アイテクスチャ'],['雫のピアス','Fleur','アクセサリー'],['レースアップブーツ','午後の雑貨店','靴']
+];
+const init=[
+ ['海辺の休日',0,0,[0,2,3,5],true],['夜更けのアリス',1,1,[1,5,6,7],true],['桜の散歩道',2,2,[3,5,6]],
+ ['いつもの小物',-1,null,[1,2,4,6],true],['喫茶店めぐり',3,3,[4,3,7]],['初雪の夜',0,4,[2,3,6,7]],
+ ['宵祭り',1,5,[5,6]],['ネオンシティ',4,6,[1,5,7]],['向日葵と麦わら帽子',5,7,[4,5]],
+ ['目元の定番',-1,null,[5,6]],['ミナの基本セット',0,null,[3,5,1]],['撮影の小道具',-1,null,[4,1,2]]
+];
+let sets=init.map(([name,av,img,ids,pin],i)=>({id:i,name,av,img,ids,pin,used:100-i})),seq=sets.length,tick=100;
+let large=false;
+function populate(){
+ const themes=['カフェ','星空','水族館','花火','お花見','映画館','夏祭り','雪遊び','図書館','フェス','雨上がり','遊園地'];
+ const styles=['おでかけ','撮影','ペアコーデ','着替え'];
+ for(let i=0;sets.length<300;i++){
+  const av=i%7-1, ids=Array.from({length:2+(i%5)},(_,k)=>(i+3*k)%8);
+  sets.push({id:seq++,av,ids,name:themes[Math.floor(i/7)%12]+'の'+styles[Math.floor(i/84)%4]+' '+String(i+1).padStart(3,'0'),img:av<0||i%3===1?null:[0,1,2,3,6,7][av],used:-i});
+ }
+ large=true;
+}
+let mode='sets',avatar=0,detail=0,editing=null,tab=0,filter=-2,compact=false,query='',scrolled=0,undo,timeout,drag=null;
+const get=id=>sets.find(s=>s.id===id), who=s=>people[s.av]||'汎用',meta=s=>who(s)+' ・ '+s.ids.length+'点';
+const byUse=()=>[...sets].sort((a,b)=>b.used-a.used);
+const cover=s=>s.img!=null?'<span class="cover">'+art(s.img)+'</span>':s.ids.length?'<span class="cover mosaic">'+s.ids.slice(0,4).map(i=>art(i+8)).join('')+'</span>':'<span class="cover blank">'+icon('sets')+'</span>';
+const label=(title,sub)=>'<span class="grow"><b class="cut">'+esc(title)+'</b><small class="cut">'+esc(sub)+'</small></span>';
+const headline=(title,n)=>'<h1>'+esc(title)+'<span class="count">'+n+'</span></h1>';
+const lookup=(id,hint,q='')=>'<label class="lookup">'+icon('search')+'<input type="search" id="'+id+'" aria-label="'+hint+'" placeholder="'+hint+'" value="'+esc(q)+'"></label>';
+function select(id,v,all){
+ const data=(all?['すべての対象','汎用のみ']:['汎用']).concat(people);
+ return '<select id="'+id+'" aria-label="対象アバター">'+data.map((p,i)=>'<option value="'+(i-(all?2:1))+'" '+(v===i-(all?2:1)?'selected':'')+'>'+p+'</option>').join('')+'</select>';
+}
+function side(){
+ const nav=(a,t,k,c,extra='')=>btn(a,t,k,'nav '+(c?'active ':'')+extra);
+ $('rail').innerHTML='<div class="brand flex">'+icon('box')+'VRCLibMan</div><small>ライブラリ</small>'+
+ nav('avatars','アバター','user',mode==='avatars')+nav('assets','アセット','box',mode==='assets')+
+ nav('all','セット<small>'+sets.length+'</small>','sets',mode==='sets'||mode==='detail')+
+ '<small>よく使うアバター</small>'+people.slice(0,3).map((p,i)=>nav('avatar:'+i,art(i)+p,'',mode==='avatar'&&avatar===i,'quick')).join('')+
+ '<small>ピン留めしたセット</small>'+sets.filter(s=>s.pin).map(s=>nav('open:'+s.id,'<span class="cut">'+esc(s.name)+'</span>','pin',mode==='detail'&&detail===s.id,'quick')).join('')+
+ '<footer><small>試作 ・ 架空のデータ</small>'+(!large&&sets.length<300?btn('large','300件で試す','list','nav'):'')+btn('reset','最初に戻す','reset','nav')+'</footer>';
+}
+function card(s){
+ const pin=ib('pin:'+s.id,'pin',s.pin?'ピン留めを外す':'ピン留め',(s.pin?'held ':'')+(compact?'':'pin'));
+ const more=ib('menu:'+s.id,'more',s.name+'の操作','more');
+ return compact?'<div class="line">'+btn('open:'+s.id,cover(s)+label(s.name,meta(s)),'','entry')+pin+more+'</div>':
+ '<div class="tile">'+btn('open:'+s.id,cover(s)+'<span class="tileinfo">'+label(s.name,meta(s))+'</span>','','')+pin+more+'</div>';
+}
+const blank=t=>'<div class="empty">'+t+'</div>';
+const normalize=t=>t.normalize('NFKC').toLowerCase();
+const match=(s,q)=>normalize([s.name,who(s),...s.ids.map(i=>products[i][0])].join(' ')).includes(normalize(q.trim()));
+function shelf(){
+ const list=(tab===2?byUse().slice(0,6):sets).filter(s=>(tab!==1||s.pin)&&(tab!==3||s.av===-1)&&(filter===-2||s.av===filter)&&match(s,query));
+ $('stat').textContent=list.length===sets.length?sets.length:list.length+' / '+sets.length;
+ $('shelf').innerHTML=list.length?'<div class="'+(compact?'':'grid')+'">'+list.map(card).join('')+'</div>':blank('該当するセットがありません。<br><br>'+btn('all','すべてに戻る'));
+}
+function index(){
+ return '<div class="fixed"><div class="between"><h1>セット<span class="count" id="stat"></span></h1>'+btn('new:'+(tab===3?-1:Math.max(-1,filter)),'新規セット','plus','primary')+'</div>'+
+ '<div class="tool">'+lookup('search','セット名・商品名で検索',query)+(tab===3?'':select('filter',filter,true))+'<div class="switch">'+ib('grid','grid','表紙で見る',compact?'':'sel')+ib('list','list','リストで見る',compact?'sel':'')+'</div></div>'+
+ '<div class="tabs">'+['すべて','ピン留め','最近使った','汎用'].map((t,i)=>btn('tab:'+i,t,'',tab===i?'active':'')).join('')+'</div></div><div id="shelf"></div>';
+}
+function row(i,s){
+ const [name,shop,genre]=products[i],target=s||get(editing),inside=target?.ids.includes(i);
+ const act=s?ib('remove:'+i,'minus','このセットから外す'):target?btn('toggle:'+i,'<span>'+(inside?'追加済み':'追加')+'</span>',inside?'check':'plus','btn',inside?'セットから外す':target.name+' に追加'):btn('choose:'+i,'<span>セットへ</span>','plus','btn','セットに追加');
+ return '<div class="row '+(inside&&!s?'in':'')+'" draggable="true" data-product="'+i+'">'+btn('view:'+i,art(i+8)+label(name,shop),'','entry')+'<small class="genre">'+genre+'</small>'+act+(target?ib('choose:'+i,'more','別のセットに追加'):'')+'</div>';
+}
+function details(){
+ const s=get(detail);
+ return btn('back','セット一覧','back','back')+'<div class="hero">'+cover(s)+'<div class="grow"><small>'+meta(s)+'</small><h1>'+esc(s.name)+'</h1><div class="flex">'+btn('edit:'+s.id,'商品を追加','plus','primary')+ib('pin:'+s.id,'pin',s.pin?'ピン留めを外す':'ピン留め',s.pin?'held':'')+ib('menu:'+s.id,'more','セットの操作')+'</div></div></div><h2>セットの中身 <span class="count">'+s.ids.length+'点</span></h2>'+
+ (s.ids.length?s.ids.map(i=>row(i,s)).join(''):blank('「商品を追加」から最初の1点を選べます。'));
+}
+function strip(av){
+ const items=byUse().filter(s=>s.av===av).sort((a,b)=>Number(!!b.pin)-Number(!!a.pin));
+ return '<section class="block"><div class="between"><h2>'+(people[av]?people[av]+'の':'汎用')+'セット<span class="count">'+items.length+'</span></h2><div class="flex">'+btn('see:'+av,'すべて見る','','minor')+ib('new:'+av,'plus','ここに新規作成')+'</div></div><div class="mini">'+items.slice(0,3).map(s=>btn('open:'+s.id,cover(s)+'<span class="cut">'+esc(s.name)+'</span>','','')).join('')+'</div></section>';
+}
+function catalogue(){
+ const personal=mode==='avatar';
+ return (personal?'<div class="hero">'+art(avatar)+'<div class="grow"><small>アバター</small><h1>'+people[avatar]+'</h1><small>所持アバター ・ 対応アイテム 8点</small></div></div>'+strip(avatar)+strip(-1)+'<h2>対応アイテム</h2>':'<div class="between">'+headline('アセット',products.length)+(!get(editing)?btn('switch','追加先を選ぶ','sets'):'')+'</div>')+
+ '<div class="tool">'+lookup('productSearch','商品名・ショップ名・ジャンルで絞り込み',query)+'</div><div id="products"></div>';
+}
+function productList(){
+ $('products').innerHTML=products.map((p,i)=>normalize(p.join(' ')).includes(normalize(query.trim()))?row(i):'').join('')||blank('該当する商品がありません');
+}
+function tray(){
+ const s=get(editing);
+ $('tray').innerHTML=s?'<div class="tray">'+btn('open:'+s.id,cover(s)+label(s.name,'追加先 ・ '+meta(s)),'','entry')+'<div class="flex">'+s.ids.slice(-3).map(i=>art(i+8)).join('')+'</div>'+btn('switch','切替','swap')+btn('finish','完了','check','primary')+'</div>':'';
+}
+function paint(y=$('scroll').scrollTop){
+ side();tray();
+ $('scroll').innerHTML=mode==='sets'?index():mode==='detail'?details():mode==='avatars'?headline('アバター',people.length)+'<br><div class="grid">'+people.map((p,i)=>'<div class="tile">'+btn('avatar:'+i,'<span class="cover">'+art(i)+'</span><span class="tileinfo">'+label(p,sets.filter(s=>s.av===i).length+'セット')+'</span>','','')+'</div>').join('')+'</div>':catalogue();
+ if(mode==='sets')shelf();if($('products'))productList();$('scroll').scrollTop=y;
+}
+let previousFocus,returnIndex={query:'',y:0};
+function notify(t,fn){
+ clearTimeout(timeout);undo=fn;
+ $('toast').innerHTML='<span>'+esc(t)+'</span>'+(fn?btn('undo','元に戻す','',''):'');
+ timeout=setTimeout(()=>{$('toast').replaceChildren();undo=null},fn?4800:2300);
+}
+function hide(){
+ $('modal').replaceChildren();$('rail').inert=false;document.querySelector('main').inert=false;
+ if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
+ previousFocus=null;
+}
+function modal(title,html){
+ if(!$('modal').firstChild)previousFocus=document.activeElement;
+ $('modal').innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><header class="between"><h2>'+esc(title)+'</h2>'+ib('close','close','閉じる')+'</header>'+html+'</div>';
+ $('rail').inert=true;document.querySelector('main').inert=true;
+ ($('modal').querySelector('input')||$('modal').querySelector('button')).focus({preventScroll:true});
+}
+function go(to,n){
+ if(mode==='sets'&&to!=='sets')returnIndex={query,y:$('scroll').scrollTop};
+ hide();$('toast').replaceChildren();mode=to;query='';
+ if(to==='avatar')avatar=n;
+ if(to==='detail'){detail=n;get(n).used=++tick}
+ paint(0);
+}
+function start(id){
+ editing=id;get(id).used=++tick;
+ if(mode==='assets'||(mode==='avatar'&&[avatar,-1].includes(get(id).av))){hide();paint()}
+ else go('assets');
+}
+function change(id,i,remove=false){
+ const s=get(id),prior=s.ids,used=s.used;
+ if(!remove&&prior.includes(i)){notify('この商品は追加済みです');return}
+ s.ids=remove?prior.filter(v=>v!==i):prior.concat(i);s.used=++tick;
+ paint();notify('「'+s.name+'」'+(remove?'から外しました':'に追加しました'),()=>{s.ids=prior;s.used=used;paint()});
+}
+function form(av,id=-1,item=-1){
+ const s=get(id);
+ modal(s?'セットを編集':'新規セット','<form id="editor" data-id="'+id+'" data-item="'+item+'"><label>セット名<input class="lookup" name="title" maxlength="48" placeholder="無題のセット" value="'+esc(s?.name||'')+'"></label><label>対象'+select('av',av,false)+'</label><div class="actions flex">'+btn('close','キャンセル')+'<button class="primary" type="submit">'+(s?'保存':item>=0?'作成して追加':'作成して商品を選ぶ')+'</button></div></form>');
+}
+document.addEventListener('submit',e=>{
+ e.preventDefault();const f=e.target,id=+f.dataset.id,item=+f.dataset.item,av=+$('av').value;
+ const name=f.elements.title.value.trim()||'無題のセット';
+ if(id>=0){Object.assign(get(id),{name,av});hide();paint();return}
+ const s={name,id:seq++,ids:item>=0?[item]:[],av,img:null,used:++tick};sets.unshift(s);
+ if(item>=0){hide();paint();notify('「'+name+'」を作成して追加しました')}
+ else start(s.id);
+});
+function candidates(){
+ const a=mode==='avatar'?avatar:-1;
+ return byUse().sort((x,y)=>Number(y.id===editing)-Number(x.id===editing)||Number(mode==='avatar'&&y.av===a)-Number(mode==='avatar'&&x.av===a)||Number(!!y.pin)-Number(!!x.pin));
+}
+function choose(i=-1){
+ modal(i<0?'続けて追加するセットを選択':'「'+products[i][0]+'」の追加先',lookup('destSearch','セット名・商品名で検索')+'<div id="choices"></div>'+btn('createFor:'+i,'新規セット','plus','poprow'));
+ function options(){
+  const q=$('destSearch').value;
+  $('choices').innerHTML=candidates().filter(s=>match(s,q)).map(s=>{
+   const has=i<0?s.id===editing:s.ids.includes(i);
+   return btn((i<0?'start:':'put:')+s.id+':'+i,cover(s)+label(s.name,meta(s))+(has?icon('check'):icon(i<0?'arrow':'plus')),'','poprow');
+  }).join('')||blank('該当するセットがありません');
+ }
+ $('destSearch').oninput=options;options();
+}
+function menu(s){
+ const op=(act,t,k,c='')=>btn(act+':'+s.id,t,k,'poprow '+c);
+ modal(s.name,op('edit','商品を追加','plus')+op('rename','名前・対象を変更','edit')+op('duplicate','複製','copy')+op('pin',s.pin?'ピン留めを外す':'ピン留め','pin')+(s.img!=null?op('auto','商品画像を表紙にする','photo'):'')+op('delete','セットを削除','trash','danger'));
+}
+document.addEventListener('click',e=>{
+ if(e.target===$('modal'))return hide();
+ const action=e.target.closest('[data-act]')?.dataset.act;if(!action)return;
+ e.preventDefault();const [a,b,c]=action.split(':'),i=Number(b),s=get(i);
+ switch(a){
+ case 'close':hide();break;
+ case 'large':populate();tab=0;filter=-2;go('sets');break;
+ case 'reset':modal('見本を初期状態に戻しますか？','<p>この試作で行った変更が消えます。</p><div class="flex actions">'+btn('close','キャンセル')+btn('reload','元に戻す','','primary')+'</div>');break;
+ case 'reload':large=false;sets=init.map(([name,av,img,ids,pin],id)=>({name,av,img,ids,pin,id,used:100-id}));editing=null;compact=false;tab=0;filter=-2;go('sets');break;
+ case 'assets':case 'avatars':case 'avatar':go(a,i);break;
+ case 'open':go('detail',i);break;
+ case 'back':mode='sets';query=returnIndex.query;paint(returnIndex.y);break;
+ case 'all':tab=0;filter=-2;go('sets');break;
+ case 'see':tab=i===-1?3:0;filter=i===-1?-2:i;go('sets');break;
+ case 'tab':tab=i;filter=-2;paint(0);break;
+ case 'grid':case 'list':compact=a==='list';paint(0);break;
+ case 'menu':menu(s);break;
+ case 'pin':s.pin=!s.pin;hide();paint();break;
+ case 'auto':{const old=s.img;s.img=null;hide();paint();notify('表紙を変更しました',()=>{s.img=old;paint()});break}
+ case 'edit':case 'start':start(i);break;
+ case 'finish':{const d=editing;editing=null;go('detail',d);break}
+ case 'toggle':change(editing,i,get(editing).ids.includes(i));break;
+ case 'remove':change(detail,i,true);break;
+ case 'new':form(i);break;
+ case 'createFor':form(mode==='avatar'?avatar:-1,-1,i);break;
+ case 'rename':form(s.av,i);break;
+ case 'duplicate':{const copy={...s,id:seq++,ids:[...s.ids],name:s.name+' のコピー',pin:false,used:++tick};sets.unshift(copy);go('detail',copy.id);notify('複製しました');break}
+ case 'delete':modal('「'+s.name+'」を削除しますか？','<p>セットに入っている商品やファイルは残ります。</p><div class="flex actions">'+btn('close','キャンセル')+btn('confirm:'+i,'削除','trash','btn danger')+'</div>');break;
+ case 'confirm':sets=sets.filter(v=>v!==s);if(editing===i)editing=null;tab=0;filter=-2;go('sets');notify('セットを削除しました');break;
+ case 'choose':choose(i);break;
+ case 'switch':choose();break;
+ case 'put':hide();change(i,+c);break;
+ case 'undo':if(undo){undo();notify('元に戻しました')}break;
+ case 'view':{
+ const t=get(editing),has=t?.ids.includes(i);
+ modal(products[i][0],art(i+8,'large')+'<small>'+products[i][2]+' ・ '+products[i][1]+'</small><div class="flex actions">'+
+ (t?btn('here:'+i,has?'追加先から外す':'編集中に追加',has?'minus':'plus','primary'):'')+btn('choose:'+i,t?'別のセットへ':'セットに追加','sets')+'</div>');break}
+ case 'here':hide();change(editing,i,get(editing).ids.includes(i));break;
+ }
+});
+document.addEventListener('input',e=>{
+ if(e.target.id==='search'){query=e.target.value;$('scroll').scrollTop=0;shelf()}
+ if(e.target.id==='productSearch'){query=e.target.value;productList()}
+});
+document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=+e.target.value;$('scroll').scrollTop=0;shelf()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('modal').firstChild)hide()});
+function endDrag(){$('drop').replaceChildren();drag=null}
+document.addEventListener('dragstart',e=>{
+ const item=e.target.closest('[data-product]');if(!item)return;
+ drag=+item.dataset.product;e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('text/plain',products[drag][0]);
+ const max=document.querySelector('main').clientWidth<480?1:3;
+ $('drop').innerHTML='<div class="flex">'+candidates().slice(0,max).map(s=>'<div class="target" data-drop="'+s.id+'">'+label(s.name,s.id===editing?'編集中':who(s))+'</div>').join('')+'<div class="target" data-drop="new">＋ 新規作成</div><div class="target" data-drop="other">ほかを探す</div></div>';
+});
+document.addEventListener('dragover',e=>{
+ const t=e.target.closest('[data-drop]');document.querySelectorAll('.target').forEach(el=>el.classList.toggle('over',t===el));
+ if(t&&drag!=null){e.preventDefault();e.dataTransfer.dropEffect='copy'}
+});
+document.addEventListener('dragend',endDrag);
+document.addEventListener('drop',e=>{
+ const t=e.target.closest('[data-drop]');if(!t||drag==null)return;
+ e.preventDefault();const i=drag,d=t.dataset.drop;endDrag();
+ if(d==='other')choose(i);else if(d==='new')form(mode==='avatar'?avatar:-1,-1,i);else change(+d,i);
+});
+paint();
+</script></html>

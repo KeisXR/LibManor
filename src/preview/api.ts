@@ -1,3 +1,5 @@
+import { changeSet, getSet, listSets, setDiff } from "./assetSets";
+import type { SetAction } from "../assetSetTypes";
 import { previewBrowserState, previewBrowserPanelSnapshot, previewBrowserAction, previewSaveBookmark, previewDeleteBookmark, previewOpenBrowser, previewCloseBrowser } from "./browser";
 import extensionManifest from "../../extension/manifest.json";
 import { previewListDirectory, previewListZip, previewPrepareUnityPackages, previewUnityPackages } from "./files";
@@ -10,6 +12,11 @@ import { isInsideRoot, isUnityPackageName } from "../unityOpen";
 import { BOOTH_ACCOUNT_COLORS, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
 import type {
   AgentClient,
+  AssetSetImportFile,
+  AssetSetImportItem,
+  AssetSetImportPlan,
+  AssetSetImportPrepareFile,
+  AssetSetImportStatus,
   BoothAccountColor,
   BoothAccountInfo,
   BoothAccountsState,
@@ -2222,6 +2229,158 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
   const projectSync = previewProjectSyncDispatch(command, args);
   if (projectSync) return projectSync.value as T;
   switch (command) {
+    case "list_asset_sets": return listSets() as T;
+    case "change_asset_set": return changeSet(args.action as SetAction) as T;
+    case "asset_set_diff": return setDiff(String(args.setId), String(args.folderId)) as T;
+    case "asset_set_items": {
+      const ids = new Set(args.ids as string[]);
+      return activeProducts().filter(p => ids.has(p.boothId)).map(p => itemView(p, false)) as T;
+    }
+    case "plan_asset_set_import": {
+      const set = getSet(String(args.setId ?? ""));
+      const rawTarget = args.target && typeof args.target === "object" ? (args.target as Partial<UnityTarget>) : null;
+      const target: UnityTarget | null =
+        rawTarget && typeof rawTarget.window === "string" && typeof rawTarget.pid === "number"
+          ? { window: rawTarget.window, pid: rawTarget.pid }
+          : null;
+      const projectName =
+        target?.window === "1001"
+          ? "見本のアバター改変"
+          : target?.window === "1002"
+            ? "見本のワールド"
+            : null;
+      const order: string[] = [];
+      const recordedByBooth = new Map<string, Set<string>>();
+      for (const entry of [...set.entries, ...set.folders.flatMap((f) => f.entries)]) {
+        if (!recordedByBooth.has(entry.boothId)) {
+          order.push(entry.boothId);
+          recordedByBooth.set(entry.boothId, new Set());
+        }
+        for (const name of entry.files) {
+          if (name.trim()) recordedByBooth.get(entry.boothId)!.add(name.trim().toLowerCase());
+        }
+      }
+      const items: AssetSetImportItem[] = order.map((boothId) => {
+        const prod = activeProducts().find((p) => p.boothId === boothId);
+        if (!prod) {
+          return { boothId, title: "", status: "missing", reason: "ライブラリに見つからない商品です", files: [] };
+        }
+        const recorded = recordedByBooth.get(boothId) ?? new Set<string>();
+        const pathMap = new Map<string, string>();
+        for (const dl of placedDownloads(boothId)) {
+          const p = dl.localPath ?? (dl.state === "remote" ? dl.remotePath : null);
+          if (p && !pathMap.has(p.toLowerCase())) pathMap.set(p.toLowerCase(), p);
+        }
+        for (const f of filesFor(boothId)) {
+          if (!f.isDir && !pathMap.has(f.path.toLowerCase())) pathMap.set(f.path.toLowerCase(), f.path);
+        }
+        const files: AssetSetImportFile[] = [];
+        for (const filePath of pathMap.values()) {
+          try {
+            const listed = previewUnityPackages(
+              filePath,
+              store.settings.libraryFolder,
+              store.settings.remoteLibraryFolder,
+              previewFileSize,
+              boothId,
+            );
+            if ((listed.kind !== "package" && listed.kind !== "zip") || listed.packages.length === 0) continue;
+            const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
+            files.push({
+              path: listed.path,
+              name: fileName,
+              entries: listed.packages.map((pkg) => ({ entry: pkg.entry, name: pkg.name, selected: false })),
+            });
+          } catch {
+            // 対象外の形式や見つからないパスは候補から外す。
+          }
+        }
+        if (files.length === 0) {
+          return {
+            boothId,
+            title: prod.title,
+            status: "missing",
+            reason: "手元に渡せる .unitypackage がありません",
+            files: [],
+          };
+        }
+        const totalEntries = files.reduce((sum, file) => sum + file.entries.length, 0);
+        const matchedFiles = recorded.size > 0
+          ? files.filter((file) => recorded.has(file.name.toLowerCase()))
+          : [];
+        const matchedEntryCount = matchedFiles.reduce((sum, file) => sum + file.entries.length, 0);
+        let status: AssetSetImportStatus = "ready";
+        let reason = "未導入の送信候補です";
+        if (target?.window === "1001" && boothId === "8800101") {
+          status = "installed";
+          reason = "このプロジェクトに導入済みです（前に調べた結果）";
+        } else if (target?.window === "1001" && boothId === "4876459") {
+          status = "unknown";
+          reason = "固有のファイルが無いか未調査のため、導入済みか判定できません";
+        } else if (recorded.size > 0 && matchedEntryCount === 1) {
+          status = "ready";
+          reason = "指定ファイルに一致しました";
+          for (const file of matchedFiles) {
+            for (const entry of file.entries) entry.selected = true;
+          }
+        } else if (totalEntries > 1) {
+          status = "review";
+          reason = "複数の .unitypackage 候補があります。必要なものを選んでください";
+        } else if (!target) {
+          status = "unknown";
+          reason = "渡す先の Unity プロジェクトが未選択のため導入済み判定は未確認です";
+          files[0]!.entries[0]!.selected = true;
+        } else {
+          status = "ready";
+          files[0]!.entries[0]!.selected = true;
+        }
+        return { boothId, title: prod.title, status, reason, files };
+      });
+      return { items, projectName } satisfies AssetSetImportPlan as T;
+    }
+    case "prepare_asset_set_import": {
+      getSet(String(args.setId ?? ""));
+      const rawTarget = args.target && typeof args.target === "object" ? (args.target as Partial<UnityTarget>) : null;
+      const target: UnityTarget | null =
+        rawTarget && typeof rawTarget.window === "string" && typeof rawTarget.pid === "number"
+          ? { window: rawTarget.window, pid: rawTarget.pid }
+          : null;
+      const requestId = typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : "preview";
+      const rawFiles = Array.isArray(args.files) ? (args.files as AssetSetImportPrepareFile[]) : [];
+      if (rawFiles.length === 0) throw new Error("渡す Unity パッケージを選んでください");
+      for (const [id, existing] of previewUnityOps) {
+        if (existing.requestId === requestId) previewUnityOps.delete(id);
+      }
+      const packages: PreparedUnityPackage[] = [];
+      let operationId = "";
+      for (const file of rawFiles) {
+        const list = previewUnityPackages(
+          String(file.path ?? ""),
+          store.settings.libraryFolder,
+          store.settings.remoteLibraryFolder,
+          previewFileSize,
+          file.boothId == null ? null : String(file.boothId),
+        );
+        const entries = Array.isArray(file.entries) ? file.entries.map(String) : [];
+        const prepared = previewPrepareUnityPackages(list, entries, file.boothId ?? null, requestId);
+        if (!operationId) operationId = prepared.operationId;
+        for (const pkg of prepared.packages) {
+          if (!store.settings.windowsAvScanSupported) pkg.avScan = "unsupported";
+          else if (store.settings.windowsAvScan) pkg.avScan = pkg.findings.length ? "notDetected" : "noTargets";
+          packages.push(pkg);
+        }
+      }
+      if (!operationId || packages.length === 0) throw new Error("渡す Unity パッケージを選んでください");
+      previewUnityOps.set(operationId, {
+        operationId,
+        requestId,
+        mode: "unity",
+        target,
+        packages,
+        sent: new Set(),
+      });
+      return { operationId, packages } as T;
+    }
     case "asset_update_status": return assetWatchStatus() as T;
     case "asset_update_history": return [] as T;
     case "configure_asset_updates": {

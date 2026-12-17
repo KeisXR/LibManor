@@ -410,3 +410,312 @@ test("the search page lists screens and settings first, notes hidden ones and ex
     await server.close();
   }
 });
+
+test("app search indexes マイセット navigation and right-panel sets tab", async () => {
+  await withModule("/src/appSearchIndex.ts", (s) => {
+    const byQuery = (query) => s.filterAppEntries(s.APP_SEARCH_ENTRIES, query);
+    const nav = byQuery("マイセット")[0];
+    assert.equal(nav?.key, "nav:sets", "exact title マイセット comes first");
+    assert.equal(nav?.href, "#/sets");
+    assert.deepEqual(nav?.path, ["サイドバー"]);
+
+    assert.ok(byQuery("まいせっと").some((entry) => entry.key === "nav:sets"), "hiragana finds マイセット");
+    assert.ok(byQuery("汎用セット").some((entry) => entry.key === "nav:sets"), "keyword 汎用セット finds マイセット");
+    assert.ok(byQuery("改変セット").some((entry) => entry.key === "nav:sets"), "keyword 改変セット finds マイセット");
+
+    const panel = byQuery("右パネル セット").find((entry) => entry.key === "panel:sets");
+    assert.ok(panel, "right-panel sets tab is indexed");
+    assert.equal(panel.panelTab, "sets");
+    assert.equal(panel.href, "#/sets");
+  });
+});
+
+test("asset set search matches name, folder, parent name, avatar, generic, contained products and files", async () => {
+  await withModule("/src/assetSetSearch.ts", (s) => {
+    const avatars = [
+      avatar({ id: "urara", displayName: "うらら", aliases: ["Urara"], baseBodyName: "素体U" }),
+      avatar({ id: "manuka", displayName: "マヌカ", aliases: ["Manuka"] }),
+    ];
+    const avatarMap = new Map(avatars.map((card) => [card.id, card]));
+    const items = {
+      "1001": product({
+        boothId: "1001",
+        title: "春色セーラー衣装",
+        shop: "アトリエ海",
+        genre: "outfit",
+        descriptionSnippet: "マヌカ対応の衣装です",
+      }),
+      "2002": product({
+        boothId: "2002",
+        title: "星空ギミック",
+        shop: "星工房",
+        genre: "gimmick",
+        descriptionSnippet: "どのアバターでも使えます",
+      }),
+    };
+    const sets = [
+      {
+        id: "parent-gimmick",
+        name: "基本ギミック",
+        avatarIds: [],
+        pinned: true,
+        coverPath: null,
+        updated: 200,
+        entries: [{ boothId: "2002", files: ["star_gimmick_v2.unitypackage"] }],
+        folders: [],
+      },
+      {
+        id: "urara/spring",
+        name: "うらら 春改変",
+        avatarIds: ["urara"],
+        pinned: false,
+        coverPath: null,
+        updated: 300,
+        entries: [{ boothId: "1001", files: ["sailor_urara.unitypackage"] }],
+        folders: [
+          {
+            id: "f-1",
+            name: "いつものギミック",
+            parentId: "parent-gimmick",
+            entries: [{ boothId: "2002", files: ["star_override.unitypackage"] }, { boothId: "9999", files: ["missing_item.zip"] }],
+          },
+        ],
+      },
+      {
+        id: "spring-exact",
+        name: "春改変",
+        avatarIds: ["manuka"],
+        pinned: false,
+        coverPath: null,
+        updated: 100,
+        entries: [],
+        folders: [],
+      },
+    ];
+
+    assert.equal(s.assetSetDetailHref("urara/spring"), "#/sets/urara%2Fspring");
+    assert.deepEqual(s.filterAssetSetsByQuery(sets, "", avatarMap, items), [], "empty query matches nothing");
+    assert.deepEqual(s.filterAssetSetsByQuery(sets, "   ", avatarMap, items), [], "whitespace query matches nothing");
+
+    const springHits = s.filterAssetSetsByQuery(sets, "春改変", avatarMap, items);
+    assert.deepEqual(springHits.map((hit) => hit.set.id), ["spring-exact", "urara/spring"], "exact set name ranks ahead of partial name");
+    assert.equal(springHits[0].matchDetail, "", "name-only hit needs no redundant match detail");
+
+    const genericHits = s.filterAssetSetsByQuery(sets, "汎用", avatarMap, items);
+    assert.deepEqual(genericHits.map((hit) => hit.set.id), ["parent-gimmick"], "generic sets match 汎用");
+    assert.equal(genericHits[0].summary, "汎用 ・ 1点");
+
+    const aliasHits = s.filterAssetSetsByQuery(sets, "ＵＲＡＲＡ せーらー", avatarMap, items);
+    assert.deepEqual(aliasHits.map((hit) => hit.set.id), ["urara/spring"], "full-width avatar alias + hiragana product title match with AND");
+    assert.equal(aliasHits[0].matchDetail, "商品：春色セーラー衣装");
+    assert.equal(aliasHits[0].summary, "うらら ・ 3点 ・ フォルダ 1");
+
+    const baseBodyHits = s.filterAssetSetsByQuery(sets, "素体u", avatarMap, items);
+    assert.deepEqual(baseBodyHits.map((hit) => hit.set.id), ["urara/spring"], "target avatar base body name matches");
+
+    const folderHits = s.filterAssetSetsByQuery(sets, "いつものギミック", avatarMap, items);
+    assert.deepEqual(folderHits.map((hit) => hit.set.id), ["urara/spring"], "folder name matches");
+    assert.equal(folderHits[0].matchDetail, "フォルダ：いつものギミック");
+
+    const parentNameHits = s.filterAssetSetsByQuery(sets, "基本ギミック", avatarMap, items);
+    assert.deepEqual(parentNameHits.map((hit) => hit.set.id), ["parent-gimmick", "urara/spring"], "parent set comes first, forked child follows via parent name");
+    assert.equal(parentNameHits[1].matchDetail, "フォルダ：いつものギミック");
+
+    const shopAndGenreHits = s.filterAssetSetsByQuery(sets, "アトリエ海 衣装", avatarMap, items);
+    assert.deepEqual(shopAndGenreHits.map((hit) => hit.set.id), ["urara/spring"], "contained item shop and genre label match");
+
+    const fileHits = s.filterAssetSetsByQuery(sets, "sailor_urara.unitypackage", avatarMap, items);
+    assert.deepEqual(fileHits.map((hit) => hit.set.id), ["urara/spring"], "recorded file name matches");
+    assert.equal(fileHits[0].matchDetail, "ファイル：sailor_urara.unitypackage");
+
+    const missingProductHits = s.filterAssetSetsByQuery(sets, "9999", avatarMap, items);
+    assert.deepEqual(missingProductHits.map((hit) => hit.set.id), ["urara/spring"], "missing product boothId still matches");
+    assert.equal(missingProductHits[0].matchDetail, "商品：商品 9999");
+
+    // Product descriptionSnippet mentioning another avatar ("マヌカ対応") must not pollute set target matching.
+    const manukaHits = s.filterAssetSetsByQuery(sets, "マヌカ", avatarMap, items);
+    assert.deepEqual(manukaHits.map((hit) => hit.set.id), ["spring-exact"], "other-avatar description snippets do not match unrelated sets");
+  });
+});
+
+test("search page renders matching マイセット with detail links, badges, match detail, expansion, and supports null controller", async () => {
+  const { window } = parseHTML("<!doctype html><html><body><div id=\"root\"></div></body></html>");
+  window.location = new URL("http://127.0.0.1:1420/#/search");
+  for (const name of ["window", "document", "location", "HTMLElement", "HTMLInputElement", "Event", "CustomEvent", "EventTarget"]) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", clipboard: { writeText: async () => {} } } });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const VIRTUAL_SETS = "\0virtual:search-asset-sets-harness";
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: "custom",
+    plugins: [
+      {
+        name: "search-asset-sets-harness",
+        enforce: "pre",
+        resolveId(source) {
+          if (source === "../assetSets" || source.endsWith("/src/assetSets")) return VIRTUAL_SETS;
+          return null;
+        },
+        load(id) {
+          if (id === VIRTUAL_SETS) {
+            return `
+              import { createElement } from "react";
+              export function useAssetSets() { return globalThis.__testSearchSetsController ?? null; }
+              export function SetCover({ set, size, className = "" }) {
+                return createElement("span", {
+                  className: "set-mosaic " + className,
+                  "data-cover-set": set.id,
+                  "data-cover-size": String(size ?? ""),
+                });
+              }
+            `;
+          }
+          return null;
+        },
+      },
+    ],
+  });
+  let root;
+  try {
+    const { act, createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+    const { SearchPage, SET_RESULTS_SHOWN } = await server.ssrLoadModule("/src/pages/SearchPage.tsx");
+    const { RIGHT_PANEL_OPEN_EVENT } = await server.ssrLoadModule("/src/components/RightPanel.tsx");
+
+    const uraraAvatar = avatar();
+    const sailorItem = product({ boothId: "1001", title: "春色セーラー衣装", shop: "アトリエ海", descriptionSnippet: "うらら対応の衣装です", genre: "outfit" });
+    api.avatars = async () => [uraraAvatar];
+    api.productsByGenre = async (kind) =>
+      kind === "asset"
+        ? { items: [sailorItem], counts: {}, total: 1 }
+        : { items: [product({ boothId: "7654321", title: "星空ワールド", shop: "Hoshi", descriptionSnippet: "寝転べる場所" })], counts: {}, total: 1 };
+    api.searchProductIds = async () => [];
+    api.unityProjects = async () => ({ projects: [] });
+    api.integrationStatus = async () => ({ mode: "extension" });
+    api.unityBridgeStatus = async () => ({ enabled: false });
+    api.mcpStatus = async () => ({ enabled: false });
+
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const render = async (searchQuery) => {
+      const shell = {
+        revision: 0,
+        refresh() {},
+        notify() {},
+        fail(message) { throw new Error(message); },
+        builtinBrowser: false,
+        refreshAccount() {},
+        workInProgress: false,
+        searchQuery,
+        setSearchQuery() {},
+      };
+      await act(async () => {
+        root.render(createElement(ShellProvider, { value: shell }, createElement(SearchPage)));
+        await wait(20);
+      });
+      await act(async () => { await wait(20); });
+    };
+
+    root = createRoot(document.getElementById("root"));
+
+    // 1. Optional null controller keeps SearchPage working without a マイセット group or count.
+    globalThis.__testSearchSetsController = null;
+    await render("");
+    assert.ok(document.body.textContent.includes("アバター 1 件、アセット 1 件、ワールド 1 件から探せます"));
+    assert.ok(!document.body.textContent.includes("マイセット "));
+    await render("うらら");
+    assert.ok(!document.body.textContent.includes("マイセット（"));
+    assert.ok(document.body.textContent.includes("アバター（1）"));
+    assert.ok(document.body.textContent.includes("アセット（1）"));
+
+    // 2. Populated controller shows マイセット count on empty query and matching sets alongside existing groups.
+    const extraSets = Array.from({ length: SET_RESULTS_SHOWN + 2 }, (_, idx) => ({
+      id: `bulk-${idx}`,
+      name: `量産コーデ ${idx}`,
+      avatarIds: [],
+      pinned: false,
+      coverPath: null,
+      updated: 100 + idx,
+      entries: [],
+      folders: [],
+    }));
+    globalThis.__testSearchSetsController = {
+      sets: [
+        {
+          id: "set/spring",
+          name: "春コーデ",
+          avatarIds: ["urara"],
+          pinned: true,
+          coverPath: null,
+          updated: 500,
+          entries: [{ boothId: "1001", files: ["sailor_urara.unitypackage"] }],
+          folders: [{ id: "f1", name: "いつものギミック", parentId: null, entries: [] }],
+        },
+        ...extraSets,
+      ],
+      items: { "1001": sailorItem },
+      avatars: [uraraAvatar],
+      editing: { setId: "set/spring" },
+    };
+
+    await render("");
+    assert.ok(document.body.textContent.includes(`マイセット ${extraSets.length + 1} 件`), "empty hint includes マイセット count");
+
+    await render("うらら");
+    const groups = [...document.querySelectorAll(".search-group > h2")].map((node) => node.textContent);
+    assert.deepEqual(groups, ["アバター（1）", "マイセット（1）", "アセット（1）"], "マイセット group sits cleanly with existing non-set groups");
+    const setLink = document.querySelector(".search-set-link");
+    assert.ok(setLink, "matching set link renders");
+    assert.equal(setLink.getAttribute("href"), "#/sets/set%2Fspring");
+    assert.ok(setLink.textContent.includes("春コーデ"));
+    assert.ok(setLink.textContent.includes("ピン留め"));
+    assert.ok(setLink.textContent.includes("編集中"));
+    assert.ok(setLink.textContent.includes("うらら ・ 1点 ・ フォルダ 1"));
+    assert.ok(document.body.textContent.includes("3 件見つかりました"), "total includes avatar + set + asset");
+
+    await render("いつものギミック");
+    const folderLink = document.querySelector(".search-set-link");
+    assert.equal(folderLink?.getAttribute("href"), "#/sets/set%2Fspring");
+    assert.ok(folderLink?.textContent.includes("フォルダ：いつものギミック"), "folder match detail is shown");
+
+    await render("セーラー");
+    const itemLink = document.querySelector(".search-set-link");
+    assert.equal(itemLink?.getAttribute("href"), "#/sets/set%2Fspring");
+    assert.ok(itemLink?.textContent.includes("商品：春色セーラー衣装"), "contained product match detail is shown");
+    assert.ok(document.body.textContent.includes("アセット（1）"), "product result remains intact");
+
+    // 3. Long マイセット result list collapses and expands on demand.
+    await render("量産コーデ");
+    assert.equal(document.querySelectorAll(".search-set-link").length, SET_RESULTS_SHOWN);
+    const moreSets = [...document.querySelectorAll("button")].find((node) => node.textContent.startsWith("マイセットをさらに表示"));
+    assert.ok(moreSets, "expand button is shown for many matching sets");
+    await act(async () => {
+      moreSets.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await wait(20);
+    });
+    assert.equal(document.querySelectorAll(".search-set-link").length, extraSets.length, "all matching sets show after expanding");
+
+    // 4. Right-panel sets search entry dispatches RIGHT_PANEL_OPEN_EVENT for sets tab.
+    const openedPanels = [];
+    const onPanel = (event) => openedPanels.push(event.detail);
+    window.addEventListener(RIGHT_PANEL_OPEN_EVENT, onPanel);
+    await render("セット（右パネル）");
+    const panelEntry = [...document.querySelectorAll(".app-search-link")].find((node) => node.textContent.includes("セット（右パネル）"));
+    assert.ok(panelEntry, "panel:sets entry renders in 画面と設定");
+    await act(async () => {
+      panelEntry.dispatchEvent(new window.Event("click", { bubbles: true, cancelable: true }));
+      await wait(10);
+    });
+    window.removeEventListener(RIGHT_PANEL_OPEN_EVENT, onPanel);
+    assert.deepEqual(openedPanels, [{ kind: "sets" }]);
+
+    await act(async () => { root.render(null); });
+  } finally {
+    delete globalThis.__testSearchSetsController;
+    await server.close();
+  }
+});

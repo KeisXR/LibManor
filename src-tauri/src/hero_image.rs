@@ -27,6 +27,55 @@ pub(crate) struct Prepared {
     extension: &'static str,
 }
 
+/// Sets may share a cover after duplication. Use immutable, application-owned files.
+pub(crate) fn set_cover(directory: &Path, source: &Path) -> Result<PathBuf, String> {
+    let image = prepare(source)?;
+    let folder = directory.join("sets");
+    std::fs::create_dir_all(&folder).map_err(|_| SAVE_FAILED)?;
+    if folder
+        .symlink_metadata()
+        .map_err(|_| SAVE_FAILED)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(SAVE_FAILED.into());
+    }
+    let mut tmp = tempfile::Builder::new()
+        .suffix(&format!(".{}", image.extension))
+        .tempfile_in(folder)
+        .map_err(|_| SAVE_FAILED)?;
+    tmp.write_all(&image.bytes).map_err(|_| SAVE_FAILED)?;
+    tmp.keep()
+        .map(|(_, path)| path)
+        .map_err(|_| SAVE_FAILED.into())
+}
+
+/// Run only at startup, before any command can be between copying a cover and saving its path.
+pub(crate) fn prune_set_covers(connection: &Connection, directory: &Path) -> Result<(), String> {
+    let folder = directory.join("sets");
+    if !folder
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_dir())
+    {
+        return Ok(());
+    }
+    let keep: HashSet<PathBuf> = db::asset_sets::list(connection)?
+        .into_iter()
+        .filter_map(|s| s.cover_path.map(PathBuf::from))
+        .collect();
+    if let Ok(files) = std::fs::read_dir(folder) {
+        for file in files.flatten() {
+            if file.file_type().is_ok_and(|t| t.is_file())
+                && !keep.contains(&file.path())
+                && file.file_name().to_string_lossy().starts_with(".tmp")
+            {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates by decoding, then shrinks if needed. Takes no database lock, so slow sources and
 /// large images do not hold up other commands.
 pub(crate) fn prepare(source: &Path) -> Result<Prepared, String> {
@@ -529,6 +578,54 @@ mod tests {
         assert!(!dotted.contains('.') && !dotted.contains('/'), "{dotted}");
         assert_ne!(file_stem("a/b"), file_stem("a\\b"));
         assert_ne!(file_stem("Lime"), file_stem("lime"));
+    }
+
+    #[test]
+    fn set_covers_are_shared_by_copies_and_pruned_only_after_the_last_reference() {
+        use db::asset_sets::{Action, apply, list};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("picked.png");
+        write_png(&source, 40, 20);
+        let stored = set_cover(dir.path(), &source).unwrap();
+        let mut db = db::open_memory().unwrap();
+        apply(
+            &mut db,
+            Action::Create {
+                name: "test".into(),
+                avatar_ids: vec![],
+            },
+        )
+        .unwrap();
+        let set_id = serde_json::to_value(list(&db).unwrap()).unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        apply(
+            &mut db,
+            Action::Cover {
+                set_id: set_id.clone(),
+                path: Some(stored.to_string_lossy().into_owned()),
+            },
+        )
+        .unwrap();
+        apply(
+            &mut db,
+            Action::Duplicate {
+                set_id: set_id.clone(),
+            },
+        )
+        .unwrap();
+        apply(&mut db, Action::Delete { set_id }).unwrap();
+        prune_set_covers(&db, dir.path()).unwrap();
+        assert!(stored.exists());
+        let set_id = serde_json::to_value(list(&db).unwrap()).unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        apply(&mut db, Action::Cover { set_id, path: None }).unwrap();
+        prune_set_covers(&db, dir.path()).unwrap();
+        assert!(!stored.exists());
+        assert!(source.exists());
     }
 
     #[test]

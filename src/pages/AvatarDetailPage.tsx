@@ -24,9 +24,11 @@ import {
   type AvatarHeroSize,
 } from "../avatarHero";
 import { ExcludeProductButton } from "../components/ProductExclusions";
+import { ProductSetQuickAction, useProductSetDrag } from "../components/AssetSetActions";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityOpenButton, useOpenLocalFile } from "../components/UnityOpenDialog";
 import { AvatarUnityProjects } from "../components/UnityProjects";
+import { AvatarSetStrip } from "./AssetSetsPage";
 import { isZipPath } from "../fileBrowser";
 import { openKnowledgeEditor } from "../knowledgeJump";
 import { matchesSearch } from "../searchUtils";
@@ -285,9 +287,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         selectable: previewOpen,
         selected: previewOpen && item.boothId === selectedId,
         onSelect: previewOpen ? () => setSelectedId(item.boothId) : undefined,
+        setAvatarId: detail?.id ?? id,
       };
     },
-    [probedMap, statusFor, retryProbe, marks, previewOpen, selectedId],
+    [probedMap, statusFor, retryProbe, marks, previewOpen, selectedId, detail?.id, id],
   );
 
   async function merge() {
@@ -375,6 +378,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         </>
       )}
       <AvatarUnityProjects avatarId={detail.id} markId={markId} onMark={selectMarkId} />
+      <AvatarSetStrip avatarId={detail.id} />
       {detail.siblings.length > 0 && (
         <nav className="avatar-siblings" aria-label="同じ共通素体のアバター">
           <span className="avatar-siblings-label">
@@ -682,6 +686,7 @@ type ItemCardPropBuilder = (item: ItemView) => {
   remoteProbeStatus: RemoteProbeStatus;
   onRetryRemoteProbe: () => void;
   unityInstall?: { verdict: "installed" | "partial"; project: string };
+  setAvatarId?: string;
 };
 
 const ItemCardChunk = memo(function ItemCardChunk({
@@ -966,6 +971,7 @@ export function ItemCard({
   focused = false,
   unityInstall,
   showAvatars = false,
+  setAvatarId,
 }: {
   item: ItemView;
   movable?: boolean;
@@ -984,10 +990,14 @@ export function ItemCard({
   unityInstall?: { verdict: "installed" | "partial"; project: string };
   /** アセット一覧・検索結果などで対応アバター名チップを表示する。 */
   showAvatars?: boolean;
+  /** アバター詳細で表示中のアバター ID。ドラッグ先の優先順位に使う。 */
+  setAvatarId?: string;
 }) {
   const { builtinBrowser, refresh, notify, fail, openInUnity } = useShell();
   const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
+  const setDrag = useProductSetDrag(item, setAvatarId);
+  const canDrag = movable || setDrag.canDragForSet;
   const [busy, setBusy] = useState("");
   const [checkingFiles, setCheckingFiles] = useState(false);
   const [avatarsExpanded, setAvatarsExpanded] = useState(false);
@@ -1036,7 +1046,7 @@ export function ItemCard({
       className={`item${selected ? " selected" : ""}${focused ? " focused" : ""}`}
       aria-current={selected ? "true" : undefined}
       tabIndex={selectable ? (tabStop ? 0 : -1) : undefined}
-      draggable={movable}
+      draggable={canDrag}
       onClick={(event) => {
         if (!onSelect) return;
         const target = event.target;
@@ -1055,20 +1065,25 @@ export function ItemCard({
         onSelect();
       }}
       onDragStart={(event) => {
-        if (!movable) return;
+        if (!canDrag) return;
         const target = event.target as HTMLElement | null;
-        if (target?.closest("button, a, input, summary, label")) {
+        if (target?.closest("button, a, input, textarea, select, summary, label")) {
           event.preventDefault();
           return;
         }
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", item.boothId);
+        if (setDrag.canDragForSet) {
+          setDrag.startDrag(event, movable);
+        } else if (movable) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", item.boothId);
+        }
         event.currentTarget.classList.add("dragging");
-        onDragChange?.(item.boothId);
+        if (movable) onDragChange?.(item.boothId);
       }}
       onDragEnd={(event) => {
         event.currentTarget.classList.remove("dragging");
-        onDragChange?.(null);
+        if (movable) onDragChange?.(null);
+        setDrag.endDrag();
       }}
     >
       <Thumb path={item.thumbnailPath} url={item.thumbnailUrl} name={item.title} small />
@@ -1197,8 +1212,13 @@ export function ItemCard({
           )}
         </div>
       </div>
-      <div className="row-actions"><button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
+      <div className="row-actions">
+        <ProductSetQuickAction item={item} />
+        <button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button>
+        <ExcludeProductButton setItem={item} boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} />
+      </div>
       {localOpener.dialog}
+      {setDrag.tray}
     </article>
   );
 }

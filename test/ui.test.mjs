@@ -1168,7 +1168,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(toggle().getAttribute("aria-expanded"), "true");
       assert.equal(toggle().getAttribute("aria-label"), "サイドバーを閉じる");
       assert.equal(toggle().getAttribute("aria-controls"), rail().querySelector("nav").id);
-      assert.equal(links().length, 8);
+      assert.equal(links().length, 9);
+      assert.equal(rail().querySelector('a[href="#/sets"] .nav-label').textContent, "マイセット");
       assert.equal(rail().querySelector('a[href="#/search"]'), null, "expanded sidebar uses the top search box instead of a duplicate link");
       assert.deepEqual(
         [...rail().querySelectorAll(".nav-group-label")].map((node) => node.textContent),
@@ -1197,7 +1198,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await wait(async () => (await api.settings()).uiRailCollapsed === true);
       assert.match(document.querySelector(".app-shell").getAttribute("style") ?? "", /grid-template-columns:\s*60px 6px/);
       // Labels stay in the DOM as the links' names and appear as tooltips.
-      assert.equal(links().length, 9);
+      assert.equal(links().length, 10);
       // With no avatar added, the icon-only sidebar leaves 「よく使うアバター」 out.
       assert.equal(rail().querySelector(".nav-pins"), null);
       assert.equal(rail().querySelector('a[href="#/search"]')?.getAttribute("title"), "検索");
@@ -1349,7 +1350,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         drag(dragged, "dragstart");
         await delay();
       });
-      assert.equal(dataTransfer.effectAllowed, "move");
+      assert.equal(dataTransfer.effectAllowed, "copyMove");
+      assert.equal(dataTransfer.getData("application/x-vrclibman-product"), "8800120");
       assert.equal(dataTransfer.getData("text/plain"), "8800120");
       await wait(() => document.querySelector(".genre-rail-other"));
       const poseAgain = document.querySelector('.genre-rail-nav a[href="#/assets/pose"]');
@@ -1484,10 +1486,11 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       // 所持本体カードは残るが、ファイル行はヒーロー下のアセット一覧へ移している
       assert.ok(bodyCard);
       assert.equal(bodyCard.querySelector(".download-row"), null);
-      assert.equal(bodyCard.getAttribute("draggable"), "false");
+      assert.equal(bodyCard.getAttribute("draggable"), "true", "drag to a set is available even without genre moves");
       assert.ok(!bodyCard.textContent.includes("手動"));
       await click(bodyCard.querySelector(".product-actions-trigger"));
       await wait(() => button("管理対象から除外", bodyCard));
+      assert.ok(button("セットに追加", bodyCard));
       assert.equal(button("移動", bodyCard), undefined);
       await act(async () => {
         document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));

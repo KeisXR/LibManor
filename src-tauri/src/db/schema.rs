@@ -1,6 +1,9 @@
 //! Opening a library: the first schema, the migrations, and the defaults set at startup.
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// The `user_version` of a library after every migration below has run. Raise it together with
 /// a new `if version < N` block in `migrate`; tests compare against this.
 pub(crate) const SCHEMA_VERSION: i64 = 19;
@@ -107,10 +110,11 @@ pub(super) fn finish_open(mut connection: Connection, wal: bool) -> Result<Conne
     connection
         .execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
         .sql()?;
+    // Reject unsupported databases before changing their persistent journal mode.
+    migrate(&connection)?;
     if wal {
         let _ = connection.execute_batch("PRAGMA journal_mode = WAL;");
     }
-    migrate(&connection)?;
     // One transaction. A new library gets a few thousand seed and catalog rows, and a commit per
     // row syncs the file every time. Immediate, so a second connection waits instead of failing.
     let tx = connection
@@ -136,6 +140,11 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .sql()?;
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(format!(
+            "ライブラリのデータ形式（版 {version}）に対応していません。このアプリは版 {SCHEMA_VERSION} まで対応しています。新しい VRCLibMan で開いてください。"
+        ));
+    }
     if version == 0 {
         connection.execute_batch(SCHEMA).sql()?;
         connection.execute_batch("PRAGMA user_version = 1;").sql()?;

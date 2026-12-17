@@ -13,13 +13,45 @@ import { filterAvatarsByQuery, filterProductsByQuery, searchTokens } from "../se
 import { APP_SEARCH_ENTRIES, appEntryNote, appEntryTargets, filterAppEntries } from "../appSearchIndex";
 import type { AppSearchContext, AppSearchEntry } from "../appSearchIndex";
 import { jumpToAppLocation } from "../appSearchJump";
+import { SetCover, useAssetSets } from "../assetSets";
+import { assetSetDetailHref, filterAssetSetsByQuery, type AssetSetSearchMatch } from "../assetSetSearch";
 import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+import "../assetSetSearch.css";
 
 const AvatarSearchChunk = memo(function AvatarSearchChunk({ items }: { items: AvatarCard[] }) {
   return (
     <>
       {items.map((card) => (
         <AvatarCardLink key={card.id} card={card} />
+      ))}
+    </>
+  );
+});
+
+const AssetSetSearchChunk = memo(function AssetSetSearchChunk({
+  items,
+  editingSetId,
+}: {
+  items: AssetSetSearchMatch[];
+  editingSetId: string | null;
+}) {
+  return (
+    <>
+      {items.map((match) => (
+        <li key={match.set.id}>
+          <a className="search-set-link" href={assetSetDetailHref(match.set.id)}>
+            <SetCover set={match.set} size={44} className="search-set-cover" />
+            <span className="search-set-body">
+              <span className="search-set-head">
+                <strong className="search-set-name">{match.set.name}</strong>
+                {match.set.pinned && <span className="badge">ピン留め</span>}
+                {editingSetId === match.set.id && <span className="badge">編集中</span>}
+              </span>
+              <span className="meta search-set-summary">{match.summary}</span>
+              {match.matchDetail && <span className="meta search-set-match">{match.matchDetail}</span>}
+            </span>
+          </a>
+        </li>
       ))}
     </>
   );
@@ -70,6 +102,8 @@ const LOADING = { status: "loading" } as const;
 
 /** 「画面と設定」を最初に出す件数。残りは「さらに表示」で開く。 */
 export const APP_RESULTS_SHOWN = 8;
+/** 「マイセット」を最初に出す件数。残りは「マイセットをさらに表示」で開く。 */
+export const SET_RESULTS_SHOWN = 8;
 
 /** リモートのファイルを確かめる商品の数（アバター詳細・プロジェクト詳細の 1 回に見せる数と同じ）。 */
 export const SEARCH_PROBE_LIMIT = 30;
@@ -91,6 +125,7 @@ export function SearchPage() {
   const [unityBridge, setUnityBridge] = useState<boolean | null>(null);
   const [mcpEnabled, setMcpEnabled] = useState<boolean | null>(null);
   const [expandedQuery, setExpandedQuery] = useState<string | null>(null);
+  const [expandedSetsQuery, setExpandedSetsQuery] = useState<string | null>(null);
   const [avatars, setAvatars] = useState<Load<AvatarCard[]>>(LOADING);
   const [assets, setAssets] = useState<Load<GenreProducts>>(LOADING);
   const [worlds, setWorlds] = useState<Load<GenreProducts>>(LOADING);
@@ -98,6 +133,7 @@ export function SearchPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [fullText, setFullText] = useState<FullText | null>(null);
+  const assetSets = useAssetSets();
   const rightPanel = useRightPanelPreviewOptional();
   const previewOpen = rightPanel?.previewActive ?? false;
   const publishPreview = rightPanel?.publishPreview;
@@ -186,6 +222,33 @@ export function SearchPage() {
     () => (projects && hasQuery ? filterProjects(projects.projects, query, false, "all") : []),
     [projects, hasQuery, query],
   );
+  const setAvatarMap = useMemo(() => {
+    const map = new Map<string, AvatarCard>();
+    if (avatars.status === "ok") {
+      for (const card of avatars.value) map.set(card.id, card);
+    }
+    if (assetSets) {
+      for (const card of assetSets.avatars) map.set(card.id, card);
+    }
+    return map;
+  }, [avatars, assetSets]);
+  const setItemsMap = useMemo(() => {
+    const map: Record<string, ItemView> = {};
+    if (assets.status === "ok") {
+      for (const item of assets.value.items) map[item.boothId] = item;
+    }
+    if (worlds.status === "ok") {
+      for (const item of worlds.value.items) map[item.boothId] = item;
+    }
+    if (assetSets) {
+      Object.assign(map, assetSets.items);
+    }
+    return map;
+  }, [assets, worlds, assetSets]);
+  const foundSets = useMemo(
+    () => (assetSets && hasQuery ? filterAssetSetsByQuery(assetSets.sets, query, setAvatarMap, setItemsMap) : []),
+    [assetSets, hasQuery, query, setAvatarMap, setItemsMap],
+  );
   const combinedProducts = useMemo(() => [...foundAssets, ...foundWorlds], [foundAssets, foundWorlds]);
   const [probeTargets, setProbeTargets] = useState<ItemView[]>([]);
   useEffect(() => {
@@ -218,11 +281,24 @@ export function SearchPage() {
   const foundApp = useMemo(() => (hasQuery ? filterAppEntries(APP_SEARCH_ENTRIES, query) : []), [hasQuery, query]);
   const appExpanded = expandedQuery === query;
   const shownApp = appExpanded ? foundApp : foundApp.slice(0, APP_RESULTS_SHOWN);
-  const total = foundApp.length + foundAvatars.length + foundProjects.length + foundAssets.length + foundWorlds.length;
+  const setsExpanded = expandedSetsQuery === query;
+  const shownSets = useMemo(
+    () => (setsExpanded ? foundSets : foundSets.slice(0, SET_RESULTS_SHOWN)),
+    [setsExpanded, foundSets],
+  );
+  const total =
+    foundApp.length +
+    foundAvatars.length +
+    foundSets.length +
+    foundProjects.length +
+    foundAssets.length +
+    foundWorlds.length;
   const { count: drawnAvatars } = useProgressiveCount(`search-avatars:${query}`, foundAvatars.length);
+  const { count: drawnSets } = useProgressiveCount(`search-sets:${query}:${setsExpanded ? "all" : "short"}`, shownSets.length);
   const { count: drawnAssets } = useProgressiveCount(`search-assets:${query}`, foundAssets.length);
   const { count: drawnWorlds } = useProgressiveCount(`search-worlds:${query}`, foundWorlds.length);
   const avatarGroups = useMemo(() => chunked(foundAvatars), [foundAvatars]);
+  const setGroups = useMemo(() => chunked(shownSets), [shownSets]);
   const assetGroups = useMemo(() => chunked(foundAssets), [foundAssets]);
   const worldGroups = useMemo(() => chunked(foundWorlds), [foundWorlds]);
   const retryOne = useCallback((boothId: string) => retryProbe([boothId]), [retryProbe]);
@@ -236,6 +312,10 @@ export function SearchPage() {
   const loading = kinds.filter((kind) => kind.load.status === "loading");
   const failed = kinds.flatMap((kind) => (kind.load.status === "error" ? [{ label: kind.label, message: kind.load.message }] : []));
 
+  const extraScopes: string[] = [];
+  if (assetSets && assetSets.sets.length > 0) extraScopes.push(`マイセット ${assetSets.sets.length} 件`);
+  if (projects && projects.projects.length > 0) extraScopes.push(`Unity プロジェクト ${projects.projects.length} 件`);
+
   return (
     <section>
       <div className="page-head">
@@ -248,7 +328,7 @@ export function SearchPage() {
           className="search search-page-input"
           type="search"
           aria-label="ライブラリ・設定を検索"
-          placeholder="名前・ショップ名・説明・設定項目で検索"
+          placeholder="名前・マイセット・ショップ名・説明・設定項目で検索"
           value={query}
           autoFocus
           onChange={(event) => setSearchQuery(event.target.value)}
@@ -276,8 +356,8 @@ export function SearchPage() {
           <p className="meta">
             {ready.map((kind) => `${kind.label} ${kind.count} 件`).join("、")}から探せます。
             {loading.length > 0 && `${loading.map((kind) => kind.label).join("・")}は読み込み中です。`}
-            {projects && projects.projects.length > 0
-              ? `Unity プロジェクト ${projects.projects.length} 件や画面・設定の項目も探せます。`
+            {extraScopes.length > 0
+              ? `${extraScopes.join("・")}や画面・設定の項目も探せます。`
               : "画面や設定の項目も探せます。"}
           </p>
         )
@@ -319,6 +399,25 @@ export function SearchPage() {
                   <AvatarSearchChunk key={index} items={items} />
                 ))}
               </div>
+            </div>
+          )}
+          {foundSets.length > 0 && (
+            <div className="search-group">
+              <h2>マイセット（{foundSets.length}）</h2>
+              <ul className="search-set-list">
+                {setGroups.slice(0, chunksFor(drawnSets)).map((items, index) => (
+                  <AssetSetSearchChunk
+                    key={index}
+                    items={items}
+                    editingSetId={assetSets?.editing?.setId ?? null}
+                  />
+                ))}
+              </ul>
+              {!setsExpanded && foundSets.length > shownSets.length && (
+                <button className="button secondary app-search-more" type="button" onClick={() => setExpandedSetsQuery(query)}>
+                  マイセットをさらに表示（残り {foundSets.length - shownSets.length} 件）
+                </button>
+              )}
             </div>
           )}
           {foundProjects.length > 0 && (

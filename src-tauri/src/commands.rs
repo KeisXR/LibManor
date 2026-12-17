@@ -85,6 +85,108 @@ fn db(state: &AppState) -> Result<MutexGuard<'_, rusqlite::Connection>, String> 
 
 use crate::progress::ProgressGuard;
 
+#[tauri::command(async)]
+pub fn list_asset_sets(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<Vec<db::asset_sets::AssetSet>, String> {
+    main_view_only(&view)?;
+    let connection = db(&state)?;
+    db::asset_sets::list(&connection)
+}
+
+#[tauri::command(async)]
+pub fn asset_set_items(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<ItemView>, String> {
+    main_view_only(&view)?;
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let (mut snapshot, remote) = {
+        let connection = db(&state)?;
+        (
+            db::load_snapshot(&connection)?,
+            db::settings(&connection)?.remote_library_folder,
+        )
+    };
+    crate::library_files::fill_local_places(&mut snapshot, &remote);
+    Ok(view::products_by_ids(&snapshot, &ids))
+}
+
+#[tauri::command(async)]
+pub fn asset_set_diff(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    set_id: String,
+    folder_id: String,
+) -> Result<db::asset_sets::Diff, String> {
+    main_view_only(&view)?;
+    let connection = db(&state)?;
+    db::asset_sets::diff(&connection, &set_id, &folder_id)
+}
+
+#[tauri::command(async)]
+pub fn change_asset_set(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    mut action: db::asset_sets::Action,
+) -> Result<db::asset_sets::Mutation, String> {
+    main_view_only(&view)?;
+    let mut copied = None;
+    if let db::asset_sets::Action::Cover {
+        path: Some(path), ..
+    } = &mut action
+    {
+        let stored = crate::hero_image::set_cover(&state.hero_images_dir, Path::new(path))?;
+        *path = stored.to_string_lossy().into_owned();
+        copied = Some(stored);
+    }
+    let result = db::asset_sets::apply(&mut *db(&state)?, action);
+    if result.is_err()
+        && let Some(file) = copied
+    {
+        let _ = std::fs::remove_file(file);
+    }
+    result
+}
+
+/// マイセットに含まれる商品を展開せずに集約し、渡す先プロジェクトの導入状況と候補ファイルを返す。
+#[tauri::command]
+pub async fn plan_asset_set_import(
+    view: tauri::Webview,
+    app: AppHandle,
+    set_id: String,
+    target: Option<crate::unity_import::UnityTarget>,
+) -> Result<crate::asset_set_import::AssetSetImportPlan, String> {
+    require_main(&view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::asset_set_import::plan_blocking(&app, &set_id, target.as_ref())
+    })
+    .await
+    .map_err(|_| "セットの一括インポート計画を作成できません".to_string())?
+}
+
+/// 選択されたセット内パッケージを検証し、既存の複数ファイル事前検査経路（`unity_handoff::review`）へ渡す。
+#[tauri::command]
+pub async fn prepare_asset_set_import(
+    view: tauri::Webview,
+    app: AppHandle,
+    set_id: String,
+    target: Option<crate::unity_import::UnityTarget>,
+    request_id: String,
+    files: Vec<crate::asset_set_import::AssetSetImportSelection>,
+) -> Result<unity_handoff::Review, String> {
+    require_main(&view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::asset_set_import::prepare_blocking(&app, &set_id, target, request_id, files)
+    })
+    .await
+    .map_err(|_| "セットの Unity パッケージを検査できません".to_string())?
+}
+
 #[tauri::command]
 pub fn import_export(
     view: tauri::Webview,
@@ -1944,7 +2046,7 @@ pub async fn launch_unity_packages(
 
 /// 渡す先の Unity が開いているプロジェクト。`target` が無ければ、開いている Unity が 1 つのときだけ。
 /// 窓の見出しと版で照らし、当てはまるプロジェクトがちょうど 1 つのときだけ返す（Windows のみ）。
-fn instance_project(
+pub(crate) fn instance_project(
     app: &AppHandle,
     target: Option<&crate::unity_import::UnityTarget>,
 ) -> Option<crate::unity_projects::UnityProject> {
@@ -2039,7 +2141,7 @@ fn upm_manifest_lists(json: &str, name: &str) -> bool {
 
 /// プロジェクトにそのパッケージがあるか。`vpm-manifest.json`、`Packages/<名前>/`、`Packages/manifest.json` で
 /// 見る（いまの状態）。どれかにあれば「無いもの」に並べない。
-fn project_has_vpm(project: &crate::unity_projects::UnityProject, name: &str) -> bool {
+pub(crate) fn project_has_vpm(project: &crate::unity_projects::UnityProject, name: &str) -> bool {
     if project.packages.iter().any(|package| package.name == name) {
         return true;
     }

@@ -1,6 +1,6 @@
 # 右パネル（右側サイドバー）の実装とデザイン
 
-アプリの右端にある「右パネル」の仕組みをまとめた開発者向けの資料です。右パネルにはプレビュー、ファイル、内蔵ブラウザのページを同じタブ列で並べます。
+アプリの右端にある「右パネル」の仕組みをまとめた開発者向けの資料です。右パネルにはプレビュー、ファイル、セット、内蔵ブラウザのページを同じタブ列で並べます。
 
 - 対象: main `df68a64`（v0.2.4 と #135 の後）
 - 書き方: この資料に出てくる名前、値、挙動は、コード、テスト、`AGENTS.md`、`docs/development.md`、`docs/verification.md`、PR の本文で確認したものです。確認できなかったことには **要確認** と付けています。
@@ -47,7 +47,7 @@
 | 幅 | 左端の区切りをドラッグする。矢印キーなら16px ずつ。Home かダブルクリックで既定幅 | `ResizeSeparator grows="left"` |
 | 浮かぶパネル | 窓幅が 1000px 未満なら、列にせずアプリの窓の中に浮かぶ小窓として表示。広い窓でもヘッダーの「ウィンドウとして浮かせる」で同じ表示にできる。動かせて大きさも変えられ、下の一覧は操作できる | `useAppLayout` の `narrow`、`panel.floating`、`FloatingPanel`、`src/floatingPanel.ts` |
 | 全面表示 | 一覧を隠し、パネルが中央の列を使う。その場限りで保存しない | `maximized`。このとき `.main` に `hidden` を付ける |
-| タブ | プレビュー、ファイル、各 Web ページ。ページは内蔵ブラウザが有効なときだけ | `RIGHT_PANEL_KINDS`、`mergePanelWebTabs` |
+| タブ | プレビュー、ファイル、セット、各 Web ページ。ページは内蔵ブラウザが有効なときだけ | `RIGHT_PANEL_KINDS`、`mergePanelWebTabs` |
 | 保存 | 開閉、幅、固定タブの並びと選択。ページの URL とタイトルは保存しない | [§9](#9-設定と-db-のキー) |
 
 アセットとワールドの「プレビュー」ボタンは、右パネルを開いてプレビュータブを選びます。プレビュータブがすでに表示中のときは、ほかにも開いているタブがあればプレビュータブだけを閉じ（パネルは残す）、プレビュータブだけのときはパネルを閉じます。アバター詳細・検索結果・プロジェクト詳細（未導入アセット候補）の商品カードをクリックしたときもプレビュータブに反映されます。
@@ -220,16 +220,17 @@ Rust 側の流れは次のとおりです。
 ### 3.1 型（`src/rightPanel.ts`）
 
 ```ts
-RIGHT_PANEL_KINDS = ["preview", "files"]
+RIGHT_PANEL_KINDS = ["preview", "files", "sets"]
 RIGHT_PANEL_KIND_INFO = {
   preview: { label: "プレビュー", singleton: true, available: true },
   files:   { label: "ファイル",   singleton: true, available: true },
+  sets:    { label: "セット",     singleton: true, available: true },
 }
 interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: string; title?: string }
 ```
 
 - `id` はセッションの中だけで使う React の key です（`newTabId`）。保存しません。
-- 固定の種類は `preview` と `files` だけです。どちらも1つまでです（singleton）。
+- 固定の種類は `preview`、`files`、`sets` です。それぞれ1つまでです（singleton）。
 - `web` はページのタブです。保存する種類ではなく、Rust の `hosts` の `panel` から作ります。
   - id は `web-${tabId}` です（`mergePanelWebTabs`、`focusWebTab`）。
   - `tabId` は Rust の `booth-tab-N` です。
@@ -244,8 +245,8 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 | `RIGHT_PANEL_SHORTCUT_LABEL` | `"Ctrl+Shift+B"` | 閉じるボタンの title に出す文字（Mac でも同じ文字） |
 
 - Rust 側にも同じ許可リストがあります（`src-tauri/src/model.rs`）。
-  - `RIGHT_PANEL_KINDS = ["preview","files"]`
-  - `RIGHT_PANEL_SINGLETONS = ["preview","files"]`
+  - `RIGHT_PANEL_KINDS = ["preview","files","sets"]`
+  - `RIGHT_PANEL_SINGLETONS = ["preview","files","sets"]`
   - `RIGHT_PANEL_MAX_TABS = 12`
   - `DEFAULT_RIGHT_PANEL_TABS = {"tabs":["preview"],"active":0}`
 
@@ -302,10 +303,12 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 描画する部品は `src/components/rightPanelRegistry.tsx` の `RIGHT_PANEL_RENDERERS` です。
 
 ```ts
-{ preview: PreviewTab, files: FilesTab }
+{ preview: PreviewTab, files: FilesTab, sets: SetsTab }
 ```
 
 ページのタブは registry を通りません。`PanelBody` が直接 `BrowserPanelTab unified` を出します。
+
+[マイセット](asset-sets.md)の「商品を追加」で、右パネルの下段に編集中のセットを固定します。上下の境界をドラッグして高さを調整できます。フォルダを編集中は、下段にフォルダ名と点数を表示します。親の更新件数を押すと差分を確認できます。下段の「−」で外した商品は「元に戻す」で元の位置とファイル指定を復元できます。パネルを閉じても上部の編集中の欄から追加先を切り替えられます。上段のタブや閲覧中のセットを切り替えても、追加先は変わりません。「固定解除」はセットタブへ移し、「完了」は編集を終了して以前のパネルの開閉状態と選択タブに戻します。
 
 ### 4.1 プレビュー（`preview`）
 

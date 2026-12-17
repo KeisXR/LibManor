@@ -300,7 +300,7 @@ test("the docked browser keeps BOOTH addresses out of settings and follows the b
   // Only kinds and an index are saved; the browser tab never writes a page address.
   assert.doesNotMatch(browserPanel, /updateSettings|localStorage/);
   assert.match(kinds, /pageTabsAllowed/);
-  assert.match(model, /RIGHT_PANEL_SINGLETONS: &\[&str\] = &\["preview", "files"\]/);
+  assert.match(model, /RIGHT_PANEL_SINGLETONS: &\[&str\] = &\["preview", "files", "sets"\]/);
   assert.match(panel, /listenBrowserPanelRequested/);
   assert.match(panel, /if \(!builtinBrowser\)/);
   // Docked pages are children of the main window. The main window's capability stays

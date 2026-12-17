@@ -1060,6 +1060,43 @@ export interface PreparedUnityPackages {
   packages: PreparedUnityPackage[];
 }
 
+/** マイセットの一括 Import 計画における商品ごとの状態（Rust の `plan_asset_set_import`）。 */
+export type AssetSetImportStatus = "installed" | "ready" | "missing" | "unknown" | "review";
+
+export interface AssetSetImportEntry {
+  /** 書庫内のパス（`/` 区切り）。単体の `.unitypackage` では空文字。 */
+  entry: string;
+  name: string;
+  selected: boolean;
+}
+
+export interface AssetSetImportFile {
+  /** Rust が実行環境のファイル規則で照合したキー。送信には元の path を使う。 */
+  pathKey?: string;
+  path: string;
+  name: string;
+  entries: AssetSetImportEntry[];
+}
+
+export interface AssetSetImportItem {
+  boothId: string;
+  title: string;
+  status: AssetSetImportStatus;
+  reason: string;
+  files: AssetSetImportFile[];
+}
+
+export interface AssetSetImportPlan {
+  items: AssetSetImportItem[];
+  projectName: string | null;
+}
+
+export interface AssetSetImportPrepareFile {
+  boothId: string;
+  path: string;
+  entries: string[];
+}
+
 export interface UnityLaunchResult {
   /** 先頭から渡し終えた件数 */
   launched: number;

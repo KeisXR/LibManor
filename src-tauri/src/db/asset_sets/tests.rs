@@ -1,0 +1,255 @@
+use super::*;
+use serde_json::{Value, json};
+
+fn setup() -> Connection {
+    let db = crate::db::open_memory().unwrap();
+    for id in ["11", "22", "33"] {
+        db.execute("INSERT INTO products (booth_id,title,imported_at,updated_at) VALUES (?1,'衣装','t','t')",[id]).unwrap();
+    }
+    db
+}
+
+fn run(db: &mut Connection, action: Value) -> Result<String, String> {
+    apply(db, serde_json::from_value(action).unwrap()).map(|r| r.id)
+}
+fn create(db: &mut Connection, name: &str) -> String {
+    run(
+        db,
+        json!({"type":"create","name":name,"avatarIds":["a","b","a"]}),
+    )
+    .unwrap()
+}
+fn put(
+    db: &mut Connection,
+    set: &str,
+    folder: Option<&str>,
+    item: &str,
+    file: &str,
+) -> Result<String, String> {
+    run(
+        db,
+        json!({"type":"put","setId":set,"folderId":folder,"entry":{"boothId":item,"files":[file,file]}}),
+    )
+}
+fn fork(db: &mut Connection, child: &str, parent: &str) -> String {
+    run(db, json!({"type":"fork","setId":child,"parentId":parent})).unwrap();
+    load(db, child).unwrap().folders.last().unwrap().id.clone()
+}
+#[test]
+fn ordered_products_and_file_choices_survive_missing_products() {
+    let mut db = setup();
+    let id = create(&mut db, "  ");
+    put(&mut db, &id, None, "22", "old.zip").unwrap();
+    put(&mut db, &id, None, "11", "a.zip").unwrap();
+    put(&mut db, &id, None, "22", "new.zip").unwrap();
+    assert!(put(&mut db, &id, None, "22", "../path.zip").is_err());
+    assert!(put(&mut db, &id, None, "99", "unknown").is_err());
+    db.execute("DELETE FROM products WHERE booth_id='22'", [])
+        .unwrap();
+    let s = load(&db, &id).unwrap();
+    assert_eq!(s.avatar_ids, ["a", "b"]);
+    assert_eq!(s.name, "無題のセット");
+    assert_eq!(s.entries.len(), 2);
+    assert_eq!(s.entries[0].booth_id, "22");
+    assert_eq!(s.entries[0].files, ["new.zip"]);
+    run(
+        &mut db,
+        json!({"type":"rename","setId":id,"name":"汎用","avatarIds":[]}),
+    )
+    .unwrap();
+    run(&mut db, json!({"type":"pin","setId":id})).unwrap();
+    let copy = run(&mut db, json!({"type":"duplicate","setId":id})).unwrap();
+    let clone = load(&db, &copy).unwrap();
+    assert!(!clone.pinned && clone.avatar_ids.is_empty());
+    assert_eq!(s.entries, clone.entries);
+    assert!(load(&db, &id).unwrap().pinned);
+}
+#[test]
+fn selective_sync_keeps_overrides_and_other_folders_and_rejects_stale_diff() {
+    let mut db = setup();
+    let parent = create(&mut db, "表情");
+    let other = create(&mut db, "メイク");
+    let child = create(&mut db, "マヌカ");
+    put(&mut db, &parent, None, "11", "original").unwrap();
+    put(&mut db, &parent, None, "22", "common").unwrap();
+    let folder = fork(&mut db, &child, &parent);
+    let second = fork(&mut db, &child, &other);
+    put(&mut db, &child, Some(&folder), "11", "local").unwrap();
+    put(&mut db, &child, Some(&second), "11", "other").unwrap();
+    run(
+        &mut db,
+        json!({"type":"remove","setId":child,"folderId":folder,"boothId":"22"}),
+    )
+    .unwrap();
+    put(&mut db, &parent, None, "11", "upstream").unwrap();
+    let revision = diff(&db, &child, &folder).unwrap().revision;
+    let sync = |direction: &str, ids: Value, revision: [i64; 2]| json!({"type":"sync","setId":child,"folderId":folder,"direction":direction,"boothIds":ids,"confirmRisks":["11","22"],"revision":revision});
+    put(&mut db, &parent, None, "33", "new").unwrap();
+    assert!(run(&mut db, sync("pull", json!(["11"]), revision)).is_err());
+    let d = diff(&db, &child, &folder).unwrap();
+    assert_eq!(d.changes.len(), 3);
+    assert_eq!(d.changes[0].base.as_ref().unwrap().files, ["original"]);
+    assert!(run(&mut db, sync("push", json!(["11", "bad"]), d.revision)).is_err());
+    assert_eq!(load(&db, &parent).unwrap().entries[0].files, ["upstream"]);
+    run(&mut db, sync("pull", json!(["33"]), d.revision)).unwrap();
+    let d = diff(&db, &child, &folder).unwrap();
+    assert_eq!(d.changes.len(), 2);
+    assert_eq!(d.changes[0].child.as_ref().unwrap().files, ["local"]);
+    assert!(d.changes[1].child.is_none());
+    run(&mut db, sync("push", json!(["11", "22"]), d.revision)).unwrap();
+    assert!(diff(&db, &child, &folder).unwrap().changes.is_empty());
+    let p = load(&db, &parent).unwrap();
+    assert_eq!(p.entries.len(), 2);
+    assert_eq!(p.entries[0].files, ["local"]);
+    run(&mut db, json!({"type":"delete","setId":parent})).unwrap();
+    let s = load(&db, &child).unwrap();
+    assert!(s.folders[0].parent_id.is_none());
+    assert!(s.folders[0].parent_deleted);
+    assert_eq!(s.folders[0].entries, p.entries);
+    assert_eq!(s.folders[1].entries[0].files, ["other"]);
+    assert!(diff(&db, &child, &folder).is_err());
+    assert!(diff(&db, &child, &second).is_ok());
+}
+#[test]
+fn detach_preserves_copy_and_duplicate_has_independent_folder_ids() {
+    let mut db = setup();
+    let p = create(&mut db, "基本");
+    let c = create(&mut db, "個別");
+    put(&mut db, &p, None, "11", "v1").unwrap();
+    let f = fork(&mut db, &c, &p);
+    for parent in [&p, &c] {
+        assert!(run(&mut db, json!({"type":"fork","setId":c,"parentId":parent})).is_err());
+    }
+    let copy = run(&mut db, json!({"type":"duplicate","setId":c})).unwrap();
+    run(&mut db, json!({"type":"detach","setId":c,"folderId":f})).unwrap();
+    assert_eq!(load(&db, &c).unwrap().folders[0].entries.len(), 1);
+    run(
+        &mut db,
+        json!({"type":"removeFolder","setId":c,"folderId":f}),
+    )
+    .unwrap();
+    assert!(load(&db, &c).unwrap().folders.is_empty());
+    let cloned = load(&db, &copy).unwrap();
+    assert_ne!(cloned.folders[0].id, f);
+    assert_eq!(cloned.folders[0].parent_id.as_ref(), Some(&p));
+}
+
+#[test]
+fn parent_notifications_and_sync_risk_confirmation() {
+    let mut db = setup();
+    let p = create(&mut db, "基本");
+    let c = create(&mut db, "個別");
+    let f = fork(&mut db, &c, &p);
+    put(&mut db, &c, Some(&f), "11", "local").unwrap();
+    let before = load(&db, &c).unwrap();
+    let result = apply(
+        &mut db,
+        serde_json::from_value(json!({"type":"put","setId":p,"entry":{"boothId":"22","files":[]}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let card = result.changed.iter().find(|s| s.id == c).unwrap();
+    assert_eq!(card.folders[0].pending, 1);
+    assert_eq!(card.updated, before.updated);
+    assert_eq!(
+        list(&db)
+            .unwrap()
+            .iter()
+            .find(|s| s.id == c)
+            .unwrap()
+            .folders[0]
+            .pending,
+        1
+    );
+    let rev = diff(&db, &c, &f).unwrap().revision;
+    let push = json!({"type":"sync","setId":c,"folderId":f,"direction":"push","boothIds":["11","22"],"revision":rev});
+    assert!(run(&mut db, push).unwrap_err().contains("個別"));
+    assert_eq!(load(&db, &p).unwrap().entries[0].booth_id, "22");
+    run(&mut db,json!({"type":"sync","setId":c,"folderId":f,"direction":"pull","boothIds":["22"],"revision":rev})).unwrap();
+    assert_eq!(
+        list(&db)
+            .unwrap()
+            .iter()
+            .find(|s| s.id == c)
+            .unwrap()
+            .folders[0]
+            .pending,
+        0
+    );
+    run(&mut db, json!({"type":"detach","setId":c,"folderId":f})).unwrap();
+    run(
+        &mut db,
+        json!({"type":"renameFolder","setId":c,"folderId":f,"name":"  用途別 " }),
+    )
+    .unwrap();
+    let after = load(&db, &c).unwrap();
+    assert_eq!(after.folders[0].name, "用途別");
+    assert!(!after.folders[0].parent_deleted);
+    assert_eq!(after.created, before.created);
+    assert_eq!(after.folders[0].entries.len(), 2);
+}
+
+#[test]
+fn undo_restores_position_and_files_without_overwriting_a_later_add() {
+    let mut db = setup();
+    let c = create(&mut db, "セット");
+    put(&mut db, &c, None, "11", "a.zip").unwrap();
+    put(&mut db, &c, None, "22", "b.zip").unwrap();
+    let before = load(&db, &c).unwrap();
+    run(&mut db, json!({"type":"remove","setId":c,"boothId":"11"})).unwrap();
+    let undo = json!({"type":"put","setId":c,"entry":before.entries[0],"restoreAt":0});
+    run(&mut db, undo.clone()).unwrap();
+    assert_eq!(load(&db, &c).unwrap().entries, before.entries);
+    put(&mut db, &c, None, "11", "new.zip").unwrap();
+    assert!(run(&mut db, undo).is_err());
+    assert_eq!(load(&db, &c).unwrap().entries[0].files, ["new.zip"]);
+}
+
+#[test]
+fn editing_and_reopening_a_set_preserves_the_purchasing_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.sqlite");
+    let mut db = crate::db::open(&file).unwrap();
+    let alt = crate::db::create_booth_account(&mut db, "B", None).unwrap();
+    crate::db::set_default_booth_account(&mut db, &alt.id).unwrap();
+    db.execute_batch("INSERT INTO products (booth_id,title,imported_at,updated_at) VALUES ('987601','Dress','t','t');").unwrap();
+    db.execute(
+        "INSERT INTO booth_account_products(account_id,booth_id,seen_at) VALUES (?1,'987601','t')",
+        [&alt.id],
+    )
+    .unwrap();
+    db.execute("INSERT INTO booth_account_files(account_id,booth_id,filename,downloadable_id,seen_at) VALUES (?1,'987601','Dress.zip','1234','t')",[&alt.id]).unwrap();
+    db.execute("INSERT INTO purchase_orders(order_id,total_yen,recorded_at,updated_at,source,account_id) VALUES ('54321',1500,'t','t','history',?1)",[&alt.id]).unwrap();
+    let id = create(&mut db, "テスト用セット");
+    put(&mut db, &id, None, "987601", "Dress.zip").unwrap();
+    drop(db);
+    let db = crate::db::open(&file).unwrap();
+    assert_eq!(
+        load(&db, &id).unwrap().aggregated_entries()[0].files,
+        ["Dress.zip"]
+    );
+    assert_accounts_after_reopen(&db);
+}
+
+fn assert_accounts_after_reopen(db: &Connection) {
+    assert_eq!(crate::db::list_booth_accounts(db).unwrap().len(), 2);
+    let default_id = crate::db::default_booth_account_id(db).unwrap();
+    assert_ne!(default_id, crate::db::DEFAULT_ACCOUNT_ID);
+    let stored_id: String = db
+        .query_row(
+            "SELECT o.account_id FROM purchase_orders o
+         JOIN booth_account_products p ON p.account_id = o.account_id
+         JOIN booth_account_files f ON f.account_id = p.account_id AND f.booth_id = p.booth_id
+         WHERE o.order_id = '54321' AND p.booth_id = '987601'
+           AND f.filename = 'Dress.zip' AND f.downloadable_id = '1234'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(default_id, stored_id);
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+}

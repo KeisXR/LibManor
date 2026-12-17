@@ -84,6 +84,7 @@ const NAV_ENTRIES: AppSearchEntry[] = [
   { key: "nav:avatars", title: "アバター", path: [SIDEBAR], keywords: ["所持アバター", "アバター一覧"], href: "#/" },
   { key: "nav:assets", title: "アセット", path: [SIDEBAR], keywords: ["アセット一覧", "ジャンル"], href: "#/assets" },
   { key: "nav:worlds", title: "ワールド", path: [SIDEBAR], keywords: ["ワールド一覧", "ジャンル"], href: "#/worlds" },
+  { key: "nav:sets", title: "マイセット", path: [SIDEBAR], keywords: ["セット", "セット一覧", "改変セット", "汎用セット", "派生フォルダ"], href: "#/sets" },
   { key: "nav:projects", title: "プロジェクト", path: [SIDEBAR], keywords: ["Unity", "ALCOM", "VCC", "Unity プロジェクト", "プロジェクトを開く"], href: "#/projects" },
   { key: "nav:purchases", title: PURCHASES, path: [SIDEBAR], keywords: ["注文", "買った"], href: "#/purchases" },
   { key: "nav:log", title: LOG, path: [SIDEBAR], keywords: ["記録", "分類記録", "アセット更新記録"], href: "#/classification-log" },
@@ -93,6 +94,7 @@ const NAV_ENTRIES: AppSearchEntry[] = [
 
 const PAGE_ENTRIES: AppSearchEntry[] = [
   { key: "panel:files", title: "ファイル（右パネル）", path: ["右パネル"], keywords: ["ファイルブラウザ", "ファイルタブ", "zip", "フォルダ", "手元のファイルを見る"], href: "#/", panelTab: "files" },
+  { key: "panel:sets", title: "セット（右パネル）", path: ["右パネル"], keywords: ["マイセット", "セットタブ", "改変セット"], href: "#/sets", panelTab: "sets" },
   { key: "import:booth", title: "BOOTH の更新", path: [IMPORT], keywords: ["1. BOOTH から読み込む", "BOOTH", "読み込み", "取り込み", "受信", "新しい商品"], href: "#/import", target: "import-booth" },
   { key: "import:walk", title: "新しい商品を取り込む・すべて再取得", path: [IMPORT, "BOOTH の更新"], keywords: ["ライブラリ全取得", "全取得", "商品情報を取得", "ギフト", "無料ダウンロード", "新着", "差分"], href: "#/import", target: "import-library-walk", fallback: "import-booth", requires: "builtinBrowser" },
   { key: "import:browser", title: "内蔵ブラウザを開く", path: [IMPORT, "BOOTH の更新"], keywords: ["ブラウザを開く", "ライブラリを開く", "ログイン"], href: "#/import", target: "import-builtin-browser", fallback: "import-booth", requires: "builtinBrowser" },

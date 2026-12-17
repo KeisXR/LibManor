@@ -1190,6 +1190,31 @@ pub(crate) fn route_staged_download(
         &plan.booth_id,
     )?;
     crate::extension_delivery::remember(connection, &plan.source, &plan.booth_id, &placed)?;
+    // 保存先が待機フォルダと同じ場合、起動のたびに同じファイルを見つける。
+    // 購入した版まで記録済みの実ファイルを、版の分からない別の行として追加しない。
+    if !manual
+        && crate::library_files::same_path(&plan.source, &placed)
+        && connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM product_files f JOIN local_files l ON l.path = f.local_path
+                    WHERE f.booth_id = ?1 AND f.local_path = ?2 AND f.downloaded = 1
+                      AND f.variation <> '' AND l.linked_product_id = f.booth_id AND l.is_dir = 0
+                      AND l.size = ?3
+                )",
+                params![
+                    plan.booth_id,
+                    placed.display().to_string(),
+                    std::fs::metadata(&placed)
+                        .ok()
+                        .map(|meta| meta.len() as i64),
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .sql()?
+    {
+        return Ok(());
+    }
     record_placed_download(
         connection,
         &plan.booth_id,

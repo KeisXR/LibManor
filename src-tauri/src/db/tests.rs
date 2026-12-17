@@ -4793,6 +4793,51 @@ fn startup_sweep_leaves_files_when_routing_is_off() {
 }
 
 #[test]
+fn startup_sweep_preserves_an_existing_variant_at_the_same_destination() {
+    let mut db = open_memory().unwrap();
+    let dir = tempfile::tempdir_in(crate::library_files::resolved_temp_dir()).unwrap();
+    let downloads = dir.path().join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+    let _clear = ClearDownloads;
+    crate::library_files::set_test_downloads(Some(downloads.clone()));
+    let library = downloads.join("VRCLibMan");
+    let staging = crate::library_files::prepare_staging_dir(&downloads, "848484").unwrap();
+    let path = staging.join("body.unitypackage");
+    std::fs::write(&path, b"package").unwrap();
+    set_setting(&db, "library_folder", &library.display().to_string()).unwrap();
+    set_setting(&db, "route_downloads", "1").unwrap();
+    db.execute_batch(
+        "INSERT INTO products (booth_id,title,imported_at,updated_at) VALUES ('848484','服','t','t');
+         INSERT INTO product_files (booth_id,variation,filename,downloadable_id)
+         VALUES ('848484','ソルト用','body.unitypackage','12345');",
+    )
+    .unwrap();
+    record_extension_download(&db, "848484", "ソルト用", &path, None, Some("12345")).unwrap();
+    let other = staging.join("new.zip");
+    std::fs::write(&other, b"other").unwrap();
+    for _ in 0..2 {
+        assert!(sweep_staged_downloads(&mut db).left.is_empty());
+        let rows = load_download_rows(&db).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|file| file.variation == "ソルト用" && file.downloaded)
+        );
+        assert!(
+            rows.iter()
+                .any(|file| file.filename == "new.zip" && file.downloaded)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"package");
+    }
+}
+
+#[test]
 fn startup_sweep_moves_only_the_staged_file_without_network() {
     let mut connection = open_memory().unwrap();
     let root = crate::library_files::resolved_temp_dir()

@@ -6,7 +6,7 @@ import type { BoothAccountColor } from "./types";
  * and registering a renderer in `components/rightPanelRegistry.tsx`.
  * The same allow-list lives in `src-tauri/src/model.rs` (`RIGHT_PANEL_KINDS`, `RIGHT_PANEL_SINGLETONS`).
  */
-export const RIGHT_PANEL_KINDS = ["preview", "files"] as const;
+export const RIGHT_PANEL_KINDS = ["preview", "files", "sets"] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
 export interface RightPanelKindInfo {
@@ -28,6 +28,7 @@ export interface RightPanelGates {
 export const RIGHT_PANEL_KIND_INFO: Record<RightPanelKind, RightPanelKindInfo> = {
   preview: { kind: "preview", label: "プレビュー", singleton: true, available: true },
   files: { kind: "files", label: "ファイル", singleton: true, available: true },
+  sets: { kind: "sets", label: "セット", singleton: true, available: true },
 };
 
 export const RIGHT_PANEL_MAX_TABS = 12;

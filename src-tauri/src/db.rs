@@ -32,6 +32,7 @@ pub(crate) use classification_log::{
     search_entries, undo_entry, unresolved_name_counts,
 };
 
+pub(crate) mod asset_sets;
 mod auto_register;
 mod booth_accounts;
 mod classification_edit;

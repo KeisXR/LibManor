@@ -31,6 +31,13 @@ test("right panel tabs keep only known kinds and never store free text", async (
 
     assert.equal(panel.RIGHT_PANEL_KIND_INFO.preview.available, true);
     assert.equal(panel.RIGHT_PANEL_KIND_INFO.files.available, true);
+    assert.equal(panel.RIGHT_PANEL_KIND_INFO.sets.available, true);
+    assert.equal(panel.RIGHT_PANEL_KIND_INFO.sets.singleton, true);
+    const withSets = panel.parseRightPanelTabs(JSON.stringify({ tabs: ["preview", "sets", "sets"], active: 2 }));
+    assert.deepEqual(kinds(withSets), ["preview", "sets"]);
+    assert.equal(active(withSets), "sets");
+    assert.equal(panel.serializeRightPanelTabs(withSets), '{"tabs":["preview","sets"],"active":1}');
+    assert.equal(panel.canAddTab(parsed, "sets"), true);
     assert.equal(panel.pageTabsAllowed({}), false);
     assert.equal(panel.pageTabsAllowed({ builtinBrowser: true }), true);
     assert.deepEqual(panel.visibleTabs(parsed).map((tab) => tab.kind), ["files", "preview"]);
@@ -117,6 +124,7 @@ test("the preview lives in the app's right panel instead of a split inside the l
   const registry = readFileSync("src/components/rightPanelRegistry.tsx", "utf8");
   assert.match(registry, /preview: PreviewTab/);
   assert.match(registry, /files: FilesTab/);
+  assert.match(registry, /sets: SetsTab/);
   assert.doesNotMatch(registry, /browser: BrowserPanelTab/);
   assert.match(readFileSync("src/components/RightPanel.tsx", "utf8"), /unified/);
 });
