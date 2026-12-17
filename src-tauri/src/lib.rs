@@ -430,6 +430,7 @@ pub fn run() {
             commands::cancel_unity_packages,
             commands::unity_instances,
             commands::launch_unity_packages,
+            commands::unity_import_status,
             commands::unity_projects,
             commands::product_unity_projects,
             commands::add_unity_project,

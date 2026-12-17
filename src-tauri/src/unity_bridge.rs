@@ -47,6 +47,7 @@ pub(crate) enum Route {
     Prepare,
     /// 検査中・確認中の要求を、同じプロジェクトから中止する。
     Cancel,
+    ImportResult,
     /// ライブラリ全体を探す（MCP の `search_library` と同じ規則）。このプロジェクトに入っているかを添える。
     Search,
     /// 商品の小さいサムネイル（PNG）。ほかの問い合わせを待たせないよう、受信口は別に答える。
@@ -73,6 +74,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/inspect" => Some(Route::Inspect),
         "/unity/prepare" => Some(Route::Prepare),
         "/unity/cancel" => Some(Route::Cancel),
+        "/unity/import-result" => Some(Route::ImportResult),
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
@@ -91,6 +93,7 @@ impl Route {
             Route::Inspect => "inspect",
             Route::Prepare => "prepare",
             Route::Cancel => "cancel",
+            Route::ImportResult => "import-result",
             Route::Search => "search",
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
@@ -1318,6 +1321,28 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             reply["requestId"] = json!(body.request_id);
             Ok(reply)
         }
+        Route::ImportResult => {
+            use tauri::Manager;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Receipt {
+                stamp: String,
+                pid: u32,
+                outcome: crate::unity_handoff::ImportOutcome,
+            }
+            let receipt: Receipt =
+                serde_json::from_str(body).map_err(|_| bad_request("取り込み結果を読めません"))?;
+            if receipt.pid == 0 || !token_ok(&receipt.stamp) {
+                return Err(bad_request("取り込み結果を確認できません"));
+            }
+            // A receipt never launches a file. Only the waiting main window may request the next one.
+            app.state::<crate::unity_handoff::Registry>().report_import(
+                receipt.pid,
+                &receipt.stamp,
+                receipt.outcome,
+            );
+            Ok(json!({"ok":true}))
+        }
         Route::Cancel => {
             use crate::unity_handoff::{Owner, Registry};
             use tauri::Manager;
@@ -1447,6 +1472,7 @@ mod tests {
         assert_eq!(ok("/unity/project"), Ok(Route::Project));
         assert_eq!(ok("/unity/inspect"), Ok(Route::Inspect));
         assert_eq!(ok("/unity/cancel"), Ok(Route::Cancel));
+        assert_eq!(ok("/unity/import-result"), Ok(Route::ImportResult));
         assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
         assert_eq!(Route::Check.body_limit(), 256 * 1024);
         assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);

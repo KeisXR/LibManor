@@ -1,4 +1,4 @@
-"""Compile the bundled Unity extension and run bridge checks in a disposable Unity project.
+"""Compile the VPM ZIP and run bridge checks in a disposable Unity project.
 
 python -B scripts/check_unity_bridge.py "C:/Program Files/Unity/Hub/Editor/2022.3.22f1/Editor/Unity.exe"
 """
@@ -12,9 +12,18 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from zipfile import ZipFile
 
-ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = "app.vrclibman.unity"
+import build_vpm
+
+SCRIPT_FIXTURES = (
+    (1, "c" * 32),
+    (2, "d" * 32),
+    (3, "1" * 32),
+    (4, "2" * 32),
+)
+AFTER_RELOAD_STAMP = "e" * 32
+CORRUPT_STAMP = "f" * 32
 
 
 @contextlib.contextmanager
@@ -34,31 +43,98 @@ def temporary_project():
                 time.sleep(0.25)
 
 
-def check(editor):
+def write_fixture_sources(project):
+    """Write disposable, side-effect-free test assets for Unity's ExportPackage pass."""
+    for index, _ in SCRIPT_FIXTURES:
+        source = (
+            "namespace VRCLibMan.BridgeTestFixture\n"
+            "{\n"
+            f"    public static class ImportedScriptFixture{index}\n"
+            "    {\n"
+            f"        public const int Version = {index};\n"
+            "    }\n"
+            "}\n"
+        )
+        (project / f"Assets/VRCLibManScriptFixture{index}.cs").write_text(source, encoding="utf-8")
+    (project / "Assets/VRCLibManAfterReload.txt").write_text("VRCLibMan after reload fixture\n", encoding="utf-8")
+    # Deliberately malformed archive to trigger Unity's real importPackageFailed callback.
+    (project / f"VRCLibMan-{CORRUPT_STAMP}-CorruptFixture.unitypackage").write_bytes(
+        b"not-a-valid-unitypackage-archive\n"
+    )
+
+
+def remove_fixture_sources(project):
+    """Remove exported fixture sources from Assets/ so the test run imports them fresh."""
+    names = [f"VRCLibManScriptFixture{index}.cs" for index, _ in SCRIPT_FIXTURES]
+    names.append("VRCLibManAfterReload.txt")
+    for name in names:
+        for suffix in ("", ".meta"):
+            path = project / "Assets" / (name + suffix)
+            if path.exists():
+                path.unlink()
+
+
+def prepare_project(root):
+    project = root / "VRCLibManQueueCheck"
+    package = project / "Packages" / build_vpm.PACKAGE
+    archive, _ = build_vpm.build(root)
+    with ZipFile(archive) as built:
+        built.extractall(package)
+    # Compile the test alongside the internal editor types, only in this throwaway copy.
+    tests = build_vpm.ROOT / "test/unity"
+    shutil.copyfile(tests / "BridgeTests.cs", package / "Editor/BridgeTests.cs")
+    (project / "Assets").mkdir()
+    (project / "ProjectSettings").mkdir()
+    (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n")
+    modules = {"com.unity.modules." + name: "1.0.0" for name in ("imageconversion", "imgui", "jsonserialize")}
+    (project / "Packages/manifest.json").write_text(json.dumps({"dependencies": modules}))
+    (project / "Assets/VRCLibManFixture.txt").write_text("VRCLibMan import test")
+    write_fixture_sources(project)
+    return project
+
+
+def print_failures(lines):
+    for line in lines:
+        if line.startswith("[BridgeTests]") or any(
+            word in line.lower() for word in ("error", "exception", "failed")
+        ):
+            print(line)
+
+
+def check(editor, verbose=False):
     with temporary_project() as root:
-        project = root / "Project"
-        package = project / "Packages" / PACKAGE
-        shutil.copytree(ROOT / "src-tauri/unity-package" / PACKAGE, package)
-        # Compile the test alongside the internal editor types, only in this throwaway copy.
-        shutil.copyfile(ROOT / "test/unity/BridgeTests.cs", package / "Editor/BridgeTests.cs")
-        (project / "Assets").mkdir()
-        (project / "ProjectSettings").mkdir()
-        (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n")
-        modules = {"com.unity.modules." + name: "1.0.0" for name in ("imageconversion", "imgui", "jsonserialize")}
-        (project / "Packages/manifest.json").write_text(json.dumps({"dependencies": modules}))
+        project = prepare_project(root)
+        env = {**os.environ, "VRCLIBMAN_IDENTIFIER": "app.vrclibman.bridge.test"}
+        # Pass 1: let Unity itself export authentic .unitypackage fixtures (including safe C# scripts).
+        export_log = root / "Export.log"
+        export_result = subprocess.run(
+            [editor, "-batchmode", "-nographics", "-quit", "-projectPath", project,
+             "-executeMethod", "VRCLibMan.Editor.BridgeTests.ExportFixtures", "-logFile", export_log],
+            env=env,
+            timeout=240,
+        )
+        export_lines = export_log.read_text(encoding="utf-8", errors="replace").splitlines() if export_log.exists() else []
+        if export_result.returncode or not any("VRCLibMan bridge fixtures exported" in line for line in export_lines):
+            print_failures(export_lines)
+            raise SystemExit(f"Unity fixture export failed (exit {export_result.returncode})")
+        remove_fixture_sources(project)
+
+        # Pass 2: run bridge checks including real script compilation and domain reloads.
         log = root / "Editor.log"
         result = subprocess.run(
-            [editor, "-batchmode", "-nographics", "-quit", "-projectPath", project,
+            [editor, "-batchmode", "-nographics", "-projectPath", project,
              "-executeMethod", "VRCLibMan.Editor.BridgeTests.Run", "-logFile", log],
-            env={**os.environ, "VRCLIBMAN_IDENTIFIER": "app.vrclibman.bridge.test"},
-            timeout=240,
+            env=env,
+            timeout=300,
         )
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
         passed = [line for line in lines if line.startswith("VRCLibMan bridge checks passed")]
-        if result.returncode or not passed:
+        if verbose:
             for line in lines:
-                if any(word in line.lower() for word in ("error", "exception", "failed")):
+                if line.startswith("[BridgeTests]"):
                     print(line)
+        if result.returncode or not passed:
+            print_failures(lines)
             raise SystemExit(f"Unity bridge checks failed (exit {result.returncode})")
         print(passed[-1])
 
@@ -66,4 +142,6 @@ def check(editor):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("editor", type=Path, help="Unity 2022.3 executable")
-    check(parser.parse_args().editor.resolve(strict=True))
+    parser.add_argument("--verbose", action="store_true", help="Print phase diagnostic logs")
+    args = parser.parse_args()
+    check(args.editor.resolve(strict=True), verbose=args.verbose)

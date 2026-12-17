@@ -123,6 +123,7 @@ type DialogState =
     }
   | {
       step: "waiting";
+      wait: "busy" | "checking" | "pending" | "delayed" | "manual";
       showAvHint: boolean;
       requestId: string;
       operationId: string;
@@ -143,6 +144,35 @@ type DialogState =
 
 function targetOf(instance: UnityInstance): UnityTarget {
   return { window: instance.window, pid: instance.pid };
+}
+
+/** 受け渡しを途中で止めた・失敗したときの、送信済み／未送信件数が明確なメッセージ。 */
+function stoppedBatchMessage(
+  reason: "failed" | "cancelled" | "manual_cancel" | "error",
+  sentCount: number,
+  totalCount: number,
+  detail?: string,
+): string {
+  const remaining = Math.max(0, totalCount - sentCount);
+  if (reason === "manual_cancel") {
+    if (sentCount > 0) {
+      return `受け渡しを途中で止めました（${totalCount} 件中 ${sentCount} 件を渡済み、残り ${remaining} 件は未送信です。すでに Unity へ渡した分は自動では戻りません）`;
+    }
+    return "Unity への受け渡しを中止しました（まだ何も渡していません）";
+  }
+  if (reason === "failed" || reason === "cancelled") {
+    const label = reason === "failed" ? "失敗した" : "キャンセルされた";
+    const base = `Unity で Import が${label}ため、残りの受け渡しを停止しました`;
+    if (sentCount > 0 && remaining > 0) {
+      return `${base}（${totalCount} 件中 ${sentCount} 件目まで渡し、残り ${remaining} 件は未送信です。すでに渡した分は自動では戻りません）`;
+    }
+    return base;
+  }
+  const prefix = detail?.trim() || "Unity への受け渡しを続けられませんでした";
+  if (sentCount > 0 && remaining > 0) {
+    return `${prefix}（${totalCount} 件中 ${sentCount} 件目まで渡し、残り ${remaining} 件は未送信です。やり直す場合は導入済みの項目を確認してください）`;
+  }
+  return prefix;
 }
 
 export interface UnityOpenTarget {
@@ -371,6 +401,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
       if (done < total) {
         setDialog({
           step: "waiting",
+          wait: result.launched === 0 ? "busy" : mode === "system" ? "manual" : "checking",
           showAvHint: takeWindowsAvHint(packages),
           requestId,
           operationId,
@@ -606,7 +637,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
 
   const resume = useCallback(
     async (state: Extract<DialogState, { step: "waiting" }>) => {
-      if (running.current) return;
+      if (running.current || dialogRef.current !== state) return;
       const gen = ++generationRef.current;
       running.current = true;
       try {
@@ -629,13 +660,66 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
         if (!isCurrent(gen)) return;
         cancelPendingRequest(state.requestId);
         setDialog(null);
-        fail(sanitizeDisplayText(errorText(err)));
+        fail(
+          sanitizeDisplayText(
+            state.sentCount > 0
+              ? stoppedBatchMessage("error", state.sentCount, state.selectedIndices.length, errorText(err))
+              : errorText(err),
+          ),
+        );
       } finally {
         if (isCurrent(gen)) running.current = false;
       }
     },
     [cancelPendingRequest, fail, isCurrent, launchFrom, setDialog],
   );
+
+  // 親の描画で notify / fail の参照が変わっても、完了待ちの時計はやり直さない。
+  const waitHandlers = useRef({ resume, fail });
+  useEffect(() => {
+    waitHandlers.current = { resume, fail };
+  }, [resume, fail]);
+
+  useEffect(() => {
+    if (dialog?.step !== "waiting" || dialog.wait === "busy" || dialog.wait === "manual") return;
+    const state = dialog;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const current = () => !stopped && dialogRef.current === state;
+    // 拡張が古い・未導入の場合にも手動で続行できるようにする。時間だけで次を渡さない。
+    const fallback = state.wait === "pending" ? setTimeout(() => {
+      if (current()) setDialog({ ...state, wait: "delayed" });
+    }, 15000) : undefined;
+    async function check() {
+      try {
+        const status = await api.unityImportStatus(state.operationId, state.selectedIndices[state.sentCount]!);
+        if (!current()) return;
+        if (status === "completed") {
+          await waitHandlers.current.resume(state);
+        } else if (status === "failed" || status === "cancelled") {
+          cancelPendingRequest(state.requestId);
+          setDialog(null);
+          waitHandlers.current.fail(stoppedBatchMessage(status, state.sentCount, state.selectedIndices.length));
+        } else if (status === "pending") {
+          if (state.wait === "checking") setDialog({ ...state, wait: "pending" });
+          else timer = setTimeout(check, 850);
+        } else {
+          setDialog({ ...state, wait: "manual" });
+        }
+      } catch (err) {
+        if (!current()) return;
+        cancelPendingRequest(state.requestId);
+        setDialog(null);
+        waitHandlers.current.fail(sanitizeDisplayText(errorText(err)));
+      }
+    }
+    void check();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(fallback);
+    };
+  }, [dialog, cancelPendingRequest, setDialog]);
 
   const open = useCallback(
     async (target: UnityOpenTarget) => {
@@ -1285,11 +1369,29 @@ function UnityOpenDialog({
     );
   } else if (state.step === "waiting") {
     const remainingIndices = state.selectedIndices.slice(state.sentCount);
+    const currentIndex = state.sentCount > 0 ? state.selectedIndices[state.sentCount - 1]! : null;
     body = (
       <>
-        <h2 id="unity-open-title">{state.sentCount === 0 ? "Unity の Import が終わるのを待っています" : "Unity の起動を待っています"}</h2>
+        <h2 id="unity-open-title">{state.wait === "busy" ? "Unity が処理中です" : "Import の完了を待っています"}</h2>
+        {state.wait === "busy" ? (
+          <p className="meta">次のパッケージはまだ渡していません。Unity の処理が終わってから、もう一度お試しください。</p>
+        ) : (
+          <>
+            <p className="meta">
+              {state.sentCount} / {state.selectedIndices.length} 件目を渡しました。
+              {displayEntry(state.packages[currentIndex!]!.name)}
+            </p>
+            {state.wait !== "manual" && (
+              <p className="meta">Unity 拡張から完了通知が届くと、次のパッケージを自動で渡します。</p>
+            )}
+            {(state.wait === "manual" || state.wait === "delayed") && (
+              <p className="meta">{state.wait === "delayed" && "通知が届かない場合は、"}Unity で Import とコンパイルが完了したことを確認してから、次へ進んでください。キャンセルや失敗の場合はここで中止してください。</p>
+            )}
+          </>
+        )}
         <p className="meta">
-          {state.sentCount > 0 && `${state.sentCount} 件を渡しました。`}Unity の Import 画面を閉じたら、残りの {remainingIndices.length} 件を渡してください。
+          残り {remainingIndices.length} 件（ここでキャンセルすると残りは渡さず停止します
+          {state.sentCount > 0 ? `。すでに渡した ${state.sentCount} 件は Unity 側に残ります` : ""}）
         </p>
         {state.showAvHint && <p className="meta">{AV_HINT}</p>}
         <ul className="file-list unity-open-list">
@@ -1304,9 +1406,11 @@ function UnityOpenDialog({
           })}
         </ul>
         <div className="row-actions">
-          <button className="button primary" type="button" onClick={onResume}>
-            {state.mode === "system" ? "続きを関連付けで開く" : "続きを Unity に渡す"}
-          </button>
+          {state.wait !== "checking" && state.wait !== "pending" && (
+            <button className="button primary" type="button" onClick={onResume}>
+              {state.wait === "busy" ? "もう一度渡す" : "Import の完了を確認して次へ"}
+            </button>
+          )}
           <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
@@ -1406,7 +1510,7 @@ function UnityOpenDialog({
           </>
         ) : (
           <p className="meta">
-            圧縮ファイルの中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
+            圧縮ファイルの中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。各 Import の完了を確認してから次へ進みます。
           </p>
         )}
         <div className="unity-open-toolbar">
