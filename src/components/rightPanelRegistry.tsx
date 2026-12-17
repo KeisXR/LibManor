@@ -4,6 +4,7 @@ import type { RightPanelKind } from "../rightPanel";
 import type { RightPanelValue } from "./RightPanel";
 import { FilesTab } from "./FilesTab";
 import { PreviewPane, useLargePreview } from "./PreviewPane";
+import { SetsTab } from "./AssetSetPanel";
 
 /** `floating`: the panel floats over the page as a movable window (narrow window) instead of a column. */
 export type RightPanelRenderer = ComponentType<{ panel: RightPanelValue; floating: boolean }>;
@@ -38,4 +39,5 @@ function PreviewTab({ panel }: { panel: RightPanelValue }) {
 export const RIGHT_PANEL_RENDERERS: Partial<Record<RightPanelKind, RightPanelRenderer>> = {
   preview: PreviewTab,
   files: FilesTab,
+  sets: SetsTab,
 };

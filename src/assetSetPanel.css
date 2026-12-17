@@ -1,0 +1,772 @@
+/* Asset sets integration in the right panel (Sets tab + pinned bottom editing pane). */
+
+.asset-set-pinned .set-mosaic,
+.asset-set-tab .set-mosaic,
+.asset-set-menu-popover .set-mosaic {
+  flex: 0 0 auto;
+}
+
+.right-panel-tab.drop-hot {
+  background: var(--selected);
+  color: var(--text);
+  outline: 2px solid var(--selection-outline);
+  outline-offset: -2px;
+}
+
+.right-panel.has-pinned-set > .right-panel-body {
+  margin-bottom: 0;
+}
+.right-panel.has-pinned-set > .right-panel-body.right-panel-body-web {
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+
+/* Horizontal splitter between upper tab body and pinned bottom set pane.
+   Reuses .resize-separator so BrowserPanel's useDockedArea hides the native WebView during drag. */
+.resize-separator.asset-set-split-separator {
+  width: auto;
+  height: 10px;
+  margin: 0 var(--space-2) 0 0;
+  cursor: row-resize;
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+.right-panel.maximized > .resize-separator.asset-set-split-separator,
+.right-panel.floating > .resize-separator.asset-set-split-separator {
+  margin-left: var(--space-2);
+}
+.resize-separator.asset-set-split-separator::after {
+  inset: auto;
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--control-border);
+  opacity: 0.75;
+}
+.resize-separator.asset-set-split-separator:hover::after,
+.resize-separator.asset-set-split-separator:focus-visible::after {
+  background: var(--text-secondary);
+  opacity: 1;
+}
+
+/* Pinned bottom set pane */
+.asset-set-pinned {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 calc((100% - 56px) * var(--asset-set-split-ratio, 0.45));
+  min-height: 112px;
+  max-height: calc(100% - 156px);
+  margin: 0 var(--space-2) var(--space-2) 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.right-panel.maximized > .asset-set-pinned,
+.right-panel.floating > .asset-set-pinned {
+  margin-left: var(--space-2);
+}
+.asset-set-pinned.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: none;
+  margin-top: var(--space-2);
+}
+.asset-set-pinned.drop-hot {
+  outline: 2px solid var(--selection-outline);
+  outline-offset: -2px;
+  border-color: var(--selection-outline);
+  background: var(--surface);
+}
+
+.asset-set-pinned-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.asset-set-pinned.is-collapsed .asset-set-pinned-head {
+  border-bottom: 0;
+}
+.asset-set-pinned-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.asset-set-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.asset-set-kicker-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-editing-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-secondary);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.asset-set-pinned-subject {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.asset-set-pinned-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.asset-set-pinned-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.asset-set-pinned-title-row svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.asset-set-pinned-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-pinned-count {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.asset-set-pinned-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.asset-set-pinned-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.asset-set-pinned-actions .button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.asset-set-unpin-label {
+  display: none;
+}
+@container (min-width: 340px) {
+  .asset-set-unpin-label {
+    display: inline;
+  }
+}
+
+.asset-set-pinned-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--motion) ease, color var(--motion) ease;
+}
+.asset-set-pinned-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.asset-set-pinned-btn svg {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Root vs folder target selector strip inside pinned pane */
+.asset-set-target-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: 0 0 auto;
+}
+.asset-set-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  max-width: 168px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color var(--motion) ease, color var(--motion) ease, border-color var(--motion) ease;
+}
+.asset-set-target-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.asset-set-target-pill[aria-pressed="true"] {
+  background: var(--selected);
+  border-color: var(--line);
+  color: var(--text);
+  font-weight: 600;
+}
+.asset-set-target-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-pill-pending {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--warn);
+  font-variant-numeric: tabular-nums;
+}
+.asset-set-pending-badge {
+  margin-left: 0;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, var(--control-border));
+  color: var(--warn);
+}
+button.asset-set-pending-badge.is-action {
+  cursor: pointer;
+  transition: background-color var(--motion) ease;
+}
+button.asset-set-pending-badge.is-action:hover {
+  background: var(--hover);
+}
+.asset-set-count {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.asset-set-pinned-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+
+/* Sets tab (full view inside .right-panel-body-sets) */
+.asset-set-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.asset-set-editing-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-secondary);
+  min-width: 0;
+}
+.asset-set-editing-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.asset-set-editing-banner-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.asset-set-editing-banner-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.asset-set-editing-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.asset-set-editing-banner-actions .button {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.asset-set-tab-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.asset-set-tab-nav .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 10px;
+}
+.asset-set-switcher {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.asset-set-search {
+  width: 100%;
+}
+
+/* Browse list of sets */
+.asset-set-browse-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.asset-set-browse-item {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: background-color var(--motion) ease, border-color var(--motion) ease;
+}
+.asset-set-browse-item:hover {
+  background: var(--hover);
+}
+.asset-set-browse-item.drop-hot {
+  outline: 2px solid var(--selection-outline);
+  outline-offset: -2px;
+  background: var(--selected);
+}
+.asset-set-browse-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.asset-set-browse-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.asset-set-browse-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.asset-set-browse-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-browse-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.asset-set-browse-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Set detail view inside Sets tab */
+.asset-set-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.asset-set-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.asset-set-detail-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.asset-set-detail-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.asset-set-detail-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.asset-set-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  min-width: 0;
+}
+.asset-set-section.drop-hot {
+  outline: 2px solid var(--selection-outline);
+  outline-offset: -2px;
+  background: var(--selected);
+}
+.asset-set-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.asset-set-section-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.asset-set-section-title svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.asset-set-section-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.asset-set-section-actions .button {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Genre sub-heading inside Sets tab */
+.asset-set-group-head {
+  margin: var(--space-2) 0 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.asset-set-group-head:first-child {
+  margin-top: 2px;
+}
+
+/* Product entry rows (shared by Sets tab and Pinned pane) */
+.asset-set-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.asset-set-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  min-width: 0;
+}
+.asset-set-row + .asset-set-row {
+  border-top: 1px solid var(--line);
+}
+.asset-set-row-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion) ease;
+}
+.asset-set-row-pick:hover:not(:disabled) {
+  background: var(--hover);
+}
+.asset-set-row-pick:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.asset-set-row-thumb {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--surface-secondary);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.07);
+}
+.asset-set-pinned .asset-set-row-thumb {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+}
+.asset-set-row-thumb.placeholder {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.asset-set-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.asset-set-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-row-sub {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-set-row-remove {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--motion) ease, color var(--motion) ease;
+}
+.asset-set-row-remove:hover {
+  background: var(--hover);
+  color: var(--danger);
+}
+.asset-set-row-remove svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.asset-set-empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.asset-set-dropbox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: var(--space-2);
+  margin-top: var(--space-1);
+  border: 1px dashed var(--control-border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Custom set-switcher menu popover (portal to document.body; role="menu" triggers WebView cover hiding) */
+.asset-set-menu-popover {
+  position: fixed;
+  z-index: 60;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.asset-set-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.asset-set-menu-item:hover {
+  background: var(--hover);
+}
+.asset-set-menu-item[aria-checked="true"] {
+  background: var(--selected);
+  font-weight: 600;
+}
+.asset-set-menu-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

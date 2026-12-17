@@ -1,3 +1,4 @@
+import type { AssetSet, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { readWithTimeout } from "./ipcRecovery";
 import { createPanelReporter } from "./panelReporter";
@@ -71,6 +72,8 @@ import type {
   UnityPackageList,
   InspectionPage,
   PreparedUnityPackages,
+  AssetSetImportPlan,
+  AssetSetImportPrepareFile,
   UnityLaunchResult,
   UnityLaunchMode,
   UnityInstance,
@@ -392,6 +395,10 @@ export function listenProgress(onProgress: (progress: JobProgress) => void): Pro
 }
 
 export const api = {
+  assetSets: () => call<AssetSet[]>("list_asset_sets"),
+  assetSetItems: (ids: string[]) => call<ItemView[]>("asset_set_items", { ids }),
+  assetSetDiff: (setId: string, folderId: string) => call<SetDiff>("asset_set_diff", { setId, folderId }),
+  changeAssetSet: (action: SetAction) => call<SetMutation>("change_asset_set", { action }),
   stats: () => call<LibraryStats>("library_stats"),
   avatars: () => call<AvatarCard[]>("list_avatars"),
   avatar: (id: string) => call<AvatarDetail>("get_avatar", { id }),
@@ -686,6 +693,17 @@ export const api = {
     requestId: string,
   ) =>
     call<PreparedUnityPackages>("prepare_unity_packages", { path, entries, boothId, mode, target, requestId }),
+  /** マイセットの商品を渡す先の Unity プロジェクトと照合し、状態と .unitypackage 候補を返す。 */
+  planAssetSetImport: (setId: string, target: UnityTarget | null = null) =>
+    call<AssetSetImportPlan>("plan_asset_set_import", { setId, target }),
+  /** マイセットから選んだ複数商品の .unitypackage を専用キャッシュへ用意して検査する。 */
+  prepareAssetSetImport: (
+    setId: string,
+    target: UnityTarget | null,
+    requestId: string,
+    files: AssetSetImportPrepareFile[],
+  ) =>
+    call<PreparedUnityPackages>("prepare_asset_set_import", { setId, target, requestId, files }),
   /** 起動中の Unity エディタの窓。2 つ以上あれば渡す先を選ばせる。 */
   unityInstances: () => call<UnityInstance[]>("unity_instances"),
   /** 準備済みの操作 ID と選択番号（0 始まり昇順）で Unity へ渡す。Unity の起動を待つときは途中で止まる。 */

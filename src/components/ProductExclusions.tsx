@@ -7,7 +7,8 @@ import { classificationLogHref } from "../classificationLog";
 import { matchesSearch } from "../searchUtils";
 import { popoverOpensUp } from "../popoverPlacement";
 import { CATEGORY_LABEL, GENRE_LABEL, genresForKind } from "../types";
-import type { GenreKind, ManagedProduct } from "../types";
+import { useAssetSets } from "../assetSets";
+import type { GenreKind, ItemView, ManagedProduct } from "../types";
 import { errorText } from "../ui";
 import { ProductEditDialog } from "./ProductEditDialog";
 import { useGenreMove, useRegisterOwnedBody, useUnpinProduct } from "../useGenreMove";
@@ -35,7 +36,9 @@ export function ExcludeProductButton({
   category = null,
   genre = null,
   classificationPinned = false,
+  setItem,
 }: {
+  setItem?: ItemView;
   boothId: string;
   title: string;
   category?: string | null;
@@ -43,6 +46,7 @@ export function ExcludeProductButton({
   classificationPinned?: boolean;
 }) {
   const { refresh, notify, fail } = useShell();
+  const controller = useAssetSets();
   const moveProduct = useGenreMove();
   const registerBody = useRegisterOwnedBody();
   const unpinProduct = useUnpinProduct();
@@ -172,6 +176,10 @@ export function ExcludeProductButton({
       </button>
       {open && !picking && !naming && (
         <div className={openUp ? "product-actions-panel up" : "product-actions-panel"} role="menu">
+          {controller && setItem && <button className="button set-menu-action" type="button" role="menuitem" disabled={busy}
+            onClick={() => { setOpen(false); controller.choose(setItem); }}>
+            {controller.editing ? "別のセットに追加" : "セットに追加"}
+          </button>}
           <button
             className="button"
             type="button"

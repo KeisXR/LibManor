@@ -112,9 +112,9 @@ test("the sidebar's default width and the saved avatar list agree across CSS, th
   assert.match(preview, /sidebarAvatars: \[\],/);
 });
 
-test("the section sits under ワールド, and its open row gets the same mark as the other nav rows", () => {
+test("the section sits under マイセット, and its open row gets the same mark as the other nav rows", () => {
   const app = read("src/App.tsx");
-  assert.match(app, /item\.icon === "worlds" && <SidebarAvatars /);
+  assert.match(app, /item\.icon === "sets" && <SidebarAvatars /);
   assert.match(app, /route\.page === "avatars" \|\| \(route\.page === "avatar" && sidebarAvatarId === null\)/, "「アバター」 gives the mark to the avatar's own row");
 
   const css = read("src/styles.css");
@@ -185,9 +185,9 @@ test("adding, opening and removing an avatar from the sidebar", async () => {
     await act(async () => root.render(createElement(App)));
     await wait(() => nav()?.querySelector(".nav-empty-add"), "the empty row");
 
-    // The section follows ワールド and comes before 作業・記録.
+    // The section follows マイセット and comes before 作業・記録.
     const order = [...nav().children].map((node) => node.querySelector(".nav-group-head .nav-group-label, .nav-link .nav-label")?.textContent);
-    assert.deepEqual(order.slice(0, 5), ["アバター", "アセット", "ワールド", "よく使うアバター", "プロジェクト"]);
+    assert.deepEqual(order.slice(0, 6), ["アバター", "アセット", "ワールド", "マイセット", "よく使うアバター", "プロジェクト"]);
     assert.equal(nav().querySelector(".nav-pins").getAttribute("aria-label"), "よく使うアバター");
     const add = nav().querySelector(".nav-add");
     assert.equal(add.getAttribute("aria-label"), "よく使うアバターを追加");

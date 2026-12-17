@@ -1126,6 +1126,93 @@ pub(crate) fn project_contents(
     })
 }
 
+/// プロジェクト内の個別パッケージ（`source_path` と書庫内 `entry`）の導入判定。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntryInstall {
+    pub verdict: Verdict,
+    pub matched: usize,
+    pub bundled_with: Option<String>,
+}
+
+/// 指定したプロジェクトについて、`source` 内の各 `entry` の新鮮な導入判定を返す。
+/// ディスク上の `(size, modified)` が索引と一致する完了済み・非素材パッケージだけを採用する。
+pub(crate) fn project_entry_verdicts(
+    connection: &Connection,
+    project_id: &str,
+    booth_id: &str,
+    source: &Path,
+    entries: &[String],
+) -> Result<HashMap<String, EntryInstall>, String> {
+    if entries.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let Some((size, modified)) = stat(source) else {
+        return Ok(HashMap::new());
+    };
+    let mut statement = sql(connection.prepare(
+        "SELECT p.source_path, p.file_count, r.unique_total, r.unique_matched,
+                r.vpm_owned, r.vpm_owner, r.matched
+         FROM project_packages r
+         JOIN packages p ON p.id = r.package_id
+         WHERE r.project_id = ?1 AND p.booth_id = ?2 AND p.entry = ?3
+           AND p.failed = 0 AND p.complete = 1 AND p.loose = 0 AND p.file_count > 0
+           AND p.size = ?4 AND p.modified = ?5",
+    ))?;
+    struct Candidate {
+        source_path: String,
+        entry: String,
+        install: EntryInstall,
+    }
+    let mut found = Vec::new();
+    for entry in entries {
+        let rows = sql(statement.query_map(
+            params![project_id, booth_id, entry, size, modified],
+            |row| {
+                let source_path: String = row.get(0)?;
+                let files: i64 = row.get(1)?;
+                let unique_total: i64 = row.get(2)?;
+                let unique_matched: i64 = row.get(3)?;
+                let vpm_owned: i64 = row.get(4)?;
+                let owner: Option<String> = row.get(5)?;
+                let matched: i64 = row.get(6)?;
+                let verdict = unity_index::verdict(Counts {
+                    unique: unique_total as usize,
+                    unique_matched: unique_matched as usize,
+                    vpm_owned: vpm_owned as usize,
+                    files: files as usize,
+                });
+                Ok(Candidate {
+                    source_path,
+                    entry: entry.clone(),
+                    install: EntryInstall {
+                        verdict,
+                        matched: matched.max(0) as usize,
+                        bundled_with: if verdict == Verdict::Bundled {
+                            owner
+                        } else {
+                            None
+                        },
+                    },
+                })
+            },
+        ))?;
+        for row in rows {
+            found.push(sql(row)?);
+        }
+    }
+    let Some(stored) = indexed_source(source, found.iter().map(|row| row.source_path.as_str()))
+    else {
+        return Ok(HashMap::new());
+    };
+    let mut result = HashMap::new();
+    for row in found {
+        if row.source_path == stored {
+            result.insert(row.entry, row.install);
+        }
+    }
+    Ok(result)
+}
+
 /// 調べ済みのプロジェクトごとの、導入済み・一部導入済みの商品数。古い結果（`stale`）は入れない。
 pub(crate) fn project_installed_counts(
     connection: &Connection,

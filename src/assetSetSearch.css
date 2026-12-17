@@ -1,0 +1,68 @@
+/* 全体検索ページの「マイセット」結果（src/pages/SearchPage.tsx）
+ * デザイントークンは src/styles.css（docs/design/tokens.css）の既存変数のみを使う。
+ * 朱のアクセントは src/styles.css の集約ブロックに任せ、ここでは指定しない。
+ */
+
+.search-set-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-2);
+}
+
+.search-set-link {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  height: 100%;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--ring);
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color var(--motion) ease;
+}
+
+.search-set-link:hover {
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.search-set-cover {
+  flex: none;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.search-set-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.search-set-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.search-set-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.search-set-summary {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.search-set-match {
+  overflow-wrap: anywhere;
+}

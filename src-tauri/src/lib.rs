@@ -3,6 +3,7 @@ mod agent_setup;
 pub mod amsi_worker;
 mod archive;
 mod arrival_notice;
+mod asset_set_import;
 mod asset_updates;
 mod auto_classify;
 mod av;
@@ -159,6 +160,7 @@ pub fn run() {
             }
             // `reresolve_all` can drop an unlinked `owned-*` row at any time. Collected here.
             let _ = hero_image::prune(&connection, &hero_images);
+            let _ = hero_image::prune_set_covers(&connection, &hero_images);
             let _ = project_thumb::prune(&connection, &project_thumbs);
             app.manage(unity_handoff::Registry::default());
             app.manage(unity_handoff::cache::Manual::default());
@@ -315,6 +317,12 @@ pub fn run() {
             commands::list_managed_products,
             commands::set_product_excluded,
             commands::list_avatars,
+            commands::list_asset_sets,
+            commands::asset_set_items,
+            commands::asset_set_diff,
+            commands::change_asset_set,
+            commands::plan_asset_set_import,
+            commands::prepare_asset_set_import,
             commands::list_products_by_category,
             commands::list_products_by_genre,
             commands::get_avatar,

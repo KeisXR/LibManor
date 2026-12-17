@@ -587,9 +587,9 @@ pub(crate) fn clamp_preview_pane_width(value: u32) -> u32 {
 
 /// Fixed tab kinds stored in settings. Web pages are session tabs and are not listed here.
 /// `browser` remains readable so older settings still load; it is dropped on save.
-const RIGHT_PANEL_KINDS: &[&str] = &["preview", "files"];
+const RIGHT_PANEL_KINDS: &[&str] = &["preview", "files", "sets"];
 /// Kinds that may appear only once. Page tabs are not fixed kinds, so this does not apply to them.
-const RIGHT_PANEL_SINGLETONS: &[&str] = &["preview", "files"];
+const RIGHT_PANEL_SINGLETONS: &[&str] = &["preview", "files", "sets"];
 const RIGHT_PANEL_MAX_TABS: usize = 12;
 pub(crate) const DEFAULT_RIGHT_PANEL_TABS: &str = r#"{"tabs":["preview"],"active":0}"#;
 

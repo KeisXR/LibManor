@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VRCLibMan · 右パネルでセットを編集する</title>
+<style>
+:root{
+  --ink:var(--foreground,#1c1d22); --soft:var(--muted-foreground,#626773);
+  --page:var(--card,#fff); --line:var(--border,#e6e6eb); --rail:var(--secondary,#f6f6f8);
+  --stroke:color-mix(in srgb,var(--ink) 17%,var(--page));
+  --wash:color-mix(in srgb,var(--ink) 6%,transparent); --mark:#a6361f;
+  --photo:url("asset-sets-sample.jpg"); --gap:14px; --height:702px;
+}
+@media(prefers-color-scheme:dark){
+ :root{color-scheme:dark;--page:var(--card,#19191c);--ink:var(--foreground,#eeeef1);--soft:var(--muted-foreground,#b8bac2);--rail:var(--secondary,#232327);--line:var(--border,#323238);--mark:#d97757}
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;color:var(--ink);font:14px/1.5 var(--font-sans,system-ui),"Yu Gothic UI",sans-serif}
+button,input,select{border:none;background:none;color:inherit;font:inherit;padding:0;margin:0}
+button,select{cursor:pointer}
+button{font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;border-radius:6px;white-space:nowrap}
+button:hover,.active{background:var(--wash)}
+button:focus-visible,input:focus-visible,select:focus-visible,[role=separator]:focus-visible{outline:2px solid var(--mark);outline-offset:-2px}
+button:disabled{opacity:.55;cursor:default}
+b,h1,h2,h3{font-weight:600;margin:0}h1{font-size:20px}h2{font-size:16px}h3{font-size:14px}
+small,.small{color:var(--soft);font-size:12px}small{display:block}
+svg{width:16px;height:16px;flex:none;vertical-align:middle}
+.flex,.space,.field,.item,.nav,.quick,.sethead,.member,.tabs,.segment,.pick,.opt{display:flex;align-items:center;gap:8px}
+.space{justify-content:space-between}
+.grow{flex:1}.cut{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.control,.primary,.field,select{border-radius:6px;border:1px solid var(--stroke);background:var(--page);padding:0 9px;min-height:31px;font-size:13px}
+.primary{background:var(--ink);color:var(--page);border-color:transparent}
+.primary:hover{background:color-mix(in srgb,var(--ink) 87%,var(--page))}
+.control:hover{background:var(--rail)}
+.icon{width:30px;flex:none;color:var(--soft)}
+.control svg,.primary svg{width:15px;height:15px}
+.field{color:var(--soft)}.field input{width:100%;color:var(--ink)}
+.field:focus-within{outline:2px solid var(--mark)}.field input:focus-visible{outline:none}
+input::placeholder{color:var(--soft);opacity:1}
+.compare{margin-bottom:12px;gap:4px}
+.segment{border-radius:8px;border:1px solid var(--stroke);padding:3px;gap:3px}
+.segment button{min-height:33px;padding:0 14px;font-weight:600;color:var(--soft)}
+.segment button[aria-pressed=true]{background:var(--ink);color:var(--page)}
+.segment svg{width:19px;height:19px}
+#reset{color:var(--soft);padding:0 5px}
+#app{position:relative;display:flex;height:var(--height);isolation:isolate;--panel:clamp(289px,41vw,344px)}
+aside,main,#panel{background:var(--page);min-height:0;height:var(--height)}
+aside{display:none;overflow:auto}
+main{display:flex;flex-direction:column;flex:1}
+#panel{display:flex;flex-direction:column;position:relative;flex:none;width:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#top{padding:7px var(--gap) 11px 2px}
+#results,.setlist,.view,.dialog,.options,aside{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#results{padding:1px var(--gap) 4px 2px;flex:1;min-height:0}
+.art{display:block;position:relative;width:46px;aspect-ratio:1;overflow:hidden;flex:none;border-radius:6px;background:var(--rail)}
+.art:before{content:"";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:104%;aspect-ratio:1;background-image:var(--photo);background-size:400% 400%;background-position:var(--x) var(--y)}
+#top h1 small{display:inline;margin-left:8px;font-weight:400}
+.searchrow{margin-top:12px}
+.searchrow select{width:98px;font-size:12px;padding:0 4px}
+.product{border:1px solid var(--line);border-radius:7px;padding:10px;margin-bottom:8px}
+.product.selected{border-color:color-mix(in srgb,var(--ink) 48%,var(--page))}
+.item{gap:9px}
+.pick{gap:10px;text-align:left;justify-content:flex-start;flex:1;font-size:14px;white-space:normal}
+.pick:hover,.member .pick:hover{background:transparent;text-decoration:underline;text-underline-offset:3px}
+.pick small{font-weight:400;margin-top:3px}
+.quick{gap:4px;flex:none}
+.quick .control{font-size:12px;gap:4px;padding:0 6px;min-height:28px}
+.quick .add{width:32px;height:31px;padding:0}
+.add.in,.in{background:var(--rail);color:var(--soft)}
+.quick .icon{width:24px}
+.fileline{margin:9px 0 0 56px;display:flex;gap:6px;align-items:center;justify-content:space-between}
+.fileline button,.link{font-size:12px;color:var(--soft);min-height:23px;padding:0 4px}
+.badge{background:var(--rail);border-radius:5px;padding:2px 6px;font-size:11px;color:var(--soft)}
+.tabs{gap:2px;border-bottom:1px solid var(--line);padding:4px 6px 0;flex:none}
+.tabs button{flex:1;font-size:12px;position:relative;min-height:35px;padding:0 4px 4px;color:var(--soft);gap:4px}
+.tabs button[aria-pressed=true]{color:var(--ink);font-weight:600}
+.tabs button[aria-pressed=true]:after{content:"";position:absolute;height:2px;border-radius:2px;background:var(--mark);bottom:1px;left:6px;right:6px}
+.tabs .num{font-size:11px;border-radius:4px;padding:0 4px;background:var(--rail)}
+#top .target{max-width:57%;padding:0 7px}
+#top .target .art{width:21px;border-radius:4px}
+.target>span.cut{font-weight:600;font-size:12px}
+.view{padding:14px;flex:1;min-height:0}
+.view>.art{width:100%;aspect-ratio:1.04;border-radius:8px;margin-bottom:13px}
+.view h2{font-size:17px}
+.view small{margin:4px 0 11px}
+.view .primary,.view .control{width:100%;margin-top:4px;min-height:34px}
+dl{display:grid;grid-template-columns:75px 1fr;font-size:13px;row-gap:10px;margin:17px 0}dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
+#panel[data-split=yes] .view>.art{max-height:calc(var(--above,340px) - 136px);min-height:84px;margin-bottom:9px;aspect-ratio:1.38}
+#panel[data-split=yes] .view h2{font-size:15px}
+#panel[data-split=yes] .view small{margin:2px 0 5px}
+#panel[data-split=yes] .view{padding:11px 13px}
+#panel[data-split=yes] .view .primary,#panel[data-split=yes] .view .control{min-height:30px}
+#panel[data-split=yes] .view>.art:before{width:103%}
+#panel[data-split=yes] .view.fit>.art{width:auto;aspect-ratio:1;margin-left:auto;margin-right:auto}
+#panel .view.fit>.art:before{width:104%}
+#panel[data-split=yes] .view.fit{display:flex;flex-direction:column}
+#panel[data-split=yes] .view.fit>.art{width:min(100%,var(--pic,194px));max-height:none}
+#panel .view.fit h2,#panel .view.fit small{flex:none}
+#panel .view.fit button{margin-top:auto;flex:none}
+#panel .view .path{overflow-wrap:anywhere;margin-top:18px;padding:10px;background:var(--rail);border-radius:6px;font:12px/1.65 var(--font-mono,monospace)}
+#panel .view .path b{font-family:system-ui}
+#panel .view .path small{margin:5px 0 0}
+#splitter{height:11px;cursor:row-resize;position:relative;touch-action:none;flex:none;background:var(--rail);border-block:1px solid var(--line)}
+#splitter:before{content:"";position:absolute;top:3px;left:calc(50% - 18px);width:36px;height:3px;border-radius:2px;background:var(--stroke)}
+#splitter:hover:before{background:var(--mark)}
+#sheet{min-height:0;display:flex;flex-direction:column;flex:1}
+#panel[data-split=yes] #sheet{flex:0 0 var(--below,335px)}
+#panel[data-split=yes] #sheet.folded{flex-basis:60px}
+.sethead{padding:12px;border-bottom:1px solid var(--line);flex:none;gap:6px}
+.sethead .art{width:43px}.sethead .pick{gap:8px;white-space:nowrap}.sethead b{font-size:15px}
+.sethead .pick small{font-size:11px;margin:0 0 1px}
+.sethead .control{font-size:12px;min-height:28px;padding:0 7px;gap:4px}
+.sethead .icon{width:24px}
+#panel[data-split=no] .sethead{padding:16px 12px}
+#panel[data-split=no] .sethead .art{width:58px}
+#panel[data-split=no] .sethead b{font-size:16px}
+#panel[data-split=yes] .sethead{padding:9px 11px}
+.setlist{flex:1;padding:0 12px;min-height:0}
+.group{margin:13px 0 3px;font-weight:600;color:var(--soft);font-size:12px}
+.member{gap:4px;padding:6px 0}
+.member .art{width:39px}
+.member .pick{gap:8px;font-size:13px}
+.member .icon{width:25px}
+#panel[data-split=yes] .member .art{width:32px}
+#panel[data-split=yes] .member{padding:4px 0}
+#panel[data-split=yes] .group{margin:8px 0 2px}
+.empty{color:var(--soft);font-size:13px;text-align:center;padding:30px 8px}
+.dropbox{display:flex;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--stroke);border-radius:6px;margin:10px 12px;padding:9px 4px;font-size:12px;color:var(--soft)}
+#sheet.hot,#panel .hot{outline:2px solid var(--mark);outline-offset:-2px;background:var(--wash)}
+#hint{margin-top:10px;min-height:36px;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12px}
+#hint button{font-size:12px;color:var(--ink);text-decoration:underline;flex:none;padding:0 4px}
+#hint svg{flex:none}
+#overlay:empty{display:none}
+#overlay{position:absolute;inset:0;z-index:8;background:#15171c52;display:grid;place-items:center}
+.dialog{background:var(--page);width:min(350px,94%);border-radius:10px;padding:16px;max-height:90%;box-shadow:0 8px 30px #0002}
+.dialog .field{margin:12px 0}
+.opt{padding:7px 4px;width:100%;text-align:left;justify-content:flex-start}
+.opt .art{width:39px}
+.options{max-height:300px}
+.dialog select{display:block;width:100%;margin:5px 0 15px}
+.dialog .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.nav{padding:6px 8px;justify-content:flex-start;position:relative;min-height:35px;width:100%}
+.nav.active:before{content:"";position:absolute;left:1px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--mark)}
+.nav .art{width:21px;border-radius:4px}
+aside small{margin:14px 8px 6px;font-weight:600}
+aside .nav small{margin:0 0 0 auto;font-weight:400}
+@media(min-width:940px){
+ :root{--gap:23px;--height:775px}
+ #app{--panel:clamp(315px,26vw,410px)}
+ #genre{display:block;width:clamp(145px,15vw,205px);border-right:1px solid var(--line);padding:0 9px}
+ #top,#results{padding-left:var(--gap)}
+ #top{padding-top:17px}
+ #top select{display:none}
+ .product{padding:13px}
+ .quick .add{width:84px}
+ #panel[data-split=yes] .member .art{width:37px}
+}
+@media(min-width:1170px){
+ #library{display:block;background:var(--rail);width:clamp(164px,14vw,212px);padding:0 9px;border-right:1px solid var(--line)}
+ #library .field{margin:14px 0}
+ #genre{width:clamp(143px,13vw,190px)}
+ .product .art{width:49px}
+}
+@media(max-width:939px){.add .word{display:none}.quick .control.meta{display:none}}
+@media(max-width:640px){
+ :root{--gap:9px;--height:660px}
+ #app{--panel:clamp(223px,52vw,290px)}
+ .compare button{font-size:12px;padding:0 7px}.segment svg{width:16px}
+ #reset span{display:none}
+ .tabs button{font-size:12px;padding:0 1px 3px}.tabs button svg{display:none}
+ #top .target,.fileline,.searchrow select,.quick .icon,.pick small.productMeta{display:none}
+ .product{padding:6px}.product .art{width:35px}.pick{font-size:12px;gap:6px}
+ .item{gap:3px}.nav{font-size:12px}
+ .sethead .control{padding:0 5px}.sethead .control svg{display:none}
+ #panel[data-split=no] .sethead .art,#panel .sethead .art{width:33px}
+ #panel .sethead b,#panel[data-split=no] .sethead b{font-size:13px}
+ .sethead .pick{gap:5px}.sethead{gap:2px}
+ .view small{font-size:11px}
+ #panel[data-split=yes] .view .primary,#panel[data-split=yes] .view .control{font-size:12px}
+}
+@media(max-width:485px){
+ #app{--panel:calc(100% - 96px)}
+ #top{padding:4px 0 8px}#top h1{font-size:14px}#top h1 small{display:none}
+ #top .searchrow{display:none}
+ .product{margin-bottom:6px;padding:4px}
+ .item,.item .pick{display:block;width:100%;text-align:center}
+ .product .art{margin:0 auto 3px;width:48px}
+ .product .cut{font-size:10px;text-align:center}
+ .quick .add{width:100%;height:23px;min-height:23px;margin-top:3px}
+ .quick .add svg{width:14px}
+ .segment button{padding:0 5px}
+ #panel[data-split=yes] .view.fit>.art{width:min(100%,var(--pic))}
+ #panel .view h2{font-size:14px}
+}
+@media(max-width:345px){#app{--panel:calc(100% - 76px)}.sethead .art{display:none}.tabs .num{display:none}.segment svg{display:none}}
+
+#panel[data-split=yes] .setlist{padding-block:3px}
+#panel[data-split=yes] .member{padding:4px 0}
+#panel[data-split=yes] .member small{font-size:11px;line-height:1.3}
+#panel[data-split=yes] .member .art{width:35px}
+.member .icon:hover{color:var(--ink)}
+#panel[data-split=yes] .view.fit>.art{max-width:100%}
+#panel .member .pick b{font-weight:500}
+.product{cursor:pointer}
+.product:hover{border-color:var(--stroke)}
+@media(max-width:640px){#panel[data-split=yes] .member{padding:3px 0}}
+</style>
+<div class="compare space">
+ <div class="segment" id="modes" aria-label="右パネルの配置"></div>
+ <button id="reset" data-do="reset" title="見本をリセット" aria-label="見本をリセット"></button>
+</div>
+<div id="app">
+ <aside id="library"></aside>
+ <aside id="genre"></aside>
+ <main>
+  <div id="top">
+   <div class="space"><h1>アセット<small id="total"></small></h1><button id="target" class="control target" data-do="switch"></button></div>
+   <div class="flex searchrow">
+    <label class="field grow" id="searchwrap"><input id="q" type="search" placeholder="商品名・ショップ名で検索" aria-label="商品検索"></label>
+    <select id="filter" aria-label="ジャンル"></select>
+   </div>
+  </div>
+  <div id="results"></div>
+ </main>
+ <div id="panel" role="region" aria-label="右パネル"></div>
+ <div id="overlay"></div>
+</div>
+<div id="hint" role="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const svg={
+ tab:'M3 4h18v16H3zM3 10h18M10 4v6',split:'M3 3h18v18H3zM3 12h18',
+ box:'M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M7 5l9 5',
+ plus:'M5 12h14M12 5v14',minus:'M5 12h14',check:'m4 12 5 5L20 6',x:'M6 6l12 12M6 18 18 6',
+ set:'M2 8h20l-2 12H4zM5 5h14M8 2h8',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+ more:'M4 12h.3m7.5 0h.3m7.5 0h.3',down:'m6 9 6 6 6-6',up:'m6 15 6-6 6 6',
+ reset:'M4 4v6h6M4 10a8 8 0 1 1 1 7',swap:'M3 8h17l-4-4M21 16H4l4 4',
+ preview:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M17 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0',
+ files:'M2 5h8l2 3h10v12H2zM3 11h18',drag:'M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4M3 12h18M7 8l-4 4 4 4m10-8 4 4-4 4',
+ info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v6m0-10v.5',
+};
+const ic=k=>k?'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="'+(k==='more'?3.5:1.7)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+svg[k]+'"/></svg>':'';
+const art=n=>'<span aria-hidden="true" class="art" style="--x:'+(n%4)*100/3+'%;--y:'+Math.floor(n/4)*100/3+'%"></span>';
+const btn=(a,t='',k='',cl='control',label='',attrs='')=>'<button type="button" data-do="'+a+'" class="'+cl+'" '+(label?'title="'+esc(label)+'" aria-label="'+esc(label)+'"':'')+' '+attrs+'>'+ic(k)+t+'</button>';
+const products=[
+ ['セーラーワンピース','atelier umi','衣装','SailorDress','32.5'],
+ ['サテンのリボン','Fleur','アクセサリー','SatinRibbon','3.2'],
+ ['ミルクベレー','atelier umi','帽子','MilkBeret','9.6'],
+ ['シルキーボブ','melt hair','髪型','SilkyBob','22.8'],
+ ['クラシックサッチェル','午後の雑貨店','バッグ','Satchel','12.4'],
+ ['星あかりの瞳','Lumière','アイテクスチャ','StarlightEye','4.6'],
+ ['雫のピアス','Fleur','アクセサリー','Raindrop','5.1'],
+ ['レースアップブーツ','午後の雑貨店','靴','LaceBoots','17.3']
+];
+const genres=['すべて',...new Set(products.map(p=>p[2]))];
+const initial=()=>[
+ {name:'海辺の休日',av:'ミナ',photo:0,ids:[0,2,3,5]},
+ {name:'初雪の夜',av:'ミナ',photo:4,ids:[2,3,6,7]},
+ {name:'いつもの小物',av:'汎用',photo:12,ids:[1,2,4,6]},
+ {name:'夜更けのアリス',av:'ユエ',photo:1,ids:[1,5,6,7]},
+ {name:'桜の散歩道',av:'コハル',photo:2,ids:[3,5,6]}
+];
+let sets=initial(),current=0,selected=1,tab='preview',split=true,fold=false,ratio=.48,dragId=null,undo=null;
+const set=()=>sets[current],has=i=>set().ids.includes(i);
+const text=(s,sub)=>'<span class="grow"><b class="cut">'+esc(s)+'</b><small class="cut">'+esc(sub)+'</small></span>';
+const normalize=t=>t.normalize('NFKC').toLowerCase().trim();
+const active=x=>'aria-pressed="'+x+'"';
+let timer;
+function info(message='',fn=null){
+ clearTimeout(timer);undo=fn;
+ $('hint').innerHTML=ic(message?'check':'info')+'<span class="grow">'+esc(message||(split?'境界を上下にドラッグして高さを調整。セット名の右端で折りたためます。':'商品名でプレビュー、＋で追加。右の「セット」タブにもドラッグできます。'))+'</span>'+(fn?btn('undo','元に戻す'):'');
+ if(message)timer=setTimeout(()=>info(),4800);
+}
+function nav(){
+ $('modes').innerHTML=btn('mode:A','A　タブ切替','tab','','',active(!split))+btn('mode:B','B　上下分割','split','','',active(split));
+ $('reset').innerHTML=ic('reset')+'<span>リセット</span>';
+ $('library').innerHTML='<small>ライブラリ</small>'+btn('all','アセット','box','nav active')+btn('switch','セット<small>'+sets.length+'</small>','set','nav')+'<small>よく使うセット</small>'+
+ sets.slice(0,4).map((s,i)=>btn('dest:'+i,art(s.photo)+'<span class="cut">'+esc(s.name)+'</span>','','nav'+(i===current?' active':''))).join('');
+ $('genre').innerHTML='<small>ジャンル</small>'+genres.map((g,i)=>btn('genre:'+i,g+'<small>'+products.filter(p=>!i||p[2]===g).length+'</small>',i?'':'grid','nav'+(i===+$('filter').value?' active':''))).join('');
+ $('target').innerHTML=art(set().photo)+'<span class="cut">'+esc(set().name)+'</span><small>'+set().ids.length+'点</small>'+ic('down');
+ $('target').title='追加先を切り替える';
+}
+function list(){
+ const q=normalize($('q').value),filter=+$('filter').value;
+ const result=products.map(([name,shop,cat,file,size],i)=>{
+  if((filter&&genres[filter]!==cat)||!normalize(name+shop+cat).includes(q))return '';
+  const inSet=has(i);
+  const pick=btn('look:'+i,art(i+8)+'<span class="grow"><b class="cut">'+name+'</b><small class="cut productMeta">'+shop+' ・ '+cat+'</small></span>','','pick',name+'をプレビュー');
+  const action=btn('toggle:'+i,'<span class="word">'+(inSet?'追加済み':'追加')+'</span>',inSet?'check':'plus','control add'+(inSet?' in':''),name+'を「'+set().name+'」'+(inSet?'から外す':'に追加'),active(inSet));
+  return '<article data-id="'+i+'" draggable="true" class="product '+(selected===i?'selected':'')+'"><div class="item">'+pick+'<div class="quick">'+
+    action+btn('other:'+i,'','more','icon','別のセットに追加')+'</div></div>'+
+    '<div class="fileline"><small class="cut">'+file+'.unitypackage</small>'+btn('file:'+i,'ローカル '+size+' MB','files','link','ファイルタブで見る')+'</div></article>';
+ }).filter(Boolean);
+ $('total').textContent=result.length+'件';
+ $('results').innerHTML=result.join('')||'<div class="empty">該当する商品はありません<br>'+btn('all','条件をクリア')+'</div>';
+}
+function preview(){
+ const [name,shop,genre,file,size]=products[selected],inSet=has(selected),showFile=tab==='files';
+ const action=btn('toggle:'+selected,inSet?'セットから外す':'セットに追加',inSet?'minus':'plus',inSet?'control':'primary');
+ const data='<dl><dt>ショップ</dt><dd>'+shop+'</dd><dt>ジャンル</dt><dd>'+genre+'</dd><dt>保存状態</dt><dd>ローカル ・ '+size+' MB</dd></dl>';
+ if(showFile)return '<section class="view"><div class="flex">'+art(8+selected)+text(name,shop)+'</div><div class="path">'+ic('files')+' <b>ライブラリ / '+shop+'</b><br>'+file+'.unitypackage<small>ローカル ・ '+size+' MB</small></div>'+data+action+'</section>';
+ return '<section class="view '+(split&&!fold?'fit':'')+'">'+art(8+selected)+'<h2>'+name+'</h2><small>'+shop+' ・ '+genre+'</small>'+(!split||fold?data:'')+action+'</section>';
+}
+function sheet(){
+ const s=set(),groups=new Map();
+ s.ids.forEach(i=>{const g=products[i][2];if(!groups.has(g))groups.set(g,[]);groups.get(g).push(i)});
+ const items=[...groups].map(([g,ids])=>(split?'':'<div class="group">'+g+'　'+ids.length+'</div>')+ids.map(i=>'<div class="member" data-index="'+i+'">'+btn('look:'+i,art(i+8)+(split?text(products[i][0],g):'<span class="cut">'+products[i][0]+'</span>'),'','pick')+btn('remove:'+i,'','minus','icon',products[i][0]+'を外す')+'</div>').join('')).join('');
+ return '<section id="sheet" data-drop="true" class="'+(split&&fold?'folded':'')+'"><div class="sethead">'+
+ btn('switch',art(s.photo)+'<span class="grow"><small class="cut">編集中 ・ '+s.av+' ・ '+s.ids.length+'点</small><b class="cut">'+esc(s.name)+'</b></span>','','pick','セットを切り替える')+
+ btn('switch','切替','swap')+(split?btn('fold','',fold?'up':'down','icon',fold?'セットを展開':'セットを折りたたむ','aria-expanded="'+!fold+'"'):'')+'</div>'+
+ (split&&fold?'':'<div class="setlist">'+(items||'<div class="empty">商品をドラッグするか<br>一覧の「＋」で追加できます。</div>')+'</div>'+(!split?'<div class="dropbox">'+ic('drag')+'商品をここにドロップ</div>':''))+'</section>';
+}
+function resize(){
+ const area=$('panel').clientHeight-52;
+ if(!split)return;
+ const lower=fold?60:Math.round(area*ratio);
+ $('panel').style.setProperty('--below',lower+'px');
+ $('panel').style.setProperty('--pic',Math.max(70,area-lower-123)+'px');
+ if($('splitter'))$('splitter').setAttribute('aria-valuenow',Math.round(ratio*100));
+}
+function panel(keep=true){
+ const y=keep?document.querySelector('.setlist')?.scrollTop:0;
+ $('panel').dataset.split=split?'yes':'no';
+ const tabs=[['preview','プレビュー'],['files','ファイル']];
+ if(!split)tabs.push(['set','セット']);
+ $('panel').innerHTML='<div class="tabs">'+tabs.map(([key,name])=>btn('tab:'+key,name+(key==='set'?'<span class="num">'+set().ids.length+'</span>':''),key,'','',active(tab===key)+(key==='set'?' data-drop="true"':''))).join('')+'</div>'+
+ (tab!=='set'?preview():'')+(split&&!fold?'<div id="splitter" role="separator" aria-label="下のセット欄の高さ" aria-orientation="horizontal" aria-valuemin="29" aria-valuemax="66" tabindex="0" title="ドラッグまたは上下キーで調整、ダブルクリックで初期化"></div>':'')+
+ (split||tab==='set'?sheet():'');
+ resize();
+ if(y)document.querySelector('.setlist').scrollTop=y;
+}
+function paint(keep=true){nav();list();panel(keep)}
+function update(i,remove=false,to=current){
+ const s=sets[to],prev=s.ids;
+ if(!remove&&prev.includes(i)){info('「'+s.name+'」には追加済みです');return}
+ s.ids=remove?prev.filter(v=>v!==i):prev.concat(i);
+ paint();
+ if(!remove&&to===current){
+  const row=document.querySelector('[data-index="'+i+'"]');
+  if(row){
+   const list=row.parentElement,diff=row.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom;
+   if(diff>0)list.scrollTop+=diff;
+  }
+ }
+ info(products[i][0]+'を「'+s.name+'」'+(remove?'から外しました':'に追加しました'),()=>{s.ids=prev;paint()});
+}
+function closeBox(){
+ $('overlay').replaceChildren();
+ for(const n of $('app').children)n.inert=false;
+}
+function dialog(title,html){
+ $('overlay').innerHTML='<section class="dialog" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><div class="space"><h2>'+esc(title)+'</h2>'+btn('close','','x','icon','閉じる')+'</div>'+html+'</section>';
+ for(const n of $('app').children)n.inert=n!==$('overlay');
+ ($('overlay').querySelector('input')||$('overlay').querySelector('button')).focus({preventScroll:true});
+}
+function choose(i=-1){
+ dialog(i<0?'編集するセットを選択':products[i][0]+'の追加先','<label class="field">'+ic('search')+'<input id="sq" placeholder="セット名・アバター名で検索"></label><div class="options" id="options"></div><div class="actions">'+btn('new:'+i,'新規セット','plus')+'</div>');
+ const fill=()=>{
+  $('options').innerHTML=sets.map((s,j)=>normalize(s.name+s.av).includes(normalize($('sq').value))?
+  btn((i<0?'dest:':'send:')+j+':'+i,art(s.photo)+text(s.name,s.av+' ・ '+s.ids.length+'点')+ic((i<0?j===current:s.ids.includes(i))?'check':i<0?'':'plus'),'','opt'):'').join('')||'<p>見つかりませんでした</p>';
+ };
+ $('sq').oninput=fill;fill();
+}
+function create(i){
+ dialog('新規セット','<form id="create"><label class="field"><input name="setName" maxlength="40" placeholder="無題のセット"></label><label class="small">対象<select name="avatar"><option>ミナ</option><option>汎用</option><option>ユエ</option><option>コハル</option></select></label><div class="actions"><button class="primary">'+(i<0?'作成して切替':'作成して追加')+'</button></div></form>');
+ $('create').onsubmit=e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  sets.push({name:f.get('setName').trim()||'無題のセット',av:f.get('avatar'),photo:i<0?12:i+8,ids:[]});
+  closeBox();
+  if(i>=0)update(i,false,sets.length-1);else changeSet(sets.length-1);
+ };
+}
+function changeSet(n){
+ closeBox();current=n;if(!split)tab='set';fold=false;paint(false);info('追加先を「'+set().name+'」に切り替えました');
+}
+document.addEventListener('click',e=>{
+ if(e.target===$('overlay')){closeBox();return}
+ const button=e.target.closest('[data-do]')||e.target.closest('article')?.querySelector('.pick');if(!button)return;
+ const action=button.dataset.do,[key,val,arg]=action.split(':'),i=Number(val);
+ switch(key){
+  case 'mode':
+   if((val==='B')===split)return;
+   split=val==='B';fold=false;tab=split?'preview':'set';nav();panel();info();break;
+  case 'tab':tab=val;panel();break;
+  case 'look':case 'file':
+   selected=i;tab=key==='file'?'files':'preview';list();panel();break;
+  case 'toggle':update(i,has(i));break;
+  case 'remove':update(i,true);break;
+  case 'undo':if(undo){undo();info('元に戻しました')}break;
+  case 'fold':fold=!fold;panel();break;
+  case 'switch':choose();break;
+  case 'other':choose(i);break;
+  case 'close':closeBox();break;
+  case 'new':create(i);break;
+  case 'send':closeBox();update(Number(arg),false,i);break;
+  case 'dest':changeSet(i);break;
+  case 'all':$('q').value='';$('filter').value='0';nav();list();break;
+  case 'genre':$('filter').value=val;nav();list();break;
+  case 'reset':sets=initial();selected=1;current=0;fold=false;ratio=.48;tab=split?'preview':'set';$('filter').value='0';$('q').value='';$('results').scrollTop=0;paint(false);info();break;
+ }
+ if(e.detail===0&&!button.isConnected&&!$('overlay').firstChild){
+  document.querySelector('[data-do="'+action+'"]')?.focus({preventScroll:true});
+ }
+});
+const clamp=r=>Math.min(.66,Math.max(.29,r));
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')closeBox();
+ if(e.target.id!=='splitter'||!['ArrowUp','ArrowDown','Home'].includes(e.key))return;
+ e.preventDefault();ratio=e.key==='Home' ? .48 : clamp(ratio+(e.key==='ArrowUp' ? .04 : -.04));resize();
+});
+document.addEventListener('pointerdown',e=>{
+ if(e.target.id!=='splitter')return;
+ const el=e.target;el.setPointerCapture(e.pointerId);
+ const start=e.clientY,orig=ratio;
+ el.onpointermove=ev=>{ratio=clamp(orig+(start-ev.clientY)/($('panel').clientHeight-52));resize()};
+ el.onlostpointercapture=()=>{el.onpointermove=null};
+});
+document.addEventListener('dblclick',e=>{if(e.target.id==='splitter'){ratio=.48;resize()}});
+function clearDrag(){dragId=null;document.querySelectorAll('.hot').forEach(el=>el.classList.remove('hot'))}
+document.addEventListener('dragstart',e=>{
+ const prod=e.target.closest('[data-id]');if(!prod)return;
+ dragId=+prod.dataset.id;e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('text/plain',products[dragId][0]);
+ document.querySelectorAll('[data-drop]').forEach(el=>el.classList.add('hot'));
+});
+document.addEventListener('dragover',e=>{if(dragId!=null&&e.target.closest('[data-drop]')){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
+document.addEventListener('drop',e=>{
+ if(dragId==null||!e.target.closest('[data-drop]'))return;
+ e.preventDefault();const i=dragId;clearDrag();update(i);
+});
+document.addEventListener('dragend',clearDrag);
+$('filter').innerHTML=genres.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('');
+$('searchwrap').insertAdjacentHTML('afterbegin',ic('search'));
+$('filter').onchange=()=>{nav();list();$('results').scrollTop=0};
+$('q').oninput=()=>{list();$('results').scrollTop=0};
+window.addEventListener('resize',resize);
+paint();info();
+</script>
+</html>

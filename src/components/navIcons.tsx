@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 
-export type NavIconName = "avatars" | "assets" | "worlds" | "projects" | "project-sync" | "search" | "purchases" | "log" | "import" | "settings";
+export type NavIconName = "avatars" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "search" | "purchases" | "log" | "import" | "settings";
 
 function Icon({ children, className = "nav-icon" }: { children: ReactNode; className?: string }) {
   return (
@@ -32,6 +32,9 @@ const PATHS: Record<NavIconName, ReactNode> = {
   ),
   // A landscape, mountains and a sun: places to visit. No frame and no globe, so it does not
   // read as the browser.
+  sets: (
+    <path d="M2 5a1 1 0 0 1 1-1h5l2 2h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z M6 10.5h6 M9 8v5" />
+  ),
   worlds: (
     <>
       <circle cx="12.6" cy="5.4" r="1.9" />

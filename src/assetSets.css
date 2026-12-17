@@ -1,0 +1,153 @@
+.set-mosaic {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1;
+  flex: none;
+  background: var(--hover);
+  color: var(--muted);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 1px;
+}
+.set-mosaic img { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; }
+.set-mosaic svg { width: 45%; align-self: center; justify-self: center; }
+.set-mosaic:is(.tiles-2,.tiles-3,.tiles-4) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.set-mosaic.tiles-3 img:first-child { grid-row: span 2; }
+.set-indicator, .set-dialog-row, .set-dialog :is(header, footer), .set-options > :is(label, button) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.set-indicator {
+  container-type: inline-size;
+  margin: 8px 24px 0;
+  min-width: 0;
+  padding: 5px 10px;
+  font-size: 13px;
+  background: var(--hover);
+  border-radius: var(--radius-control);
+}
+.set-indicator a { text-decoration: underline; text-underline-offset: 3px; min-width: 3em; color: var(--text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.set-indicator button:first-of-type { margin-left: auto; }
+.topbar:has(> .right-panel-launcher) > .set-indicator { margin-right: calc(var(--space-3) + 88px); }
+.set-indicator > :is(button, span) { flex-shrink: 0; }
+.set-dialog {
+  width: min(480px, 90vw);
+  max-height: 90vh;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 22px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.set-dialog::backdrop { background: rgba(0,0,0,.35); }
+.set-dialog header, .set-dialog-row { justify-content: space-between; margin: 0 0 14px; }
+.set-dialog h2 { font-size: 18px; margin: 0; }
+.set-dialog input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--control-border);
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  margin: 6px 0 16px;
+}
+.set-options { overflow-y: auto; max-height: 40vh; }
+.set-options > :is(label, button) {
+  width: 100%;
+  padding: 9px;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  font: inherit;
+  color: inherit;
+}
+.set-options > :is(label, button:enabled):hover { background: var(--hover); }
+.set-options > button:disabled { color: var(--muted); cursor: default; }
+.set-options small { display: block; color: var(--muted); padding-top: 4px; }
+.set-dialog footer { margin-top: 16px; justify-content: flex-end; }
+
+/* Two square covers overlap at the corners so subjects keep their original proportions. */
+.set-mosaic.tiles-2 { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.set-mosaic.tiles-2 img {
+  grid-area: 1 / 1;
+  width: 67%;
+  height: 67%;
+  border-radius: 8%;
+  outline: 2px solid var(--surface);
+}
+.set-mosaic.tiles-2 img:last-child { place-self: end; }
+.set-indicator select {
+  min-width: 68px;
+  max-width: 34%;
+  color: var(--text);
+  background: var(--surface);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--control-border);
+  padding: 5px;
+  text-overflow: ellipsis;
+}
+.set-indicator [role="status"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+/* Keep the destination readable while undo is available. The full message is also
+   announced by the live region and available on the undo button. */
+@container (max-width: 650px) {
+  .set-indicator [role="status"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 455px) {
+  .set-indicator > .set-mosaic { display: none; }
+  .set-indicator select { max-width: 28%; }
+}
+@container (max-width: 365px) {
+  .set-indicator > span:not([role="status"]) { display: none; }
+  .set-indicator button { padding-inline: 5px; }
+}
+.set-dialog input[type="checkbox"] { accent-color: var(--button); }
+.set-dialog header > button { min-width: 32px; font-size: 18px; padding: 3px 6px; }
+.set-dialog footer { flex-wrap: wrap; }
+.set-dialog-sync { width: min(560px, 92vw); }
+.set-dialog-sync p { line-height: 1.7; }
+.set-dialog-sync h3 { margin: 6px 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.set-sync-select { display: flex; gap: 8px; flex-wrap: wrap; margin-block: 14px; }
+.set-options .set-sync-remove { color: var(--danger); }
+.set-options .set-sync-warn, .set-dialog footer .set-sync-warn { color: var(--warn); font-weight: 600; }
+.set-dialog footer .set-sync-warn { font-size: 13px; }
+.set-destinations > .set-subfolder { padding-left: 42px; }
+.set-destinations button > svg, .set-destinations span:not(.set-mosaic) > svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+.set-added {
+  margin-left: auto;
+  padding: 2px 7px;
+  flex: none;
+  border-radius: var(--radius-control);
+  background: var(--hover);
+  color: var(--good);
+  font-size: 12px;
+}
+.set-destinations:empty::before { content: "該当するセットはありません"; color: var(--muted); }

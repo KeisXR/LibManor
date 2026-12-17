@@ -3,10 +3,19 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { openSettingsSection } from "../anchorScroll";
 import { api, listenProgress, openLocal } from "../api";
+import {
+  buildAssetSetPreparePayload,
+  mergeSetPackageChecks,
+  normalizeAssetSetImportPlan,
+  recommendedSelection,
+  stoppedBatchMessage,
+  type AssetSetImportPackageMeta,
+} from "../assetSetImport";
 import { useModalFocus } from "../keyboard";
 import { formatBytes } from "../media";
 import type { NoticeAction } from "../notice";
 import type {
+  AssetSetImportPrepareFile,
   PackageCheck,
   PreparedUnityPackage,
   UnityInstance,
@@ -18,6 +27,14 @@ import type {
 } from "../types";
 import { openProductByBoothId } from "../productNavigation";
 import { ProgressTrack, errorText } from "../ui";
+import {
+  SetPlanView,
+  SetReviewView,
+  type SetPlanDialogState,
+  type SetReviewDialogState,
+  type UnitySetOpenTarget,
+} from "./AssetSetImportViews";
+import "../assetSetImport.css";
 import {
   AV_SCAN_LABELS,
   UNITY_MISSING,
@@ -50,7 +67,18 @@ import {
   validateLaunchResult,
 } from "../unityOpen";
 
+export type { UnitySetOpenTarget };
+
+interface SetImportContext {
+  setState: SetPlanDialogState;
+  files: AssetSetImportPrepareFile[];
+  packageMeta: AssetSetImportPackageMeta[];
+  target: UnityTarget | null;
+}
+
 type DialogState =
+  | SetPlanDialogState
+  | SetReviewDialogState
   | { step: "choose"; list: UnityPackageList; boothId: string | null; checked: Set<string>; mode: UnityLaunchMode; missing: boolean }
   | { step: "setup"; list: UnityPackageList; boothId: string | null; entries: string[]; missing: boolean }
   | { step: "loose"; list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode; missing: boolean }
@@ -68,6 +96,7 @@ type DialogState =
       step: "working";
       phase: "check" | "prepare" | "launch";
       back?: { list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode };
+      setBack?: SetPlanDialogState;
       message: string;
       current?: number;
       total?: number;
@@ -84,6 +113,7 @@ type DialogState =
       mode: UnityLaunchMode;
       openingProjectId?: string | null;
       launchError?: string | null;
+      setContext?: SetImportContext;
     }
   | {
       step: "launching";
@@ -94,6 +124,7 @@ type DialogState =
       entries: string[];
       boothId: string | null;
       mode: UnityLaunchMode;
+      setContext?: SetImportContext;
     }
   | {
       step: "review";
@@ -120,6 +151,7 @@ type DialogState =
       mode: UnityLaunchMode;
       target: UnityTarget | null;
       destination?: string;
+      setContext?: SetImportContext;
     }
   | {
       step: "waiting";
@@ -140,39 +172,46 @@ type DialogState =
       mode: UnityLaunchMode;
       target: UnityTarget | null;
       destination?: string;
+      setContext?: SetImportContext;
     };
 
 function targetOf(instance: UnityInstance): UnityTarget {
   return { window: instance.window, pid: instance.pid };
 }
 
-/** 受け渡しを途中で止めた・失敗したときの、送信済み／未送信件数が明確なメッセージ。 */
-function stoppedBatchMessage(
-  reason: "failed" | "cancelled" | "manual_cancel" | "error",
-  sentCount: number,
-  totalCount: number,
-  detail?: string,
-): string {
-  const remaining = Math.max(0, totalCount - sentCount);
-  if (reason === "manual_cancel") {
-    if (sentCount > 0) {
-      return `受け渡しを途中で止めました（${totalCount} 件中 ${sentCount} 件を渡済み、残り ${remaining} 件は未送信です。すでに Unity へ渡した分は自動では戻りません）`;
+function setSyntheticList(set: UnitySetOpenTarget, packageMeta: readonly AssetSetImportPackageMeta[]): UnityPackageList {
+  return {
+    path: `set:${set.setId}`,
+    kind: "zip",
+    truncated: false,
+    packages: packageMeta.map((meta) => ({ entry: meta.key, name: meta.entryName, size: 0 })),
+  };
+}
+
+function filesFromPackageMeta(packageMeta: readonly AssetSetImportPackageMeta[]): AssetSetImportPrepareFile[] {
+  const files: AssetSetImportPrepareFile[] = [];
+  for (const meta of packageMeta) {
+    const last = files[files.length - 1];
+    if (last && last.boothId === meta.boothId && last.path === meta.path) {
+      last.entries.push(meta.entry);
+    } else {
+      files.push({ boothId: meta.boothId, path: meta.path, entries: [meta.entry] });
     }
-    return "Unity への受け渡しを中止しました（まだ何も渡していません）";
   }
-  if (reason === "failed" || reason === "cancelled") {
-    const label = reason === "failed" ? "失敗した" : "キャンセルされた";
-    const base = `Unity で Import が${label}ため、残りの受け渡しを停止しました`;
-    if (sentCount > 0 && remaining > 0) {
-      return `${base}（${totalCount} 件中 ${sentCount} 件目まで渡し、残り ${remaining} 件は未送信です。すでに渡した分は自動では戻りません）`;
-    }
-    return base;
+  return files;
+}
+
+function candidateProjectsForSet(
+  projects: readonly UnityProject[],
+  avatarIds: readonly string[],
+): { preferred: UnityProject[]; fallback: UnityProject[] } {
+  const usable = projects.filter((project) => !project.hidden && project.state === "ok");
+  if (avatarIds.length === 0) {
+    return { preferred: [], fallback: usable };
   }
-  const prefix = detail?.trim() || "Unity への受け渡しを続けられませんでした";
-  if (sentCount > 0 && remaining > 0) {
-    return `${prefix}（${totalCount} 件中 ${sentCount} 件目まで渡し、残り ${remaining} 件は未送信です。やり直す場合は導入済みの項目を確認してください）`;
-  }
-  return prefix;
+  const avatarSet = new Set(avatarIds);
+  const matched = usable.filter((project) => project.avatars.some((avatar) => avatarSet.has(avatar.id)));
+  return { preferred: matched, fallback: matched.length > 0 ? matched : usable };
 }
 
 export interface UnityOpenTarget {
@@ -281,6 +320,7 @@ interface LaunchBatchArgs {
   mode: UnityLaunchMode;
   target: UnityTarget | null;
   destination?: string;
+  setContext?: SetImportContext;
 }
 
 /**
@@ -373,6 +413,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
       mode,
       target,
       destination,
+      setContext,
     }: LaunchBatchArgs) => {
       const total = selectedIndices.length;
       const remaining = selectedIndices.slice(sentCount);
@@ -415,6 +456,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           mode,
           target,
           destination,
+          setContext,
         });
         return;
       }
@@ -438,7 +480,13 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
       gen: number,
       requestId: string | null,
       err: unknown,
-      context: { list: UnityPackageList; entries: string[]; boothId: string | null; mode: UnityLaunchMode },
+      context: {
+        list: UnityPackageList;
+        entries: string[];
+        boothId: string | null;
+        mode: UnityLaunchMode;
+        setContext?: SetImportContext;
+      },
     ) => {
       if (!isCurrent(gen)) return;
       cancelPendingRequest(requestId);
@@ -446,10 +494,13 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
       // Unity が起動していないとき、商品を入れられそうなプロジェクト（対応アバターに結び付けたもの、
       // ワールドの商品ならワールドのプロジェクト）があれば、それを開く操作を出す。
       // 開いたあとに自動では渡さない（起動に時間がかかり、いつ受け取れるかを外から確かめられないため）。
-      const projects =
-        context.boothId && isUnityNotRunning(message)
-          ? (await api.productUnityProjects(context.boothId).catch(() => [])).filter((project) => project.state === "ok")
-          : [];
+      const projects = isUnityNotRunning(message)
+        ? context.setContext
+          ? context.setContext.setState.linkedProjects
+          : context.boothId
+            ? (await api.productUnityProjects(context.boothId).catch(() => [])).filter((project) => project.state === "ok")
+            : []
+        : [];
       if (!isCurrent(gen)) return;
       if (projects.length > 0) {
         setDialog({
@@ -462,6 +513,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           mode: context.mode,
           openingProjectId: null,
           launchError: null,
+          setContext: context.setContext,
         });
       } else {
         setDialog(null);
@@ -620,6 +672,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           mode: state.mode,
           target: state.target,
           destination: state.destination,
+          setContext: state.setContext,
         });
       } catch (err) {
         await handleFailure(gen, state.requestId, err, {
@@ -627,6 +680,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           entries: keptEntries,
           boothId: state.boothId,
           mode: state.mode,
+          setContext: state.setContext,
         });
       } finally {
         if (isCurrent(gen)) running.current = false;
@@ -655,6 +709,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           mode: state.mode,
           target: state.target,
           destination: state.destination,
+          setContext: state.setContext,
         });
       } catch (err) {
         if (!isCurrent(gen)) return;
@@ -807,6 +862,319 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
     [fail, isCurrent, run, self, setDialog],
   );
 
+  const fetchSetPlan = useCallback(
+    async (
+      gen: number,
+      baseState: SetPlanDialogState,
+      target: UnityTarget | null,
+    ) => {
+      try {
+        const rawPlan = await api.planAssetSetImport(baseState.set.setId, target);
+        if (!isCurrent(gen)) return;
+        const plan = normalizeAssetSetImportPlan(rawPlan);
+        if (!plan) {
+          setDialog((current) =>
+            current?.step === "setPlan"
+              ? {
+                  ...current,
+                  loadingPlan: false,
+                  plan: null,
+                  planError: "セットの受け渡し候補を正しく確認できませんでした",
+                  selected: new Set<string>(),
+                }
+              : current,
+          );
+          return;
+        }
+        setDialog((current) =>
+          current?.step === "setPlan"
+            ? {
+                ...current,
+                loadingPlan: false,
+                plan,
+                planError: null,
+                selected: recommendedSelection(plan),
+              }
+            : current,
+        );
+      } catch (err) {
+        if (!isCurrent(gen)) return;
+        setDialog((current) =>
+          current?.step === "setPlan"
+            ? {
+                ...current,
+                loadingPlan: false,
+                plan: null,
+                planError: errorText(err),
+                selected: new Set<string>(),
+              }
+            : current,
+        );
+      }
+    },
+    [isCurrent, setDialog],
+  );
+
+  const openSet = useCallback(
+    async (targetSet: UnitySetOpenTarget) => {
+      if (running.current || dialogRef.current !== null) return;
+      if (unityOpenOwner && unityOpenOwner.id !== self && unityOpenOwner.busy()) return;
+      unityOpenOwner = { id: self, busy: () => running.current || dialogRef.current !== null };
+      const gen = ++generationRef.current;
+      running.current = true;
+      setDialog({
+        step: "working",
+        phase: "check",
+        message: "起動中の Unity とセットの候補を確認しています",
+      });
+      try {
+        const [instances, status, projectList] = await Promise.all([
+          api.unityInstances().catch(() => []),
+          api.unityEditors().catch(() => null),
+          api.unityProjects().catch(() => null),
+        ]);
+        if (!isCurrent(gen)) return;
+        const { preferred, fallback } = candidateProjectsForSet(projectList?.projects ?? [], targetSet.avatarIds);
+        const preferredWindow = instances.length >= 2 ? preferredUnityInstance(instances, preferred) : null;
+        const chosenWindow = instances.length === 1 ? instances[0]!.window : preferredWindow;
+        const chosenInstance = instances.find((item) => item.window === chosenWindow) ?? null;
+        const initialTarget = chosenInstance ? targetOf(chosenInstance) : null;
+        const editorReady = unityEditorReady(status) || instances.length > 0;
+        const editorMissing = Boolean(status?.selectedPath.trim() && status.selectedMissing);
+        missingRef.current = editorMissing;
+        const nextState: SetPlanDialogState = {
+          step: "setPlan",
+          set: targetSet,
+          instances,
+          chosenWindow,
+          preferredWindow,
+          linkedProjects: fallback,
+          editorReady,
+          editorMissing,
+          plan: null,
+          loadingPlan: true,
+          planError: null,
+          selected: new Set(),
+          openingProjectId: null,
+          launchNotice: null,
+          launchError: null,
+        };
+        setDialog(nextState);
+        await fetchSetPlan(gen, nextState, initialTarget);
+      } catch (err) {
+        if (isCurrent(gen)) {
+          setDialog(null);
+          fail(sanitizeDisplayText(errorText(err)));
+        }
+      } finally {
+        if (isCurrent(gen)) running.current = false;
+      }
+    },
+    [fail, fetchSetPlan, isCurrent, self, setDialog],
+  );
+
+  const selectSetTarget = useCallback(
+    async (state: SetPlanDialogState, windowId: string) => {
+      if (running.current || dialogRef.current !== state) return;
+      const instance = state.instances.find((item) => item.window === windowId);
+      if (!instance) return;
+      const gen = ++generationRef.current;
+      running.current = true;
+      const nextState: SetPlanDialogState = {
+        ...state,
+        chosenWindow: instance.window,
+        loadingPlan: true,
+        planError: null,
+        launchNotice: null,
+        launchError: null,
+      };
+      setDialog(nextState);
+      try {
+        await fetchSetPlan(gen, nextState, targetOf(instance));
+      } finally {
+        if (isCurrent(gen)) running.current = false;
+      }
+    },
+    [fetchSetPlan, isCurrent, setDialog],
+  );
+
+  const refreshSetPlan = useCallback(
+    async (state: SetPlanDialogState) => {
+      if (running.current || dialogRef.current !== state) return;
+      const gen = ++generationRef.current;
+      running.current = true;
+      setDialog({
+        ...state,
+        loadingPlan: true,
+        planError: null,
+        launchError: null,
+      });
+      try {
+        const [instances, status, projectList] = await Promise.all([
+          api.unityInstances().catch(() => []),
+          api.unityEditors().catch(() => null),
+          api.unityProjects().catch(() => null),
+        ]);
+        if (!isCurrent(gen)) return;
+        const { preferred, fallback } = candidateProjectsForSet(projectList?.projects ?? [], state.set.avatarIds);
+        const preferredWindow = instances.length >= 2 ? preferredUnityInstance(instances, preferred) : null;
+        const keptWindow =
+          state.chosenWindow && instances.some((item) => item.window === state.chosenWindow)
+            ? state.chosenWindow
+            : null;
+        const chosenWindow =
+          instances.length === 1 ? instances[0]!.window : (keptWindow ?? preferredWindow);
+        const chosenInstance = instances.find((item) => item.window === chosenWindow) ?? null;
+        const target = chosenInstance ? targetOf(chosenInstance) : null;
+        const editorReady = unityEditorReady(status) || instances.length > 0;
+        const editorMissing = Boolean(status?.selectedPath.trim() && status.selectedMissing);
+        missingRef.current = editorMissing;
+        const nextState: SetPlanDialogState = {
+          ...state,
+          instances,
+          chosenWindow,
+          preferredWindow,
+          linkedProjects: fallback,
+          editorReady,
+          editorMissing,
+          loadingPlan: true,
+          planError: null,
+          openingProjectId: null,
+          launchNotice: instances.length > 0 ? null : state.launchNotice,
+        };
+        setDialog(nextState);
+        await fetchSetPlan(gen, nextState, target);
+      } catch (err) {
+        if (isCurrent(gen)) {
+          setDialog((current) =>
+            current?.step === "setPlan"
+              ? { ...current, loadingPlan: false, planError: errorText(err) }
+              : current,
+          );
+        }
+      } finally {
+        if (isCurrent(gen)) running.current = false;
+      }
+    },
+    [fetchSetPlan, isCurrent, setDialog],
+  );
+
+  const runSetImport = useCallback(
+    async (
+      setState: SetPlanDialogState,
+      files: AssetSetImportPrepareFile[],
+      packageMeta: AssetSetImportPackageMeta[],
+      target: UnityTarget | null,
+      checked = false,
+    ) => {
+      if (running.current || files.length === 0 || packageMeta.length === 0) return;
+      const gen = ++generationRef.current;
+      running.current = true;
+      const list = setSyntheticList(setState.set, packageMeta);
+      const entries = packageMeta.map((meta) => meta.key);
+      const setContext: SetImportContext = { setState, files, packageMeta, target };
+      let requestId: string | null = null;
+      try {
+        if (!checked) {
+          setDialog({
+            step: "working",
+            phase: "check",
+            message: "渡す先の依存関係を確認しています",
+            setBack: setState,
+          });
+          const checkResults: { file: AssetSetImportPrepareFile; check: PackageCheck }[] = [];
+          for (const file of files) {
+            const check = await api.unityPackageCheck(file.path, file.entries, file.boothId, target).catch(() => null);
+            if (!isCurrent(gen)) return;
+            if (check) checkResults.push({ file, check });
+          }
+          const chosenInstance = setState.instances.find((item) => item.window === setState.chosenWindow) ?? null;
+          const merged = mergeSetPackageChecks(
+            checkResults,
+            packageMeta,
+            setState.plan?.projectName ?? chosenInstance?.project ?? null,
+          );
+          if (merged) {
+            const bundledKeys = new Set(merged.bundled.map((item) => item.key));
+            const keep = new Set(packageMeta.filter((meta) => !bundledKeys.has(meta.key)).map((meta) => meta.key));
+            setDialog({
+              step: "setReview",
+              setState,
+              target,
+              files,
+              packageMeta,
+              merged,
+              keep,
+            });
+            return;
+          }
+        }
+        requestId = createUnityRequestId();
+        activeRequestRef.current = requestId;
+        setDialog({
+          step: "working",
+          phase: "prepare",
+          setBack: setState,
+          message: "セットのパッケージを取り出して検査しています",
+        });
+        const rawPrepared = await api.prepareAssetSetImport(setState.set.setId, target, requestId, files);
+        if (!isCurrent(gen)) {
+          void api.cancelUnityPackages(requestId).catch(() => {});
+          return;
+        }
+        const prepared = normalizePreparedPackages(rawPrepared);
+        const expectedCount = files.reduce((sum, file) => sum + file.entries.length, 0);
+        if (!prepared || prepared.packages.length !== expectedCount) {
+          throw new Error("検査結果を正しく確認できませんでした。安全のため受け渡しを中止しました");
+        }
+        if (!canAutoLaunchPrepared(prepared)) {
+          setDialog({
+            step: "inspect",
+            showAvHint: takeWindowsAvHint(prepared.packages),
+            requestId,
+            operationId: prepared.operationId,
+            list,
+            boothId: null,
+            entries,
+            packages: prepared.packages,
+            selected: initialInspectSelection(prepared.packages),
+            mode: "unity",
+            target,
+            setContext,
+          });
+          return;
+        }
+        const indices = prepared.packages.map((_, index) => index);
+        await launchFrom({
+          gen,
+          requestId,
+          operationId: prepared.operationId,
+          list,
+          boothId: null,
+          entries,
+          packages: prepared.packages,
+          selectedIndices: indices,
+          sentCount: 0,
+          confirmed: false,
+          mode: "unity",
+          target,
+          setContext,
+        });
+      } catch (err) {
+        await handleFailure(gen, requestId, err, {
+          list,
+          entries,
+          boothId: null,
+          mode: "unity",
+          setContext,
+        });
+      } finally {
+        if (isCurrent(gen)) running.current = false;
+      }
+    },
+    [handleFailure, isCurrent, launchFrom, setDialog],
+  );
+
   const close = useCallback(() => {
     const current = dialogRef.current;
     if (current?.step === "working" && current.phase === "launch") return;
@@ -814,7 +1182,10 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
     running.current = false;
     cancelPendingRequest();
     setDialog(null);
-  }, [cancelPendingRequest, setDialog]);
+    if (current?.step === "waiting" && current.setContext) {
+      notify(stoppedBatchMessage("manual_cancel", current.sentCount, current.selectedIndices.length));
+    }
+  }, [cancelPendingRequest, notify, setDialog]);
 
   const element: ReactNode = dialog ? (
     <UnityOpenDialog
@@ -889,7 +1260,23 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
         void launchInspected(dialog);
       }}
       onBackToChoose={() => {
-        if (dialogRef.current !== dialog || dialog.step === "waiting" || dialog.step === "choose" || dialog.step === "setup") return;
+        if (dialogRef.current !== dialog || dialog.step === "waiting" || dialog.step === "choose" || dialog.step === "setup" || dialog.step === "setPlan") return;
+        const setBack =
+          dialog.step === "setReview"
+            ? dialog.setState
+            : dialog.step === "working"
+              ? dialog.setBack
+              : dialog.step === "inspect" || dialog.step === "notRunning" || dialog.step === "launching"
+                ? dialog.setContext?.setState
+                : undefined;
+        if (setBack) {
+          generationRef.current += 1;
+          running.current = false;
+          cancelPendingRequest();
+          setDialog(setBack);
+          return;
+        }
+        if (dialog.step === "setReview") return;
         const previous = dialog.step === "working" ? dialog.back : dialog;
         if (!previous || previous.list.packages.length < 2) return;
         generationRef.current += 1;
@@ -904,18 +1291,124 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
           missing: missingRef.current,
         });
       }}
+      onSelectSetTarget={(windowId) => {
+        if (dialog.step === "setPlan") void selectSetTarget(dialog, windowId);
+      }}
+      onRefreshSetPlan={() => {
+        if (dialog.step === "setPlan") void refreshSetPlan(dialog);
+      }}
+      onToggleSetKey={(key) =>
+        setDialog((current) => {
+          if (current?.step === "setPlan") {
+            const selected = new Set(current.selected);
+            if (selected.has(key)) selected.delete(key);
+            else selected.add(key);
+            return { ...current, selected };
+          }
+          if (current?.step === "setReview") {
+            const keep = new Set(current.keep);
+            if (keep.has(key)) keep.delete(key);
+            else keep.add(key);
+            return { ...current, keep };
+          }
+          return current;
+        })
+      }
+      onSelectSetRecommended={() =>
+        setDialog((current) =>
+          current?.step === "setPlan" && current.plan
+            ? { ...current, selected: recommendedSelection(current.plan) }
+            : current,
+        )
+      }
+      onClearSetSelection={() =>
+        setDialog((current) =>
+          current?.step === "setPlan" ? { ...current, selected: new Set<string>() } : current,
+        )
+      }
+      onStartSetImport={() => {
+        if (dialog.step !== "setPlan" || !dialog.plan) return;
+        const instance = dialog.instances.find((item) => item.window === dialog.chosenWindow) ?? null;
+        if (dialog.instances.length >= 2 && !instance) return;
+        const payload = buildAssetSetPreparePayload(dialog.plan, dialog.selected);
+        if (payload.packageCount === 0) return;
+        void runSetImport(dialog, payload.files, payload.packageMeta, instance ? targetOf(instance) : null, false);
+      }}
+      onSendSetReviewed={() => {
+        if (dialog.step !== "setReview") return;
+        const keptMeta = dialog.packageMeta.filter((meta) => dialog.keep.has(meta.key));
+        if (keptMeta.length === 0) return;
+        const keptFiles = filesFromPackageMeta(keptMeta);
+        void runSetImport(dialog.setState, keptFiles, keptMeta, dialog.target, true);
+      }}
+      onOpenProjectInSetPlan={(project) => {
+        if (dialog.step !== "setPlan") return;
+        const gen = generationRef.current;
+        setDialog({ ...dialog, openingProjectId: project.id, launchError: null, launchNotice: null });
+        void api.openUnityProject(project.id).then(
+          (result) => {
+            if (!isCurrent(gen)) return;
+            if (result.alreadyOpen) {
+              const latest = dialogRef.current;
+              if (latest?.step === "setPlan") void refreshSetPlan(latest);
+              return;
+            }
+            setDialog((current) =>
+              current?.step === "setPlan" && current.openingProjectId === project.id
+                ? {
+                    ...current,
+                    openingProjectId: null,
+                    launchNotice: `${project.name} を起動しています。起動が完了したら「起動中を再確認」を押してください。`,
+                  }
+                : current,
+            );
+          },
+          (err: unknown) => {
+            if (!isCurrent(gen)) return;
+            setDialog((current) =>
+              current?.step === "setPlan"
+                ? { ...current, openingProjectId: null, launchError: errorText(err) }
+                : current,
+            );
+          },
+        );
+      }}
       onOpenNeedProduct={(boothId) => {
         close();
         void openProductByBoothId(boothId, fail);
       }}
       onSendAfterLaunch={() => {
         if (dialog.step !== "launching") return;
+        if (dialog.setContext) {
+          const ctx = dialog.setContext;
+          const launchedProject = dialog.project;
+          void api
+            .unityInstances()
+            .catch(() => [])
+            .then((instances) => {
+              const matched =
+                instances.length === 1
+                  ? instances[0]!
+                  : instances.find(
+                      (item) =>
+                        item.project.trim().toLowerCase() === launchedProject.name.trim().toLowerCase(),
+                    ) ?? null;
+              const nextTarget = matched ? targetOf(matched) : ctx.target;
+              const nextSetState: SetPlanDialogState = {
+                ...ctx.setState,
+                instances: instances.length > 0 ? instances : ctx.setState.instances,
+                chosenWindow: matched ? matched.window : ctx.setState.chosenWindow,
+              };
+              void runSetImport(nextSetState, ctx.files, ctx.packageMeta, nextTarget, false);
+            });
+          return;
+        }
         void run(dialog.list, dialog.entries, dialog.boothId, dialog.mode);
       }}
       onOpenProject={(project) => {
         if (dialog.step !== "notRunning") return;
         const gen = generationRef.current;
-        const { list, entries, boothId, mode, projects } = dialog;
+        const { list, entries, boothId, mode, projects, setContext } = dialog;
         setDialog({ ...dialog, openingProjectId: project.id, launchError: null });
         void api.openUnityProject(project.id).then(
           (result) => {
@@ -932,6 +1425,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
                     entries,
                     boothId,
                     mode,
+                    setContext,
                   }
                 : current,
             );
@@ -949,7 +1443,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string, actio
     />
   ) : null;
 
-  return { open, dialog: element, busy: dialog?.step === "working" };
+  return { open, openSet, dialog: element, busy: dialog?.step === "working" };
 }
 
 function UnityOpenDialog({
@@ -969,6 +1463,14 @@ function UnityOpenDialog({
   onOpenNeedProduct,
   onSendReviewed,
   onSendInspected,
+  onSelectSetTarget,
+  onRefreshSetPlan,
+  onToggleSetKey,
+  onSelectSetRecommended,
+  onClearSetSelection,
+  onStartSetImport,
+  onSendSetReviewed,
+  onOpenProjectInSetPlan,
 }: {
   state: DialogState;
   onClose: () => void;
@@ -986,6 +1488,14 @@ function UnityOpenDialog({
   onOpenNeedProduct: (boothId: string) => void;
   onSendReviewed: () => void;
   onSendInspected: () => void;
+  onSelectSetTarget: (window: string) => void;
+  onRefreshSetPlan: () => void;
+  onToggleSetKey: (key: string) => void;
+  onSelectSetRecommended: () => void;
+  onClearSetSelection: () => void;
+  onStartSetImport: () => void;
+  onSendSetReviewed: () => void;
+  onOpenProjectInSetPlan: (project: UnityProject) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const [packageQuery, setPackageQuery] = useState("");
@@ -1002,8 +1512,11 @@ function UnityOpenDialog({
     const target =
       panel.current?.querySelector<HTMLElement>("[data-initial-focus]:not([disabled])") ??
       panel.current?.querySelector<HTMLElement>("input:not([disabled]), button:not([disabled])");
-    if (target) target.focus({ preventScroll: state.step === "inspect" });
-    else panel.current?.focus();
+    if (target) {
+      target.focus({
+        preventScroll: state.step === "inspect" || state.step === "setPlan" || state.step === "setReview",
+      });
+    } else panel.current?.focus();
   }, [state.step, workingPhase]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1018,10 +1531,38 @@ function UnityOpenDialog({
   if (typeof document === "undefined") return null;
 
   let body: ReactNode;
-  if (state.step === "working") {
+  if (state.step === "setPlan") {
+    body = (
+      <SetPlanView
+        state={state}
+        onSelectTarget={onSelectSetTarget}
+        onRefreshPlan={onRefreshSetPlan}
+        onOpenProject={onOpenProjectInSetPlan}
+        onSettings={onSettings}
+        onToggleKey={onToggleSetKey}
+        onSelectRecommended={onSelectSetRecommended}
+        onClearSelection={onClearSetSelection}
+        onOpenProduct={onOpenNeedProduct}
+        onStartImport={onStartSetImport}
+        onClose={onClose}
+      />
+    );
+  } else if (state.step === "setReview") {
+    body = (
+      <SetReviewView
+        state={state}
+        onToggleKeep={onToggleSetKey}
+        onOpenProduct={onOpenNeedProduct}
+        onSendReviewed={onSendSetReviewed}
+        onBack={onBackToChoose}
+        onClose={onClose}
+      />
+    );
+  } else if (state.step === "working") {
+    const canBack = Boolean(state.setBack) || Boolean(state.back && state.back.list.packages.length >= 2);
     body = (
       <>
-        <h2 id="unity-open-title">Unityで開く</h2>
+        <h2 id="unity-open-title">{state.setBack ? "マイセットを Unity に渡す" : "Unityで開く"}</h2>
         <p className="meta" role="status">
           {sanitizeDisplayText(state.message)}
           {state.fromProgress ? "" : "…"}
@@ -1029,7 +1570,7 @@ function UnityOpenDialog({
         <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={sanitizeDisplayText(state.message)} />
         {state.phase !== "launch" && (
           <div className="row-actions">
-            {state.back && state.back.list.packages.length >= 2 && (
+            {canBack && (
               <button className="button secondary" type="button" onClick={onBackToChoose}>
                 戻る
               </button>
@@ -1049,7 +1590,7 @@ function UnityOpenDialog({
     const selectableCount = packages.length - stopCount;
     const selectedIndices = selectedInspectIndices(packages, selected);
     const selectedHasReview = selectionNeedsConfirmation(packages, selectedIndices);
-    const canBack = list.packages.length >= 2;
+    const canBack = Boolean(state.setContext) || list.packages.length >= 2;
     const countSuffix = packages.length > 1 && selectedIndices.length > 0 ? `（${selectedIndices.length}件）` : "";
     const heading =
       selectableCount === 0
@@ -1097,6 +1638,7 @@ function UnityOpenDialog({
               const isChecked = !isStop && selected.has(index);
               const displayName = displayEntry(pkg.name);
               const reason = sanitizeDisplayText(pkg.reason);
+              const pkgMeta = state.setContext?.packageMeta[index];
               return (
                 <li key={`${index}:${pkg.name}`} className={isStop ? "is-stop" : undefined}>
                   <div className="unity-inspect-row-head">
@@ -1113,6 +1655,11 @@ function UnityOpenDialog({
                       </span>
                     </label>
                     <span className="unity-inspect-meta">
+                      {pkgMeta && (
+                        <span className="unity-set-order-badge" title={`送信順 ${index + 1} 番目`}>
+                          #{index + 1}
+                        </span>
+                      )}
                       {isStop ? (
                         <span className="badge unity-inspect-stop">渡せません</span>
                       ) : isReview ? (
@@ -1124,6 +1671,12 @@ function UnityOpenDialog({
                     </span>
                   </div>
                   <div className="unity-inspect-details">
+                    {pkgMeta && (
+                      <span className="unity-set-pkg-context">
+                        {displayEntry(pkgMeta.title)}
+                        {pkgMeta.entry !== "" ? ` ・ ${displayEntry(pkgMeta.fileName)}` : ""}
+                      </span>
+                    )}
                     <p className="meta unity-inspect-status" id={`unity-inspect-status-${index}`}>
                       <span className={pkg.level === "high" ? "error-text" : undefined}>
                         {pkg.level === "high" ? "高リスク" : pkg.level === "notice" ? "注意" : "情報"}
@@ -1256,7 +1809,7 @@ function UnityOpenDialog({
       </>
     );
   } else if (state.step === "notRunning") {
-    const canBack = state.list.packages.length >= 2;
+    const canBack = Boolean(state.setContext) || state.list.packages.length >= 2;
     body = (
       <>
         <h2 id="unity-open-title">Unity が起動していません</h2>
@@ -1292,7 +1845,7 @@ function UnityOpenDialog({
       </>
     );
   } else if (state.step === "launching") {
-    const canBack = state.list.packages.length >= 2;
+    const canBack = Boolean(state.setContext) || state.list.packages.length >= 2;
     body = (
       <>
         <h2 id="unity-open-title">{state.alreadyOpen ? "プロジェクトは開いています" : "Unity の起動を待っています"}</h2>
@@ -1370,6 +1923,7 @@ function UnityOpenDialog({
   } else if (state.step === "waiting") {
     const remainingIndices = state.selectedIndices.slice(state.sentCount);
     const currentIndex = state.sentCount > 0 ? state.selectedIndices[state.sentCount - 1]! : null;
+    const currentMeta = currentIndex !== null ? state.setContext?.packageMeta[currentIndex] : undefined;
     body = (
       <>
         <h2 id="unity-open-title">{state.wait === "busy" ? "Unity が処理中です" : "Import の完了を待っています"}</h2>
@@ -1379,6 +1933,7 @@ function UnityOpenDialog({
           <>
             <p className="meta">
               {state.sentCount} / {state.selectedIndices.length} 件目を渡しました。
+              {currentMeta ? `${displayEntry(currentMeta.title)} ／ ` : ""}
               {displayEntry(state.packages[currentIndex!]!.name)}
             </p>
             {state.wait !== "manual" && (
@@ -1395,11 +1950,15 @@ function UnityOpenDialog({
         </p>
         {state.showAvHint && <p className="meta">{AV_HINT}</p>}
         <ul className="file-list unity-open-list">
-          {remainingIndices.map((pkgIndex) => {
+          {remainingIndices.map((pkgIndex, offset) => {
             const item = state.packages[pkgIndex]!;
+            const meta = state.setContext?.packageMeta[pkgIndex];
             return (
               <li key={pkgIndex}>
-                <span className="download-name">{displayEntry(item.name)}</span>
+                <span className="download-name">
+                  {meta ? `${state.sentCount + offset + 1}. ${displayEntry(meta.title)} ／ ` : ""}
+                  {displayEntry(item.name)}
+                </span>
                 <span className="meta">{formatBytes(item.size)}</span>
               </li>
             );
@@ -1510,7 +2069,7 @@ function UnityOpenDialog({
           </>
         ) : (
           <p className="meta">
-            圧縮ファイルの中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。各 Import の完了を確認してから次へ進みます。
+            圧縮ファイルの中に {list.packages.length} 件あります。選んだものを 1 件ずつ Unity に渡します。各 Import の完了を確認してから次へ進みます。
           </p>
         )}
         <div className="unity-open-toolbar">
@@ -1592,7 +2151,13 @@ function UnityOpenDialog({
     >
       <section
         ref={panel}
-        className={state.step === "inspect" ? "panel unity-open-dialog unity-inspect-dialog" : "panel unity-open-dialog"}
+        className={
+          state.step === "setPlan" || state.step === "setReview"
+            ? "panel unity-open-dialog unity-set-dialog"
+            : state.step === "inspect"
+              ? "panel unity-open-dialog unity-inspect-dialog"
+              : "panel unity-open-dialog"
+        }
         role="dialog"
         aria-modal="true"
         aria-labelledby="unity-open-title"
