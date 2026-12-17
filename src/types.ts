@@ -1071,6 +1071,8 @@ export interface AssetSetImportEntry {
 }
 
 export interface AssetSetImportFile {
+  /** Rust が実行環境のファイル規則で照合したキー。送信には元の path を使う。 */
+  pathKey?: string;
   path: string;
   name: string;
   entries: AssetSetImportEntry[];

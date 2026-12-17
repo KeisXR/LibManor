@@ -99,6 +99,7 @@ test("assetSetImport pure helpers: normalization, send order, deduplication, met
           files: [
             {
               path: "C:\\Lib\\1001\\dress.zip",
+              pathKey: "c:/lib/1001/dress.zip",
               name: "dress.zip",
               entries: [
                 { entry: "v1/Dress.unitypackage", name: "Dress.unitypackage", selected: true },
@@ -129,6 +130,7 @@ test("assetSetImport pure helpers: normalization, send order, deduplication, met
           files: [
             {
               path: "c:/lib/1001/dress.zip",
+              pathKey: "c:/lib/1001/dress.zip",
               name: "dress.zip",
               entries: [{ entry: "v1/Dress.unitypackage", name: "Dress.unitypackage", selected: true }],
             },
@@ -173,6 +175,19 @@ test("assetSetImport pure helpers: normalization, send order, deduplication, met
     assert.equal(payload.orderByKey.get(assetSetImportEntryKey(0, 0, 0)), 1);
     assert.equal(payload.orderByKey.get(assetSetImportEntryKey(1, 0, 0)), 2);
     assert.equal(payload.orderByKey.get(assetSetImportEntryKey(2, 0, 0)), 1);
+
+    // A case-sensitive volume can have both names. Keep both exact paths in the request.
+    const paths = ["/library/1001/Avatar.unitypackage", "/library/1001/avatar.unitypackage"];
+    const distinct = normalizeAssetSetImportPlan({
+      projectName: null,
+      items: paths.map((path, i) => ({
+        ...plan.items[i], files: [{ path, pathKey: path, name: path.split("/").pop(),
+          entries: [{ entry: "", name: "Avatar", selected: true }] }],
+      })),
+    });
+    assert.ok(distinct);
+    const chosen = new Set(paths.map((_, i) => assetSetImportEntryKey(i, 0, 0)));
+    assert.deepEqual(buildAssetSetPreparePayload(distinct, chosen).files.map(f => f.path), paths);
 
     // extractSetMetadata detects recorded files and duplicates across root + folders
     const meta = extractSetMetadata({

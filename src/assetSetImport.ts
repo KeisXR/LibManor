@@ -103,7 +103,12 @@ export function normalizeAssetSetImportPlan(raw: unknown): AssetSetImportPlan | 
         });
       }
       if (entries.length > 0) {
-        files.push({ path: file.path, name: file.name, entries });
+        files.push({
+          path: file.path,
+          pathKey: typeof file.pathKey === "string" && file.pathKey ? file.pathKey : file.path,
+          name: file.name,
+          entries,
+        });
       }
     }
     items.push({
@@ -206,10 +211,6 @@ export interface AssetSetPreparePayload {
   packageCount: number;
 }
 
-function dedupePackageKey(path: string, entry: string): string {
-  return `${path.trim().replace(/\//g, "\\").toLowerCase()}\0${entry}`;
-}
-
 /**
  * 選択中の項目から `prepare_asset_set_import` の `files` 配列と送信順情報を組み立てる。
  * 順番は `plan.items` -> `item.files` -> `file.entries` の昇順を保ち、同じ `(path, entry)` の重複送信を防ぐ。
@@ -231,7 +232,7 @@ export function buildAssetSetPreparePayload(
       file.entries.forEach((entry, entryIndex) => {
         const key = assetSetImportEntryKey(itemIndex, fileIndex, entryIndex);
         if (!selected.has(key)) return;
-        const dedupeKey = dedupePackageKey(file.path, entry.entry);
+        const dedupeKey = JSON.stringify([file.pathKey ?? file.path, entry.entry]);
         const existingOrder = seenPackages.get(dedupeKey);
         if (existingOrder !== undefined) {
           duplicateCount += 1;
