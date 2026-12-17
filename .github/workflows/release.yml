@@ -112,7 +112,7 @@ jobs:
           unzip -l "${zip_path}"
           unzip -p "${zip_path}" manifest.json > /dev/null
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extension
           path: dist-artifacts/*.zip
@@ -147,7 +147,7 @@ jobs:
           fi
           python3 -B -m unittest discover -s test -p 'test_vpm.py'
           python3 scripts/build_vpm.py "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vpm
           path: dist-artifacts/vpm/*
@@ -345,7 +345,7 @@ jobs:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
         run: node scripts/stage-updater-artifacts.mjs "${{ matrix.name }}" dist-artifacts/updater "${{ runner.temp }}/updater.conf.json"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.IS_RELEASE != 'true'
         with:
           name: updater-${{ matrix.name }}
