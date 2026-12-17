@@ -45,7 +45,7 @@ VRCLibMan を変更するときは、このファイルを先に読む。ここ�
 - **非同期・ロック・WebView2 の制約**: DB の `MutexGuard` を `.await` の間や重い I/O・ウィンドウ生成中に保持しない。DB を読むだけのコマンドは `#[tauri::command(async)]` にして UI スレッドの停止を防ぐ。Windows の WebView2 は同期 IPC コールバック内でウィンドウを作ると応答不能になるため、ブラウザ窓の生成・操作は非同期コマンドから UI スレッドへディスパッチする。ネイティブ子 WebView は HTML より前面に描かれるため、メニューやダイアログが重なる間は矩形判定（`BROWSER_PANEL_COVER_SELECTORS`）で隠す。
 - **設定・確認・進捗・エラー文言**: 設定変更は `update_settings` で変更分だけを直列送信（`inSettingsOrder`）する。確認ダイアログは `window.confirm` を直接呼ばず `src/confirm.ts` の `confirmAction` を `await` する（Tauri 環境で Promise 化されるため）。長時間ジョブの進捗は `ProgressGuard` で終了まで保証し、件数（`current / total`）を含める。エラー文言は利用者に伝わる日本語で返す。
 - **Unity 連携の安全境界**: プロジェクトフォルダには原則書き込まない（利用者操作による `Packages/manifest.json` への同梱エディタ拡張参照追加のみ例外）。プロジェクト起動は `ProjectVersion.txt` と完全一致する版の Unity のみで行う（意図しないプロジェクト変換を防ぐため）。導入済み判定は GUID（単体ファイル zip は名前＋サイズ）の一致に基づき、渡した履歴だけで導入済みにしない。
-- **同梱物のバージョン一致**: 拡張の版はアプリの版と同じ番号にし、同梱の Unity パッケージ（`app.vrclibman.unity`）も含めて `scripts/check-release-version.mjs` で一致を保つ。外部ネットワークから別版の拡張を取得しない。`release.yml` のサードパーティ Action はコミット SHA で固定する。
+- **同梱物のバージョン一致**: 拡張の版はアプリの版と同じ番号にし、同梱の Unity パッケージ（`app.vrclibman.unity`）も含めて `scripts/check-release-version.mjs` で一致を保つ。外部ネットワークから別版の拡張を取得しない。`release.yml` と `finalize-updater.yml` の Action は GitHub 公式の `actions/*` を含めてコミット SHA で固定し、checkout は認証情報を残さない。
 
 ## 分類・知識の基本原則
 

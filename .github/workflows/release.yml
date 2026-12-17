@@ -36,11 +36,12 @@ jobs:
       app_version: ${{ steps.version.outputs.app_version }}
       extension_version: ${{ steps.version.outputs.extension_version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: lts/*
           cache: npm
@@ -86,9 +87,11 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: lts/*
 
@@ -107,7 +110,7 @@ jobs:
           unzip -l "${zip_path}"
           unzip -p "${zip_path}" manifest.json > /dev/null
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: extension
           path: dist-artifacts/*.zip
@@ -118,7 +121,9 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: build and check the VPM repository
         shell: bash
         env:
@@ -140,7 +145,7 @@ jobs:
           fi
           python3 -B -m unittest discover -s test -p 'test_vpm.py'
           python3 scripts/build_vpm.py "${args[@]}"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vpm
           path: dist-artifacts/vpm/*
@@ -156,9 +161,11 @@ jobs:
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: lts/*
 
@@ -194,7 +201,7 @@ jobs:
           fi
           echo "release_id=${id}" >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: extension
           path: dist-artifacts
@@ -225,7 +232,7 @@ jobs:
           fi
           echo "uploaded ${name}"
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: vpm
           path: dist-artifacts/vpm
@@ -269,14 +276,16 @@ jobs:
     # other branch from reading them. See docs/updater.md.
     environment: release-signing
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: lts/*
           cache: npm
 
-      # Third-party actions in this job are pinned to a commit: the job holds the updater
+      # Every action in this job is pinned to a commit: the job holds the updater
       # signing key and release write access, and a tag can be moved later (docs/updater.md).
       # rust-toolchain must be a commit on its master branch, with the toolchain named here.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -334,7 +343,7 @@ jobs:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
         run: node scripts/stage-updater-artifacts.mjs "${{ matrix.name }}" dist-artifacts/updater "${{ runner.temp }}/updater.conf.json"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.IS_RELEASE != 'true'
         with:
           name: updater-${{ matrix.name }}
@@ -355,8 +364,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: lts/*
       - name: verify both targets and upload latest.json to the draft
