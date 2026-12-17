@@ -4,8 +4,8 @@ name: release
 # signs updater bundles, packages the Chrome and Unity extensions, and creates a DRAFT GitHub Release.
 # Nothing is published until someone presses "Publish release".
 #
-# workflow_dispatch is a dry run: it runs the same checks and builds on the chosen
-# branch and keeps the files as workflow artifacts. It creates no tag and no release.
+# workflow_dispatch is a dry run: it runs the same checks and builds on main,
+# then keeps the files as workflow artifacts. It creates no tag and no release.
 #
 # Intel / universal macOS builds and Linux release packages are not produced (see docs/linux.md).
 # Updater signatures use a Tauri key (see docs/updater.md). OS code signing is
@@ -29,6 +29,8 @@ env:
 jobs:
   verify:
     name: verify versions and tests
+    # Reject untrusted manual refs before the release-signing environment exposes secrets.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # Reads the signing key to check it against the public key; same environment as build.
     environment: release-signing
@@ -254,7 +256,8 @@ jobs:
     needs: [verify, create-release]
     # create-release is skipped on workflow_dispatch; build anyway, without a release.
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
+      !cancelled() && needs.verify.result == 'success' &&
       (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     permissions:
       contents: write
@@ -271,9 +274,8 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
     runs-on: ${{ matrix.platform }}
-    # The updater signing key is read here. Keeping the two signing secrets in this environment
-    # (with "Deployment branches and tags" limited to main and v* tags) stops a dry run on any
-    # other branch from reading them. See docs/updater.md.
+    # The job-level ref guard runs before this environment exposes the updater signing key.
+    # Keep the environment limited to main and v* tags as defense in depth (docs/updater.md).
     environment: release-signing
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
