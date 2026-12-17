@@ -9,6 +9,87 @@ fn setup() -> Connection {
     db
 }
 
+#[test]
+fn avatar_review_saves_one_document_and_tools_never_become_imports() {
+    let mut db = setup();
+    db.execute(
+        "INSERT INTO avatars(id,display_name,owned) VALUES('spring','春',1)",
+        [],
+    )
+    .unwrap();
+    let legacy = create(&mut db, "既存");
+    let untouched = setting(&db, &key(&legacy)).unwrap();
+    assert!(!untouched.as_ref().unwrap().contains("\"tools\""));
+    let entry = Entry {
+        booth_id: "11".into(),
+        files: vec!["Spring.zip".into()],
+    };
+    let tool = Tool {
+        kind: "faceEmo".into(),
+        name: "FaceEmo".into(),
+        relation: "both".into(),
+        booth_id: Some("22".into()),
+    };
+    let mutation = create_from_avatar(
+        &mut db,
+        "春服".into(),
+        Some("spring".into()),
+        vec![entry.clone()],
+        vec![tool.clone()],
+    )
+    .unwrap();
+    assert_eq!(mutation.changed.len(), 1);
+    let saved = load(&db, &mutation.id).unwrap();
+    assert_eq!(saved.avatar_ids, ["spring"]);
+    assert_eq!(saved.tools, [tool.clone()]);
+    assert_eq!(saved.aggregated_entries(), [entry.clone()]);
+    let copy = run(&mut db, json!({"type":"duplicate","setId":mutation.id})).unwrap();
+    let copied = load(&db, &copy).unwrap();
+    assert_eq!(copied.tools, [tool]);
+    assert_eq!(copied.aggregated_entries(), [entry]);
+    assert_eq!(setting(&db, &key(&legacy)).unwrap(), untouched);
+    assert!(load(&db, &legacy).unwrap().tools.is_empty());
+}
+
+#[test]
+fn failed_avatar_creation_never_leaves_a_partial_set() {
+    let mut db = setup();
+    let entry = Entry {
+        booth_id: "11".into(),
+        files: vec![],
+    };
+    for (avatar, entries) in [
+        (None, vec![]),
+        (Some("gone".into()), vec![entry.clone()]),
+        (None, vec![entry.clone(), entry.clone()]),
+        (
+            None,
+            vec![
+                entry.clone(),
+                Entry {
+                    booth_id: "99".into(),
+                    files: vec![],
+                },
+            ],
+        ),
+        (
+            None,
+            vec![Entry {
+                booth_id: "11".into(),
+                files: vec!["../bad.zip".into()],
+            }],
+        ),
+    ] {
+        assert!(create_from_avatar(&mut db, "春".into(), avatar, entries, vec![]).is_err());
+    }
+    db.execute(
+        "INSERT INTO product_exclusions(booth_id,excluded_at) VALUES('11','t')",
+        [],
+    )
+    .unwrap();
+    assert!(create_from_avatar(&mut db, "春".into(), None, vec![entry], vec![]).is_err());
+    assert!(list(&db).unwrap().is_empty());
+}
 fn run(db: &mut Connection, action: Value) -> Result<String, String> {
     apply(db, serde_json::from_value(action).unwrap()).map(|r| r.id)
 }

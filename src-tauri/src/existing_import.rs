@@ -81,7 +81,7 @@ pub fn catalog(c: &Connection) -> Result<Vec<Choice>, String> {
     Ok(rows)
 }
 // Only remove the browser's space + parenthesized numeric suffix. Version text stays intact.
-fn browser_name(name: &str) -> Option<String> {
+pub(crate) fn browser_name(name: &str) -> Option<String> {
     let path = Path::new(name);
     let stem = path.file_stem()?.to_str()?;
     let (base, suffix) = stem.rsplit_once(" (")?;

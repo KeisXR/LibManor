@@ -7,6 +7,8 @@ mod asset_set_import;
 mod asset_updates;
 mod auto_classify;
 mod av;
+mod avatar_set;
+mod avatar_set_match;
 mod booth_category;
 mod booth_detail;
 mod browser;
@@ -60,6 +62,7 @@ mod received_gifts;
 mod remote_sync;
 mod resolve;
 mod retired_classifier;
+mod saved_avatar;
 mod scan;
 mod script_analysis;
 mod search;
@@ -163,6 +166,7 @@ pub fn run() {
             let _ = hero_image::prune_set_covers(&connection, &hero_images);
             let _ = project_thumb::prune(&connection, &project_thumbs);
             app.manage(unity_handoff::Registry::default());
+            app.manage(avatar_set::Inbox::default());
             app.manage(unity_handoff::cache::Manual::default());
             app.manage(AppState {
                 db: Mutex::new(connection),
@@ -321,6 +325,11 @@ pub fn run() {
             commands::asset_set_items,
             commands::asset_set_diff,
             commands::change_asset_set,
+            commands::pending_avatar_sets,
+            commands::list_saved_avatars,
+            commands::prepare_saved_avatar_set,
+            commands::dismiss_avatar_set,
+            commands::create_avatar_set,
             commands::plan_asset_set_import,
             commands::prepare_asset_set_import,
             commands::list_products_by_category,

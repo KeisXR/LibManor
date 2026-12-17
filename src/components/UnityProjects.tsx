@@ -187,10 +187,23 @@ export function AvatarUnityProjects({
   );
 }
 
-/**
- * VRCLibMan の Unity エディタ拡張がプロジェクトに入っていないときの直接導入案内。
- * 選んだ 1 件へ追加するほか、一覧では未導入プロジェクトすべてへの一括追加も選べる。
- */
+/** 既存の参照の変更は一覧のメニューと詳細画面から、確認した 1 件に限る。 */
+export async function repairUnityBridge(
+  project: UnityProject,
+  apply: (next: UnityProjectList) => void,
+  notify: (message: string) => void,
+) {
+  if (!project.bridgeNeedsRepair || project.state !== "ok") return;
+  const confirmed = await confirmAction(
+    `「${project.name}」の Packages/manifest.json で、VRCLibMan の Unity エディタ拡張の参照先だけをこの PC の同梱版に変更します。\n\n` +
+      "「Unity の中から使う」をオンにします。このプロジェクトを別の PC で使うときは、そちらでも参照先の再設定が必要です。\n\n参照を修復しますか？",
+  );
+  if (!confirmed) return;
+  apply(await api.installUnityBridgeToProject(project.id, true));
+  notify(`${project.name} の Unity 拡張の参照を修復しました`);
+}
+
+/** 一覧では未導入のプロジェクトに追加できる。詳細では既存の参照の修復も案内する。 */
 export function UnityBridgePrompt({
   scope,
   projects,
@@ -199,7 +212,7 @@ export function UnityBridgePrompt({
   onDismiss,
 }: {
   scope: "list" | "project";
-  /** 未導入かつフォルダが存在するプロジェクトの一覧。 */
+  /** 未導入のプロジェクトの一覧。詳細では修復対象の 1 件も渡せる。 */
   projects: UnityProject[];
   /** 一覧全体ですでに導入済みのプロジェクト数（文言の出し分けに使う）。 */
   installedCount?: number;
@@ -218,9 +231,11 @@ export function UnityBridgePrompt({
 
   const target = projects.find((project) => project.id === selectedId) ?? projects[0];
   if (!target) return null;
+  const repair = scope === "project" && target.bridgeNeedsRepair;
 
   const installOne = async () => {
     if (
+      !repair &&
       !(await confirmAction(
         `「${target.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
       ))
@@ -229,6 +244,10 @@ export function UnityBridgePrompt({
     }
     setBusy("one");
     try {
+      if (repair) {
+        await repairUnityBridge(target, onInstalled, notify);
+        return;
+      }
       const next = await api.installUnityBridgeToProject(target.id);
       onInstalled(next);
       notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
@@ -268,15 +287,20 @@ export function UnityBridgePrompt({
     }
   };
 
-  const text =
-    scope === "project"
+  const oneLabel = repair
+    ? "Unity 拡張の参照を修復"
+    : scope === "list" ? `「${target.name}」に追加` : "このプロジェクトに追加";
+  const busyLabel = repair ? "修復しています…" : "追加しています…";
+  const text = repair
+    ? "このプロジェクトは、別の環境の Unity エディタ拡張を参照しています。この PC の VRCLibMan に合わせて参照先を変更できます。"
+    : scope === "project"
       ? "このプロジェクトには VRCLibMan の Unity エディタ拡張が入っていません。追加すると、Unity の中からアセットの確認・取り込みや、サムネイルの撮影・自動取得ができます。"
       : installedCount > 0
         ? `まだ Unity エディタ拡張が入っていないプロジェクトが ${projects.length} 件あります。1 件ずつ選んで追加するか、まとめてすべてに追加できます。`
         : "VRCLibMan の Unity エディタ拡張を追加すると、Unity の中からアセットの取り込みや、シーンのサムネイル撮影・アップロード時の自動取得ができます。";
 
   return (
-    <div className="project-bridge-banner" role="region" aria-label="Unity エディタ拡張の導入案内">
+    <div className="project-bridge-banner" role="region" aria-label={repair ? "Unity 拡張の参照切れ" : "Unity エディタ拡張の導入案内"}>
       <p className="note-strong">{text}</p>
       <div className="project-bridge-banner-actions">
         {scope === "list" && projects.length > 1 ? (
@@ -305,11 +329,7 @@ export function UnityBridgePrompt({
           </>
         ) : (
           <button className="button primary" type="button" disabled={busy !== null} onClick={() => void installOne()}>
-            {busy === "one"
-              ? "追加しています…"
-              : scope === "list"
-                ? `「${target.name}」に追加`
-                : "このプロジェクトに追加"}
+            {busy === "one" ? busyLabel : oneLabel}
           </button>
         )}
         {onDismiss && (

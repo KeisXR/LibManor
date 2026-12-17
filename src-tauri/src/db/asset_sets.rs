@@ -1,6 +1,7 @@
 //! Each set is an independent versioned document in the library's existing key/value store.
 //! References deliberately survive a product being excluded, reimported or removed.
 use super::{Sql, set_setting, setting};
+use crate::avatar_set_match::Tool;
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -45,6 +46,8 @@ pub struct AssetSet {
     updated: i64,
     entries: Vec<Entry>,
     folders: Vec<Folder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Tool>,
 }
 #[derive(Deserialize)]
 #[serde(
@@ -184,6 +187,7 @@ impl AssetSet {
             updated: 0,
             entries: vec![],
             folders: vec![],
+            tools: vec![],
         })
     }
 
@@ -376,6 +380,71 @@ fn validate_files(files: &[String]) -> Result<(), String> {
         return Err("ファイル名を確認してください".into());
     }
     Ok(())
+}
+
+/// Only the desktop's reviewed, re-resolved selection reaches this entry point.
+/// Never save a placeholder set or modify the set the user is currently editing.
+pub(crate) fn create_from_avatar(
+    db: &mut Connection,
+    title: String,
+    avatar_id: Option<String>,
+    entries: Vec<Entry>,
+    tools: Vec<Tool>,
+) -> Result<Mutation, String> {
+    if entries.is_empty() {
+        return Err("商品を1点以上選んでください".into());
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .sql()?;
+    if let Some(avatar) = &avatar_id
+        && !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM avatars WHERE id=?1)",
+                [avatar],
+                |r| r.get::<_, bool>(0),
+            )
+            .sql()?
+    {
+        return Err("対象アバターが見つかりません。選び直してください".into());
+    }
+    {
+        let mut valid = tx
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM products p WHERE p.booth_id=?1 AND
+             NOT EXISTS(SELECT 1 FROM product_exclusions e WHERE e.booth_id=p.booth_id))",
+            )
+            .sql()?;
+        let mut seen = HashSet::new();
+        for entry in &entries {
+            if !seen.insert(&entry.booth_id) {
+                return Err("同じ商品が重複しています".into());
+            }
+            validate_files(&entry.files)?;
+        }
+        for product in seen
+            .into_iter()
+            .chain(tools.iter().filter_map(|t| t.booth_id.as_ref()))
+        {
+            if !valid.query_row([product], |r| r.get::<_, bool>(0)).sql()? {
+                return Err("商品の登録が変わりました。Unity からもう一度お試しください".into());
+            }
+        }
+    }
+    let mut set = AssetSet {
+        name: name(title)?,
+        avatar_ids: avatar_id.into_iter().collect(),
+        entries,
+        tools,
+        ..AssetSet::empty()?
+    };
+    set.save(&tx)?;
+    tx.commit().sql()?;
+    Ok(Mutation {
+        id: set.id.clone(),
+        changed: vec![set],
+        deleted: None,
+    })
 }
 
 pub fn apply(db: &mut Connection, action: Action) -> Result<Mutation, String> {

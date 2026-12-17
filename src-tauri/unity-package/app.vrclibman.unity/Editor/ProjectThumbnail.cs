@@ -224,13 +224,25 @@ namespace VRCLibMan.Editor
             }
         }
 
+        // SDK 3.10 の TryGetBuilder はパネルが閉じていると例外ではなく
+        // Debug.LogError を出す。遅延コールの直前に閉じられた場合もここで止める。
+        internal static bool HasSdkWindow(Type panelType)
+        {
+            var field = panelType.GetField("window", BindingFlags.Public | BindingFlags.Static);
+            if (field != null)
+                return (field.GetValue(null) as UnityEngine.Object) != null;
+            return typeof(EditorWindow).IsAssignableFrom(panelType)
+                && Resources.FindObjectsOfTypeAll(panelType).Length != 0;
+        }
+
         static void TryHookActiveBuilders()
         {
             try
             {
                 var panelType = FindType("VRCSdkControlPanel");
+                if (panelType == null || !HasSdkWindow(panelType)) return;
                 var baseBuilderType = FindType("VRC.SDKBase.Editor.IVRCSdkBuilderApi");
-                if (panelType == null || baseBuilderType == null) return;
+                if (baseBuilderType == null) return;
 
                 var tryGet = panelType.GetMethod("TryGetBuilder", BindingFlags.Public | BindingFlags.Static);
                 if (tryGet == null || !tryGet.IsGenericMethodDefinition) return;

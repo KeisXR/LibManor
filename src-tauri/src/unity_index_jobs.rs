@@ -827,6 +827,7 @@ mod tests {
                     thumbnail_source: None,
                     installed_count: None,
                     bridge_installed: false,
+                    bridge_needs_repair: false,
                 }
             };
         let projects = vec![

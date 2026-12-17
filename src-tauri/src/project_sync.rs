@@ -56,6 +56,8 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
+    /// 開発中にローカルの manifest の変更を送らずに確かめる。保存された設定は変更しない。
+    paused_at_start: AtomicBool,
     /// いまの `AppService` の、オフにしたプロジェクトのロック解放をやり直すループ。送り手を捨てると止まる。
     /// ロックの順は `toggle` → `service` → `retry` → `start_error` → `tray` → `notify` → `progress`。
     retry: Mutex<Option<mpsc::Sender<()>>>,
@@ -83,6 +85,10 @@ fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ProjectSyncState {
+    fn active_setting(&self, connection: &Connection) -> Result<bool, String> {
+        Ok(!self.paused_at_start.load(Ordering::SeqCst) && enabled(connection)?)
+    }
+
     fn slot(&self) -> MutexGuard<'_, Option<Arc<AppService>>> {
         unpoisoned(&self.service)
     }
@@ -334,12 +340,18 @@ pub(crate) fn setup(app: &tauri::App) {
     app.manage(ProjectSyncState::default());
     let handle = app.handle().clone();
     let sync = app.state::<ProjectSyncState>();
+    if cfg!(debug_assertions)
+        && std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new("--pause-project-sync"))
+    {
+        sync.paused_at_start.store(true, Ordering::SeqCst);
+    }
     let prepared = sync.prepare(
         || {
             app.try_state::<AppState>()
                 .and_then(|state| {
                     let connection = state.db.lock().ok()?;
-                    let on = enabled(&connection).unwrap_or(false);
+                    let on = sync.active_setting(&connection).unwrap_or(false);
                     if on {
                         load_close_told(&sync, &connection);
                     }
@@ -388,10 +400,13 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command(async)]
-pub fn project_sync_status(state: State<'_, AppState>) -> Result<ProjectSyncStatus, String> {
+pub fn project_sync_status(
+    state: State<'_, AppState>,
+    sync: State<'_, ProjectSyncState>,
+) -> Result<ProjectSyncStatus, String> {
     let connection = database(&state)?;
     Ok(ProjectSyncStatus {
-        enabled: enabled(&connection)?,
+        enabled: sync.active_setting(&connection)?,
     })
 }
 
@@ -414,6 +429,7 @@ pub async fn project_sync_set_enabled(
                 let state = app.state::<AppState>();
                 let connection = database(&state)?;
                 save_enabled(&connection, enabled)?;
+                sync.paused_at_start.store(false, Ordering::SeqCst);
                 if enabled {
                     load_close_told(&sync, &connection);
                 }
@@ -600,6 +616,21 @@ mod tests {
             Arc::strong_count(&in_flight),
             1,
             "only the running call holds it"
+        );
+    }
+
+    #[test]
+    fn a_development_pause_keeps_the_saved_sync_preference_for_next_launch() {
+        let connection = db::open_memory().unwrap();
+        save_enabled(&connection, true).unwrap();
+        let sync = ProjectSyncState::default();
+        sync.paused_at_start.store(true, Ordering::SeqCst);
+        assert!(!sync.active_setting(&connection).unwrap());
+        assert!(enabled(&connection).unwrap());
+        assert!(
+            ProjectSyncState::default()
+                .active_setting(&connection)
+                .unwrap()
         );
     }
 

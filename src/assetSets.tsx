@@ -5,10 +5,12 @@ import { extractSetMetadata } from "./assetSetImport";
 import { mediaSrc } from "./media";
 import { errorText } from "./ui";
 import { SetDialogFrame } from "./components/SetDialogFrame";
+import { AvatarSetReview, useAvatarSetInbox } from "./components/AvatarSetReview";
+import { SavedAvatarPicker } from "./components/SavedAvatarPicker";
 import { comparePinnedSets } from "./assetSetPanel";
 import { confirmAction } from "./confirm";
 import type { AssetSet, SetAction, SetController, SetDiff, SetEntry, SetMutation, SetTarget } from "./assetSetTypes";
-import type { ItemView } from "./types";
+import type { ItemView, UnityProject } from "./types";
 
 const Context = createContext<SetController | null>(null);
 const UndoContext = createContext<{ title: string; run: () => void } | null>(null);
@@ -49,7 +51,8 @@ export function AssetSetsProvider({ children }: { children: ReactNode }) {
   const [avatars, setAvatars] = useState<SetController["avatars"]>([]);
   const [editing, start] = useState<SetTarget | null>(null);
   const [undo, setUndo] = useState<{ title: string; run: () => void } | null>(null);
-  const [dialog, show] = useState<DialogState | null>(null);
+  const [dialog, show] = useState<DialogState | { kind: "saved"; project?: UnityProject } | null>(null);
+  const { draft, waiting, done, checkFailure, prepared } = useAvatarSetInbox(fail, dialog !== null);
   const queue = useRef(Promise.resolve());
   const loaded = useRef(new Set<string>());
   const generation = useRef(0);
@@ -77,6 +80,9 @@ export function AssetSetsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const current = generation.current;
     const missing = new Set<string>();
+    for (const { boothId } of draft?.items ?? []) {
+      if (!loaded.current.has(boothId)) missing.add(boothId);
+    }
     for (const s of sets) for (const { boothId } of entriesOf(s)) {
       if (!loaded.current.has(boothId)) missing.add(boothId);
     }
@@ -90,7 +96,7 @@ export function AssetSetsProvider({ children }: { children: ReactNode }) {
       missing.forEach(id => loaded.current.delete(id));
       fail(errorText(e));
     });
-  }, [revision, sets, fail]);
+  }, [revision, sets, draft, fail]);
 
   const mutate = useCallback((run: () => Promise<SetMutation>, clearUndo: boolean) => {
     const result = queue.current.then(async () => {
@@ -164,6 +170,7 @@ export function AssetSetsProvider({ children }: { children: ReactNode }) {
       start: target => { setUndo(null); start(target); },
       finish: () => { setUndo(null); start(null); },
       choose: item => show({ kind: "choose", item }),
+      openSavedAvatars: project => show({ kind: "saved", project }),
       form: options => show({ kind: "form", ...options }),
       renameFolder: (setId, folderId) => show({ kind: "renameFolder", setId, folderId }),
       sync: (setId, folderId) => show({ kind: "sync", setId, folderId }),
@@ -191,7 +198,27 @@ export function AssetSetsProvider({ children }: { children: ReactNode }) {
 
   return <Context.Provider value={controller}>
     <UndoContext.Provider value={undo}>{children}</UndoContext.Provider>
-    {dialog && <SetDialog key={dialog.kind} state={dialog} controller={controller} show={show} />}
+    {dialog?.kind === "saved"
+      ? <SavedAvatarPicker initialProject={dialog.project} avatars={avatars} close={() => show(null)}
+          onPrepared={async (id, cancelled) => {
+            if (cancelled) {
+              try {
+                await api.dismissAvatarSet(id);
+                done(id);
+              } catch (e) {
+                done(id, errorText(e));
+              }
+            } else {
+              prepared(id);
+            }
+            show(null);
+          }} />
+      : dialog && <SetDialog key={dialog.kind} state={dialog} controller={controller} show={show} />}
+    {draft && <AvatarSetReview key={draft.id} draft={draft} waiting={waiting} avatars={avatars} items={items}
+      save={selection => mutate(() => api.createAvatarSet(selection), false)}
+      onDone={done}
+      onFailure={checkFailure}
+    />}
   </Context.Provider>;
 }
 

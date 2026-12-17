@@ -1156,8 +1156,10 @@ export interface UnityProject {
   thumbnailSource?: "manual" | "unity" | "unity_manual" | null;
   /** 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは null */
   installedCount?: number | null;
-  /** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか */
+  /** Unity エディタ拡張の登録があるか。参照先の修復が必要な場合も true */
   bridgeInstalled?: boolean;
+  /** 同梱の Unity エディタ拡張の参照先が別の環境のままになっている */
+  bridgeNeedsRepair?: boolean;
 }
 
 export interface UnityProjectList {

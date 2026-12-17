@@ -1347,6 +1347,7 @@ mod tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         };
         let stamps = unity_index_store::project_stamps(root);
         ResolvedProject { project, stamps }

@@ -87,10 +87,13 @@ pub(crate) fn start(
     background_mode: bool,
     launch_at_login: bool,
 ) -> Result<(), String> {
-    if let Err(error) = sync_login_item(
-        app,
-        autostart_should_enable(background_mode, launch_at_login),
-    ) {
+    // 検証用の別名の実行ファイルを Windows のログイン項目に登録しない。
+    if !cfg!(all(debug_assertions, windows))
+        && let Err(error) = sync_login_item(
+            app,
+            autostart_should_enable(background_mode, launch_at_login),
+        )
+    {
         eprintln!("{error}");
     }
     let login_launch = launched_by_login_item(std::env::args());

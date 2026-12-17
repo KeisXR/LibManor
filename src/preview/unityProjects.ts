@@ -1,4 +1,6 @@
 import type { InstallVerdict, ItemView, PackageInstall, ProjectContents, ProjectProduct, UnityProject, UnityProjectList } from "../types";
+import type { AvatarSetDraft, SavedAvatar } from "../assetSetTypes";
+import { queueSavedAvatar } from "./assetSets";
 
 /** 見本の Unity プロジェクト。ALCOM の一覧を真似る。実在のフォルダは見ない。 */
 interface PreviewProject {
@@ -165,6 +167,19 @@ function find(id: unknown): PreviewProject {
   return project;
 }
 
+function savedAvatarSamples(project: PreviewProject, context: PreviewProjectContext) {
+  if (project.state !== "ok") throw new Error("プロジェクトのフォルダが見つかりません");
+  const avatarId = project.avatarIds[0] ?? (project.name === "Lime-Test" ? "lime" : null);
+  const name = (avatarId && context.avatarName(avatarId)) || project.name;
+  const avatars: SavedAvatar[] = project.kind === "world" ? [] : [
+    { key: "spring", name: name + " 春服", kind: "scene", source: "Assets/Scenes/着せ替え.unity", active: true },
+    { key: "winter", name: name + " 冬服", kind: "scene", source: "Assets/Scenes/着せ替え.unity", active: false },
+    { key: "photo", name: name + " 撮影用", kind: "scene", source: "Assets/Scenes/撮影.unity", active: true },
+    { key: "base", name, kind: "prefab", source: `Assets/Avatars/${name}.prefab`, active: true },
+  ];
+  return { avatars, avatarId };
+}
+
 /** 見本の Unity プロジェクトのコマンド。扱わないコマンドは `undefined`。 */
 export function previewUnityProjectDispatch(
   command: string,
@@ -174,6 +189,29 @@ export function previewUnityProjectDispatch(
   switch (command) {
     case "unity_projects":
       return { value: list(context) };
+    case "list_saved_avatars":
+      return { value: { avatars: savedAvatarSamples(find(args.projectId), context).avatars, warnings: [] } };
+    case "prepare_saved_avatar_set": {
+      const project = find(args.projectId);
+      const { avatars, avatarId } = savedAvatarSamples(project, context);
+      const saved = avatars.find(a => a.key === args.avatarKey);
+      if (!saved) throw new Error("アバターが見つかりません。読み直してください");
+      const bodyId = avatarId === "plum" ? "7770415" : avatarId === "lime" ? "4876459" : avatarId === "manuka" ? "5058077" : "";
+      const ids = [bodyId, "8800120", saved.kind === "scene" ? "8800101" : "8800111", "8800103"];
+      const draft: Omit<AvatarSetDraft, "id"> = {
+        name: saved.name, projectId: project.id, projectName: project.name, avatarId, savedSource: saved.source,
+        items: ids.flatMap(boothId => {
+          const product = boothId && context.productRef?.(boothId);
+          if (!product) return [];
+          const body = boothId === bodyId;
+          const selected = !body && boothId !== "8800103";
+          const reason = body ? "アバター本体" : selected ? "保存済みの素材が一致" : "非表示で切り替えを確認できず";
+          return [{ boothId, title: product.title, selected, body, reason, files: [], evidence: [saved.name] }];
+        }),
+        tools: [], warnings: [], unmatched: 0,
+      };
+      return { value: queueSavedAvatar(draft) };
+    }
     case "product_unity_projects": {
       // Rust の `projects_for_product` と同じ: 対応アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト。
       const boothId = String(args.boothId ?? "");

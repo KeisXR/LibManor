@@ -48,6 +48,7 @@ pub(crate) enum Route {
     /// 検査中・確認中の要求を、同じプロジェクトから中止する。
     Cancel,
     ImportResult,
+    AvatarSet,
     /// ライブラリ全体を探す（MCP の `search_library` と同じ規則）。このプロジェクトに入っているかを添える。
     Search,
     /// 商品の小さいサムネイル（PNG）。ほかの問い合わせを待たせないよう、受信口は別に答える。
@@ -75,6 +76,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/prepare" => Some(Route::Prepare),
         "/unity/cancel" => Some(Route::Cancel),
         "/unity/import-result" => Some(Route::ImportResult),
+        "/unity/avatar-set" => Some(Route::AvatarSet),
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
@@ -94,6 +96,7 @@ impl Route {
             Route::Prepare => "prepare",
             Route::Cancel => "cancel",
             Route::ImportResult => "import-result",
+            Route::AvatarSet => "avatar-set",
             Route::Search => "search",
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
@@ -200,27 +203,35 @@ const FILE_LIST: &str = ".vrclibman-files";
 
 fn bundled_package(app: &AppHandle) -> Option<std::path::PathBuf> {
     use tauri::Manager;
-    let bundled = app
-        .path()
+    // 開発中は、前回のビルドで展開された古いスクリプトを優先しない。
+    if cfg!(debug_assertions) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(PACKAGE_FOLDER)
+            .join(PACKAGE_NAME);
+        if source.join("package.json").is_file() {
+            return Some(source);
+        }
+    }
+    app.path()
         .resource_dir()
         .ok()
-        .map(|dir| dir.join(PACKAGE_FOLDER).join(PACKAGE_NAME));
-    if let Some(dir) = bundled.filter(|dir| dir.join("package.json").is_file()) {
-        return Some(dir);
-    }
-    // tauri dev ではリソースを写さないことがあるので、ソースのフォルダを使う。
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(PACKAGE_FOLDER)
-        .join(PACKAGE_NAME);
-    (cfg!(debug_assertions) && source.join("package.json").is_file()).then_some(source)
+        .map(|dir| dir.join(PACKAGE_FOLDER).join(PACKAGE_NAME))
+        .filter(|dir| dir.join("package.json").is_file())
 }
 
-/// ALCOM のユーザーパッケージに足すフォルダ（アプリのローカルデータの `unity-package/app.vrclibman.unity`）。
+/// 開発版と配布版の起動順で参照先のスクリプトが入れ替わらないように分ける。
+pub(crate) const DEV_PACKAGE_FOLDER: &str = "unity-package-dev";
+
 pub(crate) fn package_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
+    let folder = if cfg!(debug_assertions) {
+        DEV_PACKAGE_FOLDER
+    } else {
+        PACKAGE_FOLDER
+    };
     app.path()
         .app_local_data_dir()
-        .map(|dir| dir.join(PACKAGE_FOLDER).join(PACKAGE_NAME))
+        .map(|dir| dir.join(folder).join(PACKAGE_NAME))
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())
 }
 
@@ -233,20 +244,7 @@ pub(crate) fn package_version(dir: &Path) -> Option<String> {
     value.get("version")?.as_str().map(str::to_string)
 }
 
-/// `source` のパッケージを `target` へ写す。`package.json` を最後に置き換えるので、途中で失敗しても
-/// 新しい版を名乗らない。前回写したファイルのうち新しい版に無いものだけを消し、ほかのファイルには触れない。
-pub(crate) fn install_package(
-    source: &Path,
-    target: &Path,
-    license: Option<&Path>,
-) -> Result<(), String> {
-    use crate::extension_package::{safe_relative, write_replacing};
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-    if package_version(source).is_none() {
-        return Err("同梱したエディタ拡張の版を読めません".into());
-    }
-    std::fs::create_dir_all(target).map_err(|_| "エディタ拡張のフォルダを作れません")?;
+fn package_files(source: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(source)
         .follow_links(false)
@@ -270,6 +268,23 @@ pub(crate) fn install_package(
         }
     }
     files.sort();
+    Ok(files)
+}
+
+/// `package.json` を最後に置き換え、前回写したファイルのうち新しい版に無いものだけを消す。
+pub(crate) fn install_package(
+    source: &Path,
+    target: &Path,
+    license: Option<&Path>,
+) -> Result<(), String> {
+    use crate::extension_package::{safe_relative, write_replacing};
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    if package_version(source).is_none() {
+        return Err("同梱したエディタ拡張の版を読めません".into());
+    }
+    std::fs::create_dir_all(target).map_err(|_| "エディタ拡張のフォルダを作れません")?;
+    let mut files = package_files(source)?;
     let manifest = PathBuf::from("package.json");
     files.retain(|file| file != &manifest);
     let mut written = BTreeSet::new();
@@ -308,7 +323,37 @@ pub(crate) fn install_package(
     write_replacing(&list_path, format!("{}\n", list.join("\n")).as_bytes())
 }
 
-/// オンのとき、同梱した版を決まったフォルダへ用意する（版が違えば置き換える）。起動時と設定の変更時に呼ぶ。
+// 同じ版でも既存スクリプト・asmdef・meta の差し替えや削除を見逃さない。
+fn package_needs_update(source: &Path, target: &Path, version: &str) -> bool {
+    if package_version(target).as_deref() != Some(version) {
+        return true;
+    }
+    let Ok(files) = package_files(source) else {
+        return true;
+    };
+    let Ok(previous) = std::fs::read_to_string(target.join(FILE_LIST)) else {
+        return true;
+    };
+    if previous.lines().any(|file| {
+        file != "LICENSE"
+            && files
+                .binary_search(&std::path::PathBuf::from(file))
+                .is_err()
+    }) {
+        return true;
+    }
+    files.iter().any(|file| {
+        let dest = target.join(file);
+        let Ok(bytes) = std::fs::read(source.join(file)) else {
+            return true;
+        };
+        !std::fs::symlink_metadata(&dest)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+            || !std::fs::read(dest).is_ok_and(|copy| bytes == copy)
+    })
+}
+
+/// オンのとき、起動時と設定の変更時に同梱版を決まったフォルダへ用意する。
 /// オフにしてもフォルダは消さない（ALCOM が参照しているかもしれないため）。
 pub(crate) fn status(app: &AppHandle, on: bool, auto_thumb: bool) -> UnityBridgeStatus {
     let bundled = bundled_package(app);
@@ -329,7 +374,7 @@ pub(crate) fn status(app: &AppHandle, on: bool, auto_thumb: bool) -> UnityBridge
         let source =
             bundled.ok_or("同梱したエディタ拡張が見つかりません。アプリを入れ直してください")?;
         let target = package_dir(app)?;
-        if package_version(&target).as_deref() != Some(version.as_str()) {
+        if package_needs_update(&source, &target, &version) {
             let license = crate::extension_package::license_file(app);
             install_package(&source, &target, license.as_deref())?;
         }
@@ -414,10 +459,31 @@ pub(crate) fn add_to_project_manifest(
     project_dir: &Path,
     package_dir: &Path,
 ) -> Result<(), String> {
+    update_project_manifest(project_dir, package_dir, false)
+}
+
+/// 単体の修復だけに既存キーの置き換えを許す。確認後の VPM 変更や手動導入も再検査する。
+pub(crate) fn update_project_manifest(
+    project_dir: &Path,
+    package_dir: &Path,
+    repair: bool,
+) -> Result<(), String> {
     use std::io::{Read, Write};
     let packages_dir = project_dir.join("Packages");
     let manifest_path = packages_dir.join("manifest.json");
     let manifest_meta = checked_manifest(project_dir, &packages_dir, &manifest_path)?;
+    let protected = "VPM または手動で導入した Unity 拡張は置き換えられません";
+    if packages_dir.join(PACKAGE_NAME).try_exists().unwrap_or(true) {
+        return Err(protected.into());
+    }
+    match std::fs::read_to_string(packages_dir.join("vpm-manifest.json")) {
+        Ok(json) if crate::unity_projects::vpm_has_bridge(&json) == Some(false) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(json) if crate::unity_projects::vpm_has_bridge(&json) == Some(true) => {
+            return Err(protected.into());
+        }
+        _ => return Err("VPM の導入状況を確認できないため、参照を変更しませんでした".into()),
+    }
     if manifest_meta.len() > MAX_MANIFEST_BYTES {
         return Err("Packages/manifest.json が大きすぎるため、書き換えませんでした".into());
     }
@@ -446,15 +512,48 @@ pub(crate) fn add_to_project_manifest(
         );
     };
     let reference = manifest_file_reference(package_dir)?;
+    let previous = match (repair, deps.get(PACKAGE_NAME)) {
+        (false, None) => None,
+        (true, Some(Value::String(old)))
+            if crate::unity_projects::foreign_bridge_reference(
+                old,
+                crate::unity::Os::current(),
+            ) =>
+        {
+            Some(Value::String(old.clone()).to_string())
+        }
+        _ => return Err("Unity 拡張の参照が変わりました。一覧を更新して確認してください".into()),
+    };
     deps.insert(PACKAGE_NAME.to_string(), Value::String(reference));
-    let mut formatted = serde_json::to_string_pretty(&root)
-        .map_err(|_| "Packages/manifest.json を作れませんでした".to_string())?;
-    formatted.push('\n');
+    let formatted = if let Some(old) = previous {
+        // 他の依存関係の改行・空白や BOM もそのままにして参照だけを変える。
+        let replacement = root["dependencies"][PACKAGE_NAME].to_string();
+        let updated = text.replacen(&old, &replacement, 1);
+        if serde_json::from_str::<Value>(updated.trim_start_matches('\u{feff}'))
+            .ok()
+            .as_ref()
+            != Some(&root)
+        {
+            return Err("Unity 拡張の参照だけを安全に置き換えられませんでした".into());
+        }
+        updated
+    } else {
+        let mut formatted = serde_json::to_string_pretty(&root)
+            .map_err(|_| "Packages/manifest.json を作れませんでした".to_string())?;
+        formatted.push('\n');
+        formatted
+    };
     let mut temporary = tempfile::NamedTempFile::new_in(&packages_dir)
         .map_err(|_| "Packages/manifest.json に書き込めませんでした".to_string())?;
     temporary
         .write_all(formatted.as_bytes())
         .map_err(|_| "Packages/manifest.json に書き込めませんでした".to_string())?;
+    checked_manifest(project_dir, &packages_dir, &manifest_path)?;
+    if std::fs::read_to_string(&manifest_path).as_ref().ok() != Some(&text) {
+        return Err(
+            "操作中に Packages/manifest.json が変更されたため、書き込みを中止しました".into(),
+        );
+    }
     temporary
         .persist(&manifest_path)
         .map_err(|_| "Packages/manifest.json を置き換えられませんでした".to_string())?;
@@ -1321,6 +1420,13 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             reply["requestId"] = json!(body.request_id);
             Ok(reply)
         }
+        Route::AvatarSet => {
+            crate::avatar_set::receive(app, body, |folder| {
+                let p = find_project(app, folder)?;
+                Ok((p.id, p.name))
+            })?;
+            Ok(json!({"ok":true}))
+        }
         Route::ImportResult => {
             use tauri::Manager;
             #[derive(Deserialize)]
@@ -1473,6 +1579,8 @@ mod tests {
         assert_eq!(ok("/unity/inspect"), Ok(Route::Inspect));
         assert_eq!(ok("/unity/cancel"), Ok(Route::Cancel));
         assert_eq!(ok("/unity/import-result"), Ok(Route::ImportResult));
+        assert_eq!(ok("/unity/avatar-set"), Ok(Route::AvatarSet));
+        assert_eq!(Route::AvatarSet.body_limit(), BODY_LIMIT);
         assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
         assert_eq!(Route::Check.body_limit(), 256 * 1024);
         assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);
@@ -1849,9 +1957,22 @@ mod tests {
         assert_eq!(package_version(&target).as_deref(), Some("0.9.2"));
         assert!(target.join("LICENSE").is_file());
         assert!(target.join("Editor/Gone.cs").is_file());
+        assert!(!package_needs_update(&source, &target, "0.9.2"));
+        bundle("0.9.2", &[("Editor/AvatarSetTransfer.cs", "menu")]);
+        assert!(package_needs_update(&source, &target, "0.9.2"));
+        install_package(&source, &target, Some(&license)).unwrap();
+        assert!(target.join("Editor/AvatarSetTransfer.cs").is_file());
+        assert!(!package_needs_update(&source, &target, "0.9.2"));
+        // 同じ版・ファイル名・バイト数のまま変更しても更新する。
+        bundle("0.9.2", &[("Editor/A.cs", "new")]);
+        assert!(package_needs_update(&source, &target, "0.9.2"));
+        install_package(&source, &target, Some(&license)).unwrap();
+        assert_eq!(std::fs::read(target.join("Editor/A.cs")).unwrap(), b"new");
+        assert!(!package_needs_update(&source, &target, "0.9.2"));
         // 利用者が置いたファイルは消さず、前回写して新しい版に無いファイルだけを消す。
         std::fs::write(target.join("notes.txt"), "mine").unwrap();
         std::fs::remove_file(source.join("Editor/Gone.cs")).unwrap();
+        assert!(package_needs_update(&source, &target, "0.9.2"));
         bundle("0.9.3", &[("Editor/A.cs", "new")]);
         install_package(&source, &target, Some(&license)).unwrap();
         assert_eq!(package_version(&target).as_deref(), Some("0.9.3"));
@@ -1957,6 +2078,54 @@ mod tests {
             })
             .contains("どの版とも違う")
         );
+    }
+
+    #[test]
+    fn only_a_foreign_managed_reference_can_be_repaired_and_only_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let packages = project.join("Packages");
+        std::fs::create_dir(&packages).unwrap();
+        let manifest = packages.join("manifest.json");
+        let package = project.join("unity-package-dev").join(PACKAGE_NAME);
+        let mac = "file:/Users/kei/Library/Application Support/app.vrclibman.desktop/unity-package/app.vrclibman.unity";
+        let win = "file:C:/Users/kei/AppData/Local/app.vrclibman.desktop/unity-package-dev/app.vrclibman.unity";
+        let old = if cfg!(target_os = "macos") { win } else { mac };
+        let original = format!(
+            "\u{feff}{{\"dependencies\": {{\"other\": \"3.0.1\", \"{PACKAGE_NAME}\": \"{old}\"}}}}\r\n"
+        );
+        std::fs::write(&manifest, &original).unwrap();
+        assert!(add_to_project_manifest(project, &package).is_err());
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), original);
+        let vpm = packages.join("vpm-manifest.json");
+        for json in [
+            "{",
+            r#"{"dependencies":{"app.vrclibman.unity":{}},"locked":{}}"#,
+            r#"{"locked":{"app.vrclibman.unity":{}}}"#,
+        ] {
+            std::fs::write(&vpm, json).unwrap();
+            assert!(update_project_manifest(project, &package, true).is_err());
+        }
+        std::fs::remove_file(vpm).unwrap();
+        std::fs::create_dir(packages.join(PACKAGE_NAME)).unwrap();
+        assert!(update_project_manifest(project, &package, true).is_err());
+        std::fs::remove_dir(packages.join(PACKAGE_NAME)).unwrap();
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), original);
+        update_project_manifest(project, &package, true).unwrap();
+        let fixed = original.replace(old, &manifest_file_reference(&package).unwrap());
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), fixed);
+        for other in [
+            "file:../dev",
+            "file:/custom",
+            "https://example.test/pkg.git",
+            "1.2.3",
+        ] {
+            let manual = original.replace(old, other);
+            std::fs::write(&manifest, &manual).unwrap();
+            assert!(update_project_manifest(project, &package, true).is_err());
+            assert!(add_to_project_manifest(project, &package).is_err());
+            assert_eq!(std::fs::read_to_string(&manifest).unwrap(), manual);
+        }
     }
 
     #[test]
@@ -2119,6 +2288,7 @@ mod tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: true,
+            bridge_needs_repair: false,
         }
     }
 

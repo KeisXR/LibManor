@@ -86,6 +86,37 @@ fn db(state: &AppState) -> Result<MutexGuard<'_, rusqlite::Connection>, String> 
 use crate::progress::ProgressGuard;
 
 #[tauri::command(async)]
+pub(crate) fn pending_avatar_sets(
+    view: tauri::Webview,
+    inbox: State<'_, crate::avatar_set::Inbox>,
+) -> Result<Vec<crate::avatar_set::Draft>, String> {
+    main_view_only(&view)?;
+    inbox.pending()
+}
+
+#[tauri::command(async)]
+pub(crate) fn dismiss_avatar_set(
+    view: tauri::Webview,
+    inbox: State<'_, crate::avatar_set::Inbox>,
+    id: String,
+) -> Result<(), String> {
+    main_view_only(&view)?;
+    inbox.dismiss(&id)
+}
+
+#[tauri::command]
+pub(crate) async fn create_avatar_set(
+    view: tauri::Webview,
+    app: AppHandle,
+    selection: crate::avatar_set::Selection,
+) -> Result<db::asset_sets::Mutation, String> {
+    main_view_only(&view)?;
+    tauri::async_runtime::spawn_blocking(move || crate::avatar_set::create(&app, selection))
+        .await
+        .map_err(|_| "マイセットを保存できません".to_string())?
+}
+
+#[tauri::command(async)]
 pub fn list_asset_sets(
     view: tauri::Webview,
     state: State<'_, AppState>,
@@ -1291,6 +1322,33 @@ async fn unity_project_task<T: Send + 'static>(
 }
 
 #[tauri::command]
+pub(crate) async fn list_saved_avatars(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+) -> Result<crate::saved_avatar::Catalog, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        crate::saved_avatar::list(app, find_unity_project(app, &project_id)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_saved_avatar_set(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+    avatar_key: String,
+) -> Result<String, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        crate::saved_avatar::prepare(app, find_unity_project(app, &project_id)?, &avatar_key)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn unity_projects(
     app: AppHandle,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
@@ -1494,6 +1552,7 @@ pub async fn install_unity_bridge_to_project(
     view: tauri::Webview,
     app: AppHandle,
     projectId: String,
+    repair: Option<bool>,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
     require_main(&view)?;
     unity_project_task(app, move |app| {
@@ -1505,6 +1564,10 @@ pub async fn install_unity_bridge_to_project(
                 "このプロジェクトのフォルダが見つからないため、追加できません"
             };
             return Err(reason.into());
+        }
+        let repair = repair.unwrap_or(false);
+        if repair != project.bridge_needs_repair || (!repair && project.bridge_installed) {
+            return Err("Unity 拡張の状態が変わりました。一覧を更新して確認してください".into());
         }
         let directory = app
             .path()
@@ -1525,9 +1588,10 @@ pub async fn install_unity_bridge_to_project(
         if bridge.folder.is_empty() {
             return Err("同梱したエディタ拡張のフォルダを用意できませんでした".into());
         }
-        crate::unity_bridge::add_to_project_manifest(
+        crate::unity_bridge::update_project_manifest(
             std::path::Path::new(&project.path),
             std::path::Path::new(&bridge.folder),
+            repair,
         )?;
         unity_project_list_blocking(app)
     })
@@ -4466,6 +4530,7 @@ mod agent_project_tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         }
     }
 
@@ -4688,6 +4753,7 @@ mod package_check_tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         }
     }
 
@@ -4827,6 +4893,7 @@ mod settings_thread_tests {
             thumbnail_source: None,
             installed_count: None,
             bridge_installed: false,
+            bridge_needs_repair: false,
         };
         let instance = |window: &str, pid: u32, heading: &str, version: &str| {
             crate::unity_import::UnityInstance {

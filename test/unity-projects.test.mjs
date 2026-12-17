@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseHTML } from "linkedom";
 import { createServer } from "vite";
 
 async function withModules(paths, run) {
@@ -303,6 +304,7 @@ test("projects detect whether the VRCLibMan Unity bridge package is installed", 
     assert.equal(UNITY_BRIDGE_PACKAGE, "app.vrclibman.unity");
     assert.equal(hasUnityBridgePackage({ packages: [] }), false);
     assert.equal(hasUnityBridgePackage({ bridgeInstalled: true, packages: [] }), true);
+    assert.equal(hasUnityBridgePackage({ bridgeNeedsRepair: true, packages: [] }), true);
     assert.equal(
       hasUnityBridgePackage({ packages: [{ name: "app.vrclibman.unity", version: "0.9.3" }] }),
       true,
@@ -386,4 +388,108 @@ test("background sync progress reads only running unity-project-sync / unity-ind
       syncJob,
     );
   });
+});
+
+test("a moved Unity bridge is repaired only on individual confirmation, never through bulk installation", async () => {
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  window.location = new URL("http://localhost:1420/#/projects");
+  for (const key of ["window", "document", "location", "HTMLElement", "Event", "CustomEvent", "EventTarget"]) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: window[key] });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const moved = project({ bridgeInstalled: true, bridgeNeedsRepair: true });
+  const projects = [
+    moved,
+    project({ id: "other", name: "Other", packages: [{ name: "app.vrclibman.unity", version: "1.0.0" }] }),
+    project({ id: "new1", name: "New One" }),
+    project({ id: "new2", name: "New Two" }),
+  ];
+  const list = { projects, alcomFound: true, alcomPath: "" };
+  const requests = [];
+  const prompts = [];
+  const notices = [];
+  const errors = [];
+  const shell = { notify: (msg) => notices.push(msg), fail: (msg) => errors.push(msg) };
+  let allow = false;
+  let failRepair = true;
+  window.confirm = async (msg) => {
+    prompts.push(msg);
+    return allow;
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: () => 1,
+    async invoke(command, args) {
+      switch (command) {
+        case "plugin:event|listen":
+        case "plugin:event|unlisten": return 1;
+        case "get_settings":
+        case "update_settings": return {};
+        case "unity_projects": return list;
+        case "list_avatars": return [];
+        case "unity_project_contents": return { scannedAt: 1, complete: true, products: [] };
+        case "unity_project_suggestions": return { items: [] };
+        case "install_unity_bridge_to_project":
+          requests.push(args);
+          if (args.repair && failRepair) throw new Error("参照先が変更されています");
+          return {
+            ...list,
+            projects: projects.map((p) => p.id === args.projectId ? { ...p, bridgeInstalled: true, bridgeNeedsRepair: false } : p),
+          };
+        default: throw new Error(command);
+      }
+    },
+  };
+  await withModules(
+    ["/src/App.tsx", "/src/pages/ProjectsPage.tsx", "/src/pages/ProjectDetailPage.tsx"],
+    async ({ ShellProvider }, { ProjectsPage }, { ProjectDetailPage }) => {
+      const root = createRoot(document.getElementById("root"));
+      const show = (page) => act(async () => root.render(createElement(ShellProvider, { value: shell }, page)));
+      const button = (label) => [...document.querySelectorAll("button")].find((el) => el.textContent === label);
+      const click = (el) => act(async () => el.click());
+      const label = "Unity 拡張の参照を修復";
+      try {
+        await show(createElement(ProjectsPage));
+        assert.equal(document.querySelectorAll(".project-row .badge.attention").length, 1);
+        assert.deepEqual([...document.querySelectorAll(".project-bridge-select option")].map((el) => el.value), ["new1", "new2"]);
+        assert.ok(button("すべてに追加（2 件）"));
+        await click(button("カード"));
+        assert.equal(document.querySelectorAll(".project-card .badge.attention").length, 1);
+        await click(document.querySelector('[aria-label="Other の操作"]'));
+        assert.ok(!button(label) && !button("Unity エディタ拡張を追加"));
+        await click(document.querySelector('[aria-label="Plum-Main の操作"]'));
+        await click(button(label));
+        assert.equal(requests.length, 0);
+        assert.match(prompts[0], /Plum-Main.*Packages\/manifest\.json.*参照先だけをこの PC/);
+        assert.match(prompts[0], /「Unity の中から使う」をオン/);
+        assert.match(prompts[0], /別の PC.*再設定/);
+
+        await show(createElement(ProjectDetailPage, { id: moved.id }));
+        assert.match(document.querySelector(".project-bridge-banner").textContent, /別の環境/);
+        assert.ok(!button("このプロジェクトに追加"));
+        await click(button(label));
+        assert.deepEqual(requests, []);
+        allow = true;
+        await click(button(label));
+        assert.equal(prompts[2], prompts[0]);
+        assert.deepEqual(requests, [{ projectId: moved.id, repair: true }]);
+        assert.deepEqual(errors, ["参照先が変更されています"]);
+        assert.deepEqual(notices, []);
+        assert.equal(button(label).disabled, false);
+        failRepair = false;
+        await click(button(label));
+        assert.deepEqual(requests[1], { projectId: moved.id, repair: true });
+        assert.match(notices[0], /参照を修復しました/);
+        assert.equal(document.querySelector(".project-bridge-banner"), null);
+        await show(createElement(ProjectDetailPage, { id: "new1" }));
+        await click(button("このプロジェクトに追加"));
+        assert.deepEqual(requests[2], { projectId: "new1" });
+        assert.equal(errors.length, 1);
+      } finally {
+        await act(async () => root.unmount());
+      }
+    },
+  );
 });
