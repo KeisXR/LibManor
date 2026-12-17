@@ -111,6 +111,15 @@ fn is_package_name(name: &str) -> bool {
 
 /// 受け付けるのは、ライブラリかリモートライブラリの中にある対応形式のファイルだけ。
 pub(crate) fn allowed_source(raw: &str, library: &str, remote: &str) -> Result<PathBuf, String> {
+    allowed_source_location(raw, library, remote).map(|(path, _)| path)
+}
+
+/// 実ファイルと、許可判定に使った解決済みのローカルルートに属するかを返す。
+pub(crate) fn allowed_source_location(
+    raw: &str,
+    library: &str,
+    remote: &str,
+) -> Result<(PathBuf, bool), String> {
     if raw.trim().is_empty() {
         return Err(NOT_PACKAGE.into());
     }
@@ -128,15 +137,12 @@ pub(crate) fn allowed_source(raw: &str, library: &str, remote: &str) -> Result<P
     if !resolved.is_file() {
         return Err(NOT_PACKAGE.into());
     }
-    let roots = [optional_root(library), optional_root(remote)];
-    if !roots
-        .iter()
-        .flatten()
-        .any(|root| resolved.starts_with(root) && resolved != *root)
-    {
+    let contains = |root: PathBuf| resolved.starts_with(&root) && resolved != root;
+    let local = optional_root(library).is_some_and(contains);
+    if !local && !optional_root(remote).is_some_and(contains) {
         return Err(OUTSIDE.into());
     }
-    Ok(resolved)
+    Ok((resolved, local))
 }
 
 fn last_part(entry: &str) -> &str {

@@ -287,8 +287,8 @@ fn collect_product_files(
             }
             return;
         }
-        match unity_import::allowed_source(trimmed, library, remote) {
-            Ok(resolved) => {
+        match unity_import::allowed_source_location(trimmed, library, remote) {
+            Ok((resolved, in_library)) => {
                 let key = path_key(&resolved.display().to_string());
                 if seen_paths.insert(key) {
                     let name = {
@@ -299,8 +299,6 @@ fn collect_product_files(
                             n
                         }
                     };
-                    let in_library =
-                        unity_index_jobs::inside(&resolved.display().to_string(), library);
                     let name_k = filename_key(&name);
                     if in_library {
                         local_names.insert(name_k.clone());
@@ -2031,7 +2029,9 @@ mod tests {
         fs::create_dir_all(&lib).unwrap();
         fs::create_dir_all(&remote).unwrap();
 
-        let mut conn = open_test_db(&lib, Some(&remote));
+        // CI の一時フォルダと同様、設定パスと実ファイルの正規化後のパスが異なる場合。
+        let alias = lib.join("..").join(lib.file_name().unwrap());
+        let mut conn = open_test_db(&alias, Some(&remote));
         insert_product(&conn, "4001", "同期済み衣装");
         let local_copy = lib.join("4001").join("Same.unitypackage");
         let remote_copy = remote.join("4001").join("Same.unitypackage");
