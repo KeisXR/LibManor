@@ -8,6 +8,7 @@ mod graph;
 mod tests;
 mod text;
 
+use crate::avatar_portrait::{self, Portrait};
 use crate::avatar_set_match::{Observation, ToolObservation};
 use crate::progress::ProgressGuard;
 use crate::unity_projects::UnityProject;
@@ -37,6 +38,8 @@ struct Avatar {
     source: String,
     kind: &'static str,
     active: bool,
+    #[serde(flatten)]
+    portrait: Option<Portrait>,
 }
 pub(crate) struct Evidence {
     pub name: String,
@@ -64,13 +67,27 @@ pub(crate) fn list(app: &AppHandle, project: UnityProject) -> Result<Catalog, St
     let _lock = SCAN.lock().map_err(|_| SCAN_FAILED)?;
     let guard = ProgressGuard::new(app.clone(), "saved-avatar-list");
     let assets = scan(&project, &guard)?;
-    let catalog = discover(&assets, &project.id, |i, total| {
+    let mut catalog = discover(&assets, &project.id, |i, total| {
         guard.update(
             i,
             total,
             format!("シーン・Prefab からアバターを探しています（{i} / {total}）"),
         );
     });
+    if avatar_portrait::populate(
+        app,
+        &project.id,
+        catalog
+            .avatars
+            .iter_mut()
+            .filter_map(|a| a.portrait.as_mut()),
+    )
+    .is_err()
+    {
+        catalog.warnings.push(
+            "一部のアバター画像を読み込めませんでした。商品の確認は引き続き行えます。".into(),
+        );
+    }
     guard.done_with(
         catalog.avatars.len() as u32,
         format!(
@@ -94,6 +111,14 @@ fn evidence(app: &AppHandle, project: &UnityProject, key: &str) -> Result<Eviden
     })?;
     guard.done_with(1, "アバターの構成を確認しました");
     Ok(data)
+}
+pub(crate) fn inspect(
+    app: &AppHandle,
+    project: UnityProject,
+    key: &str,
+) -> Result<crate::avatar_set::Draft, String> {
+    let evidence = evidence(app, &project, key)?;
+    crate::avatar_set::inspect_saved(app, (project.id, project.name), evidence)
 }
 pub(crate) fn prepare(app: &AppHandle, project: UnityProject, key: &str) -> Result<String, String> {
     let evidence = evidence(app, &project, key)?;
@@ -170,6 +195,7 @@ fn choices(g: &Graph, project: &str, source: &str) -> Vec<(usize, Avatar)> {
                 source: source.into(),
                 kind: if is_scene(source) { "scene" } else { "prefab" },
                 active,
+                portrait: Portrait::new(project, source, node.local_id),
             },
         ));
         if roots.len() >= 1024 {
@@ -177,8 +203,24 @@ fn choices(g: &Graph, project: &str, source: &str) -> Vec<(usize, Avatar)> {
         }
     }
     // Siblings with the same name remain separate choices.
+    let mut ids = std::collections::HashSet::new();
+    let mut collisions = std::collections::HashSet::new();
+    for (_, a) in &roots {
+        if let Some(p) = &a.portrait
+            && !ids.insert(p.portrait_id.clone())
+        {
+            collisions.insert(p.portrait_id.clone());
+        }
+    }
     let mut names = std::collections::HashMap::new();
     for (_, avatar) in &mut roots {
+        if avatar
+            .portrait
+            .as_ref()
+            .is_some_and(|p| collisions.contains(&p.portrait_id))
+        {
+            avatar.portrait = None;
+        }
         let n = names.entry(avatar.name.clone()).or_insert(0);
         *n += 1;
         if *n > 1 {

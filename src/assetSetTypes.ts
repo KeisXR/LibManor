@@ -5,7 +5,13 @@ export type SetFolder = { id: string; name: string; parentId: string | null; pen
 export type SetTool = {
   kind: string; name: string; relation: "both" | "target" | "output"; boothId: string | null;
 };
-export type SavedAvatar = {
+export type AvatarPortrait = {
+  portraitId: string;
+  portraitPath: string | null;
+  portraitManual: boolean;
+  portraitOnline: boolean;
+};
+export type SavedAvatar = Partial<AvatarPortrait> & {
   key: string; name: string; source: string; kind: "scene" | "prefab"; active: boolean;
 };
 export type SavedAvatarList = { avatars: SavedAvatar[]; warnings: string[] };

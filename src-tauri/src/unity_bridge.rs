@@ -49,6 +49,8 @@ pub(crate) enum Route {
     Cancel,
     ImportResult,
     AvatarSet,
+    AvatarPortraits,
+    AvatarPortrait,
     /// ライブラリ全体を探す（MCP の `search_library` と同じ規則）。このプロジェクトに入っているかを添える。
     Search,
     /// 商品の小さいサムネイル（PNG）。ほかの問い合わせを待たせないよう、受信口は別に答える。
@@ -77,6 +79,8 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/cancel" => Some(Route::Cancel),
         "/unity/import-result" => Some(Route::ImportResult),
         "/unity/avatar-set" => Some(Route::AvatarSet),
+        "/unity/avatar-portraits" => Some(Route::AvatarPortraits),
+        "/unity/avatar-portrait" => Some(Route::AvatarPortrait),
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
@@ -97,6 +101,8 @@ impl Route {
             Route::Cancel => "cancel",
             Route::ImportResult => "import-result",
             Route::AvatarSet => "avatar-set",
+            Route::AvatarPortraits => "avatar-portraits",
+            Route::AvatarPortrait => "avatar-portrait",
             Route::Search => "search",
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
@@ -106,8 +112,8 @@ impl Route {
 
     pub(crate) fn body_limit(self) -> usize {
         match self {
-            Route::ProjectThumb => PROJECT_THUMB_BODY_LIMIT,
-            Route::Check | Route::Inspect => PACKAGE_BODY_LIMIT,
+            Route::ProjectThumb | Route::AvatarPortrait => PROJECT_THUMB_BODY_LIMIT,
+            Route::Check | Route::Inspect | Route::AvatarPortraits => PACKAGE_BODY_LIMIT,
             _ => BODY_LIMIT,
         }
     }
@@ -1420,6 +1426,26 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             reply["requestId"] = json!(body.request_id);
             Ok(reply)
         }
+        Route::AvatarPortraits => {
+            let body: crate::avatar_portrait::Query = serde_json::from_str(body)
+                .map_err(|_| bad_request("撮影するアバターの情報を読み取れません"))?;
+            let id = crate::unity_projects::project_id(&body.project, crate::unity::Os::current());
+            if body.project.trim().is_empty()
+                || !crate::commands::registered_portrait_project(app, &id).map_err(internal)?
+            {
+                return Err((404, "登録済みの Unity プロジェクトを開いてください".into()));
+            }
+            let capture = crate::avatar_portrait::query(app, &id, &body.avatars)
+                .map_err(|msg| bad_request(&msg))?;
+            Ok(json!({"capture": capture}))
+        }
+        Route::AvatarPortrait => {
+            let body: crate::avatar_portrait::Photo = serde_json::from_str(body)
+                .map_err(|_| bad_request("アバターの画像を読み取れません"))?;
+            let id = crate::unity_projects::project_id(&body.project, crate::unity::Os::current());
+            crate::avatar_portrait::receive(app, &id, body).map_err(|msg| bad_request(&msg))?;
+            Ok(json!({"ok":true}))
+        }
         Route::AvatarSet => {
             crate::avatar_set::receive(app, body, |folder| {
                 let p = find_project(app, folder)?;
@@ -1580,6 +1606,10 @@ mod tests {
         assert_eq!(ok("/unity/cancel"), Ok(Route::Cancel));
         assert_eq!(ok("/unity/import-result"), Ok(Route::ImportResult));
         assert_eq!(ok("/unity/avatar-set"), Ok(Route::AvatarSet));
+        assert_eq!(ok("/unity/avatar-portraits"), Ok(Route::AvatarPortraits));
+        assert_eq!(ok("/unity/avatar-portrait"), Ok(Route::AvatarPortrait));
+        assert_eq!(Route::AvatarPortrait.body_limit(), PROJECT_THUMB_BODY_LIMIT);
+        assert_eq!(Route::AvatarPortraits.body_limit(), PACKAGE_BODY_LIMIT);
         assert_eq!(Route::AvatarSet.body_limit(), BODY_LIMIT);
         assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
         assert_eq!(Route::Check.body_limit(), 256 * 1024);

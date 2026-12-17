@@ -44,8 +44,8 @@ pub(crate) fn keeps_current(current: Option<&str>, incoming: &str, overwrite: bo
 }
 
 pub(crate) struct Prepared {
-    bytes: Vec<u8>,
-    extension: &'static str,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) extension: &'static str,
 }
 
 #[derive(Debug, PartialEq, Eq)]

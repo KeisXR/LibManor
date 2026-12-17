@@ -82,11 +82,12 @@ def prepare_project(root):
         built.extractall(package)
     # Compile the test alongside the internal editor types, only in this throwaway copy.
     tests = build_vpm.ROOT / "test/unity"
-    for source in ("BridgeTests.cs", "AvatarSetTests.cs"):
+    for source in ("BridgeTests.cs", "AvatarSetTests.cs", "AvatarPortraitTests.cs"):
         shutil.copyfile(tests / source, package / "Editor" / source)
     (project / "Assets").mkdir()
     # Serialized stand-ins for optional avatar packages. No dependencies on the user's project.
     shutil.copytree(tests / "AvatarFixtures", project / "Assets/AvatarFixtures")
+    shutil.copytree(tests / "PortraitFixtures", project / "Assets/PortraitFixtures")
     (project / "ProjectSettings").mkdir()
     (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n")
     modules = {"com.unity.modules." + name: "1.0.0" for name in ("animation", "imageconversion", "imgui", "jsonserialize")}
@@ -104,7 +105,7 @@ def print_failures(lines):
             print(line)
 
 
-def check(editor, verbose=False):
+def check(editor, verbose=False, graphics=False):
     with temporary_project() as root:
         project = prepare_project(root)
         env = {**os.environ, "VRCLIBMAN_IDENTIFIER": "app.vrclibman.bridge.test"}
@@ -141,10 +142,27 @@ def check(editor, verbose=False):
             raise SystemExit(f"Unity bridge checks failed (exit {result.returncode})")
         print(passed[-1])
 
+        # Isolate the rendered scene from the import/reload fixtures. CI can
+        # still check identifiers, framing and scheduling without a GPU.
+        photo_log = root / "Portraits.log"
+        result = subprocess.run(
+            [editor, "-batchmode", *([] if graphics else ["-nographics"]), "-projectPath", project,
+             "-executeMethod", "VRCLibMan.Editor.AvatarPortraitTests.Run", "-logFile", photo_log],
+            env=env,
+            timeout=240,
+        )
+        lines = photo_log.read_text(encoding="utf-8", errors="replace").splitlines() if photo_log.exists() else []
+        passed = [line for line in lines if line.startswith("VRCLibMan avatar portrait checks passed")]
+        if result.returncode or not passed or (graphics and "graphics=True" not in passed[-1]):
+            print_failures(lines)
+            raise SystemExit(f"Unity portrait checks failed (exit {result.returncode})")
+        print(passed[-1])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("editor", type=Path, help="Unity 2022.3 executable")
     parser.add_argument("--verbose", action="store_true", help="Print phase diagnostic logs")
+    parser.add_argument("--graphics", action="store_true", help="Require GPU portrait rendering and pixel checks")
     args = parser.parse_args()
-    check(args.editor.resolve(strict=True), verbose=args.verbose)
+    check(args.editor.resolve(strict=True), verbose=args.verbose, graphics=args.graphics)

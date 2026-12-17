@@ -1278,6 +1278,51 @@ pub(crate) fn unity_project_list_blocking(
     })
 }
 
+/// The portrait heartbeat must not inspect every project's files or enumerate
+/// running Unity windows. Use the same registration rules as the full list.
+pub(crate) fn registered_portrait_project(app: &AppHandle, id: &str) -> Result<bool, String> {
+    use crate::unity_projects as projects;
+    if !projects::valid_project_id(id) {
+        return Ok(false);
+    }
+    let (stored, links) = {
+        let state = app.state::<AppState>();
+        let connection = db(&state)?;
+        (
+            db::stored_unity_projects(&connection)?,
+            db::unity_project_links(&connection)?,
+        )
+    };
+    let os = crate::unity::Os::current();
+    let input = projects::ListInput {
+        alcom: None,
+        stored: &stored,
+        links: &links,
+        editors: &[],
+        running: None,
+        os,
+    };
+    if projects::candidates(&input)
+        .iter()
+        .any(|(key, _, _)| key == id)
+    {
+        return Ok(true);
+    }
+    let Some(path) = projects::Sources::for_current_os().alcom_settings else {
+        return Ok(false);
+    };
+    let paths = crate::library_files::wait_for(projects::READ_TIMEOUT, move || {
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|data| projects::parse_user_projects(&data))
+    })
+    .flatten()
+    .unwrap_or_default();
+    Ok(paths
+        .iter()
+        .any(|path| projects::project_id(path, os) == id))
+}
+
 fn find_unity_project(
     app: &AppHandle,
     project_id: &str,
@@ -1330,6 +1375,64 @@ pub(crate) async fn list_saved_avatars(
     require_main(&view)?;
     unity_project_task(app, move |app| {
         crate::saved_avatar::list(app, find_unity_project(app, &project_id)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn inspect_saved_avatar(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+    avatar_key: String,
+) -> Result<crate::avatar_set::Draft, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        crate::saved_avatar::inspect(app, find_unity_project(app, &project_id)?, &avatar_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn avatar_portraits(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+    portrait_ids: Vec<String>,
+) -> Result<Vec<crate::avatar_portrait::Portrait>, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        crate::avatar_portrait::list(app, &project_id, portrait_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_avatar_portrait(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+    portrait_id: String,
+    source_path: Option<String>,
+) -> Result<crate::avatar_portrait::Portrait, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        let project = find_unity_project(app, &project_id)?;
+        crate::avatar_portrait::manual(app, &project.id, portrait_id, source_path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn request_avatar_portrait(
+    app: AppHandle,
+    view: tauri::Webview,
+    project_id: String,
+    portrait_id: String,
+) -> Result<(), String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        crate::avatar_portrait::request(app, &project_id, &portrait_id)
     })
     .await
 }
@@ -1427,6 +1530,7 @@ pub async fn remove_unity_project(
             db::forget_unity_project(&connection, &project.id)?;
             crate::project_thumb::remove_files(&state.project_thumbs_dir, &project.id);
         }
+        crate::avatar_portrait::forget(app, &project.id);
         unity_project_list_blocking(app)
     })
     .await

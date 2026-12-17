@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salt-Origin · プロジェクト詳細の試作</title>
+<style>
+:root{
+ --ink:var(--foreground,#1c1d22); --sub:var(--muted-foreground,#666a75);
+ --paper:var(--card,#fff); --pop:var(--popover,var(--paper)); --dull:var(--secondary,#f4f4f6);
+ --line:var(--border,#e5e5ea); --hover:color-mix(in srgb,var(--ink) 5%,transparent);
+ --stroke:color-mix(in srgb,var(--ink) 18%,var(--paper)); --main:var(--ink);
+ --mark:color-mix(in srgb,var(--destructive,#a6361f) 65%,var(--warning,#a6361f)); --yes:var(--success,#247554); --warn:var(--warning,#88570a);
+ --round:var(--radius,10px); --sprite:url("asset-sets-sample.jpg"); --gap:12px;
+ font:14px/1.5 -apple-system,system-ui,"Segoe UI Variable","Yu Gothic UI","Hiragino Sans","Noto Sans JP",Meiryo,sans-serif;
+ font-variant-numeric:tabular-nums;
+}
+@media(prefers-color-scheme:dark){
+ :root{color-scheme:dark;--ink:var(--foreground,#f1f1f3);--sub:var(--muted-foreground,#adaeb9);--paper:var(--card,#18181b);--dull:var(--secondary,#242429);--line:var(--border,#34343a);--mark:color-mix(in srgb,var(--destructive,#d97757) 60%,var(--warning,#d97757));--yes:var(--success,#82cea9);--warn:var(--warning,#e2b868)}
+}
+/* Standalone spacing */
+html:not([data-embedded]) { background:var(--paper) }
+html:not([data-embedded]) body { padding:clamp(12px,3vw,40px) }
+*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}body{color:var(--ink)}main{max-width:1190px;margin:auto}
+button,input,select{color:inherit;font:inherit}button,select{cursor:pointer}
+button{border:0;background:transparent;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-align:inherit;border-radius:6px;line-height:1.35}
+button:hover{background:var(--hover)}button:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+h1,h2,h3,b,strong{font-weight:600}h1{line-height:1.2;font-size:22px;letter-spacing:-.025em}
+h2{font-size:16px;line-height:1.5}h3{font-size:14px}small,.sub{color:var(--sub);font-size:12px;line-height:1.5}
+[hidden]{display:none!important}.line,.between,.actions,.btn,.file,.mini,.name,.tab,.search,.toggle,.note,.toggles{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}.actions{gap:7px;flex-wrap:wrap}.btn,.tab{font-size:13px;white-space:nowrap}
+.btn,.sq{border:1px solid var(--stroke);min-height:33px;padding:0 11px;font-weight:500;border-radius:7px}
+.sq{width:32px;padding:0;flex:none;border-color:transparent;min-height:31px}
+.btn:hover{background:var(--hover)}.primary{background:var(--main);color:var(--paper);border-color:transparent;font-weight:600}
+.primary:hover{background:color-mix(in srgb,var(--main) 88%,var(--paper))}
+.ico{width:16px;height:16px;flex:none;vertical-align:middle}.cut{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.art{display:block;flex:none;background-color:var(--dull);background-image:var(--sprite);background-size:400% 400%;background-position:var(--x) var(--y);border-radius:6px;aspect-ratio:1;width:var(--w,100%)}
+.head{gap:12px;margin:5px 0 19px;flex-wrap:wrap}
+.brand{gap:11px}.brand>.ico{width:30px;height:30px;stroke-width:1.45}
+.brand .sub{margin-top:3px;display:flex;gap:7px;align-items:center}.brand .sub .ico{width:13px;height:13px}
+.scopes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.scope{padding:9px;position:relative;gap:12px;border:1px solid var(--line);justify-content:flex-start;border-radius:var(--round);min-width:0}
+.scope .art,.stack{width:clamp(54px,8.9vw,84px);align-self:center;border-radius:7px}
+.stack{aspect-ratio:1;display:grid;place-items:center;flex:none;background:var(--dull)}
+.stack svg{width:46%;height:46%;stroke-width:1.4}
+.scope .caption{display:grid;gap:5px;min-width:0}.caption b{font-size:14px;overflow-wrap:anywhere}
+.scope[aria-pressed=true]{background:var(--hover);border-color:var(--stroke)}
+.scope[aria-pressed=true]::after,.tab[aria-pressed=true]::after{content:"";position:absolute;bottom:0;left:10px;right:10px;height:2px;border-radius:2px;background:var(--mark)}
+.scope[aria-pressed=true]::after{left:12px;right:12px;bottom:3px}
+.scope:hover{border-color:var(--stroke)}.scope small{text-wrap:pretty}
+#toolbar{margin:21px 0 12px;flex-wrap:wrap;gap:8px}.tab{font-size:14px;font-weight:500;padding:7px 9px 9px;color:var(--sub);position:relative;gap:6px}
+.tab[aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--hover)}
+.tab i,.quantity{font-size:12px;font-weight:500;color:var(--sub);font-style:normal}
+.search{gap:6px;border-radius:7px;padding:0 9px;height:32px;box-shadow:inset 0 0 0 1px var(--stroke);color:var(--sub)}
+.search:focus-within{box-shadow:inset 0 0 0 1.5px var(--mark)}
+.search input{color:var(--ink);background:none;outline:none;font-size:13px;border:0;padding:0;width:148px;min-width:0}
+.search input::placeholder{color:var(--sub)}
+.toggles{gap:2px;padding:2px;background:var(--dull);border-radius:7px;flex:none}
+.toggles button{height:28px;width:30px;color:var(--sub);border-radius:5px}
+.toggles button[aria-pressed=true]{color:var(--ink);background:var(--paper);box-shadow:inset 0 0 0 1px var(--stroke)}
+#tabs{gap:2px}#filters{flex-wrap:nowrap}#filters .ico{width:15px}
+#result{container-type:inline-size}.work{display:flex;gap:16px;align-items:flex-start}.catalog{flex:1;min-width:0}
+.cards{display:grid;gap:var(--gap);grid-template-columns:repeat(4,minmax(0,1fr))}
+.item{border:1px solid var(--line);border-radius:var(--round);min-width:0;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.item:hover{border-color:var(--stroke);background:var(--hover)}.item.chosen{border-color:var(--sub)}
+.open{display:block;min-width:0;text-align:left;width:100%;border-radius:0}
+.open:hover{background:transparent}.open:focus-visible{outline-offset:-2px}
+.open .art{border-radius:0}.item .name{gap:4px;justify-content:space-between;min-width:0;padding:10px 10px 0;line-height:1.45}
+.name b{font-size:14px;overflow-wrap:anywhere}.name .ico{width:14px;color:var(--sub);visibility:hidden}
+.item:hover .name .ico,.open:focus-visible .ico{visibility:visible}
+.owners{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:39px;padding:6px 9px 10px;margin-top:auto}
+.owner{padding:3px 5px;border-radius:5px;color:var(--ink);font-size:12px;background:var(--dull);min-height:22px;gap:4px}
+.owner:hover{background:color-mix(in srgb,var(--ink) 13%,var(--paper));text-decoration:underline}
+.owner .art{border-radius:50%}.maybe{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:5px;line-height:22px}.maybe svg{height:14px;width:14px}
+.item .shop{display:none}.mode-list{display:flex;flex-direction:column;gap:7px}
+.mode-list .item{flex-direction:row;align-items:center;gap:7px}.mode-list .open{display:flex;align-items:center;flex:1;gap:12px;padding:10px}
+.mode-list .art{width:54px;border-radius:6px}.mode-list .name{display:grid;gap:4px;padding:0;flex:1}.mode-list .name b{font-size:14px}
+.mode-list .shop{display:block}.mode-list .name .ico{display:none}
+.mode-list .owners{margin:0;padding:6px 10px;min-height:0;max-width:48%;justify-content:flex-end}
+.mode-list .owner{font-size:12px}.mode-list .owners .art{width:17px;border-radius:50%}
+.mode-list .open:hover{background:transparent}
+.foot{margin-top:15px;padding:10px 0;border-top:1px solid var(--line);font-size:12px;color:var(--sub);flex-wrap:wrap}
+.foot button,.textbtn{gap:5px;text-decoration:underline;text-underline-offset:3px;font-size:12px;padding:3px}
+.empty{padding:42px 6px;text-align:center;display:grid;justify-items:center;gap:12px}
+.note{font-size:12px;color:var(--sub);align-items:flex-start;margin:10px 0 14px}
+.note .ico{margin-top:1px}.tool{border:1px solid var(--line);border-radius:var(--round);padding:14px;display:flex;gap:14px;align-items:center}
+.tool .stack{width:48px}
+#panel{width:clamp(225px,29vw,285px);flex:none;margin-top:20px;border:1px solid var(--stroke);border-radius:var(--round);padding:14px;position:sticky;top:10px}
+.panelhead{display:flex;gap:4px;align-items:center;margin-bottom:12px}.panelhead b{margin-right:auto}
+.detail .art{max-width:260px;margin:auto;border-radius:8px}
+.detail h2{margin:13px 0 5px}.detail section{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.detail h3{margin-bottom:9px}.file{font-size:12px;overflow-wrap:anywhere}
+.jump{width:100%;justify-content:flex-start;padding:6px;gap:8px;font-size:13px}
+.jump .ico{margin-left:auto}.jump .art{margin:0;border-radius:5px}
+.dialog{background:var(--pop);color:var(--ink);border:1px solid var(--stroke);border-radius:var(--round);padding:16px;width:min(480px,calc(100% - 20px));max-height:calc(100% - 26px);overflow:auto;box-shadow:0 16px 55px #0003}
+.dialog::backdrop{background:color-mix(in srgb,var(--background,#15161b) 55%,transparent)}
+.dialog.preview{max-width:345px}.dialog .close{margin:-5px -6px -5px 0}.dialog h2{font-size:17px}
+.dialog .options{margin:14px 0;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.dialog .options .tab{font-size:13px}
+.field{display:grid;gap:6px;font-size:13px;font-weight:500;margin-bottom:12px}
+.field input,.field select{font-size:14px;background:var(--paper);border:1px solid var(--stroke);border-radius:6px;width:100%;min-width:0;height:35px;padding:4px 8px}
+.dialog .checks{display:grid;max-height:304px;overflow:auto;margin:0 -4px;padding:3px 4px;overscroll-behavior:contain}
+.check{display:flex;align-items:center;min-width:0;gap:9px;padding:6px 3px;cursor:pointer;font-size:13px}
+.check:hover{background:var(--hover);border-radius:6px}.check input,.toggle input{margin:0;width:15px;height:15px;flex:none;accent-color:var(--ink);cursor:pointer}
+.toggle{gap:6px;font-size:13px;cursor:pointer}
+.check .sub{margin-left:auto;flex:none}.check .warn{color:var(--warn)}
+.dialog footer{border-top:1px solid var(--line);margin-top:14px;padding-top:14px;display:flex;align-items:center;gap:7px;justify-content:flex-end;flex-wrap:wrap}
+.dialog footer small{margin-right:auto}.choices{display:grid;gap:8px;margin:12px 0}
+.choices button{gap:12px;justify-content:flex-start;padding:10px;border:1px solid var(--line);line-height:1.5}
+.choices button>.ico{margin-left:auto}.choices span.sub{display:block}
+.diff{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(86px,24%));align-items:center;font-size:13px;border-bottom:1px solid var(--line)}
+.diffHead{font-size:12px;font-weight:600;padding-bottom:9px;text-align:center}.diffHead>span{display:grid;justify-items:center;gap:5px}
+.diff>button{padding:7px 0;justify-content:start;text-align:left;gap:9px;font-weight:500;min-width:0}
+.diff>i{display:flex;justify-content:center;font-style:normal;color:var(--sub)}.diff>i.yes{color:var(--yes)}.yes svg{stroke-width:2.4}
+#toast{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:9px;flex-wrap:wrap;width:max-content;max-width:94%;border-radius:9px;padding:11px 14px;background:var(--pop);border:1px solid var(--stroke);box-shadow:0 5px 32px #0002;font-size:13px}
+#toast>.ico{color:var(--yes)}
+@container(max-width:630px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container(max-width:490px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.mode-list .item{display:block}.mode-list .owners{padding:0 8px 8px 76px;max-width:none;justify-content:flex-start}.mode-list .open{padding:8px}.mode-list .art{width:47px}.owners{padding:6px 7px 8px;gap:3px}.owner{font-size:11px}}
+@media(max-width:674px){
+ .head{margin-bottom:12px}.scopes{gap:7px}.scope{padding:8px 5px 12px;gap:7px;flex-direction:column;text-align:center;justify-content:flex-start}
+ .scope .art,.stack{width:55px}.scope .caption{gap:3px}.caption b{font-size:13px}.scope small{font-size:11px}.scope small .more{display:none}
+ #toolbar{margin-top:14px}#filters{flex:1}.search{flex:1;min-width:97px}.search input{width:100%}.tab{font-size:13px}
+ .brand>.ico{width:24px}.brand{gap:9px}.brand h1{font-size:19px}.brand .sub{font-size:11px}.diff{grid-template-columns:minmax(0,1fr) 58px 93px;font-size:12px}
+ .diffHead>span{font-size:11px}.diff .art{width:32px}.diff>button{gap:6px}.dialog{padding:13px}
+}
+@media(max-width:520px){.head .actions{width:100%;justify-content:flex-end}.head .actions .primary{flex:1}.head .actions .btn{font-size:12px}.diff{grid-template-columns:minmax(0,1fr) 51px 85px}.dialog footer small{width:100%}.btn{padding:0 9px}}
+@media(prefers-reduced-motion:no-preference){button,.item{transition:background-color .14s,border-color .14s}}
+.scopes[hidden]+.work #toolbar{margin-top:4px}
+.detail .file{color:var(--ink)}.detail .file svg{color:var(--sub)}
+.mode-list .owners .category{display:none}
+.scope small .more{white-space:nowrap}
+.maybe{line-height:1.5}
+.dialog h2,#toast span{overflow-wrap:anywhere}
+.check{cursor:auto}label.check{cursor:pointer}
+@container(max-width:518px){
+  .item .name{padding:8px 7px 0;align-items:flex-start}.name .ico{display:none}.name b{font-size:13px}
+  .mode-list .name{padding:0}.owner{font-size:11px}.mode-list .owners{gap:4px}
+}
+@media(min-width:680px) and (max-width:995px) {
+ .work:has(#panel:not([hidden])){gap:12px}
+ .work:has(#panel:not([hidden])) .cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .work:has(#panel:not([hidden])) .owners{padding:5px 6px 8px;gap:3px;min-height:35px}
+ .work:has(#panel:not([hidden])) .owner{font-size:11px;padding:2px 4px}
+ .work:has(#panel:not([hidden])) .name .ico{display:none}
+ .work:has(#panel:not([hidden])) .name b{font-size:13px}
+ .work:has(#panel:not([hidden])) #toolbar{gap:5px}
+ .work:has(#panel:not([hidden])) .search input{width:90px}
+ .work:has(#panel:not([hidden])) .tab{padding-inline:6px;font-size:13px}
+ #panel{padding:11px}
+}
+@media(max-width:380px){.scopes{gap:5px}.scope{padding-inline:3px}.caption b{font-size:12px}.head .actions{gap:5px}}
+</style>
+</head>
+<body>
+<main>
+  <header class="head between">
+    <div class="brand line"><span id="projectIcon"></span><div><h1>Salt-Origin</h1><div class="sub">Unity 2022.3.22f1 <span>·</span> salt.unity</div></div></div>
+    <div class="actions" id="actions"></div>
+  </header>
+  <nav class="scopes" id="scopes" aria-label="表示するアバター"></nav>
+  <div class="work">
+    <div class="catalog">
+      <div id="toolbar" class="between">
+        <div class="line" id="tabs"></div>
+        <div id="filters" class="line">
+          <label class="search"><span id="glass"></span><input id="query" type="search" placeholder="商品を検索" aria-label="商品を検索"></label>
+          <div class="toggles" id="view" aria-label="表示方法" role="group"></div>
+        </div>
+      </div>
+      <div id="result"></div>
+    </div>
+    <aside id="panel" aria-label="商品プレビュー" hidden></aside>
+  </div>
+  <div class="foot between"><span>保存済みのシーンから確認　·　サンプルデータ</span><button data-action="sets" id="mysets"></button></div>
+  <div id="toast" role="status" hidden></div>
+  <dialog class="dialog" id="dialog" aria-labelledby="modalTitle"></dialog>
+</main>
+<script>
+'use strict';
+const $=id=> document.getElementById(id);
+const icons = {
+  folder:'M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 11.5l3-1.7 3 1.7v3.3l-3 1.7-3-1.7Zm0 0 3 1.7 3-1.7m-3 1.7v3.3',
+  stack:'M2 7.5 12 2l10 5.5L12 13 2 7.5ZM2 12l10 5.5L22 12M2 16.5 12 22l10-5.5',
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  list:'M3 5h2M9 5h12M3 12h2M9 12h12M3 19h2M9 19h12',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  check:'M4 12l5 5L20 6', close:'M6 6l12 12M6 18 18 6',
+  compare:'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4ZM15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4ZM12 2v20',
+  right:'m9 5 7 7-7 7',left:'m15 5-7 7 7 7',back:'M20 12H4m7-7-7 7 7 7',
+  save:'M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4-7 4ZM9 10h6M12 7v6',
+  box:'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10m-4.5-17.5 9 5',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.5',
+  tool:'M21 6.8a6 6 0 0 1-7.8 7.9l-6.8 6.2a2.4 2.4 0 0 1-3.4-3.4l6.3-6.8a6 6 0 0 1 7.8-7.8l-4.2 4.2 3.9 3.9z',
+  minus:'M5 12h14',plus:'M5 12h14M12 5v14'
+};
+const icon=k=>`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]}"/></svg>`;
+const art=(n,w)=>`<span class="art" aria-hidden="true" style="--x:${(n%4)*100/3}%;--y:${Math.floor(n/4)*100/3}%;${w?'--w:'+w+'px':''}"></span>`;
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const sq=(action,label,glyph)=>`<button class="sq" data-action="${action}" title="${label}" aria-label="${label}">${icon(glyph)}</button>`;
+const avatars=[
+  {name:'プロジェクト全体'},
+  {name:'Salt',photo:0,tool:'FaceEmo'},
+  {name:'Salt_Unicycle',photo:4}
+];
+// 画像も商品の対応も説明用。導入済みと、シーンで実際に使っているものを分ける。
+const items=[
+  [8,'セーラーワンピース','衣装','Mer et Ciel','SailorDress_Salt_v1.2',[1]],
+  [11,'シフォンボブ','髪','cotton atelier','ChiffonBob_Salt_v2.0',[1,2]],
+  [10,'マリンベレー','帽子','Mer et Ciel','MarineBeret_v1.1',[1,2]],
+  [14,'雫のイヤリング','アクセサリー','lueur','DropEarrings_v1.0',[2]],
+  [13,'星空アイテクスチャ','瞳','夜空工房','StarEyes_Salt_v1.3',[1,2]],
+  [9,'サテンリボン','アクセサリー','lueur','SatinRibbon_v1.1',[1,2]],
+  [15,'レースアップブーツ','靴','Blanc','LaceBoots_Salt_v1.0',[2]],
+  [12,'レザーサッチェル','小物','fog atelier','Satchel_v2.1',[]]
+].map(([photo,name,genre,shop,file,who],id)=>({id,photo,name,genre,shop,file:file+'.unitypackage',who}));
+const forAvatar=a=>items.filter(it=>it.who.includes(a));
+let sets=[{name:'Salt おでかけ用',a:1,ids:[0,1,2,6,7],manual:[7],tool:false},
+          {name:'Salt_Unicycle 冬服',a:2,ids:[1,2,3,5,6],manual:[],tool:false}];
+let scope=0,tab='items',list=false,comparing=false,different=true,selected=null,prevFocus=null;
+const wide=matchMedia('(min-width: 680px)');
+const dialog=$('dialog');
+const normalize=s=>s.normalize('NFKC').toLowerCase().trim();
+const owners=it=>it.who.length?it.who.map(n=>`<button class="owner" data-action="scope-${n}" title="${avatars[n].name} の使用商品を表示">${list?art(avatars[n].photo,17):''}${avatars[n].name}</button>`).join(''):`<span class="maybe">${icon('info')}使用先未確認</span>`;
+const shown=()=>items.filter(it=>(!scope||it.who.includes(scope)) && (tab!=='unknown'||!it.who.length) && normalize($('query').value).split(/\s+/).every(t=>normalize([it.name,it.genre,it.shop,it.file,...it.who.map(n=>avatars[n].name)].join(' ')).includes(t)));
+function draw(){
+  $('actions').innerHTML=comparing?`<button class="btn" data-action="compare">${icon('back')}一覧に戻る</button>`:
+    `<button class="btn" data-action="compare">${icon('compare')}2体を比較</button>
+     <button class="btn primary" data-action="save">${icon('save')}マイセットに保存</button>`;
+  $('scopes').hidden=comparing;
+  $('scopes').innerHTML=avatars.map((a,i)=>`
+    <button class="scope" data-action="scope-${i}" aria-pressed="${i===scope}">
+      ${i?art(a.photo):`<span class="stack">${icon('stack')}</span>`}
+      <span class="caption"><b>${a.name}</b><small>${i?`使用商品 ${forAvatar(i).length}点${a.tool?'<span class="more"> · ツール1件</span>':''}`:`導入済み ${items.length}点`}</small></span>
+    </button>`).join('');
+  const tabs=[['items',scope?'使用商品':'入っている商品',scope?forAvatar(scope).length:items.length]];
+  if(!scope) tabs.push(['unknown','使用先未確認',items.filter(it=>!it.who.length).length]);
+  if(avatars[scope].tool) tabs.push(['tools','使用ツール',1]);
+  $('tabs').innerHTML=comparing?'<h2>使用商品の比較</h2>':tabs.map(([key,title,n])=>`<button class="tab" aria-pressed="${tab===key}" data-action="tab-${key}">${title} <i>${n}</i></button>`).join('');
+  $('filters').hidden=tab==='tools'||comparing;
+  if(!$('difference')){
+    $('toolbar').insertAdjacentHTML('beforeend',`<label id="difference" class="toggle"><input type="checkbox" id="onlyDiff" checked>違いだけ表示</label>`);
+    $('onlyDiff').onchange=e=>{different=e.target.checked;dismissPreview();drawResults()};
+  }
+  $('difference').hidden=!comparing;
+  $('view').innerHTML=['grid','list'].map((g,i)=>`<button title="${i?'リスト':'グリッド'}表示" aria-label="${i?'リスト':'グリッド'}表示" data-action="view-${i}" aria-pressed="${Boolean(i)===list}">${icon(g)}</button>`).join('');
+  $('mysets').innerHTML=icon('stack')+`マイセットを見る（${sets.length}）`;
+  drawResults();
+}
+function drawResults(){
+  const out=$('result');
+  if(comparing){
+    const rows=items.filter(p=>p.who.length&&(!different||p.who.length===1));
+    const count=items.filter(p=>p.who.length===2).length;
+    out.innerHTML=`<div class="diff diffHead"><small>共通 ${count}点　違い ${items.filter(p=>p.who.length===1).length}点</small>${avatars.slice(1).map(a=>`<span>${art(a.photo,42)}${a.name}</span>`).join('')}</div>
+    ${rows.map(p=>`<div class="diff"><button data-action="item-${p.id}">${art(p.photo,39)}${p.name}</button>${[1,2].map(i=>p.who.includes(i)?`<i class="yes" aria-label="使用">${icon('check')}</i>`:`<i aria-label="未検出">${icon('minus')}</i>`).join('')}</div>`).join('')}
+    <p class="note">${icon('info')}使用先を確認できた商品だけを比較しています。</p>`;
+    return;
+  }
+  if(tab==='tools'){
+    out.innerHTML=`<div class="tool"><span class="stack">${icon('tool')}</span><div><h3>FaceEmo</h3><div class="sub">表情の設定と生成先の両方が Salt に紐付いています。</div></div></div>
+      <p class="note">${icon('info')}使用ツールは商品と分けて記録し、一括Importには含めません。</p>`;
+    return;
+  }
+  const rows=shown();
+  out.innerHTML=(tab==='unknown'?`<p class="note">${icon('info')}保存済みのアバターから使用を確認できなかった商品です。実際には使われている場合があります。</p>`:'')+
+    (rows.length?`<div class="${list?'mode-list':'cards'}">${rows.map(it=>`
+      <article class="item ${selected===it.id?'chosen':''}">
+        <button class="open" data-action="item-${it.id}" aria-label="${it.name}をプレビュー">
+          ${art(it.photo)}<span class="name"><b>${it.name}</b><small class="shop">${it.genre}　·　${it.shop}</small>${icon('right')}</span>
+        </button>
+        <div class="owners">${scope?`<span class="sub category">${it.genre}</span>${it.who.length>1?`<button class="owner" data-action="item-${it.id}">2体で共通</button>`:''}`:owners(it)}</div>
+      </article>`).join('')}</div>`:
+    `<div class="empty">一致する商品はありません。<button class="btn" data-action="clear">検索をクリア</button></div>`);
+}
+function dismissPreview(){
+  if(dialog.open&&dialog.classList.contains('preview'))dialog.close();
+  $('panel').hidden=true;
+  selected=null;
+}
+function showScope(i){
+  if(dialog.open)dialog.close();
+  dismissPreview();comparing=false;scope=i;tab='items';$('query').value='';draw();
+}
+function modal(html,kind=''){
+  dialog.className='dialog '+kind;dialog.innerHTML=html;
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+}
+function modalHead(title){
+  return `<div class="between"><h2 id="modalTitle">${title}</h2>${sq('close','閉じる','close')}</div>`;
+}
+function preview(id){
+  const p=items[id];selected=id;
+  const body=`<div class="panelhead"><b ${wide.matches?'':'id="modalTitle"'}>プレビュー</b>
+    ${sq('previous','前の商品','left')}${sq('next','次の商品','right')}${sq('dismiss','プレビューを閉じる','close')}</div>
+    <div class="detail">${art(p.photo)}<h2>${p.name}</h2><p class="sub">${p.genre}　·　${p.shop}</p>
+    <section><h3>使用中のアバター</h3>${p.who.length?p.who.map(i=>`<button class="jump" data-action="scope-${i}">${art(avatars[i].photo,29)}${avatars[i].name}${icon('right')}</button>`).join(''):'<p class="sub">保存済みのシーンでは使用を確認できませんでした。</p>'}</section>
+    <section><h3>${p.who.length?'使用ファイル':'導入ファイル'}</h3><div class="file">${icon('box')}<span>${p.file.replace('.unitypackage','<wbr>.unitypackage')}</span></div></section></div>`;
+  if(wide.matches){
+    $('panel').innerHTML=body;$('panel').hidden=false;
+  }else modal(body,'preview');
+  drawResults();
+}
+function step(n){
+  const rows=comparing?items.filter(p=>p.who.length&&(!different||p.who.length===1)):shown();
+  if(rows.length)preview(rows[(rows.findIndex(p=>p.id===selected)+n+rows.length)%rows.length].id);
+}
+let picking=0,changeIndex=-1,undo=null;
+function pickAvatar(){
+  modal(modalHead('どのアバターから保存しますか？')+`<div class="choices">${avatars.slice(1).map((a,i)=>`<button data-action="pick-${i+1}">${art(a.photo,52)}<span><b>${a.name}</b><span class="sub">使用商品 ${forAvatar(i+1).length}点${a.tool?'　·　使用ツール 1件':''}</span></span>${icon('right')}</button>`).join('')}</div><small>この試作内でのみ保存できます。</small>`);
+}
+function saveForm(a,idx=-1){
+  picking=a;changeIndex=idx;
+  const updating=idx>=0,avatar=avatars[a],old=sets[idx],source=forAvatar(a);
+  const additions=source.filter(p=>!old?.ids.includes(p.id));
+  const missing=old?items.filter(p=>old.ids.includes(p.id)&&!old.manual.includes(p.id)&&!p.who.includes(a)):[];
+  const pickRow=(p,remove)=>`<label class="check"><input type="checkbox" value="${p.id}" data-change="${remove?'remove':'add'}" ${remove?'':'checked'}>${art(p.photo,33)}<span>${p.name}</span><span class="sub ${remove?'warn':''}">${remove?'外す候補':updating?'追加':p.genre}</span></label>`;
+  const tool=avatar.tool&&!old?.tool;
+  const same=!additions.length&&!missing.length&&!tool;
+  modal(modalHead(avatar.name+' をマイセットに保存')+
+    `<div class="options"><button class="tab" aria-pressed="${!updating}" data-action="new">新規セット</button><button class="tab" aria-pressed="${updating}" data-action="update">既存のセットに反映</button></div>
+    ${updating?`<label class="field">反映先<select id="dest">${sets.map((s,i)=>s.a===a?`<option value="${i}" ${i===idx?'selected':''}>${esc(s.name)}</option>`:'').join('')}</select></label>`:
+      `<label class="field">セット名<input type="text" maxlength="60" id="setName" value="${avatar.name}"></label>`}
+    ${same?'<p class="note">反映できる変更はありません。</p>':''}
+    <div class="checks">${additions.map(p=>pickRow(p,false)).join('')+missing.map(p=>pickRow(p,true)).join('')}
+    ${tool?`<label class="check"><input type="checkbox" id="tool" checked>${icon('tool')}FaceEmo <span class="sub">使用ツール</span></label>`:''}</div>
+    <p class="note">${icon('info')}${updating?'チェックした変更だけを反映します。手動で追加した商品はそのまま残ります。':'アバター本体は対象として記録します。商品には含めません。'}</p>
+    <footer><small>試作内のみ保存</small><button class="btn" data-action="close">キャンセル</button><button class="btn primary" data-action="commit" id="commit"></button></footer>`,'form');
+  if($('dest'))$('dest').onchange=e=>saveForm(a,Number(e.target.value));
+  refreshSave();
+}
+function getChange(){
+  const old=sets[changeIndex];
+  const ids=new Set(old?.ids||[]);
+  let n=0;
+  for(const box of dialog.querySelectorAll('[data-change]')){
+    if(!box.checked)continue;
+    if(box.dataset.change==='add')ids.add(+box.value);else ids.delete(+box.value);
+    n++;
+  }
+  if($('tool')?.checked)n++;
+  return {n,ids:[...ids],name:old?.name??$('setName').value.trim(),tool:!!(old?.tool||$('tool')?.checked)};
+}
+function refreshSave(){
+  const q=getChange(),add=changeIndex<0;
+  $('commit').textContent=add?q.ids.length+'商品で作成':q.n+'件を反映';
+  $('commit').disabled=!q.n||!q.ids.length||!q.name;
+}
+function commit(){
+  const q=getChange();
+  if(!q.n||!q.ids.length||!q.name)return;
+  undo=sets.slice();
+  const changed={name:q.name,a:picking,ids:q.ids,tool:q.tool,manual:sets[changeIndex]?.manual||[]};
+  if(changeIndex<0)sets.push(changed);else sets[changeIndex]=changed;
+  dialog.close();draw();
+  $('toast').innerHTML=`${icon('check')}<span>「${esc(q.name)}」を${changeIndex<0?'作成':'更新'}しました</span><button class="textbtn" data-action="sets">確認</button><button class="textbtn" data-action="undo">元に戻す</button>${sq('hide','閉じる','close')}`;
+  $('toast').hidden=false;
+}
+function showSets(){
+  modal(modalHead('マイセット')+`<div class="choices">${sets.map((s,i)=>`<button data-action="set-${i}">${art(avatars[s.a].photo,45)}<span class="cut"><b>${esc(s.name)}</b><span class="sub">${s.ids.length}商品${s.tool?'　·　使用ツール 1件':''}</span></span>${icon('right')}</button>`).join('')}</div><small>試作内での変更は、ページを読み直すとリセットされます。</small>`);
+}
+function showSet(idx){
+  const s=sets[idx];
+  modal(modalHead(esc(s.name))+`<p class="note">対象　${avatars[s.a].name}　·　${s.ids.length}商品</p>
+    <div class="checks">${s.ids.map(j=>`<div class="check">${art(items[j].photo,33)}${items[j].name}<span class="sub">${s.manual.includes(j)?'手動で追加':items[j].genre}</span></div>`).join('')}${s.tool?`<div class="check">${icon('tool')} FaceEmo <span class="sub">使用ツール</span></div>`:''}</div>
+    <footer><button class="btn" data-action="sets">一覧へ戻る</button><button class="btn primary" data-action="revise-${idx}">${avatars[s.a].name} から更新</button></footer>`);
+}
+function act(action){
+  const [key,arg]=action.split('-'),i=Number(arg);
+  switch(key){
+    case 'compare':dismissPreview();comparing=!comparing;draw();break;
+    case 'scope':showScope(i);break;
+    case 'tab':dismissPreview();tab=arg;$('query').value='';draw();break;
+    case 'clear':$('query').value='';drawResults();$('query').focus();break;
+    case 'view':list=!!i;draw();break;
+    case 'item':preview(i);break;
+    case 'next':step(1);break;
+    case 'previous':step(-1);break;
+    case 'dismiss':dismissPreview();drawResults();break;
+    case 'save':scope?saveForm(scope):pickAvatar();break;
+    case 'pick':saveForm(i);break;
+    case 'new':saveForm(picking);break;
+    case 'update':saveForm(picking,sets.findIndex(s=>s.a===picking));break;
+    case 'commit':commit();break;
+    case 'undo':if(undo)sets=undo;undo=null;draw();$('toast').hidden=true;break;
+    case 'hide':$('toast').hidden=true;break;
+    case 'sets':showSets();break;
+    case 'set':showSet(i);break;
+    case 'revise':saveForm(sets[i].a,i);break;
+    case 'close':dialog.close();break;
+  }
+}
+$('projectIcon').outerHTML=icon('folder');
+$('glass').outerHTML=icon('search');
+$('query').oninput=()=>{dismissPreview();drawResults()};
+dialog.oninput=()=>{if($('commit'))refreshSave()};
+document.addEventListener('click',e=>{
+  if(e.target===dialog){
+    const b=dialog.getBoundingClientRect();
+    if(e.clientY<b.top||e.clientY>b.bottom||e.clientX<b.left||e.clientX>b.right)dialog.close();
+    return;
+  }
+  const button=e.target.closest('button[data-action]');
+  if(!button||button.disabled)return;
+  if(!dialog.open)prevFocus=button.dataset.action;
+  const action=button.dataset.action;
+  act(action);
+  if(!e.detail && !button.isConnected){
+    const area=dialog.open?dialog:document;
+    const again=area.querySelector('[data-action="'+action+'"]');
+    (again||area.querySelector('input,select,button'))?.focus({preventScroll:true});
+  }
+});
+dialog.addEventListener('close',()=>{
+  if(dialog.open)return;
+  if(dialog.classList.contains('preview')){selected=null;drawResults()}
+  dialog.innerHTML='';
+  const b=document.querySelector('[data-action="'+prevFocus+'"]');
+  if(b)b.focus({preventScroll:true});
+});
+document.addEventListener('keydown',e=>{
+  if(selected===null||e.target.matches('input,select')||(dialog.open&&!dialog.classList.contains('preview')))return;
+  if(e.key==='Escape'&&!dialog.open)act('dismiss');
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();step(e.key==='ArrowRight'?1:-1)}
+});
+wide.addEventListener('change',()=>{
+  if(selected!==null && ((!wide.matches && !$('panel').hidden) || (wide.matches && dialog.open && dialog.classList.contains('preview')))){
+    dismissPreview();drawResults();
+  }
+});
+draw();
+</script>
+</body>
+</html>

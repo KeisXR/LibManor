@@ -1,5 +1,5 @@
 import type { InstallVerdict, ItemView, PackageInstall, ProjectContents, ProjectProduct, UnityProject, UnityProjectList } from "../types";
-import type { AvatarSetDraft, SavedAvatar } from "../assetSetTypes";
+import type { AvatarPortrait, AvatarSetDraft, SavedAvatar } from "../assetSetTypes";
 import { queueSavedAvatar } from "./assetSets";
 
 /** 見本の Unity プロジェクト。ALCOM の一覧を真似る。実在のフォルダは見ない。 */
@@ -177,6 +177,10 @@ function savedAvatarSamples(project: PreviewProject, context: PreviewProjectCont
     { key: "photo", name: name + " 撮影用", kind: "scene", source: "Assets/Scenes/撮影.unity", active: true },
     { key: "base", name, kind: "prefab", source: `Assets/Avatars/${name}.prefab`, active: true },
   ];
+  for (const avatar of avatars) {
+    avatar.portraitId = project.id + "-" + avatar.key;
+    avatar.portraitOnline = false;
+  }
   return { avatars, avatarId };
 }
 
@@ -191,6 +195,17 @@ export function previewUnityProjectDispatch(
       return { value: list(context) };
     case "list_saved_avatars":
       return { value: { avatars: savedAvatarSamples(find(args.projectId), context).avatars, warnings: [] } };
+    case "avatar_portraits": {
+      const { avatars } = savedAvatarSamples(find(args.projectId), context);
+      const rows: AvatarPortrait[] = avatars.flatMap(a =>
+        a.portraitId && Array.isArray(args.portraitIds) && args.portraitIds.includes(a.portraitId)
+          ? [{ portraitId: a.portraitId, portraitPath: null, portraitManual: false, portraitOnline: false }] : []);
+      return { value: rows };
+    }
+    case "set_avatar_portrait":
+    case "request_avatar_portrait":
+      throw new Error("撮影や画像の設定はデスクトップアプリで使えます");
+    case "inspect_saved_avatar":
     case "prepare_saved_avatar_set": {
       const project = find(args.projectId);
       const { avatars, avatarId } = savedAvatarSamples(project, context);
@@ -210,7 +225,7 @@ export function previewUnityProjectDispatch(
         }),
         tools: [], warnings: [], unmatched: 0,
       };
-      return { value: queueSavedAvatar(draft) };
+      return { value: command === "inspect_saved_avatar" ? { ...draft, id: "" } : queueSavedAvatar(draft) };
     }
     case "product_unity_projects": {
       // Rust の `projects_for_product` と同じ: 対応アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト。

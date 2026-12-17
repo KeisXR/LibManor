@@ -1,4 +1,4 @@
-import type { AssetSet, AvatarSetDraft, AvatarSetSelection, SavedAvatarList, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
+import type { AssetSet, AvatarPortrait, AvatarSetDraft, AvatarSetSelection, SavedAvatarList, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
 import { invoke } from "@tauri-apps/api/core";
 import { readWithTimeout } from "./ipcRecovery";
 import { createPanelReporter } from "./panelReporter";
@@ -376,6 +376,12 @@ export function onUnityProjectsChanged(onChange: () => void): () => void {
   };
 }
 
+export async function onAvatarPortraitChanged(onChange: (projectId: string, portraitId: string | null) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<[string, string | null]>("avatar-portrait-changed", event => onChange(...event.payload));
+}
+
 export function listenBoothFile(onStatus: (status: BoothFileStatus) => void): Promise<() => void> {
   if (!isTauri()) {
     return import("./preview/api").then((preview) => preview.listenPreviewBoothFile(onStatus));
@@ -398,6 +404,14 @@ export const api = {
   assetSets: () => call<AssetSet[]>("list_asset_sets"),
   pendingAvatarSets: () => call<AvatarSetDraft[]>("pending_avatar_sets"),
   listSavedAvatars: (projectId: string) => call<SavedAvatarList>("list_saved_avatars", { projectId }),
+  inspectSavedAvatar: (projectId: string, avatarKey: string) =>
+    call<AvatarSetDraft>("inspect_saved_avatar", { projectId, avatarKey }),
+  avatarPortraits: (projectId: string, portraitIds: string[]) =>
+    call<AvatarPortrait[]>("avatar_portraits", { projectId, portraitIds }),
+  setAvatarPortrait: (projectId: string, portraitId: string, sourcePath: string | null) =>
+    call<AvatarPortrait>("set_avatar_portrait", { projectId, portraitId, sourcePath }),
+  requestAvatarPortrait: (projectId: string, portraitId: string) =>
+    call<void>("request_avatar_portrait", { projectId, portraitId }),
   prepareSavedAvatarSet: (projectId: string, avatarKey: string) =>
     call<string>("prepare_saved_avatar_set", { projectId, avatarKey }),
   createAvatarSet: (selection: AvatarSetSelection) => call<SetMutation>("create_avatar_set", { selection }),

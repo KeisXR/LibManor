@@ -1,0 +1,117 @@
+/* 一覧とカードで同じ場所からプロジェクト全体の照合結果へ。 */
+.project-installed-link,
+.project-detail-nav .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-decoration: none;
+}
+
+.project-installed-link:hover,
+.project-detail-nav .tab:hover {
+  text-decoration: none;
+}
+
+.project-installed-link {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.project-row { flex-wrap: wrap; }
+.project-row .project-menu-wrap { margin-left: auto; }
+.project-card .project-menu-wrap { width: 100%; flex-wrap: wrap; }
+.project-card .project-installed-link { margin-right: auto; }
+
+.projects-bridge-options {
+  margin: 0 0 var(--space-4);
+  font-size: 13px;
+}
+.projects-bridge-options summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.projects-bridge-options[open] summary { margin-bottom: var(--space-2); }
+
+.project-detail {
+  container-type: inline-size;
+}
+
+.project-detail .page-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.project-detail .project-detail-thumb {
+  flex-basis: 80px;
+  width: 80px;
+}
+
+.project-detail-head-main h1 {
+  overflow-wrap: anywhere;
+}
+
+.project-detail-nav {
+  position: sticky;
+  top: var(--topbar-height, 0px);
+  z-index: 2;
+  padding-block: var(--space-2);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.main:has(> .topbar .right-panel-launcher) .project-detail-nav {
+  padding-right: 80px;
+}
+
+.project-detail-nav .tab { white-space: nowrap; }
+.project-detail-nav .project-roster-return {
+  gap: 0;
+  margin-right: auto;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.project-roster-return span {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-detail-nav .tab-count { font-weight: 400; }
+.project-detail .project-section { margin-top: var(--space-4); }
+.project-detail .project-scan-note { margin: 0; }
+
+.project-detail-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.project-detail-tools .project-section-filter {
+  flex: 1 1 220px;
+  margin: 0 auto 0 0;
+}
+
+.project-detail-tools .search { flex: 1; min-width: 120px; }
+.project-detail-tools + .project-products { margin-top: var(--space-3); }
+
+.project-management h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: var(--space-5) 0 var(--space-2);
+}
+
+.project-management .button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@container (max-width: 500px) {
+  .project-detail-nav .tab { padding-inline: var(--space-2); }
+  .main:has(> .topbar .right-panel-launcher) .project-detail-nav { padding-right: 0; position: static; }
+}
