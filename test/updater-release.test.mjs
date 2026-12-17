@@ -273,9 +273,9 @@ test("partial or mixed releases never produce a manifest", () => {
   );
 });
 
-// The build job holds the updater signing key and release write access. A tag or branch of
-// someone else's action can be moved to other code later; a commit cannot.
-test("release workflows pin third-party actions to a commit", () => {
+// Release jobs hold the updater signing key or release write access. Every action, including
+// actions maintained by GitHub, must use immutable code and checkout must not retain a token.
+test("release workflows pin every action and drop checkout credentials", () => {
   for (const name of ["release.yml", "finalize-updater.yml"]) {
     const workflow = readFileSync(
       new URL(`../.github/workflows/${name}`, import.meta.url),
@@ -285,8 +285,29 @@ test("release workflows pin third-party actions to a commit", () => {
       (match) => match[1],
     );
     assert.ok(used.length > 0, name);
-    for (const ref of used.filter((ref) => !ref.startsWith("actions/"))) {
+    for (const ref of used) {
       assert.match(ref, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `${name}: ${ref}`);
+    }
+    const checkoutUses = [
+      ...workflow.matchAll(/^(\s*)-\s*uses:\s*(actions\/checkout@\S+)/gm),
+    ];
+    assert.equal(
+      checkoutUses.length,
+      used.filter((ref) => ref.startsWith("actions/checkout@")).length,
+      name,
+    );
+    for (const match of checkoutUses) {
+      const stepTail = workflow.slice(match.index + match[0].length);
+      const nextStep = stepTail.search(new RegExp(`^${match[1]}-\\s`, "m"));
+      const step = stepTail.slice(0, nextStep === -1 ? stepTail.length : nextStep);
+      assert.match(
+        step,
+        new RegExp(
+          `^${match[1]}  with:\\s*$[\\s\\S]*^${match[1]}    persist-credentials:\\s*false\\s*$`,
+          "m",
+        ),
+        `${name}: ${match[2]}`,
+      );
     }
     // A pinned rust-toolchain commit is on master, which has no default toolchain.
     for (const step of workflow.matchAll(

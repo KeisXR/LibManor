@@ -89,15 +89,19 @@ python3 scripts/build_vpm.py
 
 ## 外部 Action の固定
 
-`release.yml` のビルドジョブは、更新の署名鍵と Release への書き込み権限を受け取ります。そこで動く GitHub 公式（`actions/*`）以外の Action は、タグやブランチではなく 40 桁のコミット SHA で指定します。`@v1` や `@stable` は持ち主が後から別の中身へ付け替えられ、付け替えられると次のリリースで署名鍵を読まれたり、配布ファイルを差し替えられたりするためです。`test/updater-release.test.mjs` が SHA 以外の指定を失敗にします。
+`release.yml` と `finalize-updater.yml` のジョブは、更新の署名鍵または Release への書き込み権限を受け取ります。そこで動く Action は、GitHub 公式の `actions/*` も含め、タグやブランチではなく 40 桁のコミット SHA で指定します。`@v1` や `@stable` は持ち主が後から別の中身へ付け替えられ、付け替えられると次のリリースで署名鍵を読まれたり、配布ファイルを差し替えられたりするためです。checkout は Git の認証情報を後続ステップに残さないよう `persist-credentials: false` にします。`test/updater-release.test.mjs` が SHA 以外の指定と checkout の認証情報保持を失敗にします。
 
 | Action | 指定するコミット |
 | --- | --- |
+| `actions/checkout` | リリースタグ（`v5.0.0` など）が指すコミット |
+| `actions/setup-node` | リリースタグ（`v5.0.0` など）が指すコミット |
+| `actions/upload-artifact` | リリースタグ（`v4.6.2` など）が指すコミット |
+| `actions/download-artifact` | リリースタグ（`v4.3.0` など）が指すコミット |
 | `tauri-apps/tauri-action` | リリースタグ（`v1.0.0` など）が指すコミット |
 | `Swatinem/rust-cache` | リリースタグ（`v2.9.3` など）が指すコミット |
 | `dtolnay/rust-toolchain` | `master` ブランチのコミット。`stable` ブランチのコミットは後で消えるので使わず、`with: toolchain: stable` を書く |
 
-新しい版へ上げるときは、タグが指すコミットを調べて書き換え、行末のコメントの版も直します。注釈付きタグは `^{}` の付いた行がコミットです。
+Dependabot の `github-actions` 更新は、固定したコミットと行末の版コメントを更新するレビュー対象の PR として受け取ります。手動で新しい版へ上げるときも、タグが指すコミットを調べて書き換え、行末のコメントの版を直します。注釈付きタグは `^{}` の付いた行がコミットです。
 
 ```sh
 git ls-remote --tags https://github.com/tauri-apps/tauri-action 'v1*'
