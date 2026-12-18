@@ -31,6 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
+          LIBMANOR_CHANNEL: ${{ vars.LIBMANOR_CHANNEL || 'legacy' }}
         run: |
           set -euo pipefail
           node -e 'if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(process.env.RELEASE_TAG)) throw new Error("Release tag is invalid")'
@@ -49,8 +50,7 @@ jobs:
           jq -r '.[0].body' "${stage}/matches.json" > "${stage}/notes.md"
           gh api "repos/${GITHUB_REPOSITORY}/releases/${id}/assets" > "${stage}/assets.json"
           gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern '*.sig' --dir "${stage}/signatures"
-          node "${stage}/create-updater-manifest.mjs" "${version}" "${GITHUB_REPOSITORY}" \
-            "${stage}/assets.json" "${stage}/signatures" "${stage}/notes.md" "${stage}/latest.json"
+          node scripts/release-feeds.mjs "${stage}/create-updater-manifest.mjs" "${version}" "${stage}"
           # Refuse a release that was published while the metadata was being generated.
           gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" --jq '.draft' | grep -qx true
-          gh release upload "${RELEASE_TAG}" "${stage}/latest.json" --repo "${GITHUB_REPOSITORY}" --clobber
+          gh release upload "${RELEASE_TAG}" "${stage}"/feeds/*.json --repo "${GITHUB_REPOSITORY}" --clobber

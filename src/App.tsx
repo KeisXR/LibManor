@@ -66,6 +66,8 @@ import {
   type AccountSnapshot,
 } from "./accountStatus";
 import { SidebarClassificationHint } from "./components/SidebarClassificationHint";
+import { RailIndicator } from "./components/RailIndicator";
+import { DesktopTitleBar } from "./components/DesktopTitleBar";
 import { NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
 import { RightPanelColumn, RightPanelLauncher, RightPanelProvider, useRightPanelState } from "./components/RightPanel";
 import { errorText } from "./ui";
@@ -129,7 +131,7 @@ interface ShellValue {
   /** Library-wide search text, shared by the sidebar search box and the search page. */
   searchQuery: string;
   setSearchQuery: (query: string) => void;
-  /** True when the sidebar search input is currently visible (expanded sidebar). */
+  /** True when the title bar or expanded sidebar contains the search input. */
   sidebarSearchVisible?: boolean;
   /** アセット更新の現在の状態と手動確認（サイドバーのボタンと共有する）。 */
   assetUpdate?: {
@@ -635,7 +637,8 @@ export default function App() {
   const rightPanel = useRightPanelState(fail, { builtinBrowser });
   const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
-  const sidebarSearchVisible = !collapsed;
+  const frame = window.__LIBMANOR_FRAME__;
+  const sidebarSearchVisible = !!frame || !collapsed;
   const assetUpdateValue = useMemo(
     () => ({
       status: assetUpdate.status,
@@ -706,7 +709,7 @@ export default function App() {
     { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 3 },
     { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings", group: 3 },
   ];
-  const visibleNavItems = collapsed ? navItems : navItems.filter((item) => item.icon !== "search");
+  const visibleNavItems = !sidebarSearchVisible ? navItems : navItems.filter((item) => item.icon !== "search");
 
   // Pages read the shell and the panel through context. Dragging the right panel's edge or a
   // notice in the top bar draws the app shell again, but not the page itself.
@@ -770,7 +773,7 @@ export default function App() {
   const mainPane = (
     <div className="main" ref={contentRef} hidden={layout.panelMaximized}>
       <div className="topbar" ref={topbarRef}>
-        <RightPanelLauncher panel={rightPanel} />
+        {!frame && <RightPanelLauncher panel={rightPanel} />}
         <AssetSetIndicator />
         {!layout.panelMaximized && topbarAlerts}
       </div>
@@ -820,6 +823,45 @@ export default function App() {
     refresh();
   }, [refresh]);
 
+  const searchBox = (
+    <div className="sidebar-search">
+      <input
+        className="search"
+        type="search"
+        aria-label="ライブラリ・設定を検索"
+        placeholder="検索"
+        title="ライブラリ・設定を検索"
+        value={searchQuery}
+        onChange={(event) => {
+          setSearchQuery(event.target.value);
+          if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
+            window.location.hash = "#/search";
+          }
+        }}
+        onCompositionStart={() => { searchComposing.current = true; }}
+        onCompositionEnd={() => {
+          searchComposing.current = false;
+          if (route.page !== "search") window.location.hash = "#/search";
+        }}
+      />
+    </div>
+  );
+  const railToggle = !layout.railAuto && (
+    <button
+      type="button"
+      className="rail-toggle"
+      aria-expanded={!collapsed}
+      aria-controls="main-sidebar-nav"
+      aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+      title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+      onClick={() => layout.setRailCollapsed(!collapsed)}
+    >
+      <SidebarToggleIcon collapsed={collapsed} />
+    </button>
+  );
   const railInset = (collapsed ? UI_RAIL_COLLAPSED_WIDTH : layout.railWidth) + UI_SEPARATOR_PX;
 
   return (
@@ -840,6 +882,16 @@ export default function App() {
           stats={stats}
         />
       )}
+      {frame && (
+        <DesktopTitleBar
+          platform={frame}
+          blocked={setupBlocking}
+          toggle={railToggle}
+          search={searchBox}
+          panel={<RightPanelLauncher panel={rightPanel} />}
+          onError={fail}
+        />
+      )}
       <div
         className="app app-shell"
         style={layout.gridStyle}
@@ -851,48 +903,10 @@ export default function App() {
           data-collapsed={collapsed ? "true" : "false"}
           data-auto-collapsed={layout.railAuto ? "true" : undefined}
         >
-          {(!collapsed || !layout.railAuto) && (
+          {!frame && (!collapsed || !layout.railAuto) && (
             <div className="rail-head">
-              {!collapsed && (
-                <div className="sidebar-search">
-                  <input
-                    className="search"
-                    type="search"
-                    aria-label="ライブラリ・設定を検索"
-                    placeholder="検索"
-                    title="ライブラリ・設定を検索"
-                    value={searchQuery}
-                    onChange={(event) => {
-                      setSearchQuery(event.target.value);
-                      if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
-                        window.location.hash = "#/search";
-                      }
-                    }}
-                    onCompositionStart={() => { searchComposing.current = true; }}
-                    onCompositionEnd={() => {
-                      searchComposing.current = false;
-                      if (route.page !== "search") window.location.hash = "#/search";
-                    }}
-                  />
-                </div>
-              )}
-              {/* A narrow window shows icons only without touching the saved state, so the toggle is hidden. */}
-              {!layout.railAuto && (
-                <button
-                  type="button"
-                  className="rail-toggle"
-                  aria-expanded={!collapsed}
-                  aria-controls="main-sidebar-nav"
-                  aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-                  title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-                  onClick={() => layout.setRailCollapsed(!collapsed)}
-                >
-                  <SidebarToggleIcon collapsed={collapsed} />
-                </button>
-              )}
+              {!collapsed && searchBox}
+              {railToggle}
             </div>
           )}
           <nav id="main-sidebar-nav" aria-label="メイン">
@@ -928,6 +942,7 @@ export default function App() {
                 </Fragment>
               );
             })}
+            {frame && <RailIndicator />}
           </nav>
           <div className="rail-foot">
             <SidebarClassificationHint revision={revision} compact={collapsed} />

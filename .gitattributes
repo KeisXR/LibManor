@@ -1,2 +1,3 @@
 # This signature fixture must retain its exact bytes on every platform.
 src-tauri/test-fixtures/updater/payload.txt -text
+.github/libmanor-pins/* -text

@@ -1,3 +1,4 @@
+import { productName } from "./desktopProduct";
 import type { BoothImportMode } from "./types";
 
 /** 読み込み方の名前と説明。選ぶ画面の列もこの順（おすすめの内蔵ブラウザを先頭）に並べる。 */
@@ -23,7 +24,9 @@ export const IMPORT_METHODS: readonly ImportMethod[] = [
     mode: "extension",
     name: "拡張機能",
     sub: "Chrome / Edge",
-    summary: "普段のブラウザに VRCLibMan の拡張機能を入れ、BOOTH のページからアプリへ送ります。アプリにログイン状態を置きません。",
+    get summary() {
+      return `普段のブラウザに ${productName} の拡張機能を入れ、BOOTH のページからアプリへ送ります。アプリにログイン状態を置きません。`;
+    },
     action: "拡張機能にする",
   },
   {
@@ -117,7 +120,9 @@ export const BUILTIN_BROWSER_CONFIRM: readonly NoteGroup[] = [
   {
     title: "注意",
     tone: "warn",
-    items: ["VRCLibMan は BOOTH の非公式アプリです。ログインした状態で BOOTH を読み込むため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。"],
+    get items() {
+      return [`${productName} は BOOTH の非公式アプリです。ログインした状態で BOOTH を読み込むため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。`];
+    },
   },
 ];
 
@@ -128,7 +133,9 @@ export const BUILTIN_BROWSER_CONFIRM: readonly NoteGroup[] = [
 export const EXTENSION_CAUTION: NoteGroup = {
   title: "注意",
   tone: "warn",
-  items: ["VRCLibMan は BOOTH の非公式アプリです。拡張機能も、ライブラリや購入履歴を読むときはブラウザの BOOTH のログインを使うため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。"],
+  get items() {
+    return [`${productName} は BOOTH の非公式アプリです。拡張機能も、ライブラリや購入履歴を読むときはブラウザの BOOTH のログインを使うため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。`];
+  },
 };
 
 /**

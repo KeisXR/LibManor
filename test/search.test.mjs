@@ -146,7 +146,7 @@ test("search page groups avatar, asset and world hits from the shell query", asy
 test("the shell wires the search page, collapsed nav icon and sidebar box", () => {
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /href: "#\/search", label: "検索"/, "search nav item exists for collapsed rail");
-  assert.match(app, /collapsed \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/, "expanded sidebar omits duplicate search link");
+  assert.match(app, /!sidebarSearchVisible \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/, "expanded sidebar omits duplicate search link");
   assert.match(app, /route\.page === "search" && <SearchPage \/>/, "route renders the search page");
   assert.match(app, /className="sidebar-search"/, "sidebar search box");
   assert.match(app, /onKeyDown/, "sidebar box handles Enter key");

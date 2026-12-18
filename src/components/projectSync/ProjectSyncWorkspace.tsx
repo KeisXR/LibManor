@@ -19,7 +19,8 @@ import {
   type ProjectSyncSnapshot,
   type ProjectSyncSwitchOff,
 } from "../../projectSyncProjects";
-import { CLOSE_STOPS_SYNC_NOTE, closeStopsSync } from "../../projectSyncBackground";
+import { productName } from "../../desktopProduct";
+import { closeStopsSync, closeStopsSyncNote } from "../../projectSyncBackground";
 import {
   applyProjectSyncProgress,
   progressForOperation,
@@ -701,7 +702,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           <div className="project-sync-section-copy">
             <h2 id="project-sync-projects-title">プロジェクト</h2>
             <p>
-              ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
+              ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、{productName} が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
             </p>
           </div>
           <div className="button-row project-sync-section-actions">
@@ -718,7 +719,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
         </p>
         {closeStopsSync(snap, rows) && (
           <div className="project-sync-close-note" id="project-sync-close-note">
-            <p className="note-strong">{CLOSE_STOPS_SYNC_NOTE}</p>
+            <p className="note-strong">{closeStopsSyncNote()}</p>
             <SettingsLink section="settings-startup">起動と常駐の設定を開く</SettingsLink>
           </div>
         )}

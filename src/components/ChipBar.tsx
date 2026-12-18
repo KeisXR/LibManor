@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { RailIndicator } from "./RailIndicator";
 import { horizontalWheelDelta, overflowEdges, revealScrollLeft } from "../scrollEdges";
 
 const reducedMotion = () =>
@@ -27,6 +28,7 @@ export function ChipBar({
   className?: string;
   children: ReactNode;
 }) {
+  const frame = typeof window !== "undefined" && window.__LIBMANOR_FRAME__;
   const trackRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ start: false, end: false });
 
@@ -90,11 +92,17 @@ export function ChipBar({
     if (!track) return;
     const active = track.querySelector<HTMLElement>(".chip-bar-item.active");
     if (active) {
-      const left = active.offsetLeft - track.offsetLeft;
+      const left = active.offsetLeft;
       const goal = revealScrollLeft({ left, width: active.offsetWidth }, track, 36);
-      if (goal !== null) track.scrollLeft = goal;
+      if (goal !== null) {
+        if (frame && !reducedMotion() && typeof track.scrollTo === "function") {
+          track.scrollTo({ left: goal, behavior: "smooth" });
+        } else {
+          track.scrollLeft = goal;
+        }
+      }
     }
-  }, [activeKey]);
+  }, [activeKey, frame]);
 
   // 項目の数や幅が変わると、帯の幅は同じでも端の印が変わる（ResizeObserver は帯の幅しか見ない）。
   // 描き直しのたびに測り直すだけで、位置は動かさない。
@@ -132,6 +140,7 @@ export function ChipBar({
           <span aria-hidden="true">‹</span>
         </button>
         {children}
+        {frame && <RailIndicator horizontal />}
         <button
           className="chip-bar-more end"
           type="button"

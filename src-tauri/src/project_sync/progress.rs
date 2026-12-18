@@ -794,9 +794,10 @@ fn apply_tray<R: Runtime>(app: &AppHandle<R>, state: &ProjectSyncState, tray_syn
     match tray_sync {
         TraySync::Unchanged => {}
         TraySync::Active(progress) => {
-            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(Some(
-                &progress.tooltip_label,
-            ))));
+            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(
+                crate::presence::product_name(app),
+                Some(&progress.tooltip_label),
+            )));
             #[cfg(target_os = "macos")]
             let _ = tray.set_title(progress.macos_title.as_deref());
         }
@@ -807,7 +808,10 @@ fn apply_tray<R: Runtime>(app: &AppHandle<R>, state: &ProjectSyncState, tray_syn
                 let statuses = service.statuses();
                 service.tray(statuses.len()).label
             });
-            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(base.as_deref())));
+            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(
+                crate::presence::product_name(app),
+                base.as_deref(),
+            )));
         }
     }
 }

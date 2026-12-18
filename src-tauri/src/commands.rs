@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct ClearRunning(Arc<std::sync::atomic::AtomicBool>);
 
-fn trusted_updater(view: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn trusted_updater(view: &tauri::Webview) -> Result<(), String> {
     if view.label() == "main" {
         Ok(())
     } else {

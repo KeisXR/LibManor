@@ -5,7 +5,9 @@ use tauri::{AppHandle, Manager, Runtime};
 pub(crate) const AUTOSTART_ARG: &str = "--vrclibman-autostart";
 pub(crate) const MAIN_WINDOW: &str = "main";
 pub(crate) const TRAY_ID: &str = "vrclibman";
-pub(crate) const TRAY_TOOLTIP: &str = "VRCLibMan";
+pub(crate) fn product_name<R: Runtime>(app: &AppHandle<R>) -> &str {
+    app.config().product_name.as_deref().unwrap_or("VRCLibMan")
+}
 
 pub(crate) fn background_supported() -> bool {
     cfg!(any(windows, target_os = "macos", target_os = "linux"))
@@ -147,10 +149,61 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
         .iter()
         .find(|window| window.label == MAIN_WINDOW)
         .ok_or("メインウィンドウの設定がありません")?;
-    tauri::WebviewWindowBuilder::from_config(app, config)
-        .map_err(|err| format!("ウィンドウを用意できません: {err}"))?
+    // Only the regular LibManor window uses the integrated frame. The migration
+    // assistant also has the "main" label, but is built separately.
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)
+        .map_err(|err| format!("ウィンドウを用意できません: {err}"))?;
+    #[cfg(windows)]
+    let builder = if product_name(app) == "LibManor" {
+        let builder = builder
+            .decorations(false)
+            .initialization_script("window.__LIBMANOR_FRAME__ = 'windows';");
+        if windows_version::OsVersion::current().build >= 22000 {
+            builder
+                .transparent(true)
+                .effects(
+                    tauri::window::EffectsBuilder::new()
+                        .effect(tauri::window::Effect::Mica)
+                        .build(),
+                )
+                .initialization_script("window.__LIBMANOR_BACKDROP__ = true;")
+        } else {
+            builder
+        }
+    } else {
+        builder
+    };
+    #[cfg(target_os = "macos")]
+    let builder = if product_name(app) == "LibManor" {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .initialization_script("window.__LIBMANOR_FRAME__ = 'macos';")
+    } else {
+        builder
+    };
+    let _window = builder
         .build()
         .map_err(|err| format!("ウィンドウを開けません: {err}"))?;
+    #[cfg(target_os = "macos")]
+    if product_name(app) == "LibManor" {
+        // A unified toolbar lets AppKit position the native buttons through
+        // resizes and fullscreen changes. The HTML controls stay in the overlay.
+        _window
+            .with_webview(|native| {
+                use objc2_app_kit::{NSToolbar, NSWindow, NSWindowToolbarStyle};
+                let Some(mtm) = objc2::MainThreadMarker::new() else {
+                    return;
+                };
+                // SAFETY: Tauri supplies the webview's NSWindow on the UI thread.
+                // The borrow does not escape the callback.
+                if let Some(window) = unsafe { native.ns_window().cast::<NSWindow>().as_ref() } {
+                    window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+                    window.setToolbar(Some(&NSToolbar::new(mtm)));
+                }
+            })
+            .map_err(|err| format!("ウィンドウの操作バーを設定できません: {err}"))?;
+    }
     Ok(())
 }
 
@@ -293,7 +346,7 @@ pub(crate) fn ensure_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
     let menu = Menu::with_items(app, &[&open, &quit])
         .map_err(|_| "トレイのメニューを作れません".to_string())?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(TRAY_TOOLTIP)
+        .tooltip(product_name(app))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -321,7 +374,12 @@ pub(crate) fn ensure_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
         });
     #[cfg(target_os = "macos")]
     {
-        builder = builder.icon(menu_bar_icon()).icon_as_template(true);
+        let icon = if product_name(app) == "LibManor" {
+            tauri::include_image!("icons/libmanor/48x48.png")
+        } else {
+            menu_bar_icon()
+        };
+        builder = builder.icon(icon).icon_as_template(true);
     }
     #[cfg(any(windows, target_os = "linux"))]
     {

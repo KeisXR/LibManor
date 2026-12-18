@@ -322,7 +322,7 @@ test("manual release dry-runs gate signing jobs to main", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/release.yml", import.meta.url),
     "utf8",
-  );
+  ).replaceAll("\r\n", "\n");
   for (const name of ["verify", "build"]) {
     const header = `\n  ${name}:\n`;
     const start = workflow.indexOf(header);

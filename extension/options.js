@@ -156,7 +156,7 @@ $("#save-token").addEventListener("click", async (event) => {
   await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value), extensionKey: "", connectionId: "" });
   say("");
   const status = await checkConnection();
-  say(status.reachable ? "ペアリングコードを保存し、VRCLibMan に接続しました" : status.message || "接続を確かめられませんでした", status.reachable ? "good" : "warn", source);
+  say(status.reachable ? `ペアリングコードを保存し、${shared.APP_NAME} に接続しました` : status.message || "接続を確かめられませんでした", status.reachable ? "good" : "warn", source);
 });
 tokenInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") $("#save-token").click();

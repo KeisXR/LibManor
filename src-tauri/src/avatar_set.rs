@@ -170,6 +170,13 @@ impl Session {
 pub(crate) struct Inbox(Mutex<Vec<Session>>);
 
 impl Inbox {
+    pub(crate) fn has_pending_work(&self) -> bool {
+        let Ok(sessions) = self.sessions() else {
+            return true;
+        };
+        sessions.iter().any(|s| !matches!(s.phase, Phase::Closed))
+    }
+
     fn sessions(&self) -> Result<MutexGuard<'_, Vec<Session>>, String> {
         let mut sessions = self.0.lock().map_err(|_| LOCKED.to_string())?;
         let now = Instant::now();
@@ -219,6 +226,9 @@ impl Inbox {
         let found = sessions.iter().position(|s| s.request == chunk.request_id);
         let index = match (found, project) {
             (None, Some(project)) if chunk.sequence == 0 => {
+                if crate::migration_bridge::running() {
+                    return Err((409, crate::migration_bridge::BUSY.into()));
+                }
                 if sessions
                     .iter()
                     .filter(|s| !matches!(s.phase, Phase::Closed))

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, openExternal } from "../api";
-import { HOW_TO_USE_URL } from "../helpLinks";
+import { howToUseUrl } from "../helpLinks";
+import { productName } from "../desktopProduct";
 import { useShell } from "../App";
 import { AV_SCAN_PRIVACY, CONFIRMATION_LIMITS, ImportConfirmation } from "../components/ImportConfirmation";
 import { claimWindowsAvHint } from "../unityOpen";
@@ -310,7 +311,7 @@ export function SetupWizard({
         </div>
         <h1 id={titleId} ref={titleRef} tabIndex={-1}>
           {step === "intro"
-            ? "VRCLibMan へようこそ"
+            ? `${productName} へようこそ`
             : step === "extension"
               ? "BOOTH の購入リストをどう取り込みますか？"
               : step === "storage"
@@ -345,7 +346,7 @@ export function SetupWizard({
           <p className="meta">まずは 1 の準備として、基本設定を {SETUP_STEPS.length} つ選びます。すべて設定画面からいつでも変えられます。</p>
           <div className="row-actions setup-actions">
             <button className="button primary" type="button" onClick={startSetup}>1 の準備へ進む</button>
-            <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
+            <button className="button secondary" type="button" onClick={() => void openExternal(howToUseUrl()).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
           </div>
           {message && <p className="note-strong error-text" role="alert">{message}</p>}
         </>}

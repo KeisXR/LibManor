@@ -8,7 +8,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const IDENTIFIER: &str = "app.vrclibman.desktop";
 const SUPPORTED_PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -363,7 +362,9 @@ fn tools(caps: Capabilities) -> Vec<Value> {
 
 /// アプリが書いた認証コードのファイル。Tauri の `app_data_dir` と同じ場所。
 fn token_path() -> Option<PathBuf> {
-    data_dir().map(|dir| dir.join(IDENTIFIER).join(crate::mcp_api::TOKEN_FILE))
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let identifier = ID.get_or_init(|| crate::context().config().identifier.clone());
+    data_dir().map(|dir| dir.join(identifier).join(crate::mcp_api::TOKEN_FILE))
 }
 
 /// Tauri が使う `dirs::data_dir` と同じ場所（Windows は Roaming、Mac は Application Support、Linux は XDG）。

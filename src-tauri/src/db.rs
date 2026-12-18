@@ -41,6 +41,7 @@ mod extract_jobs;
 mod extraction;
 mod import;
 mod knowledge;
+mod libmanor;
 mod local_files;
 mod owned_body;
 mod queries;
@@ -58,6 +59,12 @@ pub(crate) use extract_jobs::*;
 pub(crate) use extraction::*;
 pub(crate) use import::*;
 pub(crate) use knowledge::*;
+pub(crate) use libmanor::rebase_library_images;
+#[cfg(test)]
+pub(crate) const INITIAL_SCHEMA: &str = schema::SCHEMA;
+pub(crate) fn migrate_copy(connection: &Connection) -> Result<(), String> {
+    schema::migrate(connection)
+}
 pub(crate) use local_files::*;
 pub(crate) use owned_body::*;
 pub(crate) use queries::*;

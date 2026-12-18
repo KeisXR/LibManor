@@ -1,0 +1,382 @@
+use super::*;
+use rusqlite::Connection;
+
+fn fixture() -> (tempfile::TempDir, Paths, Connection) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::at(root.path());
+    let db = crate::db::open(&paths.old.join(DB)).unwrap();
+    db.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    (root, paths, db)
+}
+
+#[test]
+fn installation_is_not_created_by_detection_or_a_declined_offer() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::at(root.path());
+    assert_eq!(paths.decision(false), Ok(Decision::Start));
+    assert!(!paths.old.exists() && !paths.new.exists());
+    fs::create_dir(&paths.old).unwrap();
+    fs::write(paths.old.join("library.sqlite-wal"), b"unpaired").unwrap();
+    assert_eq!(paths.decision(false), Err(CONFLICT));
+    let (_root, p, _) = fixture();
+    assert_eq!(p.decision(false), Ok(Decision::Offer));
+    assert_eq!(p.decision(true), Ok(Decision::Start));
+    assert!(!p.new.exists());
+    fs::create_dir(&p.new).unwrap();
+    fs::write(p.new.join(DB), b"keep").unwrap();
+    assert_eq!(p.decision(false), Err(CONFLICT));
+    assert_eq!(p.decision(true), Err(CONFLICT));
+    assert_eq!(fs::read(p.new.join(DB)).unwrap(), b"keep");
+}
+
+#[test]
+fn wal_accounts_unassigned_orders_and_managed_images_survive_exactly_once() {
+    let (_root, p, db) = fixture();
+    for dir in ["thumbs", "previews", "hero_images/sets", "project_thumbs"] {
+        fs::create_dir_all(p.old.join(dir)).unwrap();
+        fs::write(p.old.join(dir).join("表紙 1.png"), b"image").unwrap();
+    }
+    let old_image = p.old.join("thumbs/表紙 1.png");
+    db.execute("INSERT INTO products(booth_id,title,thumbnail_path,category_locked,genre_locked,links_locked,imported_at,updated_at)
+        VALUES ('1234','test',?,1,1,1,'T','T')",[old_image.to_str().unwrap()]).unwrap();
+    for id in 1..5 {
+        db.execute(
+            "INSERT INTO booth_accounts (id, store_id, created_at) VALUES (?,?, 'T')",
+            [format!("acc_{id:012x}"), format!("{id:032x}")],
+        )
+        .unwrap();
+    }
+    db.execute_batch("INSERT INTO booth_account_products(account_id,booth_id,seen_at) SELECT id,'1234','T' FROM booth_accounts;
+        INSERT INTO purchase_orders(order_id,source,recorded_at,updated_at) VALUES ('o','test','T','T');
+        INSERT INTO extension_known_products(booth_id,seen_at) VALUES ('5678','T');").unwrap();
+    assert!(
+        fs::metadata(p.old.join("library.sqlite-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    let inventory = Inventory::scan(&p.old).unwrap();
+    assert_eq!(inventory.files, 5);
+    let mut_events = std::cell::RefCell::new(Vec::new());
+    storage::transfer(&p, |i, n| mut_events.borrow_mut().push((i, n))).unwrap();
+    assert_eq!(mut_events.into_inner().last(), Some(&(5, 5)));
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+    assert_eq!(p.decision(true), Err(MOVED));
+    let new = crate::db::open(&p.new.join(DB)).unwrap();
+    for sql in [
+        "SELECT count(*)=5 FROM booth_account_products WHERE booth_id='1234'",
+        "SELECT count(*)=1 FROM purchase_orders WHERE account_id IS NULL AND order_id='o'",
+        "SELECT count(*)=1 FROM extension_known_products WHERE booth_id='5678'",
+        "SELECT category_locked AND genre_locked AND links_locked FROM products WHERE booth_id='1234'",
+    ] {
+        assert!(
+            new.query_row(sql, [], |r| r.get::<_, bool>(0)).unwrap(),
+            "{sql}"
+        );
+    }
+    for (c, dir) in [(&db, &p.old), (&new, &p.new)] {
+        let path: String = c
+            .query_row(
+                "SELECT thumbnail_path FROM products WHERE booth_id='1234'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(Path::new(&path), dir.join("thumbs/表紙 1.png"));
+        for folder in ["thumbs", "previews", "hero_images/sets", "project_thumbs"] {
+            assert_eq!(
+                fs::read(dir.join(folder).join("表紙 1.png")).unwrap(),
+                b"image"
+            );
+        }
+    }
+}
+
+#[test]
+fn competing_writer_or_destination_during_copy_does_not_publish() {
+    let (_root, p, db) = fixture();
+    fs::create_dir(p.old.join("previews")).unwrap();
+    fs::write(p.old.join("previews/1.png"), b"photo").unwrap();
+    let result = storage::transfer(&p, |i, _| {
+        if i == 1 {
+            db.execute("INSERT INTO settings VALUES('late','write')", [])
+                .unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert!(!p.new.exists());
+    let result = storage::transfer(&p, |i, _| {
+        if i == 1 {
+            fs::create_dir(&p.new).unwrap();
+            fs::write(p.new.join(DB), b"do not replace").unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(p.new.join(DB)).unwrap(), b"do not replace");
+    assert!(!p.new.join(MARKER).exists());
+}
+
+#[test]
+fn hardlinked_files_and_unreadable_schema_do_not_create_new_db() {
+    let (_root, p, db) = fixture();
+    fs::create_dir(p.old.join("thumbs")).unwrap();
+    let image = p.old.join("thumbs/secret");
+    fs::hard_link(p.old.join(DB), &image).unwrap();
+    assert!(storage::transfer(&p, |_, _| {}).is_err());
+    fs::remove_file(image).unwrap();
+    db.pragma_update(None, "user_version", crate::db::SCHEMA_VERSION + 1)
+        .unwrap();
+    assert!(storage::transfer(&p, |_, _| {}).is_err());
+    assert!(!p.new.exists());
+    drop(db);
+    fs::write(p.old.join(DB), b"corrupt").unwrap();
+    assert!(storage::transfer(&p, |_, _| {}).is_err());
+    assert!(!p.new.exists());
+}
+
+#[test]
+fn lock_survives_until_owner_exits_and_interrupted_stage_is_never_reused() {
+    let (root, p, _) = fixture();
+    let held = lock(root.path()).unwrap();
+    assert!(lock(root.path()).is_err());
+    drop(held);
+    let _another = lock(root.path()).unwrap();
+    let stale = root.path().join(".libmanor-copy-orphan");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join(DB), b"partial").unwrap();
+    storage::transfer(&p, |_, _| {}).unwrap();
+    assert_eq!(fs::read(stale.join(DB)).unwrap(), b"partial");
+    assert!(p.new.join(MARKER).exists());
+}
+
+#[test]
+fn bridge_backs_up_pre_account_library_and_copy_upgrades_before_publish() {
+    let (_root, p, db) = fixture();
+    db.execute_batch("DROP INDEX idx_purchase_orders_account;
+        ALTER TABLE purchase_orders DROP COLUMN account_id;
+        DROP TABLE booth_account_products; DROP TABLE booth_account_files; DROP TABLE booth_accounts;
+        DROP TABLE extension_known_products; DROP TABLE extension_current_files; DROP TABLE extension_purchase_walk_orders;
+        INSERT INTO purchase_orders(order_id,source,recorded_at,updated_at) VALUES ('o','test','T','T');
+        PRAGMA user_version=18;").unwrap();
+    storage::protect_before_upgrade(&p.old).unwrap();
+    storage::protect_before_upgrade(&p.old).unwrap();
+    assert_eq!(
+        fs::read_dir(&p.old)
+            .unwrap()
+            .flatten()
+            .filter(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with("before-libmanor-v18"))
+            .count(),
+        2
+    );
+    let backup = Connection::open(p.old.join("before-libmanor-v18.sqlite")).unwrap();
+    storage::transfer(&p, |_, _| {}).unwrap();
+    for c in [&backup, &db] {
+        assert_eq!(
+            c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            18
+        );
+    }
+    let copy = Connection::open(p.new.join(DB)).unwrap();
+    assert_eq!(
+        copy.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        crate::db::SCHEMA_VERSION
+    );
+    assert!(
+        copy.query_row(
+            "SELECT account_id IS NULL FROM purchase_orders WHERE order_id='o'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn v1_uses_normal_migrations_and_a_receipt_is_bound_to_one_database() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::at(root.path());
+    fs::create_dir_all(paths.old.join("thumbs")).unwrap();
+    let source = Connection::open(paths.old.join(DB)).unwrap();
+    source.execute_batch(crate::db::INITIAL_SCHEMA).unwrap();
+    source.pragma_update(None, "user_version", 1).unwrap();
+    source
+        .execute(
+            "INSERT INTO products(booth_id,title,thumbnail_path,imported_at,updated_at)
+        VALUES('1234','sample',?,'T','T')",
+            [paths.old.join("thumbs/表紙.png").to_str().unwrap()],
+        )
+        .unwrap();
+    fs::write(paths.old.join("thumbs/表紙.png"), b"sample").unwrap();
+    drop(source);
+    storage::transfer(&paths, |_, _| {}).unwrap();
+    assert_eq!(paths.decision(false), Ok(Decision::Start));
+    let copy = crate::db::open(&paths.new.join(DB)).unwrap();
+    let image: String = copy
+        .query_row(
+            "SELECT thumbnail_path FROM products WHERE booth_id='1234'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fs::read(image).unwrap(), b"sample");
+    copy.execute("DELETE FROM settings WHERE key=?", [MARKER])
+        .unwrap();
+    assert_eq!(paths.decision(false), Err(CONFLICT));
+    assert_eq!(paths.decision(true), Err(CONFLICT));
+}
+
+#[test]
+fn losing_a_relationship_while_rebasing_rejects_the_entire_copy() {
+    let (_root, p, db) = fixture();
+    db.execute_batch(
+        "INSERT INTO extension_known_products(booth_id, seen_at) VALUES ('1234','T');
+        CREATE TRIGGER simulate_loss AFTER INSERT ON settings
+        BEGIN DELETE FROM extension_known_products; END;",
+    )
+    .unwrap();
+    assert!(storage::transfer(&p, |_, _| {}).is_err());
+    assert!(!p.new.exists());
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM extension_known_products", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn losing_a_saved_set_entry_rejects_the_entire_copy() {
+    let (_root, p, db) = fixture();
+    db.execute_batch(
+        r#"INSERT INTO settings(key,value) VALUES ('asset-set.v1:example', '{"id":"example","entries":[{"boothId":"1001"}]}');
+        CREATE TRIGGER simulate_loss AFTER INSERT ON settings
+        BEGIN UPDATE settings SET value = json_set(value, '$.entries', json('[]'))
+              WHERE key = 'asset-set.v1:example'; END;"#,
+    ).unwrap();
+    assert!(storage::transfer(&p, |_, _| {}).is_err());
+    assert!(!p.new.exists());
+    let entries: i64 = db.query_row(
+        "SELECT json_array_length(value, '$.entries') FROM settings WHERE key='asset-set.v1:example'",
+        [], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(entries, 1);
+}
+
+#[test]
+fn saved_asset_sets_and_shared_covers_survive_startup_pruning() {
+    use crate::avatar_set_match::Tool;
+    use crate::db::asset_sets::{self, Action, Entry};
+    let (root, paths, mut db) = fixture();
+    db.execute_batch(
+        "INSERT INTO products(booth_id,title,imported_at,updated_at)
+        VALUES ('1001','衣装','t','t'), ('1002','ツール','t','t');
+        INSERT INTO avatars(id, display_name, owned) VALUES ('spring','春',1);",
+    )
+    .unwrap();
+    let entry = Entry {
+        booth_id: "1001".into(),
+        files: vec!["春服.zip".into()],
+    };
+    let tool = Tool {
+        kind: "faceEmo".into(),
+        name: "FaceEmo".into(),
+        relation: "both".into(),
+        booth_id: Some("1002".into()),
+    };
+    let created = asset_sets::create_from_avatar(
+        &mut db,
+        "春服".into(),
+        Some("spring".into()),
+        vec![entry.clone()],
+        vec![tool],
+    )
+    .unwrap();
+    let id = serde_json::to_value(created).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let picked = root.path().join("outside.png");
+    image::RgbImage::new(10, 10).save(&picked).unwrap();
+    let stored = crate::hero_image::set_cover(&paths.old.join("hero_images"), &picked).unwrap();
+    asset_sets::apply(
+        &mut db,
+        Action::Cover {
+            set_id: id.clone(),
+            path: Some(stored.to_str().unwrap().into()),
+        },
+    )
+    .unwrap();
+    asset_sets::apply(&mut db, Action::Duplicate { set_id: id }).unwrap();
+    let saved_sets = |c: &Connection| {
+        let mut sets = serde_json::to_value(asset_sets::list(c).unwrap()).unwrap();
+        sets.as_array_mut()
+            .unwrap()
+            .sort_by_key(|s| s["id"].as_str().unwrap().to_owned());
+        sets
+    };
+    let old = saved_sets(&db);
+    assert_eq!(old.as_array().unwrap().len(), 2);
+    let target = paths.new.join(stored.strip_prefix(&paths.old).unwrap());
+    let mut expected = old.clone();
+    for item in expected.as_array_mut().unwrap() {
+        assert_eq!(item["coverPath"], stored.to_str().unwrap());
+        item["coverPath"] = serde_json::json!(target);
+    }
+    storage::transfer(&paths, |_, _| {}).unwrap();
+    assert_eq!(saved_sets(&db), old);
+    for _ in 0..2 {
+        assert_eq!(paths.decision(false), Ok(Decision::Start));
+        let copy = crate::db::open(&paths.new.join(DB)).unwrap();
+        let images = paths.new.join("hero_images");
+        crate::hero_image::prune(&copy, &images).unwrap();
+        crate::hero_image::prune_set_covers(&copy, &images).unwrap();
+        assert_eq!(saved_sets(&copy), expected);
+        assert_eq!(fs::read(&target).unwrap(), fs::read(&stored).unwrap());
+        for item in asset_sets::list(&copy).unwrap() {
+            assert_eq!(item.aggregated_entries(), [entry.clone()]);
+        }
+    }
+}
+
+#[test]
+fn per_instance_automatic_and_manual_portraits_survive_restart() {
+    let (_root, paths, _source) = fixture();
+    let base = paths.old.join("project_thumbs");
+    fs::create_dir(&base).unwrap();
+    let project = "0123456789abcdef";
+    let rev = "11111111111111111111111111111111";
+    let mut expected = Vec::new();
+    for (local, manual) in [(1, false), (2, true)] {
+        let id = crate::avatar_portrait::Portrait::new(project, "Assets/服.unity", local)
+            .unwrap()
+            .portrait_id;
+        let folder = base.join(format!("avatars-{project}")).join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let auto = folder.join(format!("auto-{rev}-{rev}.png"));
+        image::RgbImage::new(8, 8).save(&auto).unwrap();
+        expected.push(auto);
+        if manual {
+            let custom = folder.join(format!("manual-{rev}.png"));
+            image::RgbImage::new(9, 9).save(&custom).unwrap();
+            expected.push(custom);
+        }
+    }
+    storage::transfer(&paths, |_, _| {}).unwrap();
+    let new_base = paths.new.join("project_thumbs");
+    let copy = crate::db::open(&paths.new.join(DB)).unwrap();
+    crate::project_thumb::prune(&copy, &new_base).unwrap();
+    for path in &expected {
+        assert_eq!(
+            fs::read(paths.new.join(path.strip_prefix(&paths.old).unwrap())).unwrap(),
+            fs::read(path).unwrap()
+        );
+    }
+}

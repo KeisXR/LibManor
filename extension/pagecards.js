@@ -27,7 +27,7 @@
     try {
       const result = await act.send({ type: "open-in-app", id: String(boothId) });
       const text = result?.ok
-        ? "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。"
+        ? `${shared.APP_NAME} でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の ${shared.APP_NAME} を押してください。`
         : result?.error || "アプリで開けませんでした";
       act.say(text, result?.ok ? "good" : "warn", target === "files" ? { target: "files", fileId } : "item");
     } finally {
@@ -101,7 +101,7 @@
       },
     });
     return h("section", { class: "card" },
-      h("span", { class: "title", text: "VRCLibMan に接続する" }),
+      h("span", { class: "title", text: `${shared.APP_NAME} に接続する` }),
       h("p", { class: `note ${hasToken ? "warn" : ""}`, text: status.message }),
       input,
       h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: () => onSave?.(input.value) } }),
@@ -161,7 +161,7 @@
         h("button", { class: "btn primary grow", type: "button", text: "アプリで開く", on: { click: () => openInApp(act, product.boothId, "item") } }),
         send("secondary", "商品情報を更新"),
       ]
-      : [send("primary", row ? "VRCLibMan に登録" : "VRCLibMan に送る")];
+      : [send("primary", row ? `${shared.APP_NAME} に登録` : `${shared.APP_NAME} に送る`)];
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いている商品" }),
       h("span", { class: "title", text: product?.title || "商品ページ" }),
@@ -282,7 +282,7 @@
       h("span", { class: "title", text: "購入完了ページ" }),
       h("p", { class: "note", text: view.stored.autoPurchase !== false
         ? "購入完了ページは自動で登録します。届いていないときは、ここから送れます。"
-        : "購入した商品を VRCLibMan に登録します。" }),
+        : `購入した商品を ${shared.APP_NAME} に登録します。` }),
       h("button", { class: "btn primary block", type: "button", text: "この購入を登録", disabled: view.busy, on: { click: () => manualAction(act, "manual-checkout", view.tab?.id) } }),
       act.message(),
     );
@@ -292,7 +292,7 @@
     const booth = view.kind === "booth";
     return h("section", { class: "card" },
       h("span", { class: "title", text: booth ? "BOOTH" : "BOOTH を開くと使えます" }),
-      h("p", { class: "note", text: "商品ページか購入ライブラリを開くと、VRCLibMan へ商品情報を送れます。" }),
+      h("p", { class: "note", text: `商品ページか購入ライブラリを開くと、${shared.APP_NAME} へ商品情報を送れます。` }),
       h("button", { class: "btn primary block", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
       act.message(),
     );

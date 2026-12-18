@@ -3596,6 +3596,30 @@ label.existing-row:hover { background: var(--hover); }
   :root { --line-accent: #d97757; --line-selection: rgba(217, 119, 87, 0.65); --selection-outline: #73737c; }
 }
 
+:root[data-product="libmanor"] {
+  --sidebar: #f3f7fc;
+  --hover: #edf2f9;
+  --selected: rgba(53, 117, 212, 0.1);
+  --line-accent: #486fa9;
+  --line-selection: rgba(72, 111, 169, 0.55);
+  --titlebar-height: 48px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-product="libmanor"] {
+    --sidebar: #111722;
+    --hover: #222934;
+    --selected: rgba(107, 167, 255, 0.17);
+    --line-accent: #8ebafd;
+    --line-selection: rgba(142, 186, 253, 0.65);
+  }
+}
+:root[data-frame="macos"] {
+  --titlebar-height: 52px;
+}
+:root[data-frame="windows"] {
+  --rail-tint: 32%;
+}
+
 /* 部品1: 全周の枠 */
 .confirmation-thumb { border-color: var(--line-accent); }
 .confirmation-scale:has(input:focus-visible) .confirmation-thumb {
@@ -3627,6 +3651,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 
 /* 部品2: 直線の縦棒（端の丸み --accent-cap は曲線に含めない） */
 .nav-link, .nav-sub-link, .genre-link, .settings-nav button { position: relative; }
+.rail-indicator::before,
 .nav-link.active::before, .nav-sub-link.active::before, .genre-link.active::before,
 .settings-nav button[aria-current]::before {
   content: "";
@@ -3643,6 +3668,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 /* 部品3: 直線の下線（角丸の内側の平らな部分にだけ置く。要素の角丸には沿わない。端の丸みは縦棒と同じ） */
 .tab.active { position: relative; box-shadow: none; }
 .chip-bar-item.active { position: relative; }
+.chip-indicator::after,
 .tab.active::after,
 .chip-bar-item.active::after,
 .settings-nav button[aria-current]::after {

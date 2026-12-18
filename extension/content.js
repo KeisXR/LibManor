@@ -5,6 +5,15 @@
   const api = globalThis.VrcLibManCompanion;
   const extract = globalThis.VrcLibManExtract;
   if (!api || !extract || !api.boothUrl(location.href)) return;
+  const APP_NAME = (() => {
+    try {
+      const name = typeof chrome !== "undefined" ? chrome.runtime?.getManifest?.()?.name : "";
+      if (typeof name === "string" && name.trim()) return name.trim();
+    } catch {
+      // Fall back to the legacy name when getManifest is unavailable in tests.
+    }
+    return "VRCLibMan";
+  })();
 
   const STYLE = `
     :host {
@@ -107,8 +116,38 @@
     return node;
   }
 
-  // ブランドのマーク（public/vrclibman.svg と同じ形）。
+  function svgEl(tag, attrs, children = []) {
+    const node = document.createElementNS(SVG, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    for (const child of children) node.append(child);
+    return node;
+  }
+
+  // ブランドのマーク（LibManor は public/libmanor.svg、旧版は public/vrclibman.svg と同じ形）。
   function brandMark() {
+    if (APP_NAME === "LibManor") {
+      return svgEl("svg", { viewBox: "0 0 120 120", "aria-hidden": "true", class: "mark" }, [
+        svgEl("defs", {}, [
+          svgEl("linearGradient", { id: "lm-mark-left", x1: "0%", y1: "0%", x2: "100%", y2: "20%" }, [
+            svgEl("stop", { offset: "0%", "stop-color": "#364e81" }),
+            svgEl("stop", { offset: "100%", "stop-color": "#182543" }),
+          ]),
+          svgEl("linearGradient", { id: "lm-mark-right", x1: "0%", y1: "0%", x2: "100%", y2: "100%" }, [
+            svgEl("stop", { offset: "0%", "stop-color": "#364e81" }),
+            svgEl("stop", { offset: "100%", "stop-color": "#101d39" }),
+          ]),
+        ]),
+        svgEl("g", { transform: "translate(0 1)" }, [
+          svgEl("g", { transform: "matrix(1 .5 0 1 10 35)" }, [
+            svgEl("path", { fill: "url(#lm-mark-left)", d: "M0 0H16V37H48V54H0Z" }),
+          ]),
+          svgEl("g", { transform: "matrix(1 -.5 0 1 62 59)" }, [
+            svgEl("path", { fill: "url(#lm-mark-right)", d: "M0 54V0H14L24 16 34 0H48V54H34V25L24 41 14 25V54Z" }),
+          ]),
+          svgEl("path", { fill: "#536fef", d: "M60 4 110 29 60 54 10 29Z" }),
+        ]),
+      ]);
+    }
     return svg([
       ["rect", { x: 0.75, y: 0.75, width: 22.5, height: 22.5, rx: 4.9, fill: "#20222b" }],
       ["rect", { x: 5.25, y: 4.9, width: 11.6, height: 12.75, rx: 1.5, fill: "none", stroke: "#fff", "stroke-width": 0.95 }],
@@ -261,16 +300,16 @@
   }
 
   function registerButton(id, status) {
-    const button = el("button", "btn", "VRCLibMan に登録");
+    const button = el("button", "btn", `${APP_NAME} に登録`);
     button.type = "button";
     button.addEventListener("click", async (event) => {
       if (!event.isTrusted) return;
       button.disabled = true;
       status.className = "status";
-      status.textContent = "VRCLibMan を開いています…";
+      status.textContent = `${APP_NAME} を開いています…`;
       try {
         const result = await send({ type: "import-product", boothId: id });
-        status.textContent = result?.error || "VRCLibMan へ送りました";
+        status.textContent = result?.error || `${APP_NAME} へ送りました`;
         status.className = result?.error ? "status" : "status good";
         if (!result?.error) refresh();
       } catch {
@@ -401,7 +440,7 @@
     if (connected && api.saved(row, info.id)) {
       parts.push(el("span", "chip good", "保存記録あり"));
     } else if (pageState.routeDownloads) {
-      const button = el("button", "btn", "VRCLibMan で取得");
+      const button = el("button", "btn", `${APP_NAME} で取得`);
       button.type = "button";
       button.addEventListener("click", async (event) => {
         if (!event.isTrusted) return;
@@ -542,9 +581,9 @@
     if (!id) return;
     send({ type: "remember-download", downloadableId: id }).catch(() => {});
     if (!pageState.paired) return;
-    showFileStatus(anchor, "VRCLibMan を開いています…");
+    showFileStatus(anchor, `${APP_NAME} を開いています…`);
     send({ type: "import-download", downloadableId: id })
-      .then((result) => showFileStatus(anchor, result?.error || "VRCLibMan へ送りました", !result?.error))
+      .then((result) => showFileStatus(anchor, result?.error || `${APP_NAME} へ送りました`, !result?.error))
       .catch(() => showFileStatus(anchor, "拡張機能を更新した場合はページを再読み込みしてください"));
   }, true);
 

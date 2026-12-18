@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useOptionalShell } from "../App";
 import { api } from "../api";
 import { confirmAction } from "../confirm";
+import { productName } from "../desktopProduct";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProjectSyncWorkspace } from "../components/projectSync/ProjectSyncWorkspace";
@@ -356,7 +357,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
           <header>
             <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
             <p>
-              同期は VRCLibMan が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
+              同期は {productName} が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
               競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます（ロック待ち・オフラインはこのタブの「通知」だけ）。
               Unity エディタ拡張からの同期操作には現在対応していません。
             </p>

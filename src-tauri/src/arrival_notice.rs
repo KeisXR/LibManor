@@ -390,7 +390,7 @@ pub(crate) fn message(pending: &Pending) -> Option<(String, String)> {
         lines.push(format!("{} 件の商品情報を更新しました", pending.updated));
     }
     let title = if pending.classify {
-        lines.push("クリックすると VRCLibMan を開きます".into());
+        lines.push("クリックするとアプリを開きます".into());
         "取得した商品の分類を選んでください"
     } else if !pending.files.is_empty() {
         "ファイルを追加しました"
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(title, "取得した商品の分類を選んでください");
         assert_eq!(
             body,
-            "2 件のファイルをライブラリに追加しました\n1 件の商品を追加しました\nクリックすると VRCLibMan を開きます"
+            "2 件のファイルをライブラリに追加しました\n1 件の商品を追加しました\nクリックするとアプリを開きます"
         );
     }
 

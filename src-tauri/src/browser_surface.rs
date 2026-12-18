@@ -1420,7 +1420,7 @@ fn build_browser_window(
     let label = browser_tabs::window_label_for(slot);
     let toolbar = browser_tabs::toolbar_label_for(slot);
     let mut builder = WindowBuilder::new(app, &label)
-        .title("ブラウザ — VRCLibMan")
+        .title(format!("ブラウザ — {}", crate::presence::product_name(app)))
         .inner_size(size.0, size.1)
         .min_inner_size(
             browser_tabs::WINDOW_MIN_SIZE.0,

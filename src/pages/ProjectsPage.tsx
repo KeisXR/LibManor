@@ -3,6 +3,7 @@ import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../ap
 import { useShell } from "../App";
 import { UnityBridgePrompt, repairUnityBridge, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
+import { productName } from "../desktopProduct";
 import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
@@ -172,7 +173,7 @@ export function ProjectsPage() {
     }
     if (
       !(await confirmAction(
-        `「${project.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+        `「${project.name}」の Packages/manifest.json に ${productName} の Unity エディタ拡張を追加します。続けますか？`,
       ))
     ) {
       return;

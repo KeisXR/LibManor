@@ -175,6 +175,50 @@ export const appUpdater = {
   install: () => call<AppUpdateStatus>("install_app_update"),
 };
 
+export interface LibraryMigrationStatus {
+  kind: "ready" | "blocked" | "complete";
+  message: string;
+  bytes: number;
+  files: number;
+}
+
+export type LibmanorBridgePlatform = "windows" | "macos" | null;
+
+export const libraryMigration = {
+  status: (): Promise<LibraryMigrationStatus> =>
+    isTauri()
+      ? invoke<LibraryMigrationStatus>("library_migration_status")
+      : Promise.resolve({
+          kind: "blocked",
+          message: "データの引き継ぎはデスクトップアプリで行えます。",
+          bytes: 0,
+          files: 0,
+        }),
+  migrate: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("migrate_library")
+      : Promise.reject(new Error("データの引き継ぎはデスクトップアプリで行えます。")),
+  restart: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("restart_after_migration")
+      : Promise.reject(new Error("再起動はデスクトップアプリで行えます。")),
+  closeWindow: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("close_migration_window")
+      : Promise.resolve(),
+};
+
+export const libmanorMigration = {
+  bridgePlatform: (): Promise<LibmanorBridgePlatform> =>
+    isTauri()
+      ? invoke<LibmanorBridgePlatform>("libmanor_bridge_platform")
+      : Promise.resolve(null),
+  start: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("start_libmanor_migration")
+      : Promise.reject(new Error("移行はデスクトップアプリで行えます。")),
+};
+
 export function listenUpdaterChanged(onStatus: (status: AppUpdateStatus) => void): Promise<() => void> {
   if (!isTauri()) {
     return import("./preview/api").then((preview) => preview.listenPreviewUpdaterChanged(onStatus));

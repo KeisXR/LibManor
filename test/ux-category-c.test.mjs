@@ -330,6 +330,43 @@ test("C2-3: ChipBar keeps the user's sideways position across re-renders and onl
     // 選んでいるチップが変わったときは、見える位置へ寄せる。
     await act(async () => root.render(render(1)));
     assert.equal(track.scrollLeft, 100 - 36, "a newly chosen chip is brought into view");
+
+    window.__LIBMANOR_FRAME__ = "macos";
+    await act(async () => root.render(render(1)));
+    const bar = track.querySelector(".chip-indicator");
+    assert.ok(bar.hidden);
+    const motions = [];
+    bar.animate = (frames, options) => {
+      const motion = { frames, options, cancel() { this.cancelled = true; } };
+      motions.push(motion);
+      return motion;
+    };
+    const rect = (left, width) => ({ left, width, top: 12, height: 28 });
+    track.getBoundingClientRect = () => rect(30, 300);
+    track.scrollTop = 0;
+    for (const [index, node] of track.querySelectorAll(".chip-bar-item").entries()) {
+      node.getBoundingClientRect = () => rect(30 + index * 100 - track.scrollLeft, index === 2 ? 80 : 100);
+    }
+    bar.getBoundingClientRect = () => rect(30 + 150 - track.scrollLeft, 90);
+    await act(async () => root.render(render(2)));
+    assert.equal(bar.style.left, "200px");
+    assert.equal(motions[0].frames[0].transform, "translateX(-100px) scaleX(1.25)");
+    assert.equal(motions[0].options.duration, 260);
+    const scrolls = [];
+    track.scrollTo = (options) => scrolls.push(options);
+    await act(async () => root.render(render(4)));
+    assert.equal(motions[0].cancelled, true);
+    assert.equal(motions[1].frames[0].transform, "translateX(-250px) scaleX(0.9)");
+    assert.deepEqual(scrolls, [{ left: 236, behavior: "smooth" }]);
+    motions[0].onfinish();
+    assert.equal(bar.hidden, false);
+    motions[1].onfinish();
+    assert.equal(bar.hidden, true);
+    window.matchMedia = () => ({ matches: true });
+    await act(async () => root.render(render(6)));
+    assert.equal(track.scrollLeft, 436);
+    assert.equal(motions.length, 2);
+    delete window.__LIBMANOR_FRAME__;
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();

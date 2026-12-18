@@ -24,6 +24,8 @@ permissions:
   contents: read
 
 env:
+  LIBMANOR_CHANNEL: ${{ vars.LIBMANOR_CHANNEL || 'legacy' }}
+  PRODUCT_NAME: ${{ vars.LIBMANOR_CHANNEL == 'libmanor' && 'LibManor' || 'VRCLibMan' }}
   IS_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
@@ -104,13 +106,13 @@ jobs:
         run: |
           set -euo pipefail
           stage="${RUNNER_TEMP}/vrclibman-booth-export"
-          node scripts/stage-extension.mjs --dest "${stage}"
+          node scripts/stage-extension.mjs --channel "${LIBMANOR_CHANNEL}" --dest "${stage}"
           mkdir -p dist-artifacts
           zip_path="${PWD}/dist-artifacts/vrclibman-booth-export-${EXTENSION_VERSION}.zip"
           rm -f "${zip_path}"
           (cd "${stage}" && zip -r -X -q "${zip_path}" .)
           unzip -l "${zip_path}"
-          unzip -p "${zip_path}" manifest.json > /dev/null
+          unzip -p "${zip_path}" manifest.json | jq -e --arg name "${PRODUCT_NAME}" '.name == $name' > /dev/null
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -195,7 +197,7 @@ jobs:
             node scripts/create-release-notes.mjs "${APP_VERSION}" "${EXTENSION_VERSION}" "${RUNNER_TEMP}/notes.md"
             id=$(jq -n \
               --arg tag "${tag}" \
-              --arg name "VRCLibMan ${tag}" \
+              --arg name "${PRODUCT_NAME} ${tag}" \
               --rawfile body "${RUNNER_TEMP}/notes.md" \
               '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}' \
               | gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" --input - --jq .id)
@@ -343,7 +345,7 @@ jobs:
         if: env.IS_RELEASE != 'true'
         env:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
-        run: node scripts/stage-updater-artifacts.mjs "${{ matrix.name }}" dist-artifacts/updater "${{ runner.temp }}/updater.conf.json"
+        run: node scripts/stage-updater-artifacts.mjs --product "${{ env.PRODUCT_NAME }}" "${{ matrix.name }}" dist-artifacts/updater "${{ runner.temp }}/updater.conf.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.IS_RELEASE != 'true'
@@ -372,7 +374,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
-      - name: verify both targets and upload latest.json to the draft
+      - name: verify both targets and attach updater metadata to the draft
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -388,6 +390,6 @@ jobs:
           jq -r '.body' "${stage}/release.json" > "${stage}/notes.md"
           gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" > "${stage}/assets.json"
           gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern '*.sig' --dir "${stage}/signatures"
-          node scripts/create-updater-manifest.mjs "${APP_VERSION}" "${GITHUB_REPOSITORY}" \
-            "${stage}/assets.json" "${stage}/signatures" "${stage}/notes.md" "${stage}/latest.json"
-          gh release upload "${GITHUB_REF_NAME}" "${stage}/latest.json" --repo "${GITHUB_REPOSITORY}" --clobber
+          node scripts/release-feeds.mjs scripts/create-updater-manifest.mjs "${APP_VERSION}" "${stage}"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft' | grep -qx true
+          gh release upload "${GITHUB_REF_NAME}" "${stage}"/feeds/*.json --repo "${GITHUB_REPOSITORY}" --clobber

@@ -258,12 +258,34 @@ namespace VRCLibMan.Editor
             }
         }
 
+        static void CheckMigrationTokenPath()
+        {
+            var root = ProjectFile("MigrationData");
+            var old = Path.Combine(root, "app.vrclibman.desktop");
+            var next = Path.Combine(root, "app.libmanor.desktop");
+            Directory.CreateDirectory(old);
+            Directory.CreateDirectory(next);
+            var legacy = Path.Combine(old, "unity-token");
+            var current = Path.Combine(next, "unity-token");
+            File.WriteAllText(legacy, "fixture");
+            Check(Bridge.TokenPath(root, null) == legacy, "empty destination does not select LibManor");
+            File.WriteAllText(Path.Combine(next, "library.sqlite"), "fixture");
+            Check(Bridge.TokenPath(root, null) == current && !File.Exists(current),
+                "a disabled new integration cannot fall back to the old token");
+            File.WriteAllText(current, "fixture");
+            Check(Bridge.TokenPath(root, null) == current, "the migrated library wins");
+            Check(Bridge.TokenPath(root, "app.vrclibman.bridge.test") ==
+                Path.Combine(root, "app.vrclibman.bridge.test", "unity-token"), "explicit profile stays isolated");
+            Check(Bridge.TokenPath(root, "..") == null, "invalid profile cannot access a user token");
+        }
+
         public static void Run()
         {
             try
             {
                 ClearTestState();
                 AssertDisposableTestProject(true);
+                CheckMigrationTokenPath();
                 RunUnitChecks();
                 Log("Phase 0 unit checks passed: " + Checks);
                 AvatarSetTests.Run(Check);

@@ -87,6 +87,9 @@ impl Inner {
     }
 
     fn ensure_idle(&self) -> Result<(), String> {
+        if crate::migration_bridge::running() {
+            return Err("LibManor への移行を準備しています。".into());
+        }
         match self.status.phase {
             Phase::Unavailable => Err(self.status.message.clone().unwrap_or_default()),
             Phase::Checking | Phase::Downloading | Phase::Installing => {

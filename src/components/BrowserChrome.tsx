@@ -6,6 +6,7 @@ import {
   listenBrowserControlEvents,
 } from "../api";
 import { applyBrowserState, useBrowserSnapshot } from "../browserStore";
+import { loadProductName } from "../desktopProduct";
 import type { BrowserAction, BrowserBookmark, BrowserState } from "../types";
 import { errorText } from "../ui";
 import { tabKeyTarget } from "../keyboard";
@@ -138,7 +139,10 @@ export function BrowserChrome({
         if (!cancelled) stopControls = stop;
         else stop();
       });
-    if (!embedded) document.body.classList.add("browser-toolbar-window");
+    if (!embedded) {
+      void loadProductName();
+      document.body.classList.add("browser-toolbar-window");
+    }
     return () => {
       cancelled = true;
       alive.current = false;

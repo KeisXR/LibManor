@@ -146,7 +146,7 @@ async function afterKeyRequest(auth, status) {
 
 function linkError(status) {
   if (status === null) {
-    const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
+    const failure = new Error(`アプリに接続できません。${shared.APP_NAME} を起動してください`);
     failure.unreachable = true;
     return failure;
   }
@@ -172,7 +172,7 @@ async function appRequest(path, { body, timeoutMs } = {}) {
     });
   } catch (error) {
     await afterKeyRequest(auth, null);
-    const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
+    const failure = new Error(`アプリに接続できません。${shared.APP_NAME} を起動してください`);
     // A timeout may mean the app received the request; only a refused connection is safe to retry.
     failure.unreachable = !["TimeoutError", "AbortError"].includes(error?.name);
     throw failure;
@@ -270,7 +270,7 @@ function reachable(status) {
 }
 
 function connectError(status) {
-  if (status === null) return new Error("アプリに接続できません。VRCLibMan を起動してもう一度お試しください");
+  if (status === null) return new Error(`アプリに接続できません。${shared.APP_NAME} を起動してもう一度お試しください`);
   return new Error(shared.connectionState(status, true).message || `アプリとの接続を確認してください（エラー ${status}）`);
 }
 

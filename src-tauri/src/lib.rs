@@ -38,11 +38,13 @@ mod hero_image;
 mod import_data;
 mod integration;
 mod library_files;
+mod library_migration;
 mod library_walk;
 mod local_import;
 mod matching;
 mod mcp_api;
 pub mod mcp_stdio;
+mod migration_bridge;
 mod model;
 #[cfg(test)]
 mod nav_bench;
@@ -106,6 +108,10 @@ pub struct AppState {
     pub extension_route: Mutex<Option<String>>,
 }
 
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     project_sync::process_start();
@@ -113,7 +119,9 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            presence::show_main_later(app);
+            if app.try_state::<AppState>().is_some() || app.get_window("main").is_some() {
+                presence::show_main_later(app);
+            }
         }));
     }
     #[cfg(target_os = "macos")]
@@ -138,11 +146,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && library_migration::copying(window.app_handle())
+            {
+                api.prevent_close();
+                return;
+            }
             presence::handle_main_close(window, event);
             browser_surface::handle_window_event(window, event);
         })
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
+            if library_migration::intercept(app)? {
+                return Ok(());
+            }
             updater::initialize(app.handle());
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
@@ -221,7 +238,7 @@ pub fn run() {
                 let urls = event.urls();
                 let ours = urls
                     .iter()
-                    .any(|url| url.as_str().to_ascii_lowercase().starts_with("vrclibman:"));
+                    .any(|url| matches!(url.scheme(), "libmanor" | "vrclibman"));
                 if ours {
                     presence::show_main_later(&handle);
                 }
@@ -297,6 +314,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            library_migration::library_migration_status,
+            library_migration::migrate_library,
+            library_migration::restart_after_migration,
+            library_migration::close_migration_window,
+            library_migration::libmanor_bridge_platform,
+            migration_bridge::start_libmanor_migration,
             commands::updater_status,
             commands::check_app_update,
             commands::download_app_update,
@@ -517,7 +540,7 @@ pub fn run() {
             project_sync::background::project_sync_close_window,
             project_sync::progress::project_sync_progress,
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running tauri application")
         .run(presence::handle_run_event);
 }

@@ -5,6 +5,7 @@ import { errorText } from "../ui";
 import type { NotifyOptions } from "../notice";
 import { SettingRow } from "./SettingRow";
 import { confirmAction } from "../confirm";
+import { productName } from "../desktopProduct";
 
 /**
  * 設定の「Unity」節の中の「Unity の中から使う」（docs/unity-projects.md の段階 4）。
@@ -82,7 +83,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
           <details className="settings-details" id="settings-unity-bridge-alcom">
             <summary>ALCOM での追加のしかた</summary>
             <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「VRCLibMan」を追加してください。</p>
-            <p>VRCLibMan を更新すると、このフォルダも新しい版になります。</p>
+            <p>{productName} を更新すると、このフォルダも新しい版になります。</p>
           </details>
         )}
         <SettingRow
@@ -109,7 +110,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
           <p>入っている商品と版・改変の知らせ、結び付けたアバターの未導入アセットを Unity 内で確認できます。</p>
           <p>「サムネイルを撮影」を押すと、いまのシーンをプロジェクト一覧のサムネイル（4:3）として送れます。</p>
           <p>「取り込む…」でパッケージを選ぶと、足りないシェーダーやツールを確認してから Unity の Import 画面を開きます。実際の取り込みは Import 画面で判断できます。</p>
-          <p>ファイルのダウンロードは VRCLibMan 本体で行います（ブラウザや他アプリからは使えません）。</p>
+          <p>ファイルのダウンロードは {productName} 本体で行います（ブラウザや他アプリからは使えません）。</p>
         </details>
       </div>}
     </>

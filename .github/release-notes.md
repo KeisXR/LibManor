@@ -1,9 +1,9 @@
-VRCLibMan {{APP_VERSION}}（同梱の拡張は {{EXTENSION_VERSION}}）
+{{PRODUCT_NAME}} {{APP_VERSION}}（同梱の拡張は {{EXTENSION_VERSION}}）
 
 ## ダウンロード
 
-- Windows: `VRCLibMan_{{APP_VERSION}}_x64-setup.exe`（未署名の NSIS インストーラ）
-- Mac: `VRCLibMan_{{APP_VERSION}}_aarch64.dmg`（Apple Silicon、macOS 14 以降）
+- Windows: `{{PRODUCT_NAME}}_{{APP_VERSION}}_x64-setup.exe`（未署名の NSIS インストーラ）
+- Mac: `{{PRODUCT_NAME}}_{{APP_VERSION}}_aarch64.dmg`（Apple Silicon、macOS 14 以降）
 - Chrome / Edge 拡張: `vrclibman-booth-export-{{EXTENSION_VERSION}}.zip`
 - Unity エディタ拡張は VCC / ALCOM に次のリポジトリ URL を登録し、プロジェクトの管理画面から「VRCLibMan」{{APP_VERSION}} を追加してください。アプリから直接追加したプロジェクトでは重ねて入れる必要はありません。
 
@@ -26,11 +26,11 @@ VRCLibMan {{APP_VERSION}}（同梱の拡張は {{EXTENSION_VERSION}}）
 ## 注意
 
 - Windows 版は未署名です。SmartScreen が「Windows によって PC が保護されました」と出すことがあります。「詳細情報」から「実行」を選んでください。
-- Mac 版は ad-hoc 署名だけで、Apple の署名も公証もしていません。Gatekeeper に止められたら、Finder で右クリックして「開く」を選ぶか、システム設定の「プライバシーとセキュリティ」で「このまま開く」を選んでください。それでも開けないときは、`/Applications` に置いたあとで `xattr -dr com.apple.quarantine /Applications/VRCLibMan.app` を実行してください。
+- Mac 版は ad-hoc 署名だけで、Apple の署名も公証もしていません。Gatekeeper に止められたら、Finder で右クリックして「開く」を選ぶか、システム設定の「プライバシーとセキュリティ」で「このまま開く」を選んでください。それでも開けないときは、`/Applications` に置いたあとで `xattr -dr com.apple.quarantine /Applications/{{PRODUCT_NAME}}.app` を実行してください。
 - `vrclibman://` は、Mac では .app を `/Applications` に置いたときだけ動きます。
 - Linux は公式サポート・配布の対象外です。ソースからビルドする場合は [Linux 向けガイド](docs/linux.md) を参照してください。
 - 拡張機能はアプリに入っています。アプリの「設定 → BOOTH」に出るフォルダを、拡張機能管理画面の「パッケージ化されていない拡張機能を読み込む」で読み込むと、アプリの更新に合わせて自動で新しくなります。zip から入れる場合は、展開して直下に `manifest.json` があるフォルダを読み込み、更新のたびに新しい zip を同じ場所に上書きして「再読み込み」を押してください。
 
 ## ライセンス
 
-VRCLibMan は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードはこのリポジトリ、条件は `LICENSE` を参照してください。アプリと拡張 zip にも `LICENSE` を同梱しています。
+{{PRODUCT_NAME}} は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードはこのリポジトリ、条件は `LICENSE` を参照してください。アプリと拡張 zip にも `LICENSE` を同梱しています。

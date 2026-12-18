@@ -266,6 +266,7 @@ pub(crate) enum BridgeInstallation {
 
 /// 管理下の既知の絶対パスだけを対象とする。任意の file: パスや共有先を読みに行かない。
 pub(crate) fn foreign_bridge_reference(reference: &str, os: Os) -> bool {
+    use crate::library_migration::{NEW_ID, OLD_ID};
     use crate::unity_bridge::{DEV_PACKAGE_FOLDER, PACKAGE_FOLDER, PACKAGE_NAME};
     let Some(path) = reference.strip_prefix("file:") else {
         return false;
@@ -283,7 +284,7 @@ pub(crate) fn foreign_bridge_reference(reference: &str, os: Os) -> bool {
     {
         return false;
     }
-    let Some(base) = base.strip_suffix("/app.vrclibman.desktop") else {
+    let Some((base, OLD_ID | NEW_ID)) = base.rsplit_once('/') else {
         return false;
     };
     if base.starts_with("/Users/") && base.ends_with("/Library/Application Support") {
@@ -1223,6 +1224,16 @@ mod tests {
         assert!(!foreign_bridge_reference(mac, Os::Macos));
         assert!(foreign_bridge_reference(win, Os::Macos));
         assert!(!foreign_bridge_reference(win, Os::Windows));
+        let migrated_mac = mac.replace("app.vrclibman.desktop", "app.libmanor.desktop");
+        let migrated_win = win.replace("app.vrclibman.desktop", "app.libmanor.desktop");
+        assert!(foreign_bridge_reference(&migrated_mac, Os::Windows));
+        assert!(foreign_bridge_reference(&migrated_win, Os::Macos));
+        assert!(!foreign_bridge_reference(&migrated_mac, Os::Macos));
+        assert!(!foreign_bridge_reference(&migrated_win, Os::Windows));
+        assert!(!foreign_bridge_reference(
+            &migrated_win.replace("app.libmanor.desktop", "app.libmanor.desktop-copy"),
+            Os::Macos
+        ));
         assert!(!foreign_bridge_reference(
             &mac.replace("/kei/", "/../"),
             Os::Windows

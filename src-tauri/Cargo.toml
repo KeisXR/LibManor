@@ -37,7 +37,7 @@ tiny_http = "0.12"
 tempfile = "3.27"
 # deep-link 2.6.2 builds a rust-ini 0.21 ParseOption literal. 0.21.3 added fields.
 rust-ini = "=0.21.1"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "backup"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "stream"] }
 walkdir = "2.5.0"
 # Already used by walkdir. Detect hard links and aliases before a manual copy.
@@ -78,6 +78,7 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 # Windows toasts that open vrclibman://open when clicked, also from the Action Center
 # (arrival_notice.rs). The same version tauri-winrt-notification already brings in.
 [target.'cfg(windows)'.dependencies]
+windows-version = "0.1"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_IO"] }
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
 
@@ -96,6 +97,9 @@ tauri = { version = "2", features = ["test"] }
 # Tests count commits with commit_hook. The app itself does not need the hooks API.
 rusqlite = { version = "0.40.2", features = ["hooks"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 dirs = "6"
 webkit2gtk = "2.0"
@@ -104,5 +108,6 @@ gtk = "0.18"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSToolbar", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString", "NSGeometry", "NSDate", "NSSet", "NSUUID"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKWebsiteDataStore"] }
