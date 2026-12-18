@@ -132,11 +132,11 @@ namespace VRCLibMan.Editor
         // Import 画面を順に開いている知らせに、最後に出した件数。
         string queueShown = "";
 
-        [MenuItem("Tools/VRCLibMan")]
+        [MenuItem("Tools/" + Bridge.ProductName)]
         static void Open()
         {
             var window = GetWindow<LibraryWindow>();
-            window.titleContent = new GUIContent("VRCLibMan");
+            window.titleContent = new GUIContent(Bridge.ProductName);
             window.minSize = new Vector2(360, 240);
             window.Show();
         }
@@ -232,8 +232,8 @@ namespace VRCLibMan.Editor
                 }
                 else
                 {
-                    if (inner != null) Debug.LogWarning("VRCLibMan: " + inner.Message);
-                    error = "VRCLibMan と通信できませんでした。アプリが起動しているか確かめてから、もう一度お試しください。";
+                    if (inner != null) Debug.LogWarning(Bridge.ProductName + ": " + inner.Message);
+                    error = Bridge.ProductName + " と通信できませんでした。アプリが起動しているか確かめてから、もう一度お試しください。";
                 }
                 fail?.Invoke(bridgeError);
             }
@@ -246,7 +246,7 @@ namespace VRCLibMan.Editor
                 }
                 catch (ArgumentException)
                 {
-                    error = "VRCLibMan の応答を読めません。VRCLibMan とエディタ拡張の版をそろえてください。";
+                    error = Bridge.ProductName + " の応答を読めません。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。";
                     fail?.Invoke(null);
                 }
             }
@@ -319,13 +319,13 @@ namespace VRCLibMan.Editor
                 var result = JsonUtility.FromJson<ProjectThumbReply>(body);
                 if (result != null && result.saved)
                 {
-                    doneNote = "いまのシーンを VRCLibMan のサムネイルに設定しました。";
+                    doneNote = "いまのシーンを " + Bridge.ProductName + " のサムネイルに設定しました。";
                 }
                 else if (result != null && !overwrite && result.reason == "manual")
                 {
                     // アプリの画面で選んだ画像があるときだけ聞く。この窓で前に撮った画像は聞かずに置き換える。
                     if (EditorUtility.DisplayDialog(
-                        "VRCLibMan で選んだサムネイルがあります",
+                        Bridge.ProductName + " で選んだサムネイルがあります",
                         "いまのシーンの画像に置き換えますか？",
                         "置き換える",
                         "キャンセル"))
@@ -334,7 +334,7 @@ namespace VRCLibMan.Editor
                     }
                     else
                     {
-                        doneNote = "VRCLibMan で選んだサムネイルをそのまま残しました。";
+                        doneNote = Bridge.ProductName + " で選んだサムネイルをそのまま残しました。";
                     }
                 }
                 else
@@ -361,7 +361,7 @@ namespace VRCLibMan.Editor
         void OpenInApp(string boothId, string project, string message)
         {
             doneNote = null;
-            Run("open", new OpenRequest { boothId = boothId ?? "", project = project ?? "" }, "VRCLibMan を開いています…", _ =>
+            Run("open", new OpenRequest { boothId = boothId ?? "", project = project ?? "" }, Bridge.ProductName + " を開いています…", _ =>
             {
                 doneNote = message;
             });
@@ -722,7 +722,7 @@ namespace VRCLibMan.Editor
                 if (!ValidateInspectReply(inspected, request.requestId, expectedCount))
                 {
                     ClearInspectState(true);
-                    error = "VRCLibMan から正しい検査結果を受け取れませんでした。取り込みを停止しました。VRCLibMan とエディタ拡張の版をそろえてください。";
+                    error = Bridge.ProductName + " から正しい検査結果を受け取れませんでした。取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。";
                     return;
                 }
                 if (CanAutoPrepare(inspected))
@@ -776,7 +776,7 @@ namespace VRCLibMan.Editor
                 // Import 画面を 1 件ずつ出す。各件の直前に SHA-256 を照合し、取り込むかどうかは本人が決める。
                 if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs))
                 {
-                    error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。VRCLibMan とエディタ拡張の版をそろえてから、もう一度お試しください。";
+                    error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてから、もう一度お試しください。";
                     return;
                 }
                 CloseImport();
@@ -908,7 +908,7 @@ namespace VRCLibMan.Editor
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
                     if (GUILayout.Button(new GUIContent("サムネイルを撮影", "いまのシーンを撮影してプロジェクトのサムネイルに設定します"), GUILayout.Width(108))) CaptureProjectThumb();
-                    if (GUILayout.Button(new GUIContent("読み直す", "VRCLibMan から最新の情報を読み直します"), GUILayout.Width(76))) Reload();
+                    if (GUILayout.Button(new GUIContent("読み直す", Bridge.ProductName + " から最新の情報を読み直します"), GUILayout.Width(76))) Reload();
                     if (GUILayout.Button(new GUIContent("調べ直す", "このプロジェクトに入っているアセットを照らし合わせます"), GUILayout.Width(76))) Scan();
                 }
             }
@@ -1000,12 +1000,12 @@ namespace VRCLibMan.Editor
                 }
                 else if (avatars.Length == 0)
                 {
-                    EditorGUILayout.LabelField("VRCLibMan の「プロジェクト」でアバターを結び付けると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.LabelField(Bridge.ProductName + " の「プロジェクト」でアバターを結び付けると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
                     using (new EditorGUI.DisabledScope(pending != null))
                     {
-                        if (GUILayout.Button("VRCLibMan で開く"))
+                        if (GUILayout.Button(Bridge.ProductName + " で開く"))
                         {
-                            OpenInApp("", ProjectFolder(), "VRCLibMan でこのプロジェクトを開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
+                            OpenInApp("", ProjectFolder(), Bridge.ProductName + " でこのプロジェクトを開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の " + Bridge.ProductName + " を押してください。");
                         }
                     }
                 }
@@ -1090,7 +1090,7 @@ namespace VRCLibMan.Editor
                 lastEdit = EditorApplication.timeSinceStartup;
             }
             EditorGUILayout.LabelField(hasFound && allGenres == null
-                ? "カテゴリや対応アバターで絞り込むには VRCLibMan 本体を更新してください。"
+                ? "カテゴリや対応アバターで絞り込むには " + Bridge.ProductName + " 本体を更新してください。"
                 : "商品名・ショップ・説明・ジャンル・商品IDを検索。空白区切りで絞り込めます。", EditorStyles.wordWrappedMiniLabel);
             if (searchFailed && pending == null && !searchDirty)
             {
@@ -1127,9 +1127,9 @@ namespace VRCLibMan.Editor
                             EditorGUILayout.LabelField(item.title, EditorStyles.wordWrappedLabel);
                             using (new EditorGUI.DisabledScope(pending != null))
                             {
-                                if (!item.hasFiles && GUILayout.Button("VRCLibMan で開く", GUILayout.Width(110)))
+                                if (!item.hasFiles && GUILayout.Button(Bridge.ProductName + " で開く", GUILayout.Width(110)))
                                 {
-                                    OpenInApp(item.boothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
+                                    OpenInApp(item.boothId, "", Bridge.ProductName + " でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の " + Bridge.ProductName + " を押してください。");
                                 }
                                 // 手元のファイルの記録が無くても、リモートにあれば取り込めるので、押せるままにする
                                 // （無ければ次の画面で案内し、本体アプリで開ける）。
@@ -1218,12 +1218,12 @@ namespace VRCLibMan.Editor
             }
             if (list.Length == 0)
             {
-                EditorGUILayout.HelpBox("手元に取り込めるファイル（Unity パッケージや、画像・音声・モデルなど）がありません。VRCLibMan で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
+                EditorGUILayout.HelpBox("手元に取り込めるファイル（Unity パッケージや、画像・音声・モデルなど）がありません。" + Bridge.ProductName + " で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
-                    if (GUILayout.Button("VRCLibMan で開く"))
+                    if (GUILayout.Button(Bridge.ProductName + " で開く"))
                     {
-                        OpenInApp(importBoothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
+                        OpenInApp(importBoothId, "", Bridge.ProductName + " でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の " + Bridge.ProductName + " を押してください。");
                     }
                 }
                 return;
@@ -1287,9 +1287,9 @@ namespace VRCLibMan.Editor
                 case "project":
                     return "このプロジェクトをまだ調べていないか、前に調べたあとに変わったため、足りないもの（シェーダーやツールなど）を確かめられません。上の「調べ直す」を押してから、「選び直す」→「選んだものを確かめる」でもう一度確かめられます。";
                 case "package":
-                    return "VRCLibMan がこのファイルの中身をまだ調べていないため、足りないもの（シェーダーやツールなど）を確かめられません。取り込む前に、商品の説明で必要なものを確かめてください。";
+                    return Bridge.ProductName + " がこのファイルの中身をまだ調べていないため、足りないもの（シェーダーやツールなど）を確かめられません。取り込む前に、商品の説明で必要なものを確かめてください。";
                 default:
-                    return "足りないもの（シェーダーやツールなど）を確かめられませんでした。VRCLibMan とエディタ拡張の版がそろっているか確かめてください。";
+                    return "足りないもの（シェーダーやツールなど）を確かめられませんでした。" + Bridge.ProductName + " とエディタ拡張の版がそろっているか確かめてください。";
             }
         }
 

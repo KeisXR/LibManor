@@ -1,5 +1,12 @@
 # 検証記録
 
+## LibManor の表示名と Unity 拡張の互換性（2026-12-18、Windows x64）
+
+- ローカルタグ `v1.1.0` と `v1.2.0` の Unity パッケージから検証用の VPM 一覧を作成。LibManor の仮の 2 版を順に加え、過去の各エントリ、ZIP の URL・SHA-256、`app.vrclibman.vpm` と `app.vrclibman.unity`、改名前の拡張の全 `.meta` を維持できることを確認した。公開済みの ZIP を取得した試験ではない。
+- 旧版と LibManor の生成 ZIP を展開し、Unity 2022.3.22f1 付属の Roslyn と Unity のアセンブリでそれぞれコンパイル。DLL 内の Tools と GameObject のメニュー名を確認。専用 ID でビルドした Windows 版の同梱リソースと VPM 版の Editor ファイルもバイト単位で照合した。
+- [Unity バッチテスト](unity-import-validation.md) の `--upgrade` で使い捨てプロジェクトを旧版の拡張で開き、同じプロジェクトで LibManor の拡張に切り替えた。Tools と Hierarchy のメニュー定義、プロジェクトの依存関係とメタファイル、Import と再読み込みを含む 350 件と、アバター画像関連 86 件が成功（`graphics=False`）。Windows の隔離版で `--mcp` の初期応答も確認し、接続名が `vrclibman`、説明文が LibManor だった。
+- 実際のリポジトリ改名、旧 URL からの転送、登録済みの VCC / ALCOM からの更新、Unity エディタでのメニュー操作は未確認。専用 Windows 版は Cua Driver が起動時にアクセス拒否（0x80070005）を返し、画面確認は未実施。
+
 ## Preview から正式版への引き継ぎ（2026-12-18、Windows x64）
 
 移行用ブランチで専用アプリ ID・保存先・ポートを使ったデバッグビルドを作成し、Cua Driver で実際の起動画面を操作した。通常のアプリや配布経路、実ライブラリは使っていない。試験ビルドではプロトコル登録、外部への同期、更新の自動確認、Unity 索引の自動作成を止めた。

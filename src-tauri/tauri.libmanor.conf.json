@@ -3,8 +3,8 @@
   "mainBinaryName": "LibManor",
   "identifier": "app.libmanor.desktop",
   "build": {
-    "beforeDevCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && npm run dev",
-    "beforeBuildCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && npm run build"
+    "beforeDevCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && node scripts/stage-unity.mjs libmanor && npm run dev",
+    "beforeBuildCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && node scripts/stage-unity.mjs libmanor && npm run build"
   },
   "app": {
     "windows": [
@@ -23,7 +23,9 @@
   "bundle": {
     "resources": {
       "../extension/": null,
-      "../dist-artifacts/bundled-extension/": "extension/"
+      "../dist-artifacts/bundled-extension/": "extension/",
+      "unity-package/": null,
+      "../dist-artifacts/libmanor-unity/": "unity-package/"
     },
     "icon": [
       "icons/libmanor/32x32.png",

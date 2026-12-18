@@ -17,6 +17,12 @@
 py -B scripts/check_unity_bridge.py "C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Unity.exe"
 ```
 
+同じプロジェクトで旧名の拡張から LibManor 版に切り替える場合は、次のコマンドを使います。テスト素材の書き出し後に同じパッケージ ID の ZIP を展開し、プロジェクトの依存関係と既存のメタファイルを照合します。両方の起動時に Tools と Hierarchy のメニュー名も検査します。VCC / ALCOM からの取得と更新は別途確認します。
+
+```powershell
+py -B scripts/check_unity_bridge.py --upgrade "C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Unity.exe"
+```
+
 詳細ログを確認する場合:
 
 ```powershell

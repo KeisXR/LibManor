@@ -166,6 +166,13 @@ namespace VRCLibMan.Editor
             return JsonUtility.ToJson(instance);
         }
 
+        static bool HasMenu(Type type, string path)
+        {
+            return type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .SelectMany(m => m.GetCustomAttributesData())
+                .Any(a => a.AttributeType == typeof(MenuItem) && (string)a.ConstructorArguments[0].Value == path);
+        }
+
         static void AssertDisposableTestProject(bool requireFixtureFile)
         {
             var root = Directory.GetParent(Application.dataPath);
@@ -173,6 +180,10 @@ namespace VRCLibMan.Editor
             Check(Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") == "app.vrclibman.bridge.test",
                 "isolated test identifier");
             Check(!Bridge.HasToken(), "no token file in test identifier (never connect to real endpoint)");
+            var product = Environment.GetEnvironmentVariable("BRIDGE_TEST_PRODUCT") ?? "VRCLibMan";
+            Check(HasMenu(typeof(LibraryWindow), "Tools/" + product), "Tools menu: " + product);
+            Check(HasMenu(typeof(AvatarSetTransfer), "GameObject/" + product + "/このアバターからマイセットを作る…"),
+                "Hierarchy menu: " + product);
             Check(root != null && root.Name == "VRCLibManQueueCheck" &&
                 root.Parent != null && root.Parent.Name.StartsWith("vrclibman-bridge-"),
                 "disposable project path");

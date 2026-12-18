@@ -17,10 +17,13 @@ export function previewConfig() {
   config.plugins.updater = { pubkey: "", endpoints: [] };
   config.plugins["deep-link"].desktop.schemes = ["libmanor-preview"];
   config.bundle.resources = {
-    "../extension/": null,
+    ...config.bundle.resources,
+    "../dist-artifacts/bundled-extension/": null,
+    "../dist-artifacts/libmanor-unity/": null,
+    "../dist-artifacts/preview-unity/": "unity-package/",
     "../dist-artifacts/preview-extension/": "extension/",
   };
-  const stage = "node scripts/stage-extension.mjs --channel preview --dest dist-artifacts/preview-extension";
+  const stage = "node scripts/stage-extension.mjs --channel preview --dest dist-artifacts/preview-extension && node scripts/stage-unity.mjs preview";
   config.build.beforeBuildCommand = stage + " && npm run build";
   config.build.beforeDevCommand = stage + " && npm run dev";
   return config;

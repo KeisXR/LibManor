@@ -5,6 +5,7 @@ import { isTauri } from "./api";
 // and older desktop builds keep the legacy product name.
 export let productName = "VRCLibMan";
 export const isLibManor = () => productName === "LibManor" || productName === "LibManor Preview";
+export const unityProductName = () => (isLibManor() ? "LibManor" : "VRCLibMan");
 export const repositoryUrl = () => `https://github.com/KeisXR/${isLibManor() ? "LibManor" : "VRCLibMan"}`;
 
 export function syncDocumentIcon(href: string) {
@@ -20,5 +21,9 @@ export async function loadProductName() {
     productName = name;
     document.title = productName;
     syncDocumentIcon("/libmanor.svg");
+  } else if (name === "VRCLibMan") {
+    productName = name;
+    document.title = productName;
+    syncDocumentIcon("/vrclibman.svg");
   }
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onUnityIndexChanged, onUnityProjectsChanged } from "../api";
 import { useShell } from "../App";
 import { confirmAction } from "../confirm";
-import { productName } from "../desktopProduct";
+import { productName, unityProductName } from "../desktopProduct";
 import type { UnityProject, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { canOpenProject, linkableProjects, markProjectId, projectDetailHref, projectStateNote } from "../unityProjects";
@@ -251,7 +251,7 @@ export function UnityBridgePrompt({
       }
       const next = await api.installUnityBridgeToProject(target.id);
       onInstalled(next);
-      notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
+      notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > ${unityProductName()}」が使えます`);
     } catch (err) {
       fail(errorText(err));
     } finally {

@@ -3,7 +3,7 @@ import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../ap
 import { useShell } from "../App";
 import { UnityBridgePrompt, repairUnityBridge, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
-import { productName } from "../desktopProduct";
+import { productName, unityProductName } from "../desktopProduct";
 import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
@@ -180,7 +180,7 @@ export function ProjectsPage() {
     }
     await run(project.id, async () => {
       apply(await api.installUnityBridgeToProject(project.id));
-      notify(`${project.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
+      notify(`${project.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > ${unityProductName()}」が使えます`);
     });
   };
 

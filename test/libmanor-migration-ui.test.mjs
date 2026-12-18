@@ -75,6 +75,7 @@ test("only the bundled LibManor name selects the new release links", async () =>
   try {
     const product = await server.ssrLoadModule("/src/desktopProduct.ts");
     await product.loadProductName();
+    assert.equal(product.unityProductName(), "VRCLibMan");
     assert.equal(product.repositoryUrl(), "https://github.com/KeisXR/VRCLibMan");
     assert.equal(icon.href, "/vrclibman.svg");
     const help = await server.ssrLoadModule("/src/helpLinks.ts");
@@ -82,6 +83,7 @@ test("only the bundled LibManor name selects the new release links", async () =>
     name = "LibManor";
     await product.loadProductName();
     assert.equal(document.title, name);
+    assert.equal(product.unityProductName(), "LibManor");
     assert.equal(icon.href, "/libmanor.svg");
     assert.equal(help.howToUseUrl(), "https://github.com/KeisXR/LibManor/blob/main/how-to-use.md");
     assert.equal(product.repositoryUrl(), "https://github.com/KeisXR/LibManor");
@@ -89,8 +91,15 @@ test("only the bundled LibManor name selects the new release links", async () =>
     await product.loadProductName();
     assert.equal(document.title, name);
     assert.equal(product.isLibManor(), true);
+    assert.equal(product.unityProductName(), "LibManor");
     assert.equal(icon.href, "/libmanor.svg");
     assert.equal(product.repositoryUrl(), "https://github.com/KeisXR/LibManor");
+    name = "VRCLibMan";
+    await product.loadProductName();
+    assert.equal(document.title, name);
+    assert.equal(product.isLibManor(), false);
+    assert.equal(product.unityProductName(), "VRCLibMan");
+    assert.equal(icon.href, "/vrclibman.svg");
   } finally {
     resetTauriMocks();
     await server.close();
@@ -834,6 +843,151 @@ test("AppUpdater shows macOS manual-install bridge guidance and runs confirm + b
     assert.equal(events[1], "beforeInstall");
     assert.equal(events[2], "start");
     assert.ok(card.textContent.includes("公式配布ページを開きました。"));
+  } finally {
+    await act(async () => {
+      root.unmount();
+      await tick(50);
+    });
+    resetTauriMocks();
+    await server.close();
+  }
+});
+
+test("Unity UI labels follow product edition (LibManor for LibManor/Preview, VRCLibMan for legacy)", async () => {
+  const win = setupDom("http://localhost:1420/");
+  let currentProduct = "VRCLibMan";
+  const notifications = [];
+  const confirms = [];
+  const sampleProject = {
+    id: "proj-1",
+    name: "Sample-Avatar",
+    path: "D:\\Unity\\Sample-Avatar",
+    state: "ok",
+    version: "2022.3.22f1",
+    kind: "avatar",
+    packages: [],
+    source: "alcom",
+    hidden: false,
+    running: "closed",
+    editorAvailable: true,
+    avatars: [],
+    modified: 0,
+    thumbnailUrl: null,
+    bridgeInstalled: false,
+    bridgeNeedsRepair: false,
+    bridgeVersion: null,
+  };
+  const projectList = { projects: [sampleProject], alcomFound: true, alcomPath: "" };
+
+  mockIPC(
+    (cmd) => {
+      if (cmd === "plugin:app|name") return currentProduct;
+      if (cmd === "unity_bridge_status") {
+        return {
+          enabled: true,
+          autoThumb: false,
+          folder: "C:\\bridge\\app.vrclibman.unity",
+          version: "1.2.0",
+          error: null,
+        };
+      }
+      if (cmd === "install_unity_bridge_to_project") return projectList;
+      return undefined;
+    },
+    { shouldMockEvents: true },
+  );
+  win.confirm = (msg) => {
+    confirms.push(msg);
+    return true;
+  };
+
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createTestServer();
+  const root = createRoot(document.getElementById("root"));
+  try {
+    const product = await server.ssrLoadModule("/src/desktopProduct.ts");
+    const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+    const { UnityBridgeSettings } = await server.ssrLoadModule("/src/components/UnityBridgeSettings.tsx");
+    const { UnityBridgePrompt } = await server.ssrLoadModule("/src/components/UnityProjects.tsx");
+    const { readFileSync } = await import("node:fs");
+
+    const shell = {
+      revision: 0,
+      refresh() {},
+      notify(message) { notifications.push(message); },
+      fail(message) { throw new Error(`unexpected fail: ${message}`); },
+      workInProgress: false,
+      markAccountLoggedOut() {},
+    };
+
+    for (const [appName, expectedUnity] of [
+      ["VRCLibMan", "VRCLibMan"],
+      ["LibManor", "LibManor"],
+      ["LibManor Preview", "LibManor"],
+    ]) {
+      currentProduct = appName;
+      notifications.length = 0;
+      confirms.length = 0;
+      await product.loadProductName();
+
+      await act(async () => {
+        root.render(
+          createElement(
+            ShellProvider,
+            { value: shell },
+            createElement(
+              "div",
+              { key: appName },
+              createElement(UnityBridgeSettings, {
+                onNotify: shell.notify,
+                onFail: shell.fail,
+              }),
+              createElement(UnityBridgePrompt, {
+                scope: "project",
+                projects: [sampleProject],
+                onInstalled() {},
+              }),
+            ),
+          ),
+        );
+        await tick(30);
+      });
+
+      const body = document.body.textContent;
+      assert.ok(body.includes(`Tools > ${expectedUnity}`), `${appName}: help mentions Tools > ${expectedUnity}`);
+      assert.ok(body.includes(`「${expectedUnity}」を追加してください`), `${appName}: ALCOM guide mentions ${expectedUnity}`);
+      assert.ok(body.includes(`${appName} を更新すると`), `${appName}: app update note uses ${appName}`);
+      assert.ok(body.includes(`ファイルのダウンロードは ${appName} 本体で行います`), `${appName}: download note uses ${appName}`);
+      if (expectedUnity === "LibManor") {
+        assert.equal(body.includes("Tools > VRCLibMan"), false, `${appName}: no legacy Tools > VRCLibMan`);
+        assert.equal(body.includes("「VRCLibMan」を追加してください"), false, `${appName}: no legacy ALCOM name`);
+      }
+
+      await act(async () => {
+        const installBtn = buttonByText("このプロジェクトに追加");
+        assert.ok(installBtn && !installBtn.disabled);
+        installBtn.dispatchEvent(new win.Event("click", { bubbles: true }));
+        await tick(30);
+      });
+      assert.equal(confirms.length, 1);
+      assert.ok(confirms[0].includes(`${appName} の Unity エディタ拡張を追加`), `${appName}: confirm uses ${appName}`);
+      assert.deepEqual(notifications, [
+        `Sample-Avatar に Unity エディタ拡張を追加しました。Unity を開くと「Tools > ${expectedUnity}」が使えます`,
+      ]);
+    }
+
+    // ProjectsPage, AssetSetsPage, and SettingsPage use unityProductName() for Unity menus/window
+    // while keeping the compatible download staging folder path in SettingsPage.
+    const projectsPage = readFileSync("src/pages/ProjectsPage.tsx", "utf8");
+    const assetSetsPage = readFileSync("src/pages/AssetSetsPage.tsx", "utf8");
+    const settingsPage = readFileSync("src/pages/SettingsPage.tsx", "utf8");
+    assert.match(projectsPage, /Unity を開くと「Tools > \$\{unityProductName\(\)\}」が使えます/);
+    assert.doesNotMatch(projectsPage, /Tools > VRCLibMan/);
+    assert.match(assetSetsPage, /<strong>\{unityProductName\(\)\} → このアバターからマイセットを作る…<\/strong>/);
+    assert.doesNotMatch(assetSetsPage, /VRCLibMan → このアバターからマイセットを作る/);
+    assert.match(settingsPage, /Unity の中の \{unityProductName\(\)\} の窓を設定します。/);
+    assert.match(settingsPage, /ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。/);
   } finally {
     await act(async () => {
       root.unmount();

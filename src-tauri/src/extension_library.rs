@@ -150,7 +150,9 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
                 Some(route) => Reply::Open { route },
                 None => Reply::error(
                     404,
-                    "この商品はアプリに未登録か除外中のため開けません。「VRCLibMan に登録」から送ってください",
+                    &crate::display_text(
+                        "この商品はアプリに未登録か除外中のため開けません。「VRCLibMan に登録」から送ってください",
+                    ),
                 ),
             })
         }

@@ -23,22 +23,17 @@ pub struct PackageStatus {
 }
 
 fn bundled_dir(app: &AppHandle) -> Option<PathBuf> {
-    let bundled = app
-        .path()
-        .resource_dir()
-        .ok()
-        .map(|dir| dir.join("extension"));
-    if let Some(dir) = bundled.filter(|dir| dir.join("manifest.json").is_file()) {
-        return Some(dir);
-    }
-    // tauri dev ではリソースを写さないことがあるので、ソースのフォルダを使う。
-    if cfg!(debug_assertions) {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extension");
-        if source.join("manifest.json").is_file() {
-            return Some(source);
-        }
-    }
-    None
+    // A previous dev build can have left another channel's resources in target/debug.
+    let dir = if cfg!(debug_assertions) {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(match app.config().identifier.as_str() {
+            crate::library_migration::NEW_ID => "../dist-artifacts/bundled-extension",
+            crate::library_migration::PREVIEW_ID => "../dist-artifacts/preview-extension",
+            _ => "../extension",
+        })
+    } else {
+        app.path().resource_dir().ok()?.join("extension")
+    };
+    dir.join("manifest.json").is_file().then_some(dir)
 }
 
 pub(crate) fn license_file(app: &AppHandle) -> Option<PathBuf> {

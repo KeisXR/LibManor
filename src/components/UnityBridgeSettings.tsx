@@ -5,7 +5,7 @@ import { errorText } from "../ui";
 import type { NotifyOptions } from "../notice";
 import { SettingRow } from "./SettingRow";
 import { confirmAction } from "../confirm";
-import { productName } from "../desktopProduct";
+import { productName, unityProductName } from "../desktopProduct";
 
 /**
  * 設定の「Unity」節の中の「Unity の中から使う」（docs/unity-projects.md の段階 4）。
@@ -62,7 +62,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         id="settings-unity-bridge"
         label="Unity の中から使う"
         badge={<span className="badge">ローカルのみ</span>}
-        help="Unity のメニュー「Tools > VRCLibMan」から、導入状況の確認やアセットの取り込みができます。対応する拡張では、シーンを開いたときや保存したときにアバターごとの画像を撮影し、この PC に保存します。"
+        help={`Unity のメニュー「Tools > ${unityProductName()}」から、導入状況の確認やアセットの取り込みができます。対応する拡張では、シーンを開いたときや保存したときにアバターごとの画像を撮影し、この PC に保存します。`}
         note={status?.enabled ? "このアプリを起動している間だけ使えます。" : undefined}
       >
         <label className="switch-label"><input aria-label="Unity の中から使う" role="switch" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggle(e.target.checked)} /></label>
@@ -82,7 +82,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         {status.folder && (
           <details className="settings-details" id="settings-unity-bridge-alcom">
             <summary>ALCOM での追加のしかた</summary>
-            <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「VRCLibMan」を追加してください。</p>
+            <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「{unityProductName()}」を追加してください。</p>
             <p>{productName} を更新すると、このフォルダも新しい版になります。</p>
           </details>
         )}

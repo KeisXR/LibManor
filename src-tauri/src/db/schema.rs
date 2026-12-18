@@ -142,7 +142,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         .sql()?;
     if !(0..=SCHEMA_VERSION).contains(&version) {
         return Err(format!(
-            "ライブラリのデータ形式（版 {version}）に対応していません。このアプリは版 {SCHEMA_VERSION} まで対応しています。新しい VRCLibMan で開いてください。"
+            "ライブラリのデータ形式（版 {version}）に対応していません。このアプリは版 {SCHEMA_VERSION} まで対応しています。アプリを更新してから開いてください。"
         ));
     }
     if version == 0 {

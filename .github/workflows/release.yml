@@ -128,13 +128,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - name: build and check the VPM repository
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          args=()
+          args=(--product "${PRODUCT_NAME}" --repository "${GITHUB_REPOSITORY}")
+          if [ "${LIBMANOR_CHANNEL}" = "libmanor" ]; then
+            node scripts/stage-unity.mjs libmanor
+            args+=(--source dist-artifacts/libmanor-unity/app.vrclibman.unity)
+          fi
           if [ "${IS_RELEASE}" = "true" ]; then
             # Only the first VPM release starts with an empty history. Never silently
             # drop versions if listing or downloading published assets fails.
@@ -145,6 +152,9 @@ jobs:
             if [ -n "${previous}" ]; then
               gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${previous}" > "${RUNNER_TEMP}/previous.json"
               args+=(--previous "${RUNNER_TEMP}/previous.json")
+            elif [ "${LIBMANOR_CHANNEL}" = "libmanor" ]; then
+              echo "::error::Previous VPM listing missing. Refusing to reset Unity package history."
+              exit 1
             fi
           fi
           python3 -B -m unittest discover -s test -p 'test_vpm.py'

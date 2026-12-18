@@ -36,7 +36,7 @@ import {
 } from "../appSearchIndex";
 import { jumpToAppLocation } from "../appSearchJump";
 
-import { productName, repositoryUrl } from "../desktopProduct";
+import { productName, repositoryUrl, unityProductName } from "../desktopProduct";
 
 const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
   (entry) => entry.href === "#/settings" || entry.href === "#/settings/agent-permissions",
@@ -716,7 +716,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>Unity</h2>
-                <p>unitypackage を開くときに使う Unity と、Unity の中の {productName} の窓を設定します。</p>
+                <p>unitypackage を開くときに使う Unity と、Unity の中の {unityProductName()} の窓を設定します。</p>
               </header>
               <h3 className="settings-subhead">エディタ</h3>
               <UnitySettings onNotify={notify} onFail={fail} />

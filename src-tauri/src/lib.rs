@@ -112,8 +112,44 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+// --mcp runs without an AppHandle. Read the same bundled configuration in both processes.
+static IDENTITY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+fn identity(config: &tauri::Config) -> (String, String) {
+    (
+        config.identifier.clone(),
+        config
+            .product_name
+            .clone()
+            .unwrap_or_else(|| "VRCLibMan".into()),
+    )
+}
+
+fn bundled_identity() -> &'static (String, String) {
+    IDENTITY.get_or_init(|| identity(context().config()))
+}
+
+pub(crate) fn product_name() -> &'static str {
+    &bundled_identity().1
+}
+
+/// Only for application-owned copy, never for paths, keys, or user-supplied text.
+pub(crate) fn format_product_text<'a>(text: &'a str, product: &str) -> std::borrow::Cow<'a, str> {
+    if product != "VRCLibMan" && text.contains("VRCLibMan") {
+        std::borrow::Cow::Owned(text.replace("VRCLibMan", product))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
+    format_product_text(text, product_name())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = context();
+    let _ = IDENTITY.set(identity(context.config()));
     project_sync::process_start();
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
@@ -547,7 +583,7 @@ pub fn run() {
             project_sync::background::project_sync_close_window,
             project_sync::progress::project_sync_progress,
         ])
-        .build(context())
+        .build(context)
         .expect("error while running tauri application")
         .run(presence::handle_run_event);
 }

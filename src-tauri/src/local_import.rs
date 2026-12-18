@@ -299,7 +299,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         discard_body(request);
         return response_for(
             origin.as_deref(),
-            Gate::reject(403, "VRCLibMan の拡張機能から接続してください"),
+            Gate::reject(403, "ブラウザの拡張機能から接続してください"),
             None,
         );
     }
@@ -1145,12 +1145,12 @@ fn busy_slot(path: &str) -> Option<BusySlot> {
         | "/unity/avatar-portraits" => Some(BusySlot {
             flag: &UNITY_THUMB_BUSY,
             thread: "vrclibman-unity",
-            message: "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",
+            message: "アプリが前の操作を続けています。終わってからもう一度お試しください",
         }),
         path if path.starts_with("/unity/") => Some(BusySlot {
             flag: &UNITY_BUSY,
             thread: "vrclibman-unity",
-            message: "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",
+            message: "アプリが前の操作を続けています。終わってからもう一度お試しください",
         }),
         _ => None,
     }
@@ -1270,7 +1270,7 @@ fn extension_hello_gate(
     pinned: Option<&str>,
 ) -> Result<(), (u16, &'static str)> {
     let Some(origin) = origin.filter(|origin| is_extension_origin(origin)) else {
-        return Err((403, "VRCLibMan の拡張機能から接続してください"));
+        return Err((403, "ブラウザの拡張機能から接続してください"));
     };
     if pinned.is_some_and(|pinned| pinned != origin) && !is_official_origin(origin) {
         return Err((
@@ -1483,7 +1483,7 @@ fn answer_hello(
             origin.as_deref(),
             mcp_error(
                 503,
-                "VRCLibMan が混み合っています。少し待ってからもう一度お試しください",
+                "アプリが混み合っています。少し待ってからもう一度お試しください",
             ),
         ));
         return;
@@ -1741,7 +1741,7 @@ fn key_ok(authorization: Option<&str>, key: Option<&str>) -> bool {
 
 fn classify(request: RequestView<'_>, access: Access<'_>) -> Gate {
     let Some(origin) = request.origin.filter(|origin| is_extension_origin(origin)) else {
-        return Gate::reject(403, "VRCLibMan の拡張機能から接続してください");
+        return Gate::reject(403, "ブラウザの拡張機能から接続してください");
     };
     if access.pinned.is_some_and(|pinned| pinned != origin) && !is_official_origin(origin) {
         return Gate::reject(

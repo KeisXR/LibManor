@@ -1251,7 +1251,7 @@ fn install_browser_menu(
     menu.append(
         &Submenu::with_items(
             app,
-            "VRCLibMan",
+            crate::presence::product_name(app),
             true,
             &[
                 &PredefinedMenuItem::about(app, None, None).map_err(|error| error.to_string())?,

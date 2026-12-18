@@ -685,7 +685,7 @@ fn tray_progress_label(event: &ProjectSyncProgressEvent, active_count: usize) ->
 fn completion_copy(raw: &SyncProgress) -> (String, String) {
     let title = format_label(raw);
     let body = if raw.error.is_some() {
-        "VRCLibMan を開いて詳細を確認してください".to_string()
+        crate::display_text("VRCLibMan を開いて詳細を確認してください").into_owned()
     } else if raw.operation == "clone" {
         "クリックしてプロジェクト同期を開く".to_string()
     } else {

@@ -24,6 +24,7 @@ namespace VRCLibMan.Editor
 
     internal static class Bridge
     {
+        internal const string ProductName = "VRCLibMan";
         const string LegacyIdentifier = "app.vrclibman.desktop";
         const string NewIdentifier = "app.libmanor.desktop";
         const string TokenFile = "unity-token";
@@ -117,13 +118,13 @@ namespace VRCLibMan.Editor
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
-                    ? "VRCLibMan が応答しません（エラー " + status + "）"
+                    ? Bridge.ProductName + " が応答しません（エラー " + status + "）"
                     : message, status);
             }
             catch (WebException error) when (error.Status == WebExceptionStatus.Timeout)
             {
                 Forget();
-                throw new BridgeException("VRCLibMan の応答が制限時間（" + (TimeoutMs / 1000) + " 秒）を超えました。対象を減らしてもう一度お試しください。");
+                throw new BridgeException(Bridge.ProductName + " の応答が制限時間（" + (TimeoutMs / 1000) + " 秒）を超えました。対象を減らしてもう一度お試しください。");
             }
             catch (WebException)
             {
@@ -154,7 +155,7 @@ namespace VRCLibMan.Editor
             catch (Exception) { }
         }
 
-        const string ConnectFailed = "VRCLibMan に接続できません。アプリを起動してから「読み直す」を押してください。";
+        const string ConnectFailed = Bridge.ProductName + " に接続できません。アプリを起動してから「読み直す」を押してください。";
 
         /// token が null なら Authorization を付けない（hello）。HTTP のエラーは WebException のまま投げる。
         static byte[] Send(string route, string token, string json, int timeoutMs)
@@ -185,7 +186,7 @@ namespace VRCLibMan.Editor
         const long VerifyWindowMs = 3000;
         /// 応答の上限。いちばん大きいのはプロジェクト・検索の JSON で、サムネイル（96px の PNG）はずっと小さい。
         const int MaxResponseBytes = 8 * 1024 * 1024;
-        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してから「読み直す」を押してください（古い版の VRCLibMan なら、アプリを更新してください）。";
+        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは " + Bridge.ProductName + " ではない可能性があります。" + Bridge.ProductName + " を起動し直してから「読み直す」を押してください（古い版の " + Bridge.ProductName + " なら、アプリを更新してください）。";
 
         static readonly object verifyLock = new object();
         static string verifiedToken;
@@ -223,8 +224,8 @@ namespace VRCLibMan.Editor
                 // 相手が本物か分からないので、本文の文は見せない。404 は VRCLibMan ではないか hello の無い古い版。
                 var status = (int)response.StatusCode;
                 response.Close();
-                if (status == 403) throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
-                if (status == 429 || status == 503) throw new BridgeException("VRCLibMan が混み合っています。少し待ってから「読み直す」を押してください。");
+                if (status == 403) throw new BridgeException(Bridge.ProductName + " の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
+                if (status == 429 || status == 503) throw new BridgeException(Bridge.ProductName + " が混み合っています。少し待ってから「読み直す」を押してください。");
                 throw new BridgeException(NotVrcLibMan);
             }
             catch (WebException)
@@ -250,7 +251,7 @@ namespace VRCLibMan.Editor
             using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token))) expected = hmac.ComputeHash(message);
             if (proof == null || !SameBytes(proof, expected)) throw new BridgeException(NotVrcLibMan);
             if (reply.importProtocol != ImportProtocol)
-                throw new BridgeException("取り込み手順の版が異なります。VRCLibMan とエディタ拡張の版をそろえてください。");
+                throw new BridgeException("取り込み手順の版が異なります。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。");
             lock (verifyLock)
             {
                 verifiedToken = token;
@@ -349,7 +350,7 @@ namespace VRCLibMan.Editor
         {
             using (response)
             {
-                if (response.ContentLength > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                if (response.ContentLength > MaxResponseBytes) throw new BridgeException(Bridge.ProductName + " の応答が大きすぎます。");
                 using (var stream = response.GetResponseStream())
                 using (var memory = new MemoryStream())
                 {
@@ -357,7 +358,7 @@ namespace VRCLibMan.Editor
                     int read;
                     while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                     {
-                        if (memory.Length + read > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                        if (memory.Length + read > MaxResponseBytes) throw new BridgeException(Bridge.ProductName + " の応答が大きすぎます。");
                         memory.Write(buffer, 0, read);
                     }
                     return memory.ToArray();

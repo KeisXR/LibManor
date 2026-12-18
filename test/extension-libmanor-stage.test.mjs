@@ -31,7 +31,28 @@ test("Preview has its own installation, data, wake URL and no live update endpoi
   stageExtension({ source: join(REPO_ROOT, "extension"), dest, channel: "preview" });
   assert.match(readFileSync(join(dest, "shared.js"), "utf8"), /libmanor-preview:\/\/import/);
   assert.match(readFileSync(join(REPO_ROOT, "extension/shared.js"), "utf8"), /vrclibman:\/\/import/);
-  assert.equal(readJson(join(dest, "manifest.json")).name, "LibManor");
+  const previewManifest = readJson(join(dest, "manifest.json"));
+  assert.equal(previewManifest.name, "LibManor");
+  assert.equal(previewManifest.action.default_title, "LibManor");
+  assert.match(previewManifest.description, /LibManor/);
+  assert.doesNotMatch(previewManifest.description, /VRCLibMan/);
+  for (const file of ["popup.html", "sidepanel.html", "offscreen.html"]) {
+    const html = readFileSync(join(dest, file), "utf8");
+    assert.match(html, /<title>LibManor<\/title>/, file);
+    assert.doesNotMatch(html, /VRCLibMan/, file);
+  }
+  const previewOptions = readFileSync(join(dest, "options.html"), "utf8");
+  assert.match(previewOptions, /<title>LibManor の設定<\/title>/);
+  assert.match(previewOptions, /ダウンロードフォルダの VRCLibMan\/商品ID を経由して/);
+  assert.equal(previewOptions.replace("VRCLibMan/商品ID", "").includes("VRCLibMan"), false);
+  const previewCtx = createContext({
+    URL,
+    Date,
+    chrome: { runtime: { getManifest: () => previewManifest } },
+  });
+  runInContext(readFileSync(join(dest, "shared.js"), "utf8"), previewCtx, { filename: "shared.js" });
+  assert.equal(previewCtx.VrcLibManShared.APP_NAME, "LibManor");
+  assert.equal(previewCtx.VrcLibManShared.WAKE_URL, "libmanor-preview://import");
 });
 
 function makeIconsFixture(root) {

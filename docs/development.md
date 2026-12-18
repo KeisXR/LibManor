@@ -152,12 +152,14 @@ rm -rf "$native_case"
 
 フロントエンドは React / TypeScript、デスクトップ部分は Tauri v2 / Rust です。インポート、正規化、ファイル照合、名前解決、分類結果の保存、SQLite を Rust が担当します。
 
-商品・分類・対応表・設定・ブックマークはアプリデータ内の `library.sqlite`、サムネイルは `thumbs`、選択した商品の大きいプレビューは `previews` に保存します。
+商品・分類・対応表・設定・ブックマーク・購入履歴はアプリデータ内の `library.sqlite` に保存します。[BOOTH アカウントごとの所有情報](builtin-browser.md#複数-booth-アカウントとタブなし巡回db-版-19) も同じ DB を使います。[マイセット](asset-sets.md) は `settings` 内の `asset-set.v1:*` に保存します。管理画像は `thumbs`、`previews`、`hero_images`（セットの表紙は `hero_images/sets`）、`project_thumbs` に分かれます。
+
+以下は LibManor の保存先です。既定の VRCLibMan ビルドと LibManor Preview は別のアプリ ID を使います。[保存先の一覧](../how-to-use.md#データの保存とバックアップ) と [ビルドの分け方・移行時の照合](libmanor-implementation.md) を確認してください。
 
 | データ | Windows | macOS |
 | --- | --- | --- |
-| アプリデータ | `%APPDATA%\app.vrclibman.desktop` | `~/Library/Application Support/app.vrclibman.desktop` |
-| メイン WebView | `%LOCALAPPDATA%\app.vrclibman.desktop\EBWebView` | OS の WebKit データストア |
+| アプリデータ | `%APPDATA%\app.libmanor.desktop` | `~/Library/Application Support/app.libmanor.desktop` |
+| メイン WebView | `%LOCALAPPDATA%\app.libmanor.desktop\EBWebView` | OS の WebKit データストア |
 
 内蔵ブラウザのログイン状態はメイン画面と分離します。Mac は専用の `data_store_identifier` を使います。アンインストールでアプリデータは削除しません。
 
