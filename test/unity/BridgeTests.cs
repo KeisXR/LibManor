@@ -268,12 +268,22 @@ namespace VRCLibMan.Editor
             var legacy = Path.Combine(old, "unity-token");
             var current = Path.Combine(next, "unity-token");
             File.WriteAllText(legacy, "fixture");
+            var preview = Directory.CreateDirectory(Path.Combine(root, "app.libmanor.preview")).FullName;
+            File.WriteAllText(Path.Combine(preview, "library.sqlite"), "fixture");
+            File.WriteAllText(Path.Combine(preview, "unity-token"), "preview");
             Check(Bridge.TokenPath(root, null) == legacy, "empty destination does not select LibManor");
+            Check(Bridge.TokenPath(root, "app.libmanor.preview") == Path.Combine(preview, "unity-token"),
+                "preview credentials require an explicit preview profile");
             File.WriteAllText(Path.Combine(next, "library.sqlite"), "fixture");
             Check(Bridge.TokenPath(root, null) == current && !File.Exists(current),
                 "a disabled new integration cannot fall back to the old token");
             File.WriteAllText(current, "fixture");
             Check(Bridge.TokenPath(root, null) == current, "the migrated library wins");
+            File.Delete(Path.Combine(next, "library.sqlite"));
+            File.Delete(current);
+            File.WriteAllText(Path.Combine(next, ".libmanor-import-v1"), "fixture");
+            Check(Bridge.TokenPath(root, null) == current && !File.Exists(current),
+                "a migration receipt alone prevents fallback to legacy credentials");
             Check(Bridge.TokenPath(root, "app.vrclibman.bridge.test") ==
                 Path.Combine(root, "app.vrclibman.bridge.test", "unity-token"), "explicit profile stays isolated");
             Check(Bridge.TokenPath(root, "..") == null, "invalid profile cannot access a user token");

@@ -1164,6 +1164,48 @@ mod tests {
     }
 
     #[test]
+    fn libmanor_reregistration_changes_only_the_existing_server_and_is_repeatable() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(dir.path());
+        let new_exe = r"C:\Apps\LibManor\LibManor.exe";
+        for (id, file, other) in [
+            (
+                "cursor",
+                ".cursor/mcp.json",
+                r#"{"mcpServers":{"other":{"command":"unchanged"}}}"#,
+            ),
+            (
+                "codex",
+                ".codex/config.toml",
+                "[mcp_servers.other]\ncommand = 'unchanged'\n",
+            ),
+        ] {
+            let path = env.home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, other).unwrap();
+            change_config(&env, id, EXE, true).unwrap();
+            let previous = std::fs::read(&path).unwrap();
+            assert_eq!(statuses_for(&env, id, new_exe), ConfigState::OtherPath);
+            assert_eq!(std::fs::read(&path).unwrap(), previous);
+            let report = change_config(&env, id, new_exe, true).unwrap();
+            assert_eq!(report.backups.len(), 1);
+            assert_eq!(std::fs::read(&report.backups[0]).unwrap(), previous);
+            assert_eq!(statuses_for(&env, id, new_exe), ConfigState::Current);
+            let updated = std::fs::read_to_string(&path).unwrap();
+            assert!(updated.contains("unchanged"));
+            assert_eq!(updated.matches("--mcp").count(), 1);
+            assert!(!updated.contains("VRCLibMan.exe"));
+            assert!(
+                change_config(&env, id, new_exe, true)
+                    .unwrap()
+                    .changed
+                    .is_empty()
+            );
+            assert_eq!(std::fs::read(&report.backups[0]).unwrap(), previous);
+        }
+    }
+
+    #[test]
     fn json_merge_keeps_other_servers_and_order_and_backs_up() {
         let dir = tempfile::tempdir().unwrap();
         let env = env(dir.path());

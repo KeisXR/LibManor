@@ -10,6 +10,104 @@ fn fixture() -> (tempfile::TempDir, Paths, Connection) {
     (root, paths, db)
 }
 
+// Opt in: creates thousands of temporary files. No user profile or network needed.
+#[test]
+#[ignore = "synthetic library I/O and startup measurement"]
+fn measure_library_migration() {
+    use std::time::Instant;
+    for (products, thumbs, previews, projects) in [(200, 82, 62, 2), (10_000, 5_000, 192, 8)] {
+        let (_root, paths, mut source) = fixture();
+        let tx = source.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO avatars(id,display_name) VALUES('bench-a','A'),('bench-b','B');",
+        )
+        .unwrap();
+        for (folder, count, kib) in [
+            ("thumbs", thumbs, 16),
+            ("previews", previews, 128),
+            ("project_thumbs", projects, 512),
+        ] {
+            let dir = paths.old.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            let data = vec![0x5a; kib * 1024];
+            for i in 0..count {
+                fs::write(dir.join(format!("{i}.png")), &data).unwrap();
+            }
+        }
+        {
+            let mut add = tx.prepare("INSERT INTO products
+                (booth_id,title,description_snippet,thumbnail_path,category_locked,links_locked,imported_at,updated_at)
+                VALUES(?1,'Sample '||?1,?2,?3,1,1,'T','T')").unwrap();
+            let snippet = "素材".repeat(160);
+            for i in 0..products {
+                let image = (i < thumbs).then(|| paths.old.join(format!("thumbs/{i}.png")));
+                add.execute(rusqlite::params![
+                    (90_000_000 + i).to_string(),
+                    snippet,
+                    image.as_deref().map(|p| p.to_str().unwrap())
+                ])
+                .unwrap();
+            }
+        }
+        tx.execute_batch("INSERT INTO product_avatars SELECT booth_id,'bench-a','manual' FROM products;
+            INSERT INTO product_avatars SELECT booth_id,'bench-b','manual' FROM products;
+            INSERT INTO extension_known_products(booth_id,seen_at) SELECT booth_id,'T' FROM products;").unwrap();
+        tx.commit().unwrap();
+        drop(source);
+        let start = Instant::now();
+        let inventory = Inventory::scan(&paths.old).unwrap();
+        let scan = start.elapsed();
+        assert_eq!(inventory.files, (thumbs + previews + projects + 1) as u32);
+        let start = Instant::now();
+        storage::transfer(&paths, |_, _| {}).unwrap();
+        let copy = start.elapsed();
+        let mut timings = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let _reader = storage::protect_old(&paths.old).unwrap();
+            assert_eq!(paths.decision(false), Ok(Decision::Start));
+            let check = start.elapsed();
+            let new = crate::db::open(&paths.new.join(DB)).unwrap();
+            timings.push((check, start.elapsed()));
+            for (table, expected) in [
+                ("products", products),
+                ("product_avatars", 2 * products),
+                ("extension_known_products", products),
+            ] {
+                let count: i32 = new
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, expected);
+            }
+        }
+        assert_eq!(Inventory::scan(&paths.new).unwrap().files, inventory.files);
+        for i in 0..thumbs {
+            assert_eq!(
+                fs::metadata(paths.new.join(format!("thumbs/{i}.png")))
+                    .unwrap()
+                    .len(),
+                16384
+            );
+        }
+        println!(
+            "products={products} images={} scan={scan:?} transfer={copy:?} (check, through DB open)={timings:?}",
+            inventory.files - 1
+        );
+        let source = crate::db::open(&paths.old.join(DB)).unwrap();
+        assert_eq!(
+            source
+                .execute(
+                    "UPDATE products SET title='changed' WHERE booth_id='90000000'",
+                    []
+                )
+                .unwrap(),
+            1
+        );
+        drop(source);
+        assert!(matches!(paths.decision(false), Ok(Decision::Review(_))));
+    }
+}
+
 #[test]
 fn preview_is_a_separate_copy_without_background_jobs_or_credentials() {
     let (root, mut paths, source) = fixture();
@@ -75,6 +173,88 @@ fn preview_is_a_separate_copy_without_background_jobs_or_credentials() {
             crate::db::setting(&stable, key).unwrap().as_deref(),
             Some("1")
         );
+    }
+}
+
+#[test]
+fn stable_copy_rebuilds_only_enabled_integrations_and_keeps_existing_pairing() {
+    use crate::{db, mcp_api as mcp, unity_bridge as unity};
+    const ORIGIN: &str = "chrome-extension://ljogdbanapchdibbojckfaifjceffigj";
+    for (mcp_on, unity_on) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (_root, paths, mut old) = fixture();
+        let pairing = db::extension_token(&old).unwrap();
+        let key = db::extension_key_or_create(&old).unwrap();
+        db::set_extension_origin(&old, ORIGIN).unwrap();
+        let perms = mcp::McpPermissions {
+            allow_files: false,
+            allow_unity_project: false,
+            ..Default::default()
+        };
+        mcp::save(&mut old, &paths.old, true, &perms).unwrap();
+        unity::save(&mut old, &paths.old, true).unwrap();
+        let mcp_code = mcp::token(&old).unwrap();
+        let unity_code = unity::stored_token(&old);
+        mcp::save(&mut old, &paths.old, mcp_on, &perms).unwrap();
+        unity::save(&mut old, &paths.old, unity_on).unwrap();
+        // A stale file cannot take precedence over the switch or the DB at startup.
+        for file in [mcp::TOKEN_FILE, unity::TOKEN_FILE] {
+            fs::write(paths.old.join(file), b"stale").unwrap();
+        }
+        drop(old);
+        storage::transfer(&paths, |_, _| {}).unwrap();
+        for file in [mcp::TOKEN_FILE, unity::TOKEN_FILE] {
+            assert!(!paths.new.join(file).exists());
+        }
+        let new = db::open(&paths.new.join(DB)).unwrap();
+        mcp::sync_token_file(&new, &paths.new).unwrap();
+        unity::sync_token_file(&new, &paths.new).unwrap();
+        assert_eq!(db::extension_origin(&new).unwrap().as_deref(), Some(ORIGIN));
+        assert!(db::extension_token(&new).unwrap() == pairing);
+        assert!(db::extension_key(&new).unwrap().as_ref() == Some(&key));
+        assert_eq!(mcp::permissions(&new).unwrap(), perms);
+        for (file, enabled, code) in [
+            (mcp::TOKEN_FILE, mcp_on, &mcp_code),
+            (unity::TOKEN_FILE, unity_on, &unity_code),
+        ] {
+            assert_eq!(fs::read(paths.old.join(file)).unwrap(), b"stale");
+            let dest = paths.new.join(file);
+            assert_eq!(dest.exists(), enabled);
+            if enabled {
+                assert!(fs::read_to_string(dest).unwrap() == *code);
+            }
+        }
+        let mcp_ok = |code: &str| {
+            mcp::gate(
+                "POST",
+                "/mcp/list_avatars",
+                None,
+                Some(&format!("Bearer {code}")),
+                mcp::enabled(&new).unwrap(),
+                &db::setting(&new, "mcp_token").unwrap().unwrap(),
+                false,
+            )
+            .is_ok()
+        };
+        let unity_ok = |code: &str| {
+            unity::gate(
+                "POST",
+                "/unity/project",
+                None,
+                Some(&format!("Bearer {code}")),
+                unity::enabled(&new).unwrap(),
+                &unity::stored_token(&new),
+                false,
+            )
+            .is_ok()
+        };
+        assert_eq!(mcp_ok(&mcp_code), mcp_on);
+        assert_eq!(unity_ok(&unity_code), unity_on);
+        assert!(!mcp_ok(&unity_code) && !unity_ok(&mcp_code));
+        assert!(!mcp_ok(&key) && !unity_ok(&key));
+        db::regenerate_extension_token(&new).unwrap();
+        assert!(db::extension_origin(&new).unwrap().is_none());
+        assert!(db::extension_key(&new).unwrap().is_none());
+        assert_eq!(paths.decision(false), Ok(Decision::Start));
     }
 }
 

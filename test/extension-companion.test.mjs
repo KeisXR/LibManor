@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {stageExtension} from '../scripts/stage-extension.mjs';
 import {createRequire} from 'node:module';
 import vm from 'node:vm';
 import {webcrypto,createHmac} from 'node:crypto';
 import test from 'node:test';
 const require=createRequire(import.meta.url);
+const extensionDir=fileURLToPath(new URL('../extension/',import.meta.url));
 const helper=require('../extension/companion.js');
 const shared=require('../extension/shared.js');
 // The connection key the fake app hands out on POST /pair, and the pending-notification mark made from it.
@@ -72,8 +77,9 @@ function worker(initial={}, previousItems=[], options={}) {
       const status=body.notificationId===rejectId?400:httpStatus;
       const reply=app[path]?app[path](body):{ok:true,products:[]};
       return {ok:status===200,status,async json(){return reply;}};}});
-  context.importScripts=(...paths)=>{for(const p of paths)vm.runInContext(readFileSync(new URL(`../extension/${p}`,import.meta.url),'utf8'),context);};
-  vm.runInContext(readFileSync(new URL('../extension/background.js',import.meta.url),'utf8'),context);
+  const loadScript=name=>vm.runInContext(readFileSync(join(options.extensionDir??extensionDir,name),'utf8'),context);
+  context.importScripts=(...paths)=>{for(const p of paths)loadScript(p);};
+  loadScript('background.js');
   return {data,session,items,erased,sent,all,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
     offline(){online=false;},online(){online=true;},status(value){httpStatus=value;},reject(value){rejectId=value;},setAppKey(value){appKey=value;},
     async idle(){await vm.runInContext('serial',context);await vm.runInContext('jobSerial',context);},
@@ -160,6 +166,27 @@ test('completion survives offline and worker restart, preserving exact variation
   assert.equal(local(restarted)[1].body.notificationId,id);
   assert.equal(restarted.data.downloadLog[0].state,'done');
   for(const request of restarted.sent){assert.equal(request.options.credentials,'omit');assert.equal(request.options.headers.Cookie,undefined);}
+});
+test('the packaged LibManor worker resumes a paired legacy delivery exactly once',async t=>{
+  const work=mkdtempSync(join(tmpdir(),'libmanor-delivery-'));
+  t.after(()=>rmSync(work,{recursive:true,force:true}));
+  const dest=join(work,'extension');
+  stageExtension({source:extensionDir,dest,channel:'libmanor'});
+  const legacy=worker();
+  await legacy.message({type:'start-download',tabId:1,downloadableId:'555555'});
+  legacy.offline();
+  await legacy.finish();
+  const {id}=legacy.data.pendingDeliveries[0];
+  const next=worker(legacy.data,legacy.items,{extensionDir:dest});
+  await next.retry();
+  await next.retry();
+  assert.equal(next.data.connectionId,CID);
+  assert.equal(next.data.pendingDeliveries.length,0);
+  assert.ok(next.all.some(r=>r.path==='/extension/hello'));
+  assert.ok(!next.all.some(r=>r.path==='/pair'));
+  assert.deepEqual(local(next).map(r=>r.path),['/import','/download-finished']);
+  for(const request of local(next))assert.equal(request.options.headers.Authorization,'Bearer '+KEY);
+  assert.equal(local(next)[1].body.notificationId,id);
 });
 test('non-2xx replies keep notification pending and token changes do not send to another pairing',async()=>{
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});w.status(400);await w.finish();
