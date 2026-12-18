@@ -19,7 +19,8 @@ pub(crate) const OLD_ID: &str = "app.vrclibman.desktop";
 pub(crate) const NEW_ID: &str = "app.libmanor.desktop";
 pub(crate) const PREVIEW_ID: &str = "app.libmanor.preview";
 const CONFLICT: Problem = "既存の LibManor の保存先が見つかりました。上書きせず停止しました。両方のデータを保全してから保存先を確認してください。";
-const BUSY: Problem = "VRCLibMan または LibManor が起動中です。トレイのアプリも終了してから、もう一度起動してください。";
+const BUSY: Problem =
+    "VRCLibMan、LibManor Preview、LibManor をトレイからも終了して、もう一度起動してください。";
 const FAILED: Problem = "ライブラリの保存先を確認できませんでした。アクセス権を確認してください。";
 const MOVED: Problem =
     "このライブラリは LibManor に引き継ぎ済みです。続きは LibManor で開いてください。";
@@ -29,6 +30,33 @@ const RUNNING: Problem = "引き継ぎ処理が進行中です。完了までお
 struct Paths {
     old: PathBuf,
     new: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    Legacy,
+    Preview,
+}
+
+fn has_library(dir: &Path) -> Result<bool> {
+    if !exists(dir, true)? {
+        return Ok(false);
+    }
+    if exists(&dir.join(DB), false)? {
+        return Ok(true);
+    }
+    for name in [
+        "library.sqlite-wal",
+        "library.sqlite-journal",
+        "library.sqlite-shm",
+        MARKER,
+    ] {
+        if exists(&dir.join(name), false)? {
+            return Err(CONFLICT);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug, PartialEq)]
@@ -50,23 +78,43 @@ impl Paths {
         self.new.file_name().is_some_and(|id| id == PREVIEW_ID)
     }
 
-    fn decision(&self, bridge: bool) -> Result<Decision> {
-        let old = exists(&self.old, true)? && exists(&self.old.join(DB), false)?;
-        let new = exists(&self.new, true)?;
-        if !old {
-            // A missing DB with a WAL/journal left behind is not an empty installation.
-            for dir in [&self.old, &self.new] {
-                for name in [
-                    "library.sqlite-wal",
-                    "library.sqlite-journal",
-                    "library.sqlite-shm",
-                ] {
-                    if !exists(&dir.join(DB), false)? && exists(&dir.join(name), false)? {
-                        return Err(CONFLICT);
-                    }
-                }
-            }
+    fn source(&self) -> Source {
+        if self.old.file_name().is_some_and(|id| id == PREVIEW_ID) {
+            Source::Preview
+        } else {
+            Source::Legacy
         }
+    }
+
+    // Resolve the source before taking the reader lock. A finished import must
+    // never switch to a different library when its original source disappears.
+    fn resolve(&mut self, bridge: bool) -> Result<Option<Paths>> {
+        if bridge || self.preview() {
+            return Ok(None);
+        }
+        let preview = self.new.with_file_name(PREVIEW_ID);
+        if has_library(&self.new)? {
+            if exists(&self.new.join(MARKER), false)?
+                && storage::import_origin(&self.new)? == Source::Preview
+            {
+                self.old = preview;
+            }
+        } else if has_library(&preview)? {
+            if has_library(&self.old)? {
+                return Ok(Some(Paths {
+                    old: preview,
+                    new: self.new.clone(),
+                }));
+            }
+            self.old = preview;
+        }
+        Ok(None)
+    }
+
+    fn decision(&self, bridge: bool) -> Result<Decision> {
+        let old = has_library(&self.old)?;
+        let new = exists(&self.new, true)?;
+        let target = has_library(&self.new)?;
         if new && exists(&self.new.join(MARKER), false)? {
             let review = storage::check_import(self, old && !bridge)?;
             return if bridge {
@@ -75,7 +123,7 @@ impl Paths {
                 Ok(review.map_or(Decision::Start, Decision::Review))
             };
         }
-        if new && exists(&self.new.join(DB), false)? && (old || bridge) {
+        if target && (old || bridge) {
             return Err(CONFLICT);
         }
         if !old || bridge {
@@ -165,9 +213,21 @@ pub(crate) fn bridge(app: &AppHandle) -> bool {
             == Some(true)
 }
 
-struct Pending {
-    paths: Paths,
-    review: Option<storage::Review>,
+enum Pending {
+    Offer(Vec<Paths>),
+    Review(Paths, storage::Review),
+}
+
+impl Pending {
+    fn selected(&self, source: Source) -> Result<&Paths> {
+        let Self::Offer(choices) = self else {
+            return Err(CONFLICT);
+        };
+        choices
+            .iter()
+            .find(|paths| paths.source() == source)
+            .ok_or(CONFLICT)
+    }
 }
 
 fn prepare(app: &AppHandle) -> Result<Option<Pending>> {
@@ -186,6 +246,7 @@ fn prepare(app: &AppHandle) -> Result<Option<Pending>> {
         return Err(FAILED);
     }
     app.manage(lock(parent)?);
+    let alternate = paths.resolve(is_bridge)?;
     let reader = if !is_bridge
         && exists(&paths.new, true)?
         && exists(&paths.new.join(MARKER), false)?
@@ -207,14 +268,10 @@ fn prepare(app: &AppHandle) -> Result<Option<Pending>> {
             }
             Ok(None)
         }
-        Decision::Offer => Ok(Some(Pending {
-            paths,
-            review: None,
-        })),
-        Decision::Review(review) => Ok(Some(Pending {
-            paths,
-            review: Some(review),
-        })),
+        Decision::Offer => Ok(Some(Pending::Offer(
+            alternate.into_iter().chain([paths]).collect(),
+        ))),
+        Decision::Review(review) => Ok(Some(Pending::Review(paths, review))),
     }
 }
 
@@ -262,8 +319,35 @@ pub(crate) fn intercept(app: &tauri::App) -> tauri::Result<bool> {
 pub(crate) struct Status {
     kind: &'static str,
     message: &'static str,
+    choices: Vec<Choice>,
+}
+
+#[derive(Serialize)]
+struct Choice {
+    source: Source,
     files: u32,
     bytes: u64,
+    error: Option<Problem>,
+}
+
+impl Choice {
+    fn inspect(paths: &Paths) -> Self {
+        let source = paths.source();
+        match Inventory::scan(&paths.old) {
+            Ok(data) => Self {
+                source,
+                files: data.files,
+                bytes: data.bytes,
+                error: None,
+            },
+            Err(error) => Self {
+                source,
+                files: 0,
+                bytes: 0,
+                error: Some(error),
+            },
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -271,8 +355,7 @@ pub(crate) fn library_migration_status(state: State<'_, Startup>) -> Status {
     let status = |kind, message| Status {
         kind,
         message,
-        files: 0,
-        bytes: 0,
+        choices: vec![],
     };
     match state.phase.lock().map(|p| *p) {
         Ok(Phase::Complete) => {
@@ -285,28 +368,41 @@ pub(crate) fn library_migration_status(state: State<'_, Startup>) -> Status {
         Err(message) => return status("blocked", message),
         Ok(pending) => pending,
     };
-    if let Some(review) = &pending.review {
-        return status(
+    match pending {
+        Pending::Review(paths, review) => status(
             "diverged",
-            if review.previous.is_some() {
-                "前回の引き継ぎまたは確認の後に、VRCLibMan のデータが変更されました。"
-            } else {
-                "以前の引き継ぎ時の比較記録がないため、VRCLibMan での変更の有無を確認できません。"
+            match (paths.source(), review.previous.is_some()) {
+                (Source::Preview, true) => {
+                    "前回の引き継ぎまたは確認の後に、LibManor Preview のデータが変更されました。"
+                }
+                (Source::Preview, false) => {
+                    "比較記録がないため、LibManor Preview での変更の有無を確認できません。"
+                }
+                (Source::Legacy, true) => {
+                    "前回の引き継ぎまたは確認の後に、VRCLibMan のデータが変更されました。"
+                }
+                (Source::Legacy, false) => {
+                    "以前の引き継ぎ時の比較記録がないため、VRCLibMan での変更の有無を確認できません。"
+                }
             },
-        );
-    }
-    match Inventory::scan(&pending.paths.old) {
-        Ok(data) => Status {
-            kind: "ready",
-            message: if pending.paths.preview() {
-                "テスト版の LibManor Preview にコピーします。ここでの編集は旧版や正式版には反映されません。同期・常駐・外部連携はオフで始まります。"
-            } else {
-                "VRCLibMan のライブラリが見つかりました。"
-            },
-            files: data.files,
-            bytes: data.bytes,
-        },
-        Err(message) => status("blocked", message),
+        ),
+        Pending::Offer(paths) => {
+            let choices: Vec<_> = paths.iter().map(Choice::inspect).collect();
+            if choices.iter().all(|choice| choice.error.is_some()) {
+                return status("blocked", choices[0].error.unwrap_or(FAILED));
+            }
+            Status {
+                kind: "ready",
+                message: if paths[0].preview() {
+                    "LibManor Preview にコピーします。同期・常駐・外部連携はオフで始まります。正式版の初回起動時に Preview から引き継げます。"
+                } else if paths.len() > 1 {
+                    "正式版で使うライブラリをひとつ選んでください。選ばなかった側の編集内容や設定は取り込まれません。"
+                } else {
+                    "ライブラリと設定を LibManor にコピーします。"
+                },
+                choices,
+            }
+        }
     }
 }
 
@@ -336,21 +432,28 @@ pub(crate) fn acknowledge_legacy_changes(
         return Err(FAILED);
     }
     let pending = state.pending.as_ref().map_err(|s| *s)?;
-    let shown = pending.review.as_ref().ok_or(CONFLICT)?;
+    let Pending::Review(paths, shown) = pending else {
+        return Err(CONFLICT);
+    };
     run_once(&state, || {
         let _instance = legacy_instance_guard()?;
-        let _reader = storage::protect_old(&pending.paths.old)?;
-        storage::acknowledge(&pending.paths, shown)
+        let _reader = storage::protect_old(&paths.old)?;
+        storage::acknowledge(paths, shown)
     })
 }
 
 #[tauri::command(async)]
-pub(crate) fn migrate_library(app: AppHandle, state: State<'_, Startup>) -> Result<()> {
-    let pending = state.pending.as_ref().map_err(|s| *s)?;
-    if pending.review.is_some() {
-        return Err(CONFLICT);
+pub(crate) fn migrate_library(
+    app: AppHandle,
+    view: tauri::Webview,
+    state: State<'_, Startup>,
+    source: Source,
+) -> Result<()> {
+    if view.label() != "main" {
+        return Err(FAILED);
     }
-    let paths = &pending.paths;
+    let pending = state.pending.as_ref().map_err(|s| *s)?;
+    let paths = pending.selected(source)?;
     let job = crate::progress::ProgressGuard::new(app, "library-migration");
     job.update(0, 0, "ライブラリを確認しています");
     let result = run_once(&state, || {

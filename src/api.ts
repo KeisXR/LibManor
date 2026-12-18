@@ -175,11 +175,19 @@ export const appUpdater = {
   install: () => call<AppUpdateStatus>("install_app_update"),
 };
 
+export type LibrarySource = "legacy" | "preview";
+
+interface LibraryChoice {
+  source: LibrarySource;
+  bytes: number;
+  files: number;
+  error: string | null;
+}
+
 export interface LibraryMigrationStatus {
   kind: "ready" | "blocked" | "diverged" | "complete";
   message: string;
-  bytes: number;
-  files: number;
+  choices: LibraryChoice[];
 }
 
 export type LibmanorBridgePlatform = "windows" | "macos" | null;
@@ -191,12 +199,11 @@ export const libraryMigration = {
       : Promise.resolve({
           kind: "blocked",
           message: "データの引き継ぎはデスクトップアプリで行えます。",
-          bytes: 0,
-          files: 0,
+          choices: [],
         }),
-  migrate: (): Promise<void> =>
+  migrate: (source: LibrarySource): Promise<void> =>
     isTauri()
-      ? invoke<void>("migrate_library")
+      ? invoke<void>("migrate_library", { source })
       : Promise.reject(new Error("データの引き継ぎはデスクトップアプリで行えます。")),
   acknowledgeLegacyChanges: (): Promise<void> =>
     isTauri()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { libraryMigration, listenProgress, type LibraryMigrationStatus } from "../api";
+import { libraryMigration, listenProgress, type LibraryMigrationStatus, type LibrarySource } from "../api";
 import { syncDocumentIcon } from "../desktopProduct";
 import { formatBytes } from "../media";
 import type { JobProgress } from "../types";
@@ -7,6 +7,7 @@ import { ProgressTrack, errorText } from "../ui";
 import "../libraryMigration.css";
 
 const MIGRATION_JOB = "library-migration";
+const sourceNames = { legacy: "旧 VRCLibMan", preview: "LibManor Preview" };
 
 type ViewPhase = "loading" | "load-error" | LibraryMigrationStatus["kind"];
 
@@ -28,6 +29,8 @@ function formatProgressCount(progress: JobProgress | null): string {
 export function LibraryMigration() {
   const [phase, setPhase] = useState<ViewPhase>("loading");
   const [status, setStatus] = useState<LibraryMigrationStatus | null>(null);
+  const [source, setSource] = useState<LibrarySource | null>(null);
+  const selected = status?.choices?.find((choice) => choice.source === source);
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const [migrating, setMigrating] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -45,6 +48,7 @@ export function LibraryMigration() {
       const next = await libraryMigration.status();
       if (!aliveRef.current) return;
       setStatus(next);
+      setSource(next.kind === "ready" && next.choices.length === 1 ? next.choices[0].source : null);
       setPhase(next.kind);
     } catch (err) {
       if (!aliveRef.current) return;
@@ -82,13 +86,13 @@ export function LibraryMigration() {
   }, []);
 
   async function startMigration() {
-    if (actionRef.current || phase !== "ready") return;
+    if (actionRef.current || phase !== "ready" || !selected || selected.error) return;
     actionRef.current = true;
     setMigrating(true);
     setError("");
     setProgress(null);
     try {
-      await libraryMigration.migrate();
+      await libraryMigration.migrate(selected.source);
       if (!aliveRef.current) return;
       setHasFailed(false);
       setPhase("complete");
@@ -157,7 +161,7 @@ export function LibraryMigration() {
               <h1>データの引き継ぎを確認しています</h1>
             </header>
             <p className="library-migration-lead" role="status" aria-live="polite">
-              旧アプリのデータと空き容量を確認しています…
+              引き継げるライブラリを確認しています…
             </p>
           </>
         )}
@@ -194,24 +198,46 @@ export function LibraryMigration() {
         {phase === "ready" && status && (
           <>
             <header className="library-migration-head">
-              <h1>旧 VRCLibMan からデータを引き継ぐ</h1>
+              <h1>{status.choices.length > 1 ? "引き継ぐデータを選ぶ" : `${sourceNames[status.choices[0].source]} からデータを引き継ぐ`}</h1>
               {status.message && <p className="library-migration-lead">{status.message}</p>}
             </header>
 
-            <dl className="library-migration-summary">
-              <div className="library-migration-stat">
-                <dt>対象ファイル数</dt>
-                <dd>{formatFileCount(status.files)}</dd>
+            {status.choices.length > 1 ? (
+              <div role="group" aria-label="引き継ぎ元" className="library-migration-choices">
+                {status.choices.map((choice) => (
+                  <button
+                    key={choice.source}
+                    type="button"
+                    className="library-migration-choice"
+                    aria-pressed={source === choice.source}
+                    disabled={busy || !!choice.error}
+                    onClick={() => {
+                      setSource(choice.source);
+                      setHasFailed(false);
+                      setError("");
+                    }}
+                  >
+                    <strong>{source === choice.source && "✓ "}{sourceNames[choice.source]}</strong>
+                    <span>{choice.error || `${formatFileCount(choice.files)}・必要な空き容量 約 ${formatBytes(choice.bytes)}`}</span>
+                  </button>
+                ))}
               </div>
-              <div className="library-migration-stat">
-                <dt>必要な空き容量</dt>
-                <dd>約 {formatBytes(Math.max(0, status.bytes))}</dd>
-              </div>
-            </dl>
+            ) : selected && (
+              <dl className="library-migration-summary">
+                <div className="library-migration-stat">
+                  <dt>対象ファイル数</dt>
+                  <dd>{formatFileCount(selected.files)}</dd>
+                </div>
+                <div className="library-migration-stat">
+                  <dt>必要な空き容量</dt>
+                  <dd>約 {formatBytes(Math.max(0, selected.bytes))}</dd>
+                </div>
+              </dl>
+            )}
 
             <ul className="library-migration-notes">
-              <li>旧アプリ（VRCLibMan）のデータは削除せず、そのまま残した状態でコピーします。</li>
-              <li>引き継ぎ後は LibManor をお使いください。以降、旧アプリでの変更は反映されません。</li>
+              <li>元のデータはそのまま残した状態でコピーします。引き継ぎ後の変更は同期されません。</li>
+              {source === "preview" && <li>Preview での編集と設定を引き継ぎます。VRCLibMan だけで有効な連携は、正式版で設定し直してください。</li>}
               <li>コピー先に上記の空き容量が必要です。ファイル数が多い場合は完了まで数分かかることがあります。</li>
               <li>内蔵ブラウザの BOOTH ログイン状態は引き継がれない場合があり、移行後に再ログインが必要になることがあります。</li>
             </ul>
@@ -253,7 +279,7 @@ export function LibraryMigration() {
               <button
                 type="button"
                 className="button primary"
-                disabled={busy}
+                disabled={busy || !selected || !!selected.error}
                 onClick={() => void startMigration()}
               >
                 {migrating ? "引き継ぎ中…" : hasFailed ? "もう一度引き継ぐ" : "データを引き継ぐ"}
@@ -265,15 +291,15 @@ export function LibraryMigration() {
         {(phase === "blocked" || phase === "diverged") && (
           <>
             <header className="library-migration-head">
-              <h1>{phase === "diverged" ? "旧アプリのデータをご確認ください" : "データの引き継ぎを開始できません"}</h1>
+              <h1>{phase === "diverged" ? "引き継ぎ元のデータをご確認ください" : "データの引き継ぎを開始できません"}</h1>
             </header>
             <p className="library-migration-lead" role="status" aria-live="polite">
               {status?.message || "現在、データの引き継ぎを行えない状態です。"}
             </p>
             {phase === "diverged" && (
               <ul className="library-migration-notes">
-                <li>続けると現在の LibManor のデータを開きます。旧アプリでの変更は取り込まれません。</li>
-                <li>両方のデータはそのまま残ります。旧アプリの内容を確認するには、ここで終了してください。</li>
+                <li>続けると現在の LibManor のデータを開きます。引き継ぎ元での変更は取り込まれません。</li>
+                <li>両方のデータはそのまま残ります。引き継ぎ元の内容を確認するには、ここで終了してください。</li>
               </ul>
             )}
             {error && (
@@ -306,10 +332,10 @@ export function LibraryMigration() {
             </header>
             <p className="library-migration-lead" role="status" aria-live="polite">
               {status?.kind === "diverged"
-                ? "旧アプリの変更は取り込んでいません。下のボタンから再起動してください。"
+                ? "引き継ぎ元の変更は取り込んでいません。下のボタンから再起動してください。"
                 : status?.kind === "complete" && status.message
                 ? status.message
-                : "ライブラリと設定の引き継ぎが終わりました。旧アプリのデータはそのまま残っています。下のボタンから再起動してください。"}
+                : "ライブラリと設定の引き継ぎが終わりました。元のデータはそのまま残っています。下のボタンから再起動してください。"}
             </p>
             {error && (
               <p className="error-text library-migration-error" role="alert">

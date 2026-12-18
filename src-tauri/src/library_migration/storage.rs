@@ -1,5 +1,5 @@
 //! Only a private stage is writable. The source is opened without CREATE, even on retry.
-use super::{CONFLICT, Paths, Problem, Result};
+use super::{CONFLICT, Paths, Problem, Result, Source};
 use crate::db;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension,
@@ -14,13 +14,14 @@ use std::{
 pub(super) const DB: &str = "library.sqlite";
 pub(super) const MARKER: &str = ".libmanor-import-v1";
 const SOURCE: &str = ".libmanor-source-v1";
+const ORIGIN: &str = ".libmanor-origin-v1";
 const IMAGES: [&str; 4] = ["thumbs", "previews", "hero_images", "project_thumbs"];
 const UNSAFE: Problem = "保存先にリンクまたは通常と異なるファイルがあります。元のファイルを確認してからやり直してください。";
 const INVALID: Problem = "ライブラリの整合性を確認できませんでした。元のデータを保全してから、対応するバージョンで確認してください。";
 const IO: Problem =
     "ファイルを読み取るか保存できませんでした。空き容量とアクセス権を確認してください。";
 const BUSY: Problem =
-    "VRCLibMan でライブラリが使われています。トレイを含めて終了してからやり直してください。";
+    "コピー元のライブラリが使われています。トレイを含めて終了してからやり直してください。";
 
 fn linked(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -181,6 +182,19 @@ pub(super) struct Review {
     current: String,
 }
 
+fn origin(db: &Connection) -> Result<Source> {
+    // All receipts written before Preview promotion were from VRCLibMan.
+    match db::setting(db, ORIGIN).map_err(|_| INVALID)?.as_deref() {
+        None => Ok(Source::Legacy),
+        Some("preview") => Ok(Source::Preview),
+        _ => Err(CONFLICT),
+    }
+}
+
+pub(super) fn import_origin(root: &Path) -> Result<Source> {
+    origin(&open_source(root)?)
+}
+
 fn import_state(root: &Path, db: &Connection) -> Result<(String, Option<String>)> {
     let path = root.join(MARKER);
     if source_file(&path)?.metadata().map_err(|_| IO)?.len() != 32 {
@@ -259,9 +273,13 @@ pub(super) fn check_import(paths: &Paths, compare_old: bool) -> Result<Option<Re
     if !exists(&paths.new.join(DB), false)? {
         return Err(CONFLICT);
     }
-    let (receipt, previous) = import_state(&paths.new, &open_source(&paths.new)?)?;
+    let new = open_source(&paths.new)?;
+    let (receipt, previous) = import_state(&paths.new, &new)?;
     if !compare_old {
         return Ok(None);
+    }
+    if origin(&new)? != paths.source() {
+        return Err(CONFLICT);
     }
     let current = fingerprint(&open_source(&paths.old)?).map_err(|_| INVALID)?;
     Ok((previous.as_ref() != Some(&current)).then_some(Review {
@@ -283,7 +301,7 @@ pub(super) fn acknowledge(paths: &Paths, shown: &Review) -> Result<()> {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| BUSY)?;
     let (receipt, previous) = import_state(&paths.new, &tx)?;
-    if receipt != shown.receipt || previous != shown.previous {
+    if receipt != shown.receipt || previous != shown.previous || origin(&tx)? != paths.source() {
         return Err(CONFLICT);
     }
     tx.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -496,6 +514,25 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
     progress(0, data.files);
     let mut copy = snapshot(&source, &dest)?;
     let baseline = fingerprint(&copy).map_err(|_| INVALID)?;
+    if paths.source() == Source::Preview {
+        // A trial may be a standalone library or a prior VRCLibMan import.
+        // Check its receipt before replacing it on the staged copy only.
+        if paths.preview() || origin(&copy)? != Source::Legacy {
+            return Err(CONFLICT);
+        }
+        if exists(&old.join(MARKER), false)? {
+            import_state(old, &copy)?;
+            copy.execute("DELETE FROM settings WHERE key IN (?,?)", [MARKER, SOURCE])
+                .map_err(|_| IO)?;
+        }
+        copy.execute(
+            "INSERT INTO settings(key,value) VALUES(?,'preview')",
+            [ORIGIN],
+        )
+        .map_err(|_| INVALID)?;
+    } else if db::setting(&copy, ORIGIN).map_err(|_| INVALID)?.is_some() {
+        return Err(CONFLICT);
+    }
     let version: i64 = copy
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| INVALID)?;

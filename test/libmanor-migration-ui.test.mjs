@@ -107,8 +107,7 @@ test("main.tsx mounts only LibraryMigration when ?libraryMigration=1 is set", as
         return {
           kind: "ready",
           message: "旧 VRCLibMan のデータが見つかりました。",
-          bytes: 50 * 1024 * 1024,
-          files: 12,
+          choices: [{ source: "legacy", bytes: 50 * 1024 * 1024, files: 12, error: null }],
         };
       }
       return undefined;
@@ -161,8 +160,7 @@ test("LibraryMigration handles ready explanation, progress counts, double-submit
         return {
           kind: "ready",
           message: "引き継ぎ可能なデータがあります。",
-          bytes: 150 * 1024 * 1024,
-          files: 1234,
+          choices: [{ source: "legacy", bytes: 150 * 1024 * 1024, files: 1234, error: null }],
         };
       }
       if (cmd === "migrate_library") {
@@ -304,6 +302,58 @@ test("LibraryMigration handles ready explanation, progress counts, double-submit
   }
 });
 
+test("Preview is an explicit copy and two sources require a choice before submitting", async () => {
+  const win = setupDom("http://localhost:1420/?libraryMigration=1");
+  const calls = [];
+  const choices = [
+    { source: "preview", bytes: 6 * 1024 * 1024, files: 52, error: null },
+    { source: "legacy", bytes: 3 * 1024 * 1024, files: 25, error: null },
+  ];
+  mockIPC((cmd, args) => {
+    if (cmd === "library_migration_status") return { kind: "ready", message: "", choices };
+    if (cmd === "migrate_library") calls.push(args);
+  }, { shouldMockEvents: true });
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createTestServer();
+  const root = createRoot(document.getElementById("root"));
+  const click = (button) => act(async () => {
+    button.dispatchEvent(new win.Event("click", { bubbles: true }));
+    await tick();
+  });
+  try {
+    const { LibraryMigration } = await server.ssrLoadModule("/src/components/LibraryMigration.tsx");
+    const render = (key) => act(async () => {
+      root.render(createElement(LibraryMigration, { key }));
+      await tick();
+    });
+    await render("both");
+    const start = buttonByText("データを引き継ぐ");
+    assert.ok(start.disabled);
+    const [preview, legacy] = document.querySelectorAll("button[aria-pressed]");
+    assert.match(preview.textContent, /LibManor Preview.*52 件/);
+    assert.match(legacy.textContent, /VRCLibMan.*25 件/);
+    await click(legacy);
+    await click(preview);
+    assert.equal(legacy.getAttribute("aria-pressed"), "false");
+    assert.equal(preview.getAttribute("aria-pressed"), "true");
+    assert.equal(start.disabled, false);
+    assert.deepEqual(calls, []);
+    await click(start);
+    assert.deepEqual(calls, [{ source: "preview" }]);
+    choices.pop();
+    await render("only");
+    assert.match(document.querySelector("h1").textContent, /LibManor Preview から/);
+    assert.equal(calls.length, 1);
+    await click(buttonByText("データを引き継ぐ"));
+    assert.deepEqual(calls, [{ source: "preview" }, { source: "preview" }]);
+  } finally {
+    await act(async () => root.unmount());
+    resetTauriMocks();
+    await server.close();
+  }
+});
+
 test("LibraryMigration handles blocked, complete, status-load failure and legacy edit review", async () => {
   const win = setupDom("http://localhost:1420/?libraryMigration=1");
   let mode = "blocked";
@@ -412,7 +462,7 @@ test("LibraryMigration handles blocked, complete, status-load failure and legacy
       root.render(createElement(LibraryMigration, { key: mode }));
       await tick();
     });
-    assert.match(document.body.textContent, /旧アプリでの変更は取り込まれません/);
+    assert.match(document.body.textContent, /引き継ぎ元での変更は取り込まれません/);
     assert.deepEqual([...document.querySelectorAll("button")].map((b) => b.textContent.trim()), [
       "終了", "LibManor のデータで再起動",
     ]);

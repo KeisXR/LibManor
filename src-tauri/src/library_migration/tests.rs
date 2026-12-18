@@ -177,6 +177,114 @@ fn preview_is_a_separate_copy_without_background_jobs_or_credentials() {
 }
 
 #[test]
+fn promotion_replaces_the_trial_receipt_and_tracks_only_preview_changes() {
+    let (root, mut trial, old) = fixture();
+    trial.new = root.path().join(PREVIEW_ID);
+    crate::db::set_setting(&old, "extension_key", "old-private").unwrap();
+    storage::transfer(&trial, |_, _| {}).unwrap();
+    let preview = crate::db::open(&trial.new.join(DB)).unwrap();
+    let cover = "hero_images/sets/test.png";
+    fs::create_dir_all(trial.new.join("hero_images/sets")).unwrap();
+    fs::write(trial.new.join(cover), b"preview image").unwrap();
+    let set = "asset-set.v1:preview";
+    let edited = serde_json::json!({"name":"Preview編集","coverPath":trial.new.join(cover)});
+    crate::db::set_setting(&preview, set, &edited.to_string()).unwrap();
+    let receipt = fs::read(trial.new.join(MARKER)).unwrap();
+    crate::db::set_setting(&old, "only_in_old", "1").unwrap();
+    let mut legacy = Paths::at(root.path());
+    let alternate = legacy.resolve(false).unwrap().unwrap();
+    let pending = Pending::Offer(vec![alternate, legacy]);
+    assert_eq!(pending.selected(Source::Legacy).unwrap().old, trial.old);
+    let promotion = pending.selected(Source::Preview).unwrap();
+    assert_eq!(promotion.decision(false), Ok(Decision::Offer));
+    assert_eq!(Choice::inspect(promotion).files, 2);
+    storage::transfer(promotion, |_, _| {}).unwrap();
+    assert_eq!(fs::read(trial.new.join(MARKER)).unwrap(), receipt);
+    assert_ne!(fs::read(promotion.new.join(MARKER)).unwrap(), receipt);
+    assert_eq!(
+        crate::db::setting(&preview, set).unwrap(),
+        Some(edited.to_string())
+    );
+    assert_eq!(
+        fs::read(promotion.new.join(cover)).unwrap(),
+        b"preview image"
+    );
+    let db = crate::db::open(&promotion.new.join(DB)).unwrap();
+    for key in ["extension_key", "only_in_old"] {
+        assert_eq!(crate::db::setting(&db, key).unwrap(), None);
+    }
+    let raw = crate::db::setting(&db, set).unwrap().unwrap();
+    let copied: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        Path::new(copied["coverPath"].as_str().unwrap()),
+        promotion.new.join(cover)
+    );
+    assert_eq!(copied["name"], "Preview編集");
+    drop(db);
+    assert_eq!(Paths::at(root.path()).decision(true), Err(MOVED));
+    let mut next = Paths::at(root.path());
+    assert!(next.resolve(false).unwrap().is_none());
+    assert_eq!(next.source(), Source::Preview);
+    crate::db::set_setting(&old, "only_in_old", "2").unwrap();
+    assert_eq!(next.decision(false), Ok(Decision::Start));
+    crate::db::set_setting(&preview, "after", "1").unwrap();
+    let shown = review(&next);
+    crate::db::set_setting(&preview, "after", "2").unwrap();
+    assert!(storage::acknowledge(&next, &shown).is_err());
+    storage::acknowledge(&next, &review(&next)).unwrap();
+    assert_eq!(next.decision(false), Ok(Decision::Start));
+    assert!(storage::transfer(&next, |_, _| {}).is_err());
+    assert_eq!(next.decision(false), Ok(Decision::Start));
+}
+
+#[test]
+fn standalone_preview_is_offered_only_to_a_fresh_stable_install() {
+    let root = tempfile::tempdir().unwrap();
+    let trial = root.path().join(PREVIEW_ID);
+    let db = crate::db::open(&trial.join(DB)).unwrap();
+    crate::db::set_setting(&db, "trial", "saved").unwrap();
+    drop(db);
+    let mut bridge = Paths::at(root.path());
+    assert!(bridge.resolve(true).unwrap().is_none());
+    assert_eq!(bridge.decision(true), Ok(Decision::Start));
+    let mut paths = Paths::at(root.path());
+    assert!(paths.resolve(false).unwrap().is_none());
+    assert_eq!(paths.decision(false), Ok(Decision::Offer));
+    let pending = Pending::Offer(vec![paths]);
+    assert!(pending.selected(Source::Legacy).is_err());
+    let selected = pending.selected(Source::Preview).unwrap();
+    storage::transfer(selected, |_, _| {}).unwrap();
+    let stable = crate::db::open(&selected.new.join(DB)).unwrap();
+    assert_eq!(
+        crate::db::setting(&stable, "trial").unwrap().as_deref(),
+        Some("saved")
+    );
+    fs::rename(&trial, root.path().join("archived")).unwrap();
+    let mut next = Paths::at(root.path());
+    drop(crate::db::open(&next.old.join(DB)).unwrap());
+    assert!(next.resolve(false).unwrap().is_none());
+    assert_eq!(next.source(), Source::Preview);
+    assert_eq!(next.decision(false), Ok(Decision::Start));
+    crate::db::set_setting(&stable, ".libmanor-origin-v1", "../other").unwrap();
+    assert!(Paths::at(root.path()).resolve(false).is_err());
+}
+
+#[test]
+fn preview_with_a_mismatched_receipt_cannot_replace_or_block_the_legacy_choice() {
+    let (root, mut legacy, _old) = fixture();
+    let trial = root.path().join(PREVIEW_ID);
+    drop(crate::db::open(&trial.join(DB)).unwrap());
+    fs::write(trial.join(MARKER), b"0".repeat(32)).unwrap();
+    let alternate = legacy.resolve(false).unwrap().unwrap();
+    assert_eq!(storage::transfer(&alternate, |_, _| {}), Err(CONFLICT));
+    assert!(!legacy.new.exists());
+    storage::transfer(&legacy, |_, _| {}).unwrap();
+    assert!(legacy.resolve(false).unwrap().is_none());
+    assert_eq!(legacy.source(), Source::Legacy);
+    assert_eq!(legacy.decision(false), Ok(Decision::Start));
+}
+
+#[test]
 fn stable_copy_rebuilds_only_enabled_integrations_and_keeps_existing_pairing() {
     use crate::{db, mcp_api as mcp, unity_bridge as unity};
     const ORIGIN: &str = "chrome-extension://ljogdbanapchdibbojckfaifjceffigj";
