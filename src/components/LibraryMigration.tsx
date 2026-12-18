@@ -8,7 +8,7 @@ import "../libraryMigration.css";
 
 const MIGRATION_JOB = "library-migration";
 
-type ViewPhase = "loading" | "load-error" | "ready" | "blocked" | "complete";
+type ViewPhase = "loading" | "load-error" | LibraryMigrationStatus["kind"];
 
 function formatFileCount(count: number): string {
   return `${Math.max(0, count).toLocaleString("ja-JP")} 件`;
@@ -105,11 +105,16 @@ export function LibraryMigration() {
   }
 
   async function restartApp() {
-    if (actionRef.current || phase !== "complete") return;
+    if (actionRef.current || (phase !== "complete" && phase !== "diverged")) return;
     actionRef.current = true;
     setRestarting(true);
     setError("");
     try {
+      if (phase === "diverged") {
+        await libraryMigration.acknowledgeLegacyChanges();
+        if (!aliveRef.current) return;
+        setPhase("complete");
+      }
       await libraryMigration.restart();
     } catch (err) {
       if (!aliveRef.current) return;
@@ -206,6 +211,7 @@ export function LibraryMigration() {
 
             <ul className="library-migration-notes">
               <li>旧アプリ（VRCLibMan）のデータは削除せず、そのまま残した状態でコピーします。</li>
+              <li>引き継ぎ後は LibManor をお使いください。以降、旧アプリでの変更は反映されません。</li>
               <li>コピー先に上記の空き容量が必要です。ファイル数が多い場合は完了まで数分かかることがあります。</li>
               <li>内蔵ブラウザの BOOTH ログイン状態は引き継がれない場合があり、移行後に再ログインが必要になることがあります。</li>
             </ul>
@@ -256,14 +262,20 @@ export function LibraryMigration() {
           </>
         )}
 
-        {phase === "blocked" && (
+        {(phase === "blocked" || phase === "diverged") && (
           <>
             <header className="library-migration-head">
-              <h1>データの引き継ぎを開始できません</h1>
+              <h1>{phase === "diverged" ? "旧アプリのデータをご確認ください" : "データの引き継ぎを開始できません"}</h1>
             </header>
             <p className="library-migration-lead" role="status" aria-live="polite">
               {status?.message || "現在、データの引き継ぎを行えない状態です。"}
             </p>
+            {phase === "diverged" && (
+              <ul className="library-migration-notes">
+                <li>続けると現在の LibManor のデータを開きます。旧アプリでの変更は取り込まれません。</li>
+                <li>両方のデータはそのまま残ります。旧アプリの内容を確認するには、ここで終了してください。</li>
+              </ul>
+            )}
             {error && (
               <p className="error-text library-migration-error" role="alert">
                 {error}
@@ -272,12 +284,17 @@ export function LibraryMigration() {
             <div className="library-migration-actions">
               <button
                 type="button"
-                className="button primary"
+                className={phase === "diverged" ? "button secondary" : "button primary"}
                 disabled={busy}
                 onClick={() => void closeWindow()}
               >
                 {closing ? "終了中…" : "終了"}
               </button>
+              {phase === "diverged" && (
+                <button type="button" className="button primary" disabled={busy} onClick={() => void restartApp()}>
+                  {restarting ? "確認中…" : "LibManor のデータで再起動"}
+                </button>
+              )}
             </div>
           </>
         )}
@@ -285,10 +302,12 @@ export function LibraryMigration() {
         {phase === "complete" && (
           <>
             <header className="library-migration-head">
-              <h1>データの引き継ぎが完了しました</h1>
+              <h1>{status?.kind === "diverged" ? "LibManor のデータで続けます" : "データの引き継ぎが完了しました"}</h1>
             </header>
             <p className="library-migration-lead" role="status" aria-live="polite">
-              {status?.kind === "complete" && status.message
+              {status?.kind === "diverged"
+                ? "旧アプリの変更は取り込んでいません。下のボタンから再起動してください。"
+                : status?.kind === "complete" && status.message
                 ? status.message
                 : "ライブラリと設定の引き継ぎが終わりました。旧アプリのデータはそのまま残っています。下のボタンから再起動してください。"}
             </p>

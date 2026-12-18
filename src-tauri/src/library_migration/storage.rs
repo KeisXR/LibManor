@@ -1,8 +1,8 @@
 //! Only a private stage is writable. The source is opened without CREATE, even on retry.
-use super::{Paths, Problem, Result};
+use super::{CONFLICT, Paths, Problem, Result};
 use crate::db;
 use rusqlite::{
-    Connection, OpenFlags,
+    Connection, OpenFlags, OptionalExtension,
     backup::{Backup, StepResult},
 };
 use std::{
@@ -13,6 +13,7 @@ use std::{
 
 pub(super) const DB: &str = "library.sqlite";
 pub(super) const MARKER: &str = ".libmanor-import-v1";
+const SOURCE: &str = ".libmanor-source-v1";
 const IMAGES: [&str; 4] = ["thumbs", "previews", "hero_images", "project_thumbs"];
 const UNSAFE: Problem = "保存先にリンクまたは通常と異なるファイルがあります。元のファイルを確認してからやり直してください。";
 const INVALID: Problem = "ライブラリの整合性を確認できませんでした。元のデータを保全してから、対応するバージョンで確認してください。";
@@ -42,6 +43,25 @@ pub(super) fn exists(path: &Path, dir: bool) -> Result<bool> {
 }
 
 fn source_file(path: &Path) -> Result<File> {
+    read_file(path, false)
+}
+
+// The old single-instance plugin can continue startup if its event window
+// isn't present. On Windows also deny writers to the old main database.
+pub(super) struct LegacyReader {
+    _file: File,
+}
+
+pub(super) fn protect_old(root: &Path) -> Result<LegacyReader> {
+    if !exists(root, true)? {
+        return Err(CONFLICT);
+    }
+    Ok(LegacyReader {
+        _file: read_file(&root.join(DB), true)?,
+    })
+}
+
+fn read_file(path: &Path, deny_writes: bool) -> Result<File> {
     if !exists(path, false)? {
         return Err(IO);
     }
@@ -55,9 +75,18 @@ fn source_file(path: &Path) -> Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        if deny_writes {
+            opts.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+        }
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let f = opts.open(path).map_err(|_| IO)?;
+    let f = opts.open(path).map_err(|e| {
+        if deny_writes && cfg!(windows) && e.raw_os_error() == Some(32) {
+            BUSY
+        } else {
+            IO
+        }
+    })?;
     let m = f.metadata().map_err(|_| IO)?;
     if linked(&m) || !m.is_file() {
         return Err(UNSAFE);
@@ -86,18 +115,15 @@ fn source_file(path: &Path) -> Result<File> {
     Ok(f)
 }
 
-fn open_source(root: &Path) -> Result<Connection> {
+fn open_library(root: &Path, access: OpenFlags) -> Result<Connection> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = root.join(format!("{DB}{suffix}"));
         if suffix.is_empty() || exists(&path, false)? {
             source_file(&path)?;
         }
     }
-    let conn = Connection::open_with_flags(
-        root.join(DB),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| INVALID)?;
+    let conn = Connection::open_with_flags(root.join(DB), access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|_| INVALID)?;
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| INVALID)?;
@@ -105,6 +131,10 @@ fn open_source(root: &Path) -> Result<Connection> {
         return Err(INVALID);
     }
     Ok(conn)
+}
+
+fn open_source(root: &Path) -> Result<Connection> {
+    open_library(root, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 fn integrity(db: &Connection) -> Result<()> {
@@ -142,20 +172,123 @@ fn snapshot(source: &Connection, dest: &Path) -> Result<Connection> {
 }
 
 // A marker alone cannot establish that the destination DB still belongs to this copy.
-// Use an opaque, non-secret receipt, kept out of logs and unrelated to authentication.
-pub(super) fn matches_import(root: &Path) -> Result<bool> {
+// Keep these values in the backend. A confirmation applies only to this pair
+// of databases and the exact state observed before showing the warning.
+#[derive(Debug, PartialEq)]
+pub(super) struct Review {
+    receipt: String,
+    pub(super) previous: Option<String>,
+    current: String,
+}
+
+fn import_state(root: &Path, db: &Connection) -> Result<(String, Option<String>)> {
     let path = root.join(MARKER);
-    if !exists(&root.join(DB), false)? || fs::metadata(&path).map_err(|_| IO)?.len() != 32 {
-        return Ok(false);
+    if source_file(&path)?.metadata().map_err(|_| IO)?.len() != 32 {
+        return Err(CONFLICT);
     }
     let receipt = fs::read_to_string(path).map_err(|_| INVALID)?;
-    open_source(root)?
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ? AND value = ?)",
-            [MARKER, &receipt],
-            |row| row.get(0),
-        )
+    let setting = |key| {
+        db.query_row("SELECT value FROM settings WHERE key=?", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
         .map_err(|_| INVALID)
+    };
+    if setting(MARKER)?.as_ref() != Some(&receipt) {
+        return Err(CONFLICT);
+    }
+    Ok((receipt, setting(SOURCE)?))
+}
+
+// Hash logical rows in one SQLite snapshot. Neither a WAL checkpoint nor a
+// schema upgrade on the *copy* is an edit. Counts and data_version alone miss
+// in-place changes between launches. No files or rows are buffered as a whole.
+fn fingerprint(db: &Connection) -> rusqlite::Result<String> {
+    use rusqlite::types::ValueRef;
+    use sha2::{Digest, Sha256};
+    let tx = db.unchecked_transaction()?;
+    let mut digest = Sha256::new();
+    let mut tables = tx.prepare(
+        "SELECT name, sql FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
+    )?;
+    let mut names = tables.query([])?;
+    while let Some(table) = names.next()? {
+        let name: String = table.get(0)?;
+        let schema: String = table.get(1)?;
+        digest.update([0]);
+        digest.update((schema.len() as u64).to_le_bytes());
+        digest.update(schema);
+        // All library tables through v19 are ordinary rowid tables.
+        let mut query = tx.prepare(&format!(
+            "SELECT * FROM \"{}\" ORDER BY rowid",
+            name.replace('"', "\"\"")
+        ))?;
+        let columns = query.column_count();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            digest.update([1]);
+            for index in 0..columns {
+                let value = row.get_ref(index)?;
+                match value {
+                    ValueRef::Null => digest.update([2]),
+                    ValueRef::Integer(n) => {
+                        digest.update([3]);
+                        digest.update(n.to_le_bytes());
+                    }
+                    ValueRef::Real(n) => {
+                        digest.update([4]);
+                        digest.update(n.to_le_bytes());
+                    }
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                        digest.update([if matches!(value, ValueRef::Text(_)) {
+                            5
+                        } else {
+                            6
+                        }]);
+                        digest.update((bytes.len() as u64).to_le_bytes());
+                        digest.update(bytes);
+                    }
+                }
+            }
+        }
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub(super) fn check_import(paths: &Paths, compare_old: bool) -> Result<Option<Review>> {
+    if !exists(&paths.new.join(DB), false)? {
+        return Err(CONFLICT);
+    }
+    let (receipt, previous) = import_state(&paths.new, &open_source(&paths.new)?)?;
+    if !compare_old {
+        return Ok(None);
+    }
+    let current = fingerprint(&open_source(&paths.old)?).map_err(|_| INVALID)?;
+    Ok((previous.as_ref() != Some(&current)).then_some(Review {
+        receipt,
+        previous,
+        current,
+    }))
+}
+
+pub(super) fn acknowledge(paths: &Paths, shown: &Review) -> Result<()> {
+    if !exists(&paths.old, true)?
+        || !exists(&paths.new, true)?
+        || fingerprint(&open_source(&paths.old)?).map_err(|_| INVALID)? != shown.current
+    {
+        return Err("確認中に旧ライブラリが変わりました。終了してからもう一度起動してください。");
+    }
+    let mut new = open_library(&paths.new, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = new
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| BUSY)?;
+    let (receipt, previous) = import_state(&paths.new, &tx)?;
+    if receipt != shown.receipt || previous != shown.previous {
+        return Err(CONFLICT);
+    }
+    tx.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [SOURCE, &shown.current]).map_err(|_| IO)?;
+    tx.commit().map_err(|_| IO)
 }
 
 // Compare the logical identity of a library before and after path rewriting.
@@ -362,6 +495,7 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
     let dest = stage.path().join(DB);
     progress(0, data.files);
     let mut copy = snapshot(&source, &dest)?;
+    let baseline = fingerprint(&copy).map_err(|_| INVALID)?;
     let version: i64 = copy
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| INVALID)?;
@@ -370,9 +504,32 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
     db::migrate_copy(&copy).map_err(|_| INVALID)?;
     let original = identities(if version >= 19 { &source } else { &copy })?;
     db::rebase_library_images(&mut copy, old, new).map_err(|_| INVALID)?;
+    if paths.preview() {
+        // Never let a private trial inherit the user's active integrations or
+        // automatically copy/move files outside the staged application data.
+        copy.execute(
+            "DELETE FROM settings WHERE key IN (
+                'remote_auto_sync','project_sync_enabled','background_mode','launch_at_login',
+                'route_downloads','check_update_on_startup','unity_bridge_enabled',
+                'unity_bridge_token','extension_key','extension_origin','extension_token'
+            ) OR key GLOB 'mcp_*'",
+            [],
+        )
+        .map_err(|_| INVALID)?;
+        copy.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES ('browser_auto_register','0')",
+            [],
+        )
+        .map_err(|_| INVALID)?;
+    }
     let receipt: String = copy.query_row(
         "INSERT INTO settings(key, value) VALUES (?, lower(hex(randomblob(16)))) RETURNING value",
         [MARKER], |r| r.get(0)).map_err(|_| INVALID)?;
+    copy.execute(
+        "INSERT INTO settings(key,value) VALUES(?,?)",
+        [SOURCE, &baseline],
+    )
+    .map_err(|_| INVALID)?;
     if identities(&copy)? != original {
         return Err(INVALID);
     }

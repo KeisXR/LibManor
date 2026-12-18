@@ -85,6 +85,12 @@ test("only the bundled LibManor name selects the new release links", async () =>
     assert.equal(icon.href, "/libmanor.svg");
     assert.equal(help.howToUseUrl(), "https://github.com/KeisXR/LibManor/blob/main/how-to-use.md");
     assert.equal(product.repositoryUrl(), "https://github.com/KeisXR/LibManor");
+    name = "LibManor Preview";
+    await product.loadProductName();
+    assert.equal(document.title, name);
+    assert.equal(product.isLibManor(), true);
+    assert.equal(icon.href, "/libmanor.svg");
+    assert.equal(product.repositoryUrl(), "https://github.com/KeisXR/LibManor");
   } finally {
     resetTauriMocks();
     await server.close();
@@ -298,15 +304,19 @@ test("LibraryMigration handles ready explanation, progress counts, double-submit
   }
 });
 
-test("LibraryMigration handles blocked, complete, and status-load failure states", async () => {
+test("LibraryMigration handles blocked, complete, status-load failure and legacy edit review", async () => {
   const win = setupDom("http://localhost:1420/?libraryMigration=1");
   let mode = "blocked";
+  const decisions = [];
   let closeCalls = 0;
   let restartCalls = 0;
 
   mockIPC(
     (cmd) => {
       if (cmd === "library_migration_status") {
+        if (mode === "diverged") {
+          return { kind: mode, message: "VRCLibMan のデータが変更されました。", bytes: 0, files: 0 };
+        }
         if (mode === "blocked") {
           return {
             kind: "blocked",
@@ -324,6 +334,12 @@ test("LibraryMigration handles blocked, complete, and status-load failure states
           };
         }
         return Promise.reject(new Error("状態を読み込めませんでした"));
+      }
+      if (mode === "diverged") {
+        decisions.push(cmd);
+        if (cmd === "acknowledge_legacy_changes" && decisions.length === 1) {
+          return Promise.reject(new Error("確認中に旧ライブラリが変わりました。"));
+        }
       }
       if (cmd === "close_migration_window") {
         closeCalls++;
@@ -390,6 +406,30 @@ test("LibraryMigration handles blocked, complete, and status-load failure states
     );
     assert.ok(buttonByText("もう一度確認"));
     assert.ok(buttonByText("終了"));
+
+    mode = "diverged";
+    await act(async () => {
+      root.render(createElement(LibraryMigration, { key: mode }));
+      await tick();
+    });
+    assert.match(document.body.textContent, /旧アプリでの変更は取り込まれません/);
+    assert.deepEqual([...document.querySelectorAll("button")].map((b) => b.textContent.trim()), [
+      "終了", "LibManor のデータで再起動",
+    ]);
+    assert.deepEqual(decisions, []);
+    const confirm = buttonByText("LibManor のデータで再起動");
+    await act(async () => {
+      confirm.click();
+      confirm.click();
+      await tick();
+    });
+    assert.deepEqual(decisions, ["acknowledge_legacy_changes"]);
+    assert.match(document.querySelector('[role="alert"]').textContent, /確認中に旧ライブラリ/);
+    await act(async () => {
+      confirm.click();
+      await tick();
+    });
+    assert.deepEqual(decisions, ["acknowledge_legacy_changes", "acknowledge_legacy_changes", "restart_after_migration"]);
   } finally {
     await act(async () => {
       root.unmount();

@@ -198,6 +198,16 @@ fn resolve_app_id<R: Runtime>(app: &AppHandle<R>) -> String {
     }
 }
 
+#[cfg(windows)]
+fn toast_payload(app: &AppHandle, xml: &str) -> windows::core::HSTRING {
+    if app.config().identifier == crate::library_migration::PREVIEW_ID {
+        xml.replacen("launch=\"vrclibman://", "launch=\"libmanor-preview://", 1)
+            .into()
+    } else {
+        xml.into()
+    }
+}
+
 /// Shows a prepared toast under the app's identity. Also used by the 「プロジェクト同期」
 /// notifications (`project_sync/notify.rs`), whose toasts open their own URL.
 #[cfg(windows)]
@@ -209,7 +219,7 @@ pub(crate) fn show_toast(app: &AppHandle, xml: &str) -> Result<(), String> {
     let app_id = resolve_app_id(app);
     let failed = |error: windows::core::Error| error.message().to_string();
     let document = XmlDocument::new().map_err(failed)?;
-    document.LoadXml(&HSTRING::from(xml)).map_err(failed)?;
+    document.LoadXml(&toast_payload(app, xml)).map_err(failed)?;
     let toast = ToastNotification::CreateToastNotification(&document).map_err(failed)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
         .and_then(|notifier| notifier.Show(&toast))
@@ -252,7 +262,7 @@ pub(crate) fn show_tagged_toast(
     let app_id = resolve_app_id(app);
     let failed = |error: windows::core::Error| error.message().to_string();
     let document = XmlDocument::new().map_err(failed)?;
-    document.LoadXml(&HSTRING::from(xml)).map_err(failed)?;
+    document.LoadXml(&toast_payload(app, xml)).map_err(failed)?;
     let toast = ToastNotification::CreateToastNotification(&document).map_err(failed)?;
     toast.SetTag(&HSTRING::from(tag)).map_err(failed)?;
     toast.SetGroup(&HSTRING::from(group)).map_err(failed)?;

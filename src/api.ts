@@ -176,7 +176,7 @@ export const appUpdater = {
 };
 
 export interface LibraryMigrationStatus {
-  kind: "ready" | "blocked" | "complete";
+  kind: "ready" | "blocked" | "diverged" | "complete";
   message: string;
   bytes: number;
   files: number;
@@ -198,6 +198,10 @@ export const libraryMigration = {
     isTauri()
       ? invoke<void>("migrate_library")
       : Promise.reject(new Error("データの引き継ぎはデスクトップアプリで行えます。")),
+  acknowledgeLegacyChanges: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("acknowledge_legacy_changes")
+      : Promise.reject(new Error("データの確認はデスクトップアプリで行えます。")),
   restart: (): Promise<void> =>
     isTauri()
       ? invoke<void>("restart_after_migration")

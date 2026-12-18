@@ -9,6 +9,10 @@ pub(crate) fn product_name<R: Runtime>(app: &AppHandle<R>) -> &str {
     app.config().product_name.as_deref().unwrap_or("VRCLibMan")
 }
 
+fn libmanor_frame<R: Runtime>(app: &AppHandle<R>) -> bool {
+    matches!(product_name(app), "LibManor" | "LibManor Preview")
+}
+
 pub(crate) fn background_supported() -> bool {
     cfg!(any(windows, target_os = "macos", target_os = "linux"))
 }
@@ -134,6 +138,11 @@ pub(crate) fn show_main_later<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+#[cfg(windows)]
+fn libmanor_backdrop(build: u32) -> Option<tauri::window::Effect> {
+    (build >= 22000).then_some(tauri::window::Effect::Mica)
+}
+
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     // A docked browser adds child webviews, so main is no longer a WebviewWindow.
     if let Some(window) = app.get_window(MAIN_WINDOW) {
@@ -154,18 +163,14 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
     let builder = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|err| format!("ウィンドウを用意できません: {err}"))?;
     #[cfg(windows)]
-    let builder = if product_name(app) == "LibManor" {
+    let builder = if libmanor_frame(app) {
         let builder = builder
             .decorations(false)
             .initialization_script("window.__LIBMANOR_FRAME__ = 'windows';");
-        if windows_version::OsVersion::current().build >= 22000 {
+        if let Some(effect) = libmanor_backdrop(windows_version::OsVersion::current().build) {
             builder
                 .transparent(true)
-                .effects(
-                    tauri::window::EffectsBuilder::new()
-                        .effect(tauri::window::Effect::Mica)
-                        .build(),
-                )
+                .effects(tauri::window::EffectsBuilder::new().effect(effect).build())
                 .initialization_script("window.__LIBMANOR_BACKDROP__ = true;")
         } else {
             builder
@@ -174,7 +179,7 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
         builder
     };
     #[cfg(target_os = "macos")]
-    let builder = if product_name(app) == "LibManor" {
+    let builder = if libmanor_frame(app) {
         builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
@@ -186,7 +191,7 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
         .build()
         .map_err(|err| format!("ウィンドウを開けません: {err}"))?;
     #[cfg(target_os = "macos")]
-    if product_name(app) == "LibManor" {
+    if libmanor_frame(app) {
         // A unified toolbar lets AppKit position the native buttons through
         // resizes and fullscreen changes. The HTML controls stay in the overlay.
         _window
@@ -374,7 +379,7 @@ pub(crate) fn ensure_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
         });
     #[cfg(target_os = "macos")]
     {
-        let icon = if product_name(app) == "LibManor" {
+        let icon = if libmanor_frame(app) {
             tauri::include_image!("icons/libmanor/48x48.png")
         } else {
             menu_bar_icon()
@@ -470,6 +475,16 @@ fn segment_distance(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn libmanor_uses_standard_mica_on_windows_11() {
+        use tauri::window::Effect;
+        assert!(libmanor_backdrop(19045).is_none());
+        assert!(matches!(libmanor_backdrop(22000), Some(Effect::Mica)));
+        assert!(matches!(libmanor_backdrop(22621), Some(Effect::Mica)));
+        assert!(matches!(libmanor_backdrop(26300), Some(Effect::Mica)));
+    }
 
     #[test]
     fn showing_main_reuses_a_window_with_docked_browser_tabs() {

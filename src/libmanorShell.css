@@ -1,14 +1,27 @@
 /* Only the normal desktop window has a frame. Keep migration, the external
    browser, and the bridge independent of the main webview's backdrop. */
-:root[data-frame] .app-shell { height: calc(100% - var(--titlebar-height)); }
+:root[data-frame] .app-shell {
+  position: relative;
+  isolation: isolate;
+  height: calc(100% - var(--titlebar-height));
+  background: var(--sidebar);
+}
 :root[data-frame] .setup-screen { top: var(--titlebar-height); }
-:root[data-frame] .app-shell > .main { background: var(--bg); }
 
-/* Fill the grid gutters while leaving the resize handle astride the edge. */
-[data-frame] .app-shell > .resize-separator::before {
+/* One surface from the first resize gutter through the right panel. The grid
+   line follows the rail during resizing and collapse without moving its hitbox. */
+[data-frame] .app-shell > .rail {
+  background: transparent;
+  border-right-color: transparent;
+}
+[data-frame] .app-shell::before {
   content: "";
   position: absolute;
-  inset: 0 -3px 0 3px;
+  grid-column: 2 / -1;
+  inset: 0 0 0 -1px;
+  z-index: -1;
+  border-left: 1px solid var(--line);
+  border-top-left-radius: var(--radius-control);
   background: var(--bg);
   pointer-events: none;
 }
@@ -113,18 +126,16 @@
 
 [data-frame="macos"] .titlebar-navigation { padding-left: 88px; }
 
-/* Windows 11 only. The opaque frame uses the same sidebar color on both platforms. */
-:root[data-backdrop] body:has(.app-shell),
-:root[data-backdrop] .app-shell { background: transparent; }
-[data-backdrop] .desktop-titlebar,
-[data-backdrop] .rail {
+/* Use one continuous tint over standard Mica, including the rounded corner. */
+:root[data-backdrop] body:has(.app-shell) { background: transparent; }
+:root[data-backdrop] .app-shell,
+[data-backdrop] .desktop-titlebar {
   background: color-mix(in srgb, var(--sidebar) var(--rail-tint), transparent);
 }
 @media (forced-colors: active), (prefers-reduced-transparency: reduce) {
-  :root[data-backdrop] body:has(.app-shell),
-  :root[data-backdrop] .app-shell { background: var(--bg); }
-  [data-backdrop] .desktop-titlebar,
-  [data-backdrop] .rail { background: var(--sidebar); }
+  :root[data-backdrop] body:has(.app-shell) { background: var(--bg); }
+  :root[data-backdrop] .app-shell,
+  [data-backdrop] .desktop-titlebar { background: var(--sidebar); }
 }
 @media (forced-colors: active) {
   [data-frame] .rail [aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }

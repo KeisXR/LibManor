@@ -434,7 +434,9 @@ pub(crate) enum Key {
 /// `vrclibman://project-sync/notice/<鍵>` の鍵（16 進 32 文字）。ほかの形は None。
 pub(crate) fn secret_of(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
-    let rest = lower.strip_prefix(NOTICE_URL_PREFIX)?;
+    let rest = lower
+        .strip_prefix(NOTICE_URL_PREFIX)
+        .or_else(|| lower.strip_prefix("libmanor-preview://project-sync/notice/"))?;
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     let ok = rest.len() == SECRET_BYTES * 2 && rest.bytes().all(|byte| byte.is_ascii_hexdigit());
     ok.then(|| rest.to_string())

@@ -8,8 +8,31 @@ import test from "node:test";
 import { createContext, runInContext } from "node:vm";
 import { parseHTML } from "linkedom";
 import { LIBMANOR_ICON_MAP, stageExtension } from "../scripts/stage-extension.mjs";
+import { previewConfig } from "../scripts/build-libmanor-preview.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+test("Preview has its own installation, data, wake URL and no live update endpoint", (t) => {
+  const config = previewConfig();
+  assert.equal(config.productName, "LibManor Preview");
+  assert.equal(config.app.windows[0].title, config.productName);
+  assert.equal(config.mainBinaryName, "LibManorPreview");
+  assert.equal(config.identifier, "app.libmanor.preview");
+  assert.equal(config.bundle.windows.nsis.installerHooks, null);
+  assert.equal(config.bundle.createUpdaterArtifacts, false);
+  assert.deepEqual(config.plugins.updater, { pubkey: "", endpoints: [] });
+  assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["libmanor-preview"]);
+  assert.equal(config.bundle.resources["../extension/"], null);
+  assert.equal(config.bundle.resources["../dist-artifacts/preview-extension/"], "extension/");
+  assert.match(config.build.beforeBuildCommand, /--channel preview --dest dist-artifacts\/preview-extension/);
+  const work = mkdtempSync(join(tmpdir(), "libmanor-preview-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const dest = join(work, "extension");
+  stageExtension({ source: join(REPO_ROOT, "extension"), dest, channel: "preview" });
+  assert.match(readFileSync(join(dest, "shared.js"), "utf8"), /libmanor-preview:\/\/import/);
+  assert.match(readFileSync(join(REPO_ROOT, "extension/shared.js"), "utf8"), /vrclibman:\/\/import/);
+  assert.equal(readJson(join(dest, "manifest.json")).name, "LibManor");
+});
 
 function makeIconsFixture(root) {
   const dir = join(root, "libmanor-icons");

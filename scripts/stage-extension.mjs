@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const CHANNELS = new Set(["legacy", "bridge", "libmanor"]);
+const CHANNELS = new Set(["legacy", "bridge", "libmanor", "preview"]);
 const denyNames = new Set([
   "package.json",
   "package-lock.json",
@@ -146,7 +146,7 @@ export function stageExtension({
   iconsDir,
 } = {}) {
   if (!dest) {
-    throw new Error("usage: node scripts/stage-extension.mjs --dest <dir> [--source extension] [--channel legacy|bridge|libmanor] [--icons <dir>]");
+    throw new Error("usage: node scripts/stage-extension.mjs --dest <dir> [--source extension] [--channel legacy|bridge|libmanor|preview] [--icons <dir>]");
   }
   const resolvedChannel = channel || "legacy";
   if (!CHANNELS.has(resolvedChannel)) {
@@ -170,9 +170,15 @@ export function stageExtension({
   // MPL-2.0 section 3.1: recipients of the extension's source must get the license text.
   cpSync(resolve(REPO_ROOT, "LICENSE"), join(destRoot, "LICENSE"));
 
-  if (resolvedChannel === "libmanor") {
+  if (resolvedChannel === "libmanor" || resolvedChannel === "preview") {
     const resolvedIconsDir = resolve(iconsDir ?? resolve(REPO_ROOT, "src-tauri/icons/libmanor"));
     applyLibManorBranding(destRoot, resolvedIconsDir);
+    if (resolvedChannel === "preview") {
+      const shared = join(destRoot, "shared.js");
+      const js = readFileSync(shared, "utf8");
+      if (!js.includes('"vrclibman://import"')) throw new Error("拡張の起動先を確認できません。");
+      writeFileSync(shared, js.replace('"vrclibman://import"', '"libmanor-preview://import"'));
+    }
   }
 
   const staged = new Set(listFiles(destRoot));

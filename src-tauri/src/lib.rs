@@ -238,7 +238,7 @@ pub fn run() {
                 let urls = event.urls();
                 let ours = urls
                     .iter()
-                    .any(|url| matches!(url.scheme(), "libmanor" | "vrclibman"));
+                    .any(|url| matches!(url.scheme(), "libmanor" | "vrclibman" | "libmanor-preview"));
                 if ours {
                     presence::show_main_later(&handle);
                 }
@@ -254,11 +254,17 @@ pub fn run() {
                 let settings =
                     db::settings(&connection).map_err(std::io::Error::other)?;
                 browser_dark::set_enabled(settings.browser_force_dark);
-                let report = db::sweep_staged_downloads(&mut connection);
+                // The staging directory in Downloads belongs to the installed
+                // product. A preview must not move its pending files on launch.
+                let left = if app.config().identifier == library_migration::PREVIEW_ID {
+                    Vec::new()
+                } else {
+                    db::sweep_staged_downloads(&mut connection).left
+                };
                 (
                     settings.background_mode,
                     settings.launch_at_login,
-                    report.left,
+                    left,
                 )
             };
             presence::remember_background(app.handle(), background_mode);
@@ -316,6 +322,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             library_migration::library_migration_status,
             library_migration::migrate_library,
+            library_migration::acknowledge_legacy_changes,
             library_migration::restart_after_migration,
             library_migration::close_migration_window,
             library_migration::libmanor_bridge_platform,

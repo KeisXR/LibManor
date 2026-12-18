@@ -5,7 +5,7 @@ import "./libmanorShell.css";
 import "./assetSets.css";
 import { installIpcRecovery } from "./ipcRecovery";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
-import { loadProductName, productName } from "./desktopProduct";
+import { isLibManor, loadProductName } from "./desktopProduct";
 
 installIpcRecovery(window);
 
@@ -32,7 +32,7 @@ if (browserParams.get("libraryMigration") === "1") {
   });
 } else {
   void Promise.all([import("./App"), loadProductName()]).then(([{ default: App }]) => {
-    if (productName === "LibManor" || window.__LIBMANOR_FRAME__) {
+    if (isLibManor() || window.__LIBMANOR_FRAME__) {
       const rootElement = document.documentElement;
       rootElement.dataset.product = "libmanor";
       if (window.__LIBMANOR_FRAME__) rootElement.dataset.frame = window.__LIBMANOR_FRAME__;

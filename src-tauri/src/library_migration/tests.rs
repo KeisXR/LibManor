@@ -11,6 +11,166 @@ fn fixture() -> (tempfile::TempDir, Paths, Connection) {
 }
 
 #[test]
+fn preview_is_a_separate_copy_without_background_jobs_or_credentials() {
+    let (root, mut paths, source) = fixture();
+    let production = paths.new.clone();
+    paths.new = root.path().join(PREVIEW_ID);
+    let private = [
+        "remote_auto_sync",
+        "project_sync_enabled",
+        "background_mode",
+        "launch_at_login",
+        "route_downloads",
+        "check_update_on_startup",
+        "unity_bridge_enabled",
+        "unity_bridge_token",
+        "extension_key",
+        "extension_origin",
+        "extension_token",
+        "mcp_enabled",
+        "mcp_token",
+        "mcp_allow_files",
+    ];
+    for key in private
+        .into_iter()
+        .chain(["browser_auto_register", "setup_complete"])
+    {
+        source
+            .execute("INSERT OR REPLACE INTO settings VALUES(?, '1')", [key])
+            .unwrap();
+    }
+    assert_eq!(paths.decision(false), Ok(Decision::Offer));
+    storage::transfer(&paths, |_, _| {}).unwrap();
+    let preview = crate::db::open(&paths.new.join(DB)).unwrap();
+    assert!(!production.exists());
+    assert_eq!(paths.decision(false), Ok(Decision::Start));
+    for key in private {
+        assert_eq!(
+            crate::db::setting(&source, key).unwrap().as_deref(),
+            Some("1")
+        );
+        assert_ne!(
+            crate::db::setting(&preview, key).unwrap().as_deref(),
+            Some("1"),
+            "{key}"
+        );
+    }
+    let settings = crate::db::settings(&preview).unwrap();
+    assert!(
+        !settings.browser_auto_register && !settings.route_downloads && !settings.remote_auto_sync
+    );
+    assert_eq!(
+        crate::db::setting(&preview, "setup_complete")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    let real = Paths::at(root.path());
+    assert_eq!(real.decision(true), Ok(Decision::Start));
+    assert_eq!(real.decision(false), Ok(Decision::Offer));
+    storage::transfer(&real, |_, _| {}).unwrap();
+    let stable = Connection::open(production.join(DB)).unwrap();
+    for key in private {
+        assert_eq!(
+            crate::db::setting(&stable, key).unwrap().as_deref(),
+            Some("1")
+        );
+    }
+}
+
+fn review(paths: &Paths) -> storage::Review {
+    let Decision::Review(observed) = paths.decision(false).unwrap() else {
+        panic!("expected an explicit review before normal startup")
+    };
+    observed
+}
+
+#[test]
+fn legacy_edits_in_wal_require_consent_without_merging_or_overwriting() {
+    let (_root, p, old) = fixture();
+    old.execute_batch(
+        "INSERT INTO products(booth_id,title,imported_at,updated_at)
+        VALUES('1234','original','T','T'); PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    storage::transfer(&p, |_, _| {}).unwrap();
+    let new = crate::db::open(&p.new.join(DB)).unwrap();
+    new.execute("UPDATE products SET title='new edit'", [])
+        .unwrap();
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+
+    let main_before = fs::read(p.old.join(DB)).unwrap();
+    old.execute("UPDATE products SET title='old edit'", [])
+        .unwrap();
+    assert_eq!(fs::read(p.old.join(DB)).unwrap(), main_before);
+    let first = review(&p);
+    assert!(first.previous.is_some());
+    assert_eq!(p.decision(true), Err(MOVED));
+    old.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    assert_eq!(review(&p), first);
+    old.execute("UPDATE products SET title='later edit'", [])
+        .unwrap();
+    assert!(storage::acknowledge(&p, &first).is_err());
+    let latest = review(&p);
+    assert_ne!(latest, first);
+    storage::acknowledge(&p, &latest).unwrap();
+    assert!(storage::acknowledge(&p, &latest).is_err());
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+    for (db, title) in [(&old, "later edit"), (&new, "new edit")] {
+        assert_eq!(
+            db.query_row(
+                "SELECT title FROM products WHERE booth_id='1234'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            title
+        );
+    }
+    old.execute("INSERT INTO settings VALUES('asset-set.v1:test','{}')", [])
+        .unwrap();
+    let next = review(&p);
+    assert_ne!(next.previous, latest.previous);
+    new.execute("DELETE FROM settings WHERE key=?", [MARKER])
+        .unwrap();
+    assert_eq!(storage::acknowledge(&p, &next), Err(CONFLICT));
+}
+
+#[test]
+fn prior_import_without_baseline_is_confirmed_once_and_uninstall_is_allowed() {
+    let (_root, p, old) = fixture();
+    storage::transfer(&p, |_, _| {}).unwrap();
+    let new = crate::db::open(&p.new.join(DB)).unwrap();
+    new.execute("DELETE FROM settings WHERE key='.libmanor-source-v1'", [])
+        .unwrap();
+    let observed = review(&p);
+    assert!(observed.previous.is_none());
+    storage::acknowledge(&p, &observed).unwrap();
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+    drop(old);
+    fs::remove_file(p.old.join(DB)).unwrap();
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+    fs::write(p.old.join("library.sqlite-wal"), b"orphan").unwrap();
+    assert_eq!(p.decision(false), Err(CONFLICT));
+}
+
+#[cfg(windows)]
+#[test]
+fn old_database_cannot_be_opened_for_writing_while_libmanor_uses_it() {
+    let (_root, p, db) = fixture();
+    assert!(storage::protect_old(&p.old).is_err());
+    drop(db);
+    let guard = storage::protect_old(&p.old).unwrap();
+    let writer = || File::options().write(true).open(p.old.join(DB));
+    assert!(writer().is_err());
+    storage::transfer(&p, |_, _| {}).unwrap();
+    assert_eq!(p.decision(false), Ok(Decision::Start));
+    drop(guard);
+    assert!(writer().is_ok());
+}
+
+#[test]
 fn installation_is_not_created_by_detection_or_a_declined_offer() {
     let root = tempfile::tempdir().unwrap();
     let paths = Paths::at(root.path());

@@ -365,6 +365,42 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       await evaluate(`${control}.querySelectorAll("button")[1].click()`);
       await aligned(1, "standard");
     });
+
+    await t.test("LibManor keeps one tinted frame and an opaque rounded surface as the rail collapses", async () => {
+      await page("Page.enable");
+      await page("Page.addScriptToEvaluateOnNewDocument", {
+        source: 'window.__LIBMANOR_FRAME__ = "windows"; window.__LIBMANOR_BACKDROP__ = true;',
+      });
+      await resize(1100);
+      await page("Page.navigate", { url: `${baseUrl}/?browser=1&frame=windows#/assets` });
+      await waitFor("!!document.querySelector('[data-backdrop] .desktop-titlebar') && !!document.querySelector('.genre-rail')", "desktop frame", 30000);
+      const frame = () => evaluate(`(() => {
+        const shell = document.querySelector('.app-shell');
+        const rail = shell.querySelector('.rail');
+        const surface = getComputedStyle(shell, '::before');
+        const title = getComputedStyle(document.querySelector('.desktop-titlebar'));
+        const border = parseFloat(surface.borderLeftWidth);
+        const surfaceWidth = parseFloat(surface.width) + (surface.boxSizing === 'border-box' ? 0 : border);
+        return {
+          collapsed: rail.dataset.collapsed,
+          tint: getComputedStyle(shell).getPropertyValue('--rail-tint').trim(),
+          continuous: title.backgroundColor === getComputedStyle(shell).backgroundColor,
+          rail: getComputedStyle(rail).backgroundColor,
+          radius: surface.borderTopLeftRadius,
+          opaque: surface.backgroundColor === getComputedStyle(shell.querySelector('.topbar')).backgroundColor,
+          interactive: surface.pointerEvents,
+          coveredWidth: Math.round(surfaceWidth - border + rail.getBoundingClientRect().width),
+        };
+      })()`);
+      const expected = {
+        collapsed: "false", tint: "32%", continuous: true, rail: "rgba(0, 0, 0, 0)",
+        radius: "8px", opaque: true, interactive: "none", coveredWidth: 1100,
+      };
+      assert.deepEqual(await frame(), expected);
+      await resize(740);
+      await waitFor("document.querySelector('.rail').dataset.collapsed === 'true'", "compact frame");
+      assert.deepEqual(await frame(), { ...expected, collapsed: "true", coveredWidth: 740 });
+    });
   } finally {
     socket?.close();
     chrome.kill();
