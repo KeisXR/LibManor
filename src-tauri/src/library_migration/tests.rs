@@ -1,8 +1,17 @@
 use super::*;
 use rusqlite::Connection;
 
+fn migration_tempdir() -> tempfile::TempDir {
+    let base = std::env::temp_dir();
+    // SQLite's NOFOLLOW also rejects symlinked ancestors such as /var on macOS.
+    // Resolve only the system temp base, leaving links inside the fixture intact.
+    #[cfg(unix)]
+    let base = base.canonicalize().unwrap();
+    tempfile::tempdir_in(base).unwrap()
+}
+
 fn fixture() -> (tempfile::TempDir, Paths, Connection) {
-    let root = tempfile::tempdir().unwrap();
+    let root = migration_tempdir();
     let paths = Paths::at(root.path());
     let db = crate::db::open(&paths.old.join(DB)).unwrap();
     db.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE);")
@@ -239,7 +248,7 @@ fn promotion_replaces_the_trial_receipt_and_tracks_only_preview_changes() {
 
 #[test]
 fn standalone_preview_is_offered_only_to_a_fresh_stable_install() {
-    let root = tempfile::tempdir().unwrap();
+    let root = migration_tempdir();
     let trial = root.path().join(PREVIEW_ID);
     let db = crate::db::open(&trial.join(DB)).unwrap();
     crate::db::set_setting(&db, "trial", "saved").unwrap();
@@ -460,7 +469,7 @@ fn old_database_cannot_be_opened_for_writing_while_libmanor_uses_it() {
 
 #[test]
 fn installation_is_not_created_by_detection_or_a_declined_offer() {
-    let root = tempfile::tempdir().unwrap();
+    let root = migration_tempdir();
     let paths = Paths::at(root.path());
     assert_eq!(paths.decision(false), Ok(Decision::Start));
     assert!(!paths.old.exists() && !paths.new.exists());
@@ -647,7 +656,7 @@ fn bridge_backs_up_pre_account_library_and_copy_upgrades_before_publish() {
 
 #[test]
 fn v1_uses_normal_migrations_and_a_receipt_is_bound_to_one_database() {
-    let root = tempfile::tempdir().unwrap();
+    let root = migration_tempdir();
     let paths = Paths::at(root.path());
     fs::create_dir_all(paths.old.join("thumbs")).unwrap();
     let source = Connection::open(paths.old.join(DB)).unwrap();
