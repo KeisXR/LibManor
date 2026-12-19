@@ -7,6 +7,7 @@ import {
   listenBoothAccountNotice,
   listenBoothAccountsChanged,
   listenBoothUsed,
+  listenExtensionBridgeChanged,
   listenProgress,
   onRefresh,
 } from "./api";
@@ -66,13 +67,15 @@ import {
   type AccountSnapshot,
 } from "./accountStatus";
 import { SidebarClassificationHint } from "./components/SidebarClassificationHint";
+import { RailIndicator } from "./components/RailIndicator";
+import { DesktopTitleBar } from "./components/DesktopTitleBar";
 import { NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
 import { RightPanelColumn, RightPanelLauncher, RightPanelProvider, useRightPanelState } from "./components/RightPanel";
 import { errorText } from "./ui";
 import { AssetSetsPage } from "./pages/AssetSetsPage";
 import { AssetSetsProvider, AssetSetIndicator } from "./assetSets";
 import { BrowserAutoClassification } from "./components/BrowserAutoClassification";
-import { useExtensionRoute } from "./extensionRoute";
+import { useExtensionRoute, useExtensionUnityOpen } from "./extensionRoute";
 import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
 import { ProgressStripBar } from "./components/ProgressStripBar";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
@@ -129,7 +132,7 @@ interface ShellValue {
   /** Library-wide search text, shared by the sidebar search box and the search page. */
   searchQuery: string;
   setSearchQuery: (query: string) => void;
-  /** True when the sidebar search input is currently visible (expanded sidebar). */
+  /** True when the title bar or expanded sidebar contains the search input. */
   sidebarSearchVisible?: boolean;
   /** アセット更新の現在の状態と手動確認（サイドバーのボタンと共有する）。 */
   assetUpdate?: {
@@ -269,6 +272,7 @@ export default function App() {
   // unmount the input mid-composition and drop the text being converted.
   const searchComposing = useRef(false);
   const [builtinBrowser, setBuiltinBrowser] = useState(false);
+  const [extensionConnected, setExtensionConnected] = useState(false);
   const [boothAccounts, setBoothAccounts] = useState<BoothAccountsState | null>(null);
   const accountsSigRef = useRef<string | null>(null);
   const [accountView, setAccountView] = useState<AccountSnapshot>(checkingAccount());
@@ -609,7 +613,33 @@ export default function App() {
     };
   }, [builtinBrowser, loadedDefaultAccountId]);
 
+  useEffect(() => {
+    if (builtinBrowser) {
+      setExtensionConnected(false);
+      return;
+    }
+    let alive = true;
+    let stop = () => undefined as void;
+    void api.integrationStatus().then(
+      (next) => {
+        if (alive) setExtensionConnected(Boolean(next.extensionBridgeConnected));
+      },
+      () => undefined,
+    );
+    void listenExtensionBridgeChanged((connected) => {
+      if (alive) setExtensionConnected(connected);
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [builtinBrowser, revision]);
+
   const unityOpen = useUnityOpen({ notify, fail });
+  useExtensionUnityOpen(unityOpen.open);
   const downloads = useDownloadBoard({
     notify,
     fail,
@@ -617,6 +647,7 @@ export default function App() {
     refresh,
     openInUnity: unityOpen.open,
     defaultAccountId: loadedDefaultAccountId,
+    extensionConnected: builtinBrowser ? undefined : extensionConnected,
   });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
@@ -635,7 +666,8 @@ export default function App() {
   const rightPanel = useRightPanelState(fail, { builtinBrowser });
   const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
-  const sidebarSearchVisible = !collapsed;
+  const frame = window.__LIBMANOR_FRAME__;
+  const sidebarSearchVisible = !!frame || !collapsed;
   const assetUpdateValue = useMemo(
     () => ({
       status: assetUpdate.status,
@@ -706,7 +738,7 @@ export default function App() {
     { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 3 },
     { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings", group: 3 },
   ];
-  const visibleNavItems = collapsed ? navItems : navItems.filter((item) => item.icon !== "search");
+  const visibleNavItems = !sidebarSearchVisible ? navItems : navItems.filter((item) => item.icon !== "search");
 
   // Pages read the shell and the panel through context. Dragging the right panel's edge or a
   // notice in the top bar draws the app shell again, but not the page itself.
@@ -770,7 +802,7 @@ export default function App() {
   const mainPane = (
     <div className="main" ref={contentRef} hidden={layout.panelMaximized}>
       <div className="topbar" ref={topbarRef}>
-        <RightPanelLauncher panel={rightPanel} />
+        {!frame && <RightPanelLauncher panel={rightPanel} />}
         <AssetSetIndicator />
         {!layout.panelMaximized && topbarAlerts}
       </div>
@@ -820,6 +852,45 @@ export default function App() {
     refresh();
   }, [refresh]);
 
+  const searchBox = (
+    <div className="sidebar-search">
+      <input
+        className="search"
+        type="search"
+        aria-label="ライブラリ・設定を検索"
+        placeholder="検索"
+        title="ライブラリ・設定を検索"
+        value={searchQuery}
+        onChange={(event) => {
+          setSearchQuery(event.target.value);
+          if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
+            window.location.hash = "#/search";
+          }
+        }}
+        onCompositionStart={() => { searchComposing.current = true; }}
+        onCompositionEnd={() => {
+          searchComposing.current = false;
+          if (route.page !== "search") window.location.hash = "#/search";
+        }}
+      />
+    </div>
+  );
+  const railToggle = !layout.railAuto && (
+    <button
+      type="button"
+      className="rail-toggle"
+      aria-expanded={!collapsed}
+      aria-controls="main-sidebar-nav"
+      aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+      title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+      onClick={() => layout.setRailCollapsed(!collapsed)}
+    >
+      <SidebarToggleIcon collapsed={collapsed} />
+    </button>
+  );
   const railInset = (collapsed ? UI_RAIL_COLLAPSED_WIDTH : layout.railWidth) + UI_SEPARATOR_PX;
 
   return (
@@ -840,6 +911,16 @@ export default function App() {
           stats={stats}
         />
       )}
+      {frame && (
+        <DesktopTitleBar
+          platform={frame}
+          blocked={setupBlocking}
+          toggle={railToggle}
+          search={searchBox}
+          panel={<RightPanelLauncher panel={rightPanel} />}
+          onError={fail}
+        />
+      )}
       <div
         className="app app-shell"
         style={layout.gridStyle}
@@ -851,48 +932,10 @@ export default function App() {
           data-collapsed={collapsed ? "true" : "false"}
           data-auto-collapsed={layout.railAuto ? "true" : undefined}
         >
-          {(!collapsed || !layout.railAuto) && (
+          {!frame && (!collapsed || !layout.railAuto) && (
             <div className="rail-head">
-              {!collapsed && (
-                <div className="sidebar-search">
-                  <input
-                    className="search"
-                    type="search"
-                    aria-label="ライブラリ・設定を検索"
-                    placeholder="検索"
-                    title="ライブラリ・設定を検索"
-                    value={searchQuery}
-                    onChange={(event) => {
-                      setSearchQuery(event.target.value);
-                      if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
-                        window.location.hash = "#/search";
-                      }
-                    }}
-                    onCompositionStart={() => { searchComposing.current = true; }}
-                    onCompositionEnd={() => {
-                      searchComposing.current = false;
-                      if (route.page !== "search") window.location.hash = "#/search";
-                    }}
-                  />
-                </div>
-              )}
-              {/* A narrow window shows icons only without touching the saved state, so the toggle is hidden. */}
-              {!layout.railAuto && (
-                <button
-                  type="button"
-                  className="rail-toggle"
-                  aria-expanded={!collapsed}
-                  aria-controls="main-sidebar-nav"
-                  aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-                  title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-                  onClick={() => layout.setRailCollapsed(!collapsed)}
-                >
-                  <SidebarToggleIcon collapsed={collapsed} />
-                </button>
-              )}
+              {!collapsed && searchBox}
+              {railToggle}
             </div>
           )}
           <nav id="main-sidebar-nav" aria-label="メイン">
@@ -928,6 +971,7 @@ export default function App() {
                 </Fragment>
               );
             })}
+            {frame && <RailIndicator />}
           </nav>
           <div className="rail-foot">
             <SidebarClassificationHint revision={revision} compact={collapsed} />
@@ -935,7 +979,7 @@ export default function App() {
             <StartupUpdateCheck enabled={checkUpdateOnStartup} />
             <SidebarUpdaterBadge onOpenSettings={openAppUpdateSettings} compact={collapsed} />
             <SidebarAssetUpdateButton compact={collapsed} status={assetUpdate.status} running={assetUpdate.running} run={assetUpdate.run} />
-            {builtinBrowser && (
+            {builtinBrowser ? (
               <AccountPill
                 view={accountView}
                 accountsState={boothAccounts}
@@ -962,6 +1006,12 @@ export default function App() {
                   await api.openBoothBrowser(next.defaultAccountId);
                 }}
                 onFail={(message) => fail(message)}
+              />
+            ) : (
+              <ExtensionPill
+                connected={extensionConnected}
+                compact={collapsed}
+                onOpenSettings={() => openSettingsSection("settings-booth")}
               />
             )}
             {!collapsed && (
@@ -1065,6 +1115,44 @@ function safeAvatar(url: string): string {
   } catch {
     return "";
   }
+}
+
+function ExtensionPill({
+  connected,
+  compact = false,
+  onOpenSettings,
+}: {
+  connected: boolean;
+  compact?: boolean;
+  onOpenSettings: () => void;
+}) {
+  const label = connected ? "拡張接続中" : "拡張未接続";
+  const sub = connected ? "Chrome / Edge" : "ブラウザを開くと接続";
+  const title = `${label}（設定の「BOOTH の読み込み方」を開く）`;
+  return (
+    <button
+      className={`account-pill extension-pill${connected ? "" : " neutral"}${compact ? " compact" : ""}`}
+      type="button"
+      onClick={onOpenSettings}
+      title={title}
+      aria-label={compact ? `${label}（${sub}）` : undefined}
+      data-extension-connected={connected ? "true" : "false"}
+    >
+      <span
+        className={`extension-pill-dot${connected ? " connected" : ""}`}
+        aria-hidden="true"
+      />
+      <span className="account-avatar" aria-hidden="true">
+        <svg className="glyph" width="16" height="16" viewBox="0 0 16 16">
+          <path d="M6.5 3.2a1.3 1.3 0 1 1 2.6 0V4.5h2.4a1 1 0 0 1 1 1v2.1h1.1a1.3 1.3 0 1 1 0 2.6h-1.1v2.3a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h2V3.2Z" />
+        </svg>
+      </span>
+      <span className="account-text">
+        <span className="account-name">{label}</span>
+        <span className="account-sub">{sub}</span>
+      </span>
+    </button>
+  );
 }
 
 function AccountPill({

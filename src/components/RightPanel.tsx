@@ -1532,9 +1532,15 @@ const PanelSurface = memo(function PanelSurface({
 function viewportSize() {
   const width = typeof window !== "undefined" ? window.innerWidth : NaN;
   const height = typeof window !== "undefined" ? window.innerHeight : NaN;
+  // Keep the entire floating panel (including docked native webviews) below
+  // the integrated title bar. Gestures still use viewport-relative deltas.
+  const inset = typeof window !== "undefined" && window.__LIBMANOR_FRAME__
+    ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-height")) || 0
+    : 0;
   return {
+    inset,
     width: Number.isFinite(width) && width > 0 ? width : 1280,
-    height: Number.isFinite(height) && height > 0 ? height : 800,
+    height: (Number.isFinite(height) && height > 0 ? height : 800) - inset,
   };
 }
 
@@ -1713,7 +1719,7 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
   return createPortal(
     <div
       className={["right-panel-float", live ? "moving" : "", compact ? "compact" : ""].filter(Boolean).join(" ")}
-      style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+      style={{ left: rect.left, top: view.inset + rect.top, width: rect.width, height: rect.height }}
       data-floating-panel=""
       onPointerDown={onHeadPointerDown}
       onPointerMove={follow}

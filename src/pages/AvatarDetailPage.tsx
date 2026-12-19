@@ -549,7 +549,7 @@ function AvatarAssetsPanel({
     onRetryRemoteProbe: () => void;
   };
 }) {
-  const { builtinBrowser, refresh, notify, fail, openInUnity } = useShell();
+  const { refresh, notify, fail, openInUnity } = useShell();
   const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
   const probed = itemCardProps(item);
@@ -560,7 +560,7 @@ function AvatarAssetsPanel({
   const [busy, setBusy] = useState("");
   const fileCount = view.downloads.length + view.localFiles.length;
   const bytes = totalDownloadBytes(view.downloads) + totalDownloadBytes(view.localFiles);
-  const checkKind = fileCheckKind(view, builtinBrowser);
+  const checkKind = fileCheckKind(view);
   if (fileCount === 0 && !checkKind) return null;
 
   async function pull(file: DownloadView) {
@@ -993,7 +993,7 @@ export function ItemCard({
   /** アバター詳細で表示中のアバター ID。ドラッグ先の優先順位に使う。 */
   setAvatarId?: string;
 }) {
-  const { builtinBrowser, refresh, notify, fail, openInUnity } = useShell();
+  const { refresh, notify, fail, openInUnity } = useShell();
   const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
   const setDrag = useProductSetDrag(item, setAvatarId);
@@ -1001,7 +1001,7 @@ export function ItemCard({
   const [busy, setBusy] = useState("");
   const [checkingFiles, setCheckingFiles] = useState(false);
   const [avatarsExpanded, setAvatarsExpanded] = useState(false);
-  const checkKind = fileCheckKind(item, builtinBrowser);
+  const checkKind = fileCheckKind(item);
 
   async function checkFiles(kind: FileCheckKind) {
     if (checkingFiles) return;
@@ -1240,7 +1240,7 @@ function DownloadFiles({
   pull: (file: DownloadView) => void;
   push: (file: DownloadView) => void;
 }) {
-  const { builtinBrowser, fail } = useShell();
+  const { fail } = useShell();
   // 受け取りは App の一覧が持つ。別のファイルと並行して進み、画面を移っても続く。
   const downloads = useDownloads();
   const receive = (file: DownloadView) =>
@@ -1272,7 +1272,7 @@ function DownloadFiles({
         ) ?? null
       }
       finished={finishedPathIn(downloads.board.entries, item.boothId, file)}
-      canReceive={builtinBrowser}
+      canReceive={true}
       pull={pull}
       push={push}
       receive={receive}

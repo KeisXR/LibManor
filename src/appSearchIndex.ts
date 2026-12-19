@@ -96,7 +96,7 @@ const PAGE_ENTRIES: AppSearchEntry[] = [
   { key: "panel:files", title: "ファイル（右パネル）", path: ["右パネル"], keywords: ["ファイルブラウザ", "ファイルタブ", "zip", "フォルダ", "手元のファイルを見る"], href: "#/", panelTab: "files" },
   { key: "panel:sets", title: "セット（右パネル）", path: ["右パネル"], keywords: ["マイセット", "セットタブ", "改変セット"], href: "#/sets", panelTab: "sets" },
   { key: "import:booth", title: "BOOTH の更新", path: [IMPORT], keywords: ["1. BOOTH から読み込む", "BOOTH", "読み込み", "取り込み", "受信", "新しい商品"], href: "#/import", target: "import-booth" },
-  { key: "import:walk", title: "新しい商品を取り込む・すべて再取得", path: [IMPORT, "BOOTH の更新"], keywords: ["ライブラリ全取得", "全取得", "商品情報を取得", "ギフト", "無料ダウンロード", "新着", "差分"], href: "#/import", target: "import-library-walk", fallback: "import-booth", requires: "builtinBrowser" },
+  { key: "import:walk", title: "新しい商品を取り込む・すべて再取得", path: [IMPORT, "BOOTH の更新"], keywords: ["ライブラリ全取得", "全取得", "商品情報を取得", "ギフト", "無料ダウンロード", "新着", "差分"], href: "#/import", target: "import-library-walk", fallback: "import-booth" },
   { key: "import:browser", title: "内蔵ブラウザを開く", path: [IMPORT, "BOOTH の更新"], keywords: ["ブラウザを開く", "ライブラリを開く", "ログイン"], href: "#/import", target: "import-builtin-browser", fallback: "import-booth", requires: "builtinBrowser" },
   { key: "import:asset-updates", title: "持っているアセットの更新を確認", path: [IMPORT, "BOOTH の更新"], keywords: ["アセットの更新", "更新確認", "新版", "更新チェック"], href: "#/import", target: "import-asset-updates", fallback: "import-booth" },
   { key: "import:free", title: "無料 URL を追加", path: [IMPORT, "BOOTH の更新"], keywords: ["ライブラリにない無料商品を追加", "無料商品", "URL"], href: "#/import", target: "import-free-product", fallback: "import-booth" },
@@ -113,7 +113,7 @@ const PAGE_ENTRIES: AppSearchEntry[] = [
 
   { key: "purchases:history", title: "履歴", path: [PURCHASES], keywords: ["注文一覧", "購入履歴"], href: "#/purchases" },
   { key: "purchases:summary", title: "アバター別", path: [PURCHASES], keywords: ["集計", "アバターごと", "購入履歴"], href: "#/purchases/summary" },
-  { key: "purchases:read", title: "購入履歴を読み込む", path: [PURCHASES], keywords: ["注文の詳細"], href: "#/purchases", target: "purchase-read", requires: "builtinBrowser" },
+  { key: "purchases:read", title: "購入履歴を読み込む", path: [PURCHASES], keywords: ["注文の詳細"], href: "#/purchases", target: "purchase-read" },
   { key: "purchases:prices", title: "金額を表示", path: [PURCHASES], keywords: ["価格", "代金"], href: "#/purchases", target: "purchase-show-prices" },
   { key: "purchases:search", title: "購入履歴の検索と絞り込み", path: [PURCHASES, "履歴"], keywords: ["注文番号", "ラベル", "年"], href: "#/purchases", target: "purchase-search" },
   { key: "purchases:labels", title: "ラベルを管理", path: [PURCHASES, "履歴"], keywords: ["ラベル", "ギフト"], href: "#/purchases", target: "purchase-labels" },

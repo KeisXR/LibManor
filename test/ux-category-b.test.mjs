@@ -129,7 +129,7 @@ test("B3: maintenance flows, knowledgeJump, and sidebar grouping are wired", asy
 
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /nav-sep/);
-  assert.match(app, /collapsed \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/);
+  assert.match(app, /!sidebarSearchVisible \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/);
 });
 
 test("B4: setup wizard runs four initial-setting steps before landing on ImportPage and expands extension steps", async () => {

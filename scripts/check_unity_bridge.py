@@ -105,10 +105,27 @@ def print_failures(lines):
             print(line)
 
 
-def check(editor, verbose=False, graphics=False):
+def upgrade_to_libmanor(root, project):
+    package = project / "Packages" / build_vpm.PACKAGE
+    dependencies = project / "Packages/manifest.json"
+    original = dependencies.read_bytes()
+    metadata = {p: p.read_bytes() for p in package.rglob("*.meta")}
+    subprocess.run(["node", "scripts/stage-unity.mjs", "libmanor"], cwd=build_vpm.ROOT, check=True)
+    archive, _ = build_vpm.build(
+        root / "upgrade", repository="KeisXR/LibManor", product="LibManor",
+        source=build_vpm.ROOT / "dist-artifacts/libmanor-unity" / build_vpm.PACKAGE,
+    )
+    with ZipFile(archive) as built:
+        built.extractall(package)
+    if dependencies.read_bytes() != original or any(p.read_bytes() != data for p, data in metadata.items()):
+        raise RuntimeError("Unity project dependencies or metadata changed during upgrade")
+
+
+def check(editor, verbose=False, graphics=False, upgrade=False):
     with temporary_project() as root:
         project = prepare_project(root)
-        env = {**os.environ, "VRCLIBMAN_IDENTIFIER": "app.vrclibman.bridge.test"}
+        env = {**os.environ, "VRCLIBMAN_IDENTIFIER": "app.vrclibman.bridge.test",
+               "BRIDGE_TEST_PRODUCT": "VRCLibMan"}
         # Pass 1: let Unity itself export authentic .unitypackage fixtures (including safe C# scripts).
         export_log = root / "Export.log"
         export_result = subprocess.run(
@@ -122,6 +139,9 @@ def check(editor, verbose=False, graphics=False):
             print_failures(export_lines)
             raise SystemExit(f"Unity fixture export failed (exit {export_result.returncode})")
         remove_fixture_sources(project)
+        if upgrade:
+            upgrade_to_libmanor(root, project)
+            env["BRIDGE_TEST_PRODUCT"] = "LibManor"
 
         # Pass 2: run bridge checks including real script compilation and domain reloads.
         log = root / "Editor.log"
@@ -163,6 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("editor", type=Path, help="Unity 2022.3 executable")
     parser.add_argument("--verbose", action="store_true", help="Print phase diagnostic logs")
+    parser.add_argument("--upgrade", action="store_true", help="Switch the same project to the LibManor ZIP after export")
     parser.add_argument("--graphics", action="store_true", help="Require GPU portrait rendering and pixel checks")
     args = parser.parse_args()
-    check(args.editor.resolve(strict=True), verbose=args.verbose, graphics=args.graphics)
+    check(args.editor.resolve(strict=True), verbose=args.verbose, graphics=args.graphics, upgrade=args.upgrade)

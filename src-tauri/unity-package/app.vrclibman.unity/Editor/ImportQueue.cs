@@ -207,7 +207,7 @@ namespace VRCLibMan.Editor
             SessionState.EraseString(StateKey);
             SessionState.EraseBool(CompletedKey);
             SessionState.SetString(StoppedKey, message);
-            Debug.LogWarning("VRCLibMan: パッケージの取り込みを停止しました。詳細は VRCLibMan の画面で確認してください。");
+            Debug.LogWarning(Bridge.ProductName + ": パッケージの取り込みを停止しました。詳細は " + Bridge.ProductName + " の画面で確認してください。");
             Stopped?.Invoke(message);
         }
 

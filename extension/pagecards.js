@@ -7,6 +7,45 @@
   const companion = root.VrcLibManCompanion;
   const ui = root.VrcLibManUi;
   const { h } = ui;
+  const FOLD_THRESHOLD = 4;
+  const openFolds = new Map();
+
+  function rememberFold(key, open) {
+    openFolds.set(key, open);
+    if (openFolds.size > 50) {
+      const oldest = openFolds.keys().next().value;
+      if (oldest !== undefined) openFolds.delete(oldest);
+    }
+  }
+
+  function matchDownloadFile(downloadFiles, localFile) {
+    if (!Array.isArray(downloadFiles) || downloadFiles.length === 0) return null;
+    const byId = downloadFiles.find((df) => df.fileId && df.fileId === localFile.fileId);
+    if (byId) return byId;
+    const byName = downloadFiles.filter(
+      (df) => df.filename === localFile.filename && (df.variation || "") === (localFile.variation || ""),
+    );
+    return byName.length === 1 ? byName[0] : null;
+  }
+
+  async function startRecordedDownload(act, { boothId, downloadableId, variation, filename, title }) {
+    const id = String(downloadableId);
+    if (act.setDownloadState) act.setDownloadState(id, "busy");
+    const result = await act.send({
+      type: "start-recorded-download",
+      boothId: String(boothId),
+      downloadableId: id,
+      variation: variation || "",
+      filename: filename || "",
+      title: title || "",
+    });
+    if (act.setDownloadState) act.setDownloadState(id, result?.ok ? "started" : "idle");
+    act.say(
+      result?.ok ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。" : result?.error || "取得を開始できません",
+      result?.ok ? "good" : "warn",
+      { target: "files", fileId: id },
+    );
+  }
 
   // 今見えているページから、商品とバリエーションが一意に分かるファイルだけ。
   function pageFiles(products) {
@@ -27,7 +66,7 @@
     try {
       const result = await act.send({ type: "open-in-app", id: String(boothId) });
       const text = result?.ok
-        ? "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。"
+        ? `${shared.APP_NAME} でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の ${shared.APP_NAME} を押してください。`
         : result?.error || "アプリで開けませんでした";
       act.say(text, result?.ok ? "good" : "warn", target === "files" ? { target: "files", fileId } : "item");
     } finally {
@@ -35,8 +74,24 @@
     }
   }
 
+  async function openFile(act, boothId, fileId, action) {
+    const busyKey = `${action}:${fileId}`;
+    if (act.setOpening) act.setOpening(busyKey, true);
+    try {
+      const result = await act.send({ type: "open-file", boothId: String(boothId), fileId: String(fileId), action });
+      const text = result?.ok
+        ? (action === "unity"
+          ? `${shared.APP_NAME} で「Unity で開く」画面を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の ${shared.APP_NAME} を押してください。`
+          : "保存先フォルダを開きました。")
+        : result?.error || "ファイルを開けませんでした";
+      act.say(text, result?.ok ? "good" : "warn", { target: "files", fileId: busyKey });
+    } finally {
+      if (act.setOpening) act.setOpening(busyKey, false);
+    }
+  }
+
   function lastImport(view, kinds) {
-    const entry = (view.stored.importHistory || []).find((row) => kinds.includes(row.kind));
+    const entry = (view?.stored?.importHistory || []).find((row) => kinds.includes(row.kind));
     if (!entry) return null;
     const counts = entry.kind === "purchases" || entry.kind === "purchases-full"
       ? `新しい注文 ${entry.added ?? 0} 件`
@@ -101,7 +156,7 @@
       },
     });
     return h("section", { class: "card" },
-      h("span", { class: "title", text: "VRCLibMan に接続する" }),
+      h("span", { class: "title", text: `${shared.APP_NAME} に接続する` }),
       h("p", { class: `note ${hasToken ? "warn" : ""}`, text: status.message }),
       input,
       h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: () => onSave?.(input.value) } }),
@@ -149,45 +204,182 @@
     const product = view.products?.[0];
     const row = product ? view.statuses.get(String(product.boothId)) : null;
     // 送り先を言う。アプリに登録済みの商品は、開くのが主な操作で、送り直しは商品情報の更新になる。
-    const send = (kind, text) => h("button", {
+    const send = (kind, text, title) => h("button", {
       class: `btn ${kind} grow`,
       type: "button",
       text,
+      title,
       disabled: view.busy || !product,
       on: { click: () => act.startJob("page") },
     });
+    const unregistered = !row?.registered;
     const actions = row?.registered
       ? [
         h("button", { class: "btn primary grow", type: "button", text: "アプリで開く", on: { click: () => openInApp(act, product.boothId, "item") } }),
         send("secondary", "商品情報を更新"),
       ]
-      : [send("primary", row ? "VRCLibMan に登録" : "VRCLibMan に送る")];
+      : [send("primary", row ? `${shared.APP_NAME} に登録` : `${shared.APP_NAME} に送る`, "公開情報を補完して自動分類します")];
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いている商品" }),
       h("span", { class: "title", text: product?.title || "商品ページ" }),
       row ? h("div", { class: "wrap" }, ui.statusMarks(row, companion)) : null,
       extra || null,
       h("div", { class: "row actions" }, actions),
+      unregistered && product ? h("p", { class: "note", text: "公開情報を補完して自動分類します。" }) : null,
       Array.isArray(view.products) && !product ? h("p", { class: "note", text: "このページから商品を見つけられませんでした。" }) : null,
       act.message(),
     );
   }
 
+  function localFileRows(view, act, activeIntents, routeOn) {
+    const detail = view.detail;
+    const product = view.products?.[0];
+    if (!detail || !product || detail.boothId !== String(product.boothId)) return [];
+    const list = Array.isArray(detail.localFiles) ? detail.localFiles : [];
+    if (list.length === 0) return [];
+    const downloadFiles = Array.isArray(detail.downloadFiles) ? detail.downloadFiles : [];
+    return list.map((file) => {
+      if (file.exists === false) {
+        const matched = matchDownloadFile(downloadFiles, file);
+        const sub = [file.variation, file.isDir ? "フォルダ" : shared.formatBytes(file.size), "保存記録あり（実体なし）"].filter(Boolean).join("・");
+        const notes = [h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" })];
+        let redownloadBtn = null;
+        if (matched?.placeholderName) {
+          notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+        }
+        if (matched && !matched.ambiguous && matched.downloadableId && matched.supported) {
+          if (routeOn) {
+            const dlId = String(matched.downloadableId);
+            const busy = Boolean(view.busyDownloads?.has(dlId));
+            const started = Boolean(view.startedDownloads?.has(dlId) || activeIntents.has(dlId));
+            redownloadBtn = h("button", {
+              class: "btn secondary small",
+              type: "button",
+              text: busy ? "取得を始めています…" : started ? "取得中" : "再取得",
+              "data-action": "redownload-recorded",
+              disabled: busy || started,
+              on: {
+                click: () => startRecordedDownload(act, {
+                  boothId: detail.boothId,
+                  downloadableId: dlId,
+                  variation: matched.variation || file.variation || "",
+                  filename: matched.filename || file.filename || "",
+                  title: product.title || "",
+                }),
+              },
+            });
+          } else {
+            notes.push(h("span", { class: "file-sub-note", text: "自動整理をオンにすると再取得できます" }));
+          }
+        } else if (matched && (matched.ambiguous || !matched.downloadableId)) {
+          notes.push(h("span", { class: "file-sub-note", text: "ライブラリを読み直して確認してください" }));
+        } else if (matched && !matched.supported && !matched.placeholderName) {
+          notes.push(h("span", { class: "file-sub-note", text: "自動整理の対象外形式です" }));
+        }
+        return h("div", { class: "item local-file-row", "data-local-file": file.fileId, "data-missing": "true" },
+          h("div", { class: "file" },
+            h("b", { text: file.filename, title: file.filename }),
+            sub ? h("span", { text: sub }) : null,
+            ...notes,
+          ),
+          redownloadBtn ? h("div", { class: "file-actions" }, redownloadBtn) : null,
+        );
+      }
+      const revealKey = `reveal:${file.fileId}`;
+      const unityKey = `unity:${file.fileId}`;
+      const openingReveal = Boolean(view.openingFileId && view.openingFileId === revealKey);
+      const openingUnity = Boolean(view.openingFileId && view.openingFileId === unityKey);
+      const sub = [file.variation, file.isDir ? "フォルダ" : shared.formatBytes(file.size)].filter(Boolean).join("・");
+      return h("div", { class: "item local-file-row", "data-local-file": file.fileId },
+        h("div", { class: "file" },
+          h("b", { text: file.filename, title: file.filename }),
+          sub ? h("span", { text: sub }) : null,
+        ),
+        h("div", { class: "file-actions" },
+          h("button", {
+            class: "btn secondary small",
+            type: "button",
+            text: openingReveal ? "開いています…" : "保存先を開く",
+            "data-action": "reveal-file",
+            disabled: openingReveal || openingUnity,
+            on: { click: () => openFile(act, detail.boothId, file.fileId, "reveal") },
+          }),
+          file.canUnityOpen
+            ? h("button", {
+              class: "btn secondary small",
+              type: "button",
+              text: openingUnity ? "開いています…" : "Unity で開く",
+              "data-action": "unity-open-file",
+              disabled: openingReveal || openingUnity,
+              on: { click: () => openFile(act, detail.boothId, file.fileId, "unity") },
+            })
+            : null,
+        ),
+      );
+    });
+  }
+
+  function fileGroup(view, sectionKey, title, rows, { extra = null, listClass, listAttrs = {}, secClass = "sec" }) {
+    const listNode = h("div", { class: listClass, ...listAttrs }, rows);
+    if (rows.length <= FOLD_THRESHOLD) {
+      return [h("span", { class: secClass, text: title }), listNode, extra];
+    }
+    const foldKey = `${view.pageKey || view.tab?.url || view.detail?.boothId || ""}:${sectionKey}`;
+    const foldClass = secClass.includes("local-files-sec") ? "files-fold local-files-sec" : "files-fold";
+    const details = h("details", { class: foldClass, open: openFolds.get(foldKey) === true, "data-files-fold": sectionKey },
+      h("summary", { class: "sec num", text: `${title}（${rows.length} 件）` }),
+      listNode,
+      extra,
+    );
+    details.addEventListener("toggle", () => rememberFold(foldKey, details.open));
+    return [details];
+  }
+
   function filesCard(view, act, routeHint) {
     const files = pageFiles(view.products);
-    if (files.length === 0) return null;
     const routeOn = view.stored.routeDownloads === true;
     const activeIntents = new Set((view.stored.downloadIntents || []).map((row) => String(row.file?.downloadableId || "")));
+    const localRows = localFileRows(view, act, activeIntents, routeOn);
+    if (files.length === 0 && localRows.length === 0) return null;
+    const detailDownloads = Array.isArray(view.detail?.downloadFiles) ? view.detail.downloadFiles : [];
     const rows = files.map(({ product, file }) => {
       const id = String(file.downloadableId);
       const saved = companion.saved(view.statuses.get(String(product.boothId)), file.downloadableId);
+      const detailMatch = view.detail && view.detail.boothId === String(product.boothId)
+        ? detailDownloads.find((df) => String(df.downloadableId || "") === id)
+        : null;
+      const missingLocal = saved && detailMatch?.exists === false;
       const busy = Boolean(view.busyDownloads?.has(id));
       const started = Boolean(view.startedDownloads?.has(id) || activeIntents.has(id));
       const opening = Boolean(view.openingFileId && view.openingFileId === id);
-      const sub = [file.variation, shared.formatBytes(file.size), saved ? "保存記録あり" : ""].filter(Boolean).join("・");
+      const sub = [
+        file.variation,
+        shared.formatBytes(file.size),
+        missingLocal ? "保存記録あり（実体なし）" : saved ? "保存記録あり" : "",
+      ].filter(Boolean).join("・");
       let action = null;
-      // 保存記録のあるファイルは、取得の代わりにアプリのその商品を開ける。
-      if (saved) {
+      // 保存記録があっても実体がない場合は「再取得」とし、手元を開く操作と区別する。
+      if (missingLocal) {
+        if (routeOn) {
+          action = h("button", {
+            class: "btn secondary small",
+            type: "button",
+            text: busy ? "取得を始めています…" : started ? "取得中" : "再取得",
+            "data-action": "redownload-recorded",
+            disabled: busy || started,
+            on: {
+              click: () => startRecordedDownload(act, {
+                boothId: product.boothId,
+                downloadableId: id,
+                variation: file.variation || "",
+                filename: file.filename || "",
+                title: product.title || "",
+              }),
+            },
+          });
+        }
+      } else if (saved) {
+        // 保存記録のあるファイルは、取得の代わりにアプリのその商品を開ける。
         action = h("button", {
           class: "btn secondary small",
           type: "button",
@@ -219,16 +411,27 @@
         h("div", { class: "file" },
           h("b", { text: file.filename, title: file.filename }),
           sub ? h("span", { text: sub }) : null,
+          missingLocal ? h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }) : null,
         ),
         action,
       );
     });
-    return h("section", { class: "card", "data-card": "files" },
-      h("span", { class: "sec", text: "このページのファイル" }),
-      h("div", { class: "list files" }, rows),
-      routeOn ? null : h("p", { class: "note", text: routeHint }),
-      act.fileMessage ? act.fileMessage() : null,
-    );
+    const parts = [];
+    if (rows.length > 0) {
+      parts.push(...fileGroup(view, "page", "このページのファイル", rows, {
+        listClass: "list files",
+        extra: routeOn ? null : h("p", { class: "note", text: routeHint }),
+      }));
+    }
+    if (localRows.length > 0) {
+      parts.push(...fileGroup(view, "local", "保存済みのファイル", localRows, {
+        secClass: rows.length > 0 ? "sec local-files-sec" : "sec",
+        listClass: "list files local-files",
+        listAttrs: { "data-section": "local-files" },
+      }));
+    }
+    if (act.fileMessage) parts.push(act.fileMessage());
+    return h("section", { class: "card", "data-card": "files" }, parts);
   }
 
   // 開いているページだけで済む操作（この注文だけを送る、この購入を登録）。画面ごとの act.manual があればそれで送る。
@@ -282,7 +485,7 @@
       h("span", { class: "title", text: "購入完了ページ" }),
       h("p", { class: "note", text: view.stored.autoPurchase !== false
         ? "購入完了ページは自動で登録します。届いていないときは、ここから送れます。"
-        : "購入した商品を VRCLibMan に登録します。" }),
+        : `購入した商品を ${shared.APP_NAME} に登録します。` }),
       h("button", { class: "btn primary block", type: "button", text: "この購入を登録", disabled: view.busy, on: { click: () => manualAction(act, "manual-checkout", view.tab?.id) } }),
       act.message(),
     );
@@ -291,9 +494,15 @@
   function otherCard(view, act) {
     const booth = view.kind === "booth";
     return h("section", { class: "card" },
-      h("span", { class: "title", text: booth ? "BOOTH" : "BOOTH を開くと使えます" }),
-      h("p", { class: "note", text: "商品ページか購入ライブラリを開くと、VRCLibMan へ商品情報を送れます。" }),
-      h("button", { class: "btn primary block", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+      h("span", { class: "title", text: booth ? "BOOTH" : "購入ライブラリ・履歴の取り込み" }),
+      h("p", { class: "note", text: `このページのまま新着確認・全件・購入履歴の読み込みを始めて ${shared.APP_NAME} へ商品情報を送れます。このページだけの送信や個別の注文送信は、対象ページを開いて行います。` }),
+      lastImport(view, ["library", "library-new", "purchases", "purchases-full"]),
+      h("button", { class: "btn primary block", type: "button", text: "新しい購入を送る", disabled: view.busy, on: { click: () => act.startJob("library-new") } }),
+      h("div", { class: "row" },
+        h("button", { class: "btn secondary grow", type: "button", text: "すべて読み込む", disabled: view.busy, on: { click: () => act.startJob("library") } }),
+        h("button", { class: "btn secondary grow", type: "button", text: "購入履歴を読み込む", disabled: view.busy, on: { click: () => act.startJob("purchases") } }),
+      ),
+      h("button", { class: "btn secondary block", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
       act.message(),
     );
   }

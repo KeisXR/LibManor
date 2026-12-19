@@ -16,6 +16,7 @@ pub(crate) enum Route {
     Thumb,
     Product,
     Open,
+    OpenFile,
 }
 
 impl Route {
@@ -35,6 +36,7 @@ pub(crate) fn route(method: &str, path: &str) -> Option<Route> {
         "/library/thumb" => Some(Route::Thumb),
         "/library/product" => Some(Route::Product),
         "/library/open" => Some(Route::Open),
+        "/library/open-file" => Some(Route::OpenFile),
         _ => None,
     }
 }
@@ -52,6 +54,15 @@ pub(crate) enum Reply {
     /// アプリのメイン画面をこの場所（`#/assets/item/<ID>` など）へ移して、窓を前に出す。
     Open {
         route: String,
+    },
+    /// 登録済みの手元ファイルの保存先フォルダを開く（ファイル自体は起動しない）。
+    RevealFile {
+        path: String,
+    },
+    /// 登録済みの手元ファイルを、アプリ本体の「Unityで開く」ダイアログへ渡す。
+    UnityOpenFile {
+        path: String,
+        booth_id: String,
     },
 }
 
@@ -88,6 +99,14 @@ struct IdBody {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenFileBody {
+    booth_id: String,
+    file_id: String,
+    action: String,
+}
+
 fn valid_id(id: &str) -> bool {
     (4..=12).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
 }
@@ -97,10 +116,12 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
     match route {
         Route::Avatars => {
             let snapshot = db::load_snapshot(connection)?;
+            let panel = view::panel_library(&snapshot);
             let count =
                 |kind: &str| db::product_ids_by_genre(connection, kind, None).map(|ids| ids.len());
             Ok(Reply::ok(json!({
-                "avatars": view::panel_avatars(&snapshot),
+                "avatars": panel.avatars,
+                "compatibleAssetIds": panel.compatible_asset_ids,
                 "assetCount": count("asset")?,
                 "worldCount": count("world")?,
             })))
@@ -150,10 +171,13 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
                 Some(route) => Reply::Open { route },
                 None => Reply::error(
                     404,
-                    "この商品はアプリに未登録か除外中のため開けません。「VRCLibMan に登録」から送ってください",
+                    &crate::display_text(
+                        "この商品はアプリに未登録か除外中のため開けません。「VRCLibMan に登録」から送ってください",
+                    ),
                 ),
             })
         }
+        Route::OpenFile => open_file(connection, body),
         Route::Thumb => Ok(Reply::error(404, "サムネイルがありません")),
     }
 }
@@ -234,6 +258,8 @@ fn product(connection: &Connection, id: &str) -> Result<Value, String> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(failed)?;
     let order_count = orders.len();
+    let local_files = local_files_for_product(connection, id)?;
+    let download_files = download_files_for_product(connection, id)?;
     Ok(json!({
         "boothId": id,
         "historyRead": purchases::history_read(connection)?,
@@ -241,7 +267,311 @@ fn product(connection: &Connection, id: &str) -> Result<Value, String> {
         "orders": orders.into_iter().take(3).collect::<Vec<_>>(),
         "appLink": app_route(connection, id)?.is_some(),
         "edition": edition(connection, id)?,
+        "localFiles": local_files,
+        "downloadFiles": download_files,
     }))
+}
+
+fn is_unity_openable(filename: &str) -> bool {
+    let trimmed = filename.trim();
+    let Some(ext) = std::path::Path::new(trimmed)
+        .extension()
+        .and_then(|v| v.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "unitypackage"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "aif"
+            | "aiff"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "psd"
+            | "tga"
+            | "fbx"
+            | "blend"
+            | "obj"
+            | "exr"
+            | "hdr"
+            | "mp4"
+    )
+}
+
+/// 登録済みの手元ファイル一覧。ローカルパスは一切返さず、安全な行 ID・ファイル名・サイズ・
+/// Unity で開けるかだけを返す。
+fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Value>, String> {
+    let failed = |_| "手元のファイルを読めません".to_string();
+    let excluded: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if excluded {
+        return Ok(Vec::new());
+    }
+    let mut seen_paths = std::collections::HashSet::<String>::new();
+    let mut result = Vec::new();
+
+    let mut pf_stmt = connection
+        .prepare(
+            "SELECT rowid, variation, filename, size_bytes, local_path
+             FROM product_files
+             WHERE booth_id = ?1 AND local_path IS NOT NULL AND local_path != ''
+             ORDER BY variation, filename
+             LIMIT 100",
+        )
+        .map_err(failed)?;
+    let pf_rows = pf_stmt
+        .query_map([id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(failed)?;
+    for row in pf_rows {
+        let (rowid, variation, filename, size, path) = row.map_err(failed)?;
+        let key_path = path.to_ascii_lowercase();
+        if !seen_paths.insert(key_path) {
+            continue;
+        }
+        let exists =
+            std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink());
+        result.push(json!({
+            "fileId": format!("pf:{rowid}"),
+            "filename": filename,
+            "variation": variation,
+            "size": size,
+            "exists": exists,
+            "canUnityOpen": exists && is_unity_openable(&filename),
+        }));
+    }
+
+    let mut lf_stmt = connection
+        .prepare(
+            "SELECT rowid, filename, size, is_dir, path
+             FROM local_files
+             WHERE linked_product_id = ?1
+             ORDER BY is_dir DESC, filename
+             LIMIT 100",
+        )
+        .map_err(failed)?;
+    let lf_rows = lf_stmt
+        .query_map([id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)? != 0,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(failed)?;
+    for row in lf_rows {
+        if result.len() >= 100 {
+            break;
+        }
+        let (rowid, filename, size, is_dir, path) = row.map_err(failed)?;
+        let key_path = path.to_ascii_lowercase();
+        if !seen_paths.insert(key_path) {
+            continue;
+        }
+        let exists =
+            std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink());
+        result.push(json!({
+            "fileId": format!("lf:{rowid}"),
+            "filename": filename,
+            "variation": "",
+            "size": if is_dir { Value::Null } else { json!(size) },
+            "isDir": is_dir,
+            "exists": exists,
+            "canUnityOpen": exists && !is_dir && is_unity_openable(&filename),
+        }));
+    }
+    Ok(result)
+}
+
+fn has_explicit_ext(filename: &str) -> bool {
+    if crate::library_files::filename_is_number(filename) {
+        return false;
+    }
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            !ext.is_empty()
+                && ext.len() <= 10
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                && ext.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+}
+
+/// 記録済みの配布ファイル一覧（サイドパネルからの明示 1 件取得・再取得用）。
+/// ローカルパスは一切返さず、実体有無・拡張側の配布 ID 解決結果・形式可否だけを返す。
+fn download_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Value>, String> {
+    let failed = |_| "配布ファイルを読めません".to_string();
+    let excluded: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if excluded {
+        return Ok(Vec::new());
+    }
+    let mut stmt = connection
+        .prepare(
+            "SELECT rowid, variation, filename, size_bytes, downloaded, local_path
+             FROM product_files
+             WHERE booth_id = ?1
+             ORDER BY variation, filename
+             LIMIT 100",
+        )
+        .map_err(failed)?;
+    let rows = stmt
+        .query_map([id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)? != 0,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })
+        .map_err(failed)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (rowid, variation, filename, size, downloaded, local_path) = row.map_err(failed)?;
+        let saved = downloaded || local_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+        let exists = local_path.as_deref().is_some_and(|p| {
+            !p.trim().is_empty()
+                && std::fs::symlink_metadata(p).is_ok_and(|meta| !meta.file_type().is_symlink())
+        });
+        let placeholder_name = crate::library_files::filename_is_number(&filename);
+        let supported =
+            !has_explicit_ext(&filename) || crate::library_files::is_packaged_asset(&filename);
+        let resolution = db::resolve_extension_download_id(connection, id, &variation, &filename)?;
+        let (downloadable_id, ambiguous) = match resolution {
+            db::ExtensionDownloadId::Resolved(dl_id) => (Some(dl_id), false),
+            db::ExtensionDownloadId::Ambiguous => (None, true),
+            db::ExtensionDownloadId::Missing => (None, false),
+        };
+        out.push(json!({
+            "fileId": if exists { Some(format!("pf:{rowid}")) } else { None::<String> },
+            "variation": variation,
+            "filename": filename,
+            "size": size,
+            "downloadableId": downloadable_id,
+            "ambiguous": ambiguous,
+            "saved": saved,
+            "exists": exists,
+            "supported": supported,
+            "placeholderName": placeholder_name,
+            "canUnityOpen": exists && is_unity_openable(&filename),
+        }));
+    }
+    Ok(out)
+}
+
+fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
+    let Ok(req) = serde_json::from_str::<OpenFileBody>(body) else {
+        return Ok(Reply::error(400, "ファイルの指定を読めません"));
+    };
+    if !valid_id(&req.booth_id) {
+        return Ok(Reply::error(400, "商品IDを読めません"));
+    }
+    if !matches!(req.action.as_str(), "reveal" | "unity") {
+        return Ok(Reply::error(400, "操作の指定が不正です"));
+    }
+    let failed = |_| "手元のファイルを読めません".to_string();
+    let excluded: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
+            [&req.booth_id],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if excluded {
+        return Ok(Reply::error(404, "この商品は除外されています"));
+    }
+    let resolved: Option<(String, String, bool)> = if let Some(raw) =
+        req.file_id.strip_prefix("pf:")
+    {
+        let Ok(rowid) = raw.parse::<i64>() else {
+            return Ok(Reply::error(400, "ファイルの指定が不正です"));
+        };
+        connection
+            .query_row(
+                "SELECT local_path, filename FROM product_files
+                 WHERE rowid = ?1 AND booth_id = ?2 AND local_path IS NOT NULL AND local_path != ''",
+                params![rowid, &req.booth_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, false)),
+            )
+            .optional()
+            .map_err(failed)?
+    } else if let Some(raw) = req.file_id.strip_prefix("lf:") {
+        let Ok(rowid) = raw.parse::<i64>() else {
+            return Ok(Reply::error(400, "ファイルの指定が不正です"));
+        };
+        connection
+            .query_row(
+                "SELECT path, filename, is_dir FROM local_files
+                 WHERE rowid = ?1 AND linked_product_id = ?2",
+                params![rowid, &req.booth_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? != 0,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(failed)?
+    } else {
+        return Ok(Reply::error(400, "ファイルの指定が不正です"));
+    };
+
+    let Some((path, filename, is_dir)) = resolved else {
+        return Ok(Reply::error(404, "登録済みのファイルが見つかりません"));
+    };
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return Ok(Reply::error(
+            404,
+            "ファイルが見つかりません。フォルダを調べ直してください",
+        ));
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(Reply::error(403, "シンボリックリンクは開けません"));
+    }
+    if req.action == "unity" {
+        if is_dir || !is_unity_openable(&filename) {
+            return Ok(Reply::error(
+                400,
+                "このファイルは「Unityで開く」に対応していません",
+            ));
+        }
+        return Ok(Reply::UnityOpenFile {
+            path,
+            booth_id: req.booth_id,
+        });
+    }
+    Ok(Reply::RevealFile { path })
 }
 
 /// 購入した対応版。対応先のアバターがある、登録済みのアバター本体以外の商品だけに返す。
@@ -430,7 +760,10 @@ mod tests {
     fn json_of(reply: Reply) -> (u16, Value) {
         match reply {
             Reply::Json { status, body } => (status, serde_json::from_str(&body).unwrap()),
-            Reply::Image { .. } | Reply::Open { .. } => panic!("expected JSON"),
+            Reply::Image { .. }
+            | Reply::Open { .. }
+            | Reply::RevealFile { .. }
+            | Reply::UnityOpenFile { .. } => panic!("expected JSON"),
         }
     }
 
@@ -441,6 +774,7 @@ mod tests {
         assert_eq!(route("POST", "/library/thumb"), Some(Route::Thumb));
         assert_eq!(route("POST", "/library/product"), Some(Route::Product));
         assert_eq!(route("POST", "/library/open"), Some(Route::Open));
+        assert_eq!(route("POST", "/library/open-file"), Some(Route::OpenFile));
         assert_eq!(route("GET", "/library/avatars"), None);
         assert_eq!(route("POST", "/library"), None);
         assert!(!Route::Avatars.reads_body() && Route::Items.reads_body());
@@ -453,6 +787,8 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(avatars["avatars"].as_array().unwrap().len(), 1);
         assert_eq!(avatars["avatars"][0]["displayName"], "見本A");
+        assert_eq!(avatars["avatars"][0]["owned"], true);
+        assert_eq!(avatars["compatibleAssetIds"], json!(["2000"]));
         assert_eq!(avatars["assetCount"], 1);
         assert_eq!(avatars["worldCount"], 1);
 
@@ -732,5 +1068,197 @@ mod tests {
             Err("サムネイルを取得できません: timeout".into())
         });
         assert_eq!(json_of(transient).0, 502);
+    }
+
+    #[test]
+    fn product_lists_local_files_without_paths_and_open_file_validates() {
+        let (dir, connection) = open();
+        let pkg = dir.path().join("outfit.unitypackage");
+        let txt = dir.path().join("readme.txt");
+        std::fs::write(&pkg, b"pkg").unwrap();
+        std::fs::write(&txt, b"readme").unwrap();
+        connection
+            .execute(
+                "INSERT INTO product_files (booth_id, variation, filename, size_bytes, downloaded, local_path)
+                 VALUES ('2000', '通常版', 'outfit.unitypackage', 3, 1, ?1)",
+                [pkg.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO local_files (path, filename, is_dir, size, linked_product_id, scanned_at)
+                 VALUES (?1, 'readme.txt', 0, 6, '2000', '')",
+                [txt.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+
+        let (status, body) =
+            json_of(handle(&connection, Route::Product, r#"{"id":"2000"}"#).unwrap());
+        assert_eq!(status, 200);
+        let files = body["localFiles"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        // ローカルパスを一切返さない。
+        assert!(
+            !body
+                .to_string()
+                .contains(&pkg.to_string_lossy().to_string())
+        );
+        let pkg_id = files[0]["fileId"].as_str().unwrap().to_string();
+        let txt_id = files[1]["fileId"].as_str().unwrap().to_string();
+        assert_eq!(files[0]["canUnityOpen"], true);
+        assert_eq!(files[1]["canUnityOpen"], false);
+
+        let unity = handle(
+            &connection,
+            Route::OpenFile,
+            &json!({ "boothId": "2000", "fileId": pkg_id, "action": "unity" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            unity,
+            Reply::UnityOpenFile {
+                path: pkg.to_string_lossy().to_string(),
+                booth_id: "2000".into(),
+            }
+        );
+
+        let reveal = handle(
+            &connection,
+            Route::OpenFile,
+            &json!({ "boothId": "2000", "fileId": txt_id, "action": "reveal" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            reveal,
+            Reply::RevealFile {
+                path: txt.to_string_lossy().to_string(),
+            }
+        );
+
+        // 非対応拡張子への unity 要求は 400 で拒否。
+        let (bad_status, _) = json_of(
+            handle(
+                &connection,
+                Route::OpenFile,
+                &json!({ "boothId": "2000", "fileId": txt_id, "action": "unity" }).to_string(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(bad_status, 400);
+
+        // 別商品 ID からの参照は 404 で拒否。
+        let (wrong_product, _) = json_of(
+            handle(
+                &connection,
+                Route::OpenFile,
+                &json!({ "boothId": "3000", "fileId": pkg_id, "action": "reveal" }).to_string(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(wrong_product, 404);
+    }
+
+    #[test]
+    fn download_files_distinguish_existing_missing_and_extension_source_ids() {
+        let (dir, connection) = open();
+        let existing_file = dir.path().join("present.zip");
+        let missing_file = dir.path().join("gone.zip");
+        std::fs::write(&existing_file, b"ok").unwrap();
+        connection
+            .execute(
+                "INSERT INTO extension_known_products (booth_id, seen_at) VALUES ('2000', '')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO extension_current_files (booth_id, variation, filename, downloadable_id, size_bytes, seen_at)
+                 VALUES ('2000', '通常', 'present.zip', '111111', 2, ''),
+                        ('2000', '通常', 'gone.zip', '222222', 10, ''),
+                        ('2000', '通常', '555555', '555555', NULL, '')",
+                [],
+            )
+            .unwrap();
+        // 内蔵枠に別 ID があっても、拡張の現行記録が優先される。
+        connection
+            .execute(
+                "INSERT INTO booth_account_files (account_id, booth_id, variation, filename, downloadable_id, size_bytes, seen_at)
+                 VALUES ('default', '2000', '通常', 'present.zip', '999999', 2, '')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO product_files (booth_id, variation, filename, size_bytes, downloaded, local_path, downloadable_id)
+                 VALUES ('2000', '通常', 'present.zip', 2, 1, ?1, '999999'),
+                        ('2000', '通常', 'gone.zip', 10, 1, ?2, '222222'),
+                        ('2000', '通常', '555555', NULL, 0, NULL, '555555')",
+                params![
+                    existing_file.to_string_lossy().as_ref(),
+                    missing_file.to_string_lossy().as_ref()
+                ],
+            )
+            .unwrap();
+
+        let (status, body) =
+            json_of(handle(&connection, Route::Product, r#"{"id":"2000"}"#).unwrap());
+        assert_eq!(status, 200);
+        assert!(
+            !body
+                .to_string()
+                .contains(&existing_file.to_string_lossy().to_string())
+        );
+        let rows = body["downloadFiles"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+
+        let present = rows
+            .iter()
+            .find(|r| r["filename"] == "present.zip")
+            .unwrap();
+        assert_eq!(present["downloadableId"], "111111");
+        assert_eq!(present["saved"], true);
+        assert_eq!(present["exists"], true);
+        assert!(present["fileId"].as_str().is_some());
+
+        let gone = rows.iter().find(|r| r["filename"] == "gone.zip").unwrap();
+        assert_eq!(gone["downloadableId"], "222222");
+        assert_eq!(gone["saved"], true);
+        assert_eq!(gone["exists"], false);
+        assert!(gone["fileId"].is_null());
+
+        let num = rows.iter().find(|r| r["filename"] == "555555").unwrap();
+        assert_eq!(num["placeholderName"], true);
+        assert_eq!(num["supported"], true);
+        assert_eq!(num["downloadableId"], "555555");
+
+        // plan_extension_download も内蔵枠の 999999 ではなく拡張現行記録の 111111 を選ぶ。
+        connection
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('route_downloads', '1'), ('library_folder', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [dir.path().to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        let plan = db::plan_extension_download(&connection, "2000", "通常", "present.zip").unwrap();
+        assert_eq!(plan.downloadable_id, "111111");
+
+        // 内蔵枠にしか無い商品は拡張側で特定不可として拒否される。
+        connection
+            .execute(
+                "INSERT INTO booth_account_files (account_id, booth_id, variation, filename, downloadable_id, size_bytes, seen_at)
+                 VALUES ('default', '3000', '通常', 'builtin_only.zip', '888888', 5, '')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO product_files (booth_id, variation, filename, size_bytes, downloaded, downloadable_id)
+                 VALUES ('3000', '通常', 'builtin_only.zip', 5, 0, '888888')",
+                [],
+            )
+            .unwrap();
+        let err = db::plan_extension_download(&connection, "3000", "通常", "builtin_only.zip")
+            .unwrap_err();
+        assert_eq!(err, db::EXTENSION_AMBIGUOUS_ID_MESSAGE);
     }
 }

@@ -22,7 +22,7 @@ import { SettingsNav } from "../components/SettingsNav";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
 import { readWithTimeout } from "../ipcRecovery";
-import { HOW_TO_USE_URL } from "../helpLinks";
+import { howToUseUrl } from "../helpLinks";
 import { confirmAction } from "../confirm";
 import { setLeaveGuard } from "../leaveGuard";
 import { settingsCategoryForTarget } from "../settingsNav";
@@ -36,13 +36,14 @@ import {
 } from "../appSearchIndex";
 import { jumpToAppLocation } from "../appSearchJump";
 
-const REPOSITORY_URL = "https://github.com/KeisXR/VRCLibMan";
+import { productName, repositoryUrl, unityProductName } from "../desktopProduct";
 
 const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
   (entry) => entry.href === "#/settings" || entry.href === "#/settings/agent-permissions",
 );
 
 export function SettingsPage() {
+  const REPOSITORY_URL = repositoryUrl();
   const { revision, refresh, notify, fail, workInProgress, markAccountLoggedOut } = useShell();
   const lastScannedFolder = useRef<string | null>(null);
   const { settings, phase: savePhase, error: saveError, change: changeSettings, hydrate, ticket, flush } = useSettingsAutosave((saved, patch) => {
@@ -715,7 +716,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>Unity</h2>
-                <p>unitypackage を開くときに使う Unity と、Unity の中の VRCLibMan の窓を設定します。</p>
+                <p>unitypackage を開くときに使う Unity と、Unity の中の {unityProductName()} の窓を設定します。</p>
               </header>
               <h3 className="settings-subhead">エディタ</h3>
               <UnitySettings onNotify={notify} onFail={fail} />
@@ -733,7 +734,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>セキュリティ</h2>
-                <p>VRCLibMan から Unity に渡す前に、選んだパッケージを検査します。</p>
+                <p>{productName} から Unity に渡す前に、選んだパッケージを検査します。</p>
               </header>
               <SettingRow
                 id="settings-security-inspection"
@@ -882,7 +883,7 @@ export function SettingsPage() {
               <h3 className="settings-subhead">使い方・情報</h3>
               <SettingRow id="settings-help" label="使い方" help="画面付きの使い方ガイドを開くか、初回セットアップをもう一度進めます。セットアップをやり直しても、ライブラリと設定は消えません。">
                 <div className="inline-control">
-                  <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => fail(errorText(err)))}>使い方ガイドを開く</button>
+                  <button className="button secondary" type="button" onClick={() => void openExternal(howToUseUrl()).catch((err: unknown) => fail(errorText(err)))}>使い方ガイドを開く</button>
                   <button className="button secondary" type="button" onClick={() => void reopenSetup()}>セットアップを再表示</button>
                 </div>
               </SettingRow>
@@ -903,7 +904,7 @@ export function SettingsPage() {
                   )}
                 </div>
               </SettingRow>
-              <SettingRow id="settings-license" label="ライセンス" help="VRCLibMan は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードは GitHub で入手できます。">
+              <SettingRow id="settings-license" label="ライセンス" help={`${productName} は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードは GitHub で入手できます。`}>
                 <div className="inline-control">
                   <button className="button secondary" type="button" onClick={() => void openExternal(REPOSITORY_URL)}>ソースコード</button>
                   <button className="button secondary" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/LICENSE`)}>ライセンス全文</button>

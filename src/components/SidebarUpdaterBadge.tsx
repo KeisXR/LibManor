@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { formatBytes } from "../media";
 import { useAppUpdater } from "../useAppUpdater";
+import { useBridgePlatform } from "../useBridgePlatform";
 import { UpdateIcon } from "./navIcons";
 export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpenSettings: () => void; compact?: boolean }) {
   const { status, pending } = useAppUpdater();
+  const bridge = useBridgePlatform();
   const [dismissedVersion, setDismissedVersion] = useState("");
   const phase = status?.phase;
   const version = status?.version;
@@ -15,7 +17,7 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
     void api.settings().then((settings) => setDismissedVersion(settings.uiUpdateDismissedVersion));
   }, []);
 
-  if (!status || status.phase === "unavailable" || hidden) return null;
+  if (!status || (!bridge && (status.phase === "unavailable" || hidden))) return null;
 
   const total = status.total;
   const percent =
@@ -27,10 +29,11 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
   let label = "";
   if (phase === "checking") label = "更新を確認中…";
   else if (phase === "idle" && status.error) label = "更新を確認できませんでした";
-  else if (phase === "available" && version) label = `v${version} に更新できます`;
+  else if (phase === "available" && version && !hidden) label = `v${version} に更新できます`;
   else if (phase === "downloading")
     label = `ダウンロード中 ${formatBytes(status.downloaded)}${total ? ` / ${formatBytes(total)}` : ""}`;
   else if (phase === "ready" && version) label = `v${version} 更新準備完了`;
+  else if (bridge && phase !== "installing") label = "LibManor への移行";
   else return null;
 
   async function dismiss() {
@@ -66,7 +69,7 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
         >
           {label}
         </button>
-        {phase === "available" && (
+        {phase === "available" && !hidden && (
           <button
             type="button"
             className="sidebar-updater-dismiss"

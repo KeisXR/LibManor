@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useState } from "react";
 
 /**
  * Long product lists draw this many cards when they open, then add the same number after each
@@ -48,12 +48,13 @@ export function useProgressiveCount(listKey: string, total: number) {
 
   useEffect(() => {
     if (count >= total) return;
-    return afterPaint(() =>
+    // Appending off-screen cards may yield to navigation and pointer input.
+    return afterPaint(() => startTransition(() =>
       setProgress((previous) => {
         const current = previous.key === listKey ? previous.count : LIST_STEP;
         return { key: listKey, count: Math.max(current, count) + LIST_STEP };
       }),
-    );
+    ));
   }, [listKey, count, total]);
 
   const reveal = useCallback(

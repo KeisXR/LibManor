@@ -212,11 +212,13 @@ fn bundled_package(app: &AppHandle) -> Option<std::path::PathBuf> {
     // 開発中は、前回のビルドで展開された古いスクリプトを優先しない。
     if cfg!(debug_assertions) {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(PACKAGE_FOLDER)
+            .join(match app.config().identifier.as_str() {
+                crate::library_migration::NEW_ID => "../dist-artifacts/libmanor-unity",
+                crate::library_migration::PREVIEW_ID => "../dist-artifacts/preview-unity",
+                _ => PACKAGE_FOLDER,
+            })
             .join(PACKAGE_NAME);
-        if source.join("package.json").is_file() {
-            return Some(source);
-        }
+        return source.join("package.json").is_file().then_some(source);
     }
     app.path()
         .resource_dir()
@@ -598,12 +600,12 @@ pub(crate) fn gate(
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err((
             401,
-            "接続用のコードが違います。VRCLibMan の「設定 → Unity → Unity の中から使う」を確かめてください",
+            "接続用のコードが違います。アプリの「設定 → Unity → Unity の中から使う」を確かめてください",
         ));
     }
     route(path.split('?').next().unwrap_or("")).ok_or((
         404,
-        "この操作には対応していません。VRCLibMan とエディタ拡張の版をそろえてください",
+        "この操作には対応していません。アプリ本体とエディタ拡張の版をそろえてください",
     ))
 }
 
@@ -625,7 +627,7 @@ pub(crate) fn hello_gate(
     if !enabled {
         return Err((
             403,
-            "VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください",
+            "アプリの「設定 → Unity」で「Unity の中から使う」をオンにしてください",
         ));
     }
     Ok(())
@@ -740,7 +742,7 @@ struct CancelBody {
 
 fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
     if protocol != IMPORT_PROTOCOL {
-        return Err(bad_request("VRCLibMan と Unity 拡張の版をそろえてください"));
+        return Err(bad_request("アプリ本体と Unity 拡張の版をそろえてください"));
     }
     if !crate::mcp_api::token_ok(id) {
         return Err(bad_request("操作の識別子を読めません"));
@@ -785,7 +787,7 @@ fn find_project_in(
         .ok_or_else(|| {
             (
                 404,
-                "このプロジェクトは VRCLibMan のプロジェクトの一覧にありません。ALCOM に登録するか、VRCLibMan の「プロジェクト」の「フォルダを選んで追加」から追加してください"
+                "このプロジェクトはアプリのプロジェクト一覧にありません。ALCOM に登録するか、アプリの「プロジェクト」の「フォルダを選んで追加」から追加してください"
                     .to_string(),
             )
         })
@@ -810,7 +812,10 @@ fn open_route(
         return product_route(booth_id)?.ok_or_else(|| {
             (
                 404,
-                "この商品は VRCLibMan に登録されていないか、除外しているため開けません".into(),
+                crate::display_text(
+                    "この商品は VRCLibMan に登録されていないか、除外しているため開けません",
+                )
+                .into_owned(),
             )
         });
     }

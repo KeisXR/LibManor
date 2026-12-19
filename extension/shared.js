@@ -4,6 +4,16 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   root.VrcLibManShared = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  function resolveAppName() {
+    try {
+      const name = typeof chrome !== "undefined" ? chrome.runtime?.getManifest?.()?.name : "";
+      if (typeof name === "string" && name.trim()) return name.trim();
+    } catch {
+      // Fall back to the legacy name when getManifest is unavailable in tests.
+    }
+    return "VRCLibMan";
+  }
+  const APP_NAME = resolveAppName();
   const LOCAL_PORT = 17321;
   const LOCAL_BASE = `http://127.0.0.1:${LOCAL_PORT}`;
   const WAKE_URL = "vrclibman://import";
@@ -156,7 +166,7 @@
   const HELLO_TIMEOUT_MS = 3000;
   // 受信口を確かめられなかったときの状態（`connectionState` に渡す）。
   const UNVERIFIED = "unverified";
-  const NOT_APP_MESSAGE = "127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してください";
+  const NOT_APP_MESSAGE = `127.0.0.1:17321 で応答しているのは ${APP_NAME} ではない可能性があります。${APP_NAME} を起動し直してください`;
 
   function validKey(value) {
     return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
@@ -253,7 +263,7 @@
   // 受信口の応答から、接続の印と説明を決める。過去の通信から今の接続は断定しない。
   function connectionState(status, hasToken) {
     if (!hasToken) {
-      return { tone: "warn", label: "未接続", message: "VRCLibMan の「設定 → BOOTH」（またはインポート画面の「管理・詳細」）に出るペアリングコードを貼ります。", paired: false };
+      return { tone: "warn", label: "未接続", message: `${APP_NAME} の「設定 → BOOTH」（またはインポート画面の「管理・詳細」）に出るペアリングコードを貼ります。`, paired: false };
     }
     if (status === undefined) return { tone: "", label: "確認中", message: "", paired: true };
     if (status === UNVERIFIED) {
@@ -271,7 +281,7 @@
       return { tone: "warn", label: "待機中", message: "ペアリングコードの間違いが続いたため、しばらく接続できません。30 秒ほど待ってから確認してください。", paired: true };
     }
     if (status === 503) {
-      return { tone: "warn", label: "待機中", message: "VRCLibMan が混み合っています。少し待ってから確認してください。", paired: true };
+      return { tone: "warn", label: "待機中", message: `${APP_NAME} が混み合っています。少し待ってから確認してください。`, paired: true };
     }
     return { tone: "warn", label: "アプリ未起動", message: "送るときにアプリを起動します。", paired: true };
   }
@@ -287,6 +297,7 @@
   }
 
   return {
+    APP_NAME,
     LOCAL_PORT,
     LOCAL_BASE,
     WAKE_URL,

@@ -1,8 +1,26 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+export function releaseProfile(env) {
+  const channel = env.LIBMANOR_CHANNEL || "legacy";
+  if (!["legacy", "bridge", "libmanor"].includes(channel))
+    throw new Error("LIBMANOR_CHANNEL が不正です");
+  const repo = env.GITHUB_REPOSITORY;
+  if (repo && (
+    (channel === "libmanor" && repo !== "KeisXR/LibManor") ||
+    (channel !== "libmanor" && repo.toLowerCase() === "keisxr/libmanor") ||
+    (channel === "bridge" && repo !== "KeisXR/VRCLibMan")
+  ))
+    throw new Error("配布先リポジトリと LIBMANOR_CHANNEL が一致しません");
+  if (channel === "legacy") return {};
+  return JSON.parse(readFileSync(
+    new URL(`../src-tauri/tauri.${channel}.conf.json`, import.meta.url), "utf8",
+  ));
+}
+
 export function updaterConfig(env) {
+  const profile = releaseProfile(env);
   const pubkey = env.TAURI_UPDATER_PUBLIC_KEY?.trim();
   if (!pubkey || !env.TAURI_SIGNING_PRIVATE_KEY?.trim()) {
     throw new Error(
@@ -24,8 +42,12 @@ export function updaterConfig(env) {
     throw new Error("更新用の公開鍵の形式が正しくありません。");
   }
   return {
-    bundle: { createUpdaterArtifacts: true },
-    plugins: { updater: { pubkey } },
+    ...profile,
+    bundle: { ...profile.bundle, createUpdaterArtifacts: true },
+    plugins: {
+      ...profile.plugins,
+      updater: { ...profile.plugins?.updater, pubkey },
+    },
   };
 }
 

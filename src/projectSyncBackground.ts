@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { api, isTauri } from "./api";
+import { productName } from "./desktopProduct";
 import type { ProjectSyncRow, ProjectSyncSnapshot } from "./projectSyncProjects";
 
 /**
@@ -8,13 +9,15 @@ import type { ProjectSyncRow, ProjectSyncSnapshot } from "./projectSyncProjects"
  */
 
 /** タブに常に出す注意（バックグラウンド動作がオフで、同期がオンのプロジェクトがあるとき）。 */
-export const CLOSE_STOPS_SYNC_NOTE =
-  "設定の「バックグラウンドで動作」がオフなので、ウィンドウを閉じると VRCLibMan が終了し、同期も止まります。閉じたあとも同期を続けるときは、「バックグラウンドで動作」をオンにしてください。";
+export function closeStopsSyncNote(): string {
+  return `設定の「バックグラウンドで動作」がオフなので、ウィンドウを閉じると ${productName} が終了し、同期も止まります。閉じたあとも同期を続けるときは、「バックグラウンドで動作」をオンにしてください。`;
+}
 
 /** 初めて閉じたときの案内。 */
 export const CLOSE_NOTICE_TITLE = "ウィンドウを閉じると、プロジェクト同期も止まります";
-export const CLOSE_NOTICE_TEXT =
-  "いまは設定の「バックグラウンドで動作」がオフなので、閉じると VRCLibMan が終了し、同期がオンのプロジェクトの同期も止まります。閉じたあとも同期を続けるときは、設定の「起動と常駐」で「バックグラウンドで動作」をオンにしてください。";
+export function closeNoticeText(): string {
+  return `いまは設定の「バックグラウンドで動作」がオフなので、閉じると ${productName} が終了し、同期がオンのプロジェクトの同期も止まります。閉じたあとも同期を続けるときは、設定の「起動と常駐」で「バックグラウンドで動作」をオンにしてください。`;
+}
 export const CLOSE_NOTICE_ONCE = "この案内は 1 回だけ表示します。次からは、閉じるとそのまま終了します。";
 
 /** 閉じると同期が止まることをタブに出すか。バックグラウンド動作がオフで、同期がオンのプロジェクトが 1 つでもあるとき。 */

@@ -16,9 +16,15 @@ pub fn set_panel_bounds(view: &Webview, area: SurfaceArea) -> Result<(), String>
         if parent.is_null() || window.is_null() {
             return;
         }
-        let content: NSRect = msg_send![window, contentLayoutRect];
-        let layout: NSRect =
-            msg_send![parent, convertRect: content fromView: std::ptr::null::<AnyObject>()];
+        // The integrated titlebar is inside the DOM. Subtracting the native
+        // toolbar again would push the docked page below its measured area.
+        let overlay: bool = msg_send![window, titlebarAppearsTransparent];
+        let layout: NSRect = if overlay {
+            msg_send![parent, bounds]
+        } else {
+            let content: NSRect = msg_send![window, contentLayoutRect];
+            msg_send![parent, convertRect: content fromView: std::ptr::null::<AnyObject>()]
+        };
         let flipped: bool = msg_send![parent, isFlipped];
         let frame = panel_frame(
             Frame {

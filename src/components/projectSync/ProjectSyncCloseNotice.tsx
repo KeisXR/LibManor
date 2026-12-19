@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { api } from "../../api";
 import { openSettingsSection } from "../../anchorScroll";
 import { useModalFocus } from "../../keyboard";
-import { CLOSE_NOTICE_ONCE, CLOSE_NOTICE_TEXT, CLOSE_NOTICE_TITLE } from "../../projectSyncBackground";
+import { CLOSE_NOTICE_ONCE, CLOSE_NOTICE_TITLE, closeNoticeText } from "../../projectSyncBackground";
 import { errorText } from "../../ui";
 
 /**
@@ -81,7 +81,7 @@ function CloseNoticeBox({ onClose }: { onClose: () => void }) {
         tabIndex={-1}
       >
         <h2 id="project-sync-close-notice-title">{CLOSE_NOTICE_TITLE}</h2>
-        <p>{CLOSE_NOTICE_TEXT}</p>
+        <p>{closeNoticeText()}</p>
         <p className="meta">{CLOSE_NOTICE_ONCE}</p>
         {error && <p className="note-strong error-text" role="alert">{error}</p>}
         <div className="row-actions">

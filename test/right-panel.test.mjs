@@ -131,7 +131,8 @@ test("the preview lives in the app's right panel instead of a split inside the l
 
 test("a closed panel leaves a labelled launcher in the top bar", async () => {
   const app = readFileSync("src/App.tsx", "utf8");
-  assert.match(app, /<div className="topbar"[^>]*>\s*<RightPanelLauncher panel=\{rightPanel\} \/>/);
+  assert.match(app, /<div className="topbar"[^>]*>\s*\{!frame && <RightPanelLauncher panel=\{rightPanel\} \/>\}/);
+  assert.match(app, /panel=\{<RightPanelLauncher panel=\{rightPanel\} \/>\}/);
   const source = readFileSync("src/components/RightPanel.tsx", "utf8");
   assert.match(source, /if \(panel\.open\) return null;/);
   assert.match(source, /onClick=\{panel\.toggle\}/);

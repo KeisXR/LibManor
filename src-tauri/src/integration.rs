@@ -19,6 +19,7 @@ pub struct ImportReceipt {
 pub struct IntegrationStatus {
     pub mode: String,
     pub paired: bool,
+    pub extension_bridge_connected: bool,
     pub library_complete: bool,
     pub expected_extension_version: String,
     pub extension_version: Option<String>,
@@ -71,6 +72,7 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
     Ok(IntegrationStatus {
         mode: mode.into(),
         paired: read(connection, "extension_origin")?.is_some_and(|value| !value.is_empty()),
+        extension_bridge_connected: false,
         library_complete,
         expected_extension_version: manifest["version"].as_str().unwrap_or_default().into(),
         extension_version: read(connection, "extension_version")?.filter(|value| !value.is_empty()),
@@ -108,9 +110,10 @@ pub fn set_mode(connection: &mut Connection, mode: &str) -> Result<(), String> {
 // Call only after the existing Origin/token gate accepts a request.
 pub fn record_extension_seen(connection: &Connection, version: Option<&str>) -> Result<(), String> {
     let version = version.filter(|value| {
+        let count = value.split('.').count();
         !value.is_empty()
             && value.len() <= 32
-            && value.split('.').count() == 3
+            && (1..=4).contains(&count)
             && value
                 .split('.')
                 .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
@@ -225,6 +228,11 @@ mod tests {
         assert_eq!(
             status(&conn).unwrap().extension_version.as_deref(),
             Some("0.1.10")
+        );
+        record_extension_seen(&conn, Some("1.2.0.1")).unwrap();
+        assert_eq!(
+            status(&conn).unwrap().extension_version.as_deref(),
+            Some("1.2.0.1")
         );
         record_extension_seen(&conn, Some("token/invalid")).unwrap();
         assert!(status(&conn).unwrap().extension_version.is_none());

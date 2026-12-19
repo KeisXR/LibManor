@@ -1,6 +1,7 @@
+import { productName } from "./desktopProduct";
 import type { BoothImportMode } from "./types";
 
-/** 読み込み方の名前と説明。選ぶ画面の列もこの順（おすすめの内蔵ブラウザを先頭）に並べる。 */
+/** 読み込み方の名前と説明。選ぶ画面の列もこの順に並べる。 */
 export type ImportMethod = {
   mode: BoothImportMode;
   name: string;
@@ -23,7 +24,9 @@ export const IMPORT_METHODS: readonly ImportMethod[] = [
     mode: "extension",
     name: "拡張機能",
     sub: "Chrome / Edge",
-    summary: "普段のブラウザに VRCLibMan の拡張機能を入れ、BOOTH のページからアプリへ送ります。アプリにログイン状態を置きません。",
+    get summary() {
+      return `普段のブラウザに ${productName} の拡張機能を入れ、BOOTH のページからアプリへ送ります。アプリにログイン状態を置きません。`;
+    },
     action: "拡張機能にする",
   },
   {
@@ -76,9 +79,9 @@ export const IMPORT_COMPARISON: ReadonlyArray<{ group: string; rows: readonly Co
   {
     group: "ファイル",
     rows: [
-      { label: "アプリの商品カードからダウンロードする", browser: yes(), extension: no(), both: yes() },
+      { label: "アプリの商品カードからダウンロードする", browser: yes("アプリ内で完結"), extension: yes("ブラウザ起動中。保存時に確認が出る場合あり"), both: yes() },
       { label: "BOOTH のページで選んだファイルを取得して整理する", browser: yes(), extension: yes(), both: yes() },
-      { label: "アセット更新の「今すぐ確認」でライブラリを読み直す", browser: yes(), extension: no(), both: yes() },
+      { label: "アセット更新の「今すぐ確認」でライブラリを読み直す", browser: yes(), extension: yes("ブラウザ起動中"), both: yes() },
     ],
   },
   {
@@ -96,7 +99,7 @@ export type NoteGroup = { title: string; items: readonly string[]; tone?: "warn"
 
 /**
  * 内蔵ブラウザを使い始める前の確認。1 段落の OS のダイアログでは読まれないので、項目ごとに分けて出す。
- * 「おすすめ」と注意が同時に出て矛盾して見えないよう、何を保存し、いつ使い、何をしないかを並べる。
+ * 何を保存し、いつ使い、何をしないかを並べる。
  */
 export const BUILTIN_BROWSER_CONFIRM: readonly NoteGroup[] = [
   {
@@ -117,7 +120,9 @@ export const BUILTIN_BROWSER_CONFIRM: readonly NoteGroup[] = [
   {
     title: "注意",
     tone: "warn",
-    items: ["VRCLibMan は BOOTH の非公式アプリです。ログインした状態で BOOTH を読み込むため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。"],
+    get items() {
+      return [`${productName} は BOOTH の非公式アプリです。ログインした状態で BOOTH を読み込むため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。`];
+    },
   },
 ];
 
@@ -128,7 +133,9 @@ export const BUILTIN_BROWSER_CONFIRM: readonly NoteGroup[] = [
 export const EXTENSION_CAUTION: NoteGroup = {
   title: "注意",
   tone: "warn",
-  items: ["VRCLibMan は BOOTH の非公式アプリです。拡張機能も、ライブラリや購入履歴を読むときはブラウザの BOOTH のログインを使うため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。"],
+  get items() {
+    return [`${productName} は BOOTH の非公式アプリです。拡張機能も、ライブラリや購入履歴を読むときはブラウザの BOOTH のログインを使うため、アカウントが制限・停止される可能性があります。アプリは、あなたのアカウントの安全を保証できません。`];
+  },
 };
 
 /**
@@ -155,7 +162,7 @@ export function switchNotes(from: BoothImportMode | null, to: BoothImportMode): 
     notes.push({
       title: "内蔵ブラウザについて",
       items: [
-        "内蔵ブラウザを閉じます。商品カードの「ダウンロード」と、アセット更新の「今すぐ確認」でのライブラリ再読み込みは使えなくなります。",
+        "内蔵ブラウザを閉じます。Chrome / Edge を起動して拡張機能が接続されている間は、商品カードの「ダウンロード」やアセット更新の「今すぐ確認」もそのまま使えます。",
         "ログイン状態は消えず、内蔵ブラウザに戻すとそのまま使えます。消したいときは、切り替える前に「内蔵ブラウザの閲覧データを削除」を押してください。",
       ],
     });

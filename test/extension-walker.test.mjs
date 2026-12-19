@@ -6,7 +6,7 @@ import { createContext, runInContext } from "node:vm";
 import { DOMParser } from "linkedom";
 
 const require = createRequire(import.meta.url);
-const { createWalker, LOGIN_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE } = require("../extension/walker.js");
+const { createWalker, createBoothGate, LOGIN_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE } = require("../extension/walker.js");
 const realExtract = require("../extension/extract.js");
 const policy = require("../extension/request-policy.js");
 const shared = require("../extension/shared.js");
@@ -134,19 +134,52 @@ test("the category comes from the public JSON, because the page leaves its categ
   assert.deepEqual(h.sleeps, [1000, 1000], "the JSON reads keep the same interval");
 });
 
-test("new purchases stop each list at the first imported product and are never a complete list", async () => {
-  const h = harness({
+test("new purchases stop a list once a page ends with unchanged known products and keep added files and trailing new items", async () => {
+  const unchanged = harness({
     pages: {
-      [`${LIBRARY}?page=1`]: { products: [product("9005"), product("9001"), product("9000")], lastPage: 9 },
+      [`${LIBRARY}?page=1`]: { products: [product("9005"), product("9001")], lastPage: 9 },
       [`${GIFTS}?page=1`]: { products: [product("9006")] },
       [`${FREE}?page=1`]: { products: [product("9002")] },
     },
   });
-  const walked = await h.walker.walkLibrary({ knownIds: new Set(["9001", "9002"]) });
+  const walked = await unchanged.walker.walkLibrary({ knownIds: new Set(["9001", "9002"]) });
   assert.deepEqual(walked.products.map((row) => row.boothId), ["9005", "9006"]);
   assert.equal(walked.stopped, true);
   assert.equal(walked.complete, false);
-  assert.equal(h.requests.length, 3, "later pages of a stopped list are not read");
+  assert.equal(unchanged.requests.length, 3, "later pages of a stopped list are not read");
+
+  // 2026-12-18 例 1: 既知 9001 に追加 ZIP があり、後ろに新規 9002 が並ぶページでは 9000 / 9001 / 9002 をすべて拾う。
+  const withAddedAndTrailing = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: {
+        products: [
+          { ...product("9000"), downloads: [{ filename: "a.zip", downloadableId: "1000" }] },
+          {
+            ...product("9001"),
+            downloads: [
+              { filename: "old.zip", downloadableId: "1001" },
+              { filename: "extra.zip", downloadableId: "1002" },
+            ],
+          },
+          { ...product("9002"), downloads: [{ filename: "c.zip", downloadableId: "1003" }] },
+        ],
+        lastPage: 2,
+      },
+      [`${LIBRARY}?page=2`]: {
+        products: [{ ...product("9003"), downloads: [{ filename: "done.zip", downloadableId: "1004" }] }],
+        lastPage: 2,
+      },
+      [`${GIFTS}?page=1`]: { products: [] },
+      [`${FREE}?page=1`]: { products: [] },
+    },
+  });
+  const walked2 = await withAddedAndTrailing.walker.walkLibrary({
+    knownIds: new Set(["9001", "9003"]),
+    knownFiles: { "9001": ["id:1001"], "9003": ["id:1004"] },
+  });
+  assert.deepEqual(walked2.products.map((row) => row.boothId), ["9000", "9001", "9002"]);
+  assert.equal(walked2.stopped, true);
+  assert.equal(walked2.complete, false);
 });
 
 test("a redirect to the sign-in page stops the walk and keeps what was read", async () => {
@@ -633,4 +666,71 @@ test("walkLibrary handles empty page 1 with lastPage=2, page=2 bounce-back, and 
   assert.equal(res3.complete, true);
   assert.equal(res3.incompleteGap, false);
   assert.deepEqual(res3.products.map((p) => p.boothId), ["7301", "7302", "7303"]);
+});
+
+test("review #1: sharedBoothGate serializes concurrent walkers and propagates 429/503 stop across them", async () => {
+  let clock = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const gate = createBoothGate({
+    policy,
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+  });
+  const makeWalker = (responder) => createWalker({
+    fetch: async (url) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      try {
+        return responder(url);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+    DOMParser,
+    extract: { ...realExtract, extractPage: () => [product("1111")] },
+    purchases: { orderList: () => ({ orders: [], lastPage: 1 }), orderDetail: () => ({ orderId: "123456" }) },
+    policy,
+    shared,
+    boothGate: gate,
+    intervalMs: 1000,
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+    isCancelled: () => false,
+    progress: () => {},
+    app: async () => ({}),
+  });
+
+  let hits = 0;
+  const w1 = makeWalker(() => {
+    hits += 1;
+    // 2 回連続 429 で停止させる
+    return {
+      ok: false,
+      status: 429,
+      url: `${LIBRARY}?page=1`,
+      headers: { get: (n) => (n.toLowerCase() === "retry-after" ? "2" : null) },
+      text: async () => "<html></html>",
+    };
+  });
+  const w2 = makeWalker((url) => {
+    hits += 1;
+    return {
+      ok: true,
+      status: 200,
+      url,
+      headers: { get: () => null },
+      text: async () => "<html></html>",
+    };
+  });
+
+  const [r1, r2] = await Promise.all([
+    w1.fetchPurchasedFiles({ boothIds: ["1111"], maxPages: 1 }),
+    w2.fetchPurchasedFiles({ boothIds: ["1111"], maxPages: 1 }),
+  ]);
+  assert.equal(maxInFlight, 1, "shared gate must never issue parallel BOOTH requests");
+  assert.match(r1.error, /アクセス制限/);
+  assert.match(r2.error, /アクセス制限/, "second walker respects the shared 429/503 stop without bypassing");
+  assert.equal(hits, 2, "w2 does not fire another BOOTH request while stopped");
 });

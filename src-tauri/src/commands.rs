@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct ClearRunning(Arc<std::sync::atomic::AtomicBool>);
 
-fn trusted_updater(view: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn trusted_updater(view: &tauri::Webview) -> Result<(), String> {
     if view.label() == "main" {
         Ok(())
     } else {
@@ -251,8 +251,25 @@ pub fn take_extension_route(view: tauri::Webview, state: State<'_, AppState>) ->
         .and_then(|mut pending| pending.take())
 }
 
+/// 拡張のサイドパネルから「Unityで開く」を頼まれたファイルを 1 回だけ返す。メイン画面からだけ受け付ける。
+#[tauri::command]
+pub fn take_extension_unity_open(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Option<crate::extension_bridge::ExtensionUnityOpen> {
+    if view.label() != "main" {
+        return None;
+    }
+    state
+        .extension_unity_open
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+}
+
 #[tauri::command]
 pub fn regenerate_extension_token(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::model::ExtensionLink, String> {
     let connection = db(&state)?;
@@ -261,6 +278,7 @@ pub fn regenerate_extension_token(
     if let Ok(mut guard) = state.import_guard.lock() {
         guard.clear();
     }
+    state.extension_bridge.reset(Some(&app));
     Ok(extension_link_view(&state, &token))
 }
 
@@ -513,7 +531,10 @@ pub fn integration_status(
     state: State<'_, AppState>,
 ) -> Result<crate::integration::IntegrationStatus, String> {
     let connection = db(&state)?;
-    crate::integration::status(&connection)
+    let mut status = crate::integration::status(&connection)?;
+    drop(connection);
+    status.extension_bridge_connected = state.extension_bridge.is_connected();
+    Ok(status)
 }
 
 #[tauri::command]
@@ -971,6 +992,9 @@ pub fn update_settings(
         || before.import_confirmation != saved.import_confirmation
     {
         app.state::<Registry>().invalidate_scans();
+    }
+    if before.route_downloads != saved.route_downloads {
+        state.extension_bridge.notify_route_changed();
     }
     if before.browser_force_dark != saved.browser_force_dark {
         crate::browser_surface::sync_force_dark(&app, saved.browser_force_dark);
@@ -2537,7 +2561,7 @@ pub(crate) fn agent_project(
         )),
         (None, _) => Err((
             404,
-            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、VRCLibMan の「プロジェクト」で足したものだけを調べられます".into(),
+            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、アプリの「プロジェクト」で追加したものだけを調べられます".into(),
         )),
     }
 }
@@ -2767,7 +2791,7 @@ pub(crate) fn agent_import_to_unity(
         progress.fail("パッケージの検査を完了できません");
         (
             409,
-            "パッケージの検査を完了できません。VRCLibMan で確認してください".to_string(),
+            "パッケージの検査を完了できません。アプリで確認してください".to_string(),
         )
     })?;
     progress.done("パッケージの検査を終了しました");
@@ -3122,15 +3146,28 @@ pub async fn import_booth_library(
     expected_generation: Option<u64>,
 ) -> Result<crate::browser::LibraryWalkReport, String> {
     let incremental = incremental.unwrap_or(false);
+    let builtin_on = {
+        let state = app.state::<AppState>();
+        let connection = db(&state)?;
+        db::settings(&connection)?.builtin_browser
+    };
     // 移動と eval は import_library_with_mode_for_generation の中で dispatch_ui に渡す。
-    let mut report = crate::browser::import_library_with_mode_for_generation(
-        app.clone(),
-        incremental,
-        account_id,
-        expected_generation,
-    )
-    .await?;
+    // 内蔵ブラウザが無効（拡張機能モード）のときは、拡張ブリッジ経由で同じ取り込みを行う。
+    let mut report = if builtin_on {
+        crate::browser::import_library_with_mode_for_generation(
+            app.clone(),
+            incremental,
+            account_id,
+            expected_generation,
+        )
+        .await?
+    } else {
+        crate::extension_bridge::import_library(app.clone(), incremental).await?
+    };
     let _ = app.emit("library-changed", ());
+    app.state::<AppState>()
+        .extension_bridge
+        .notify_library_changed();
     // 最後まで読めたときだけ、続けて未分類を分類する。中止・途中停止では公開情報が揃っていない。
     if crate::auto_classify::after_walk(report.cancelled, &report.notice) {
         report.classifying = crate::auto_classify::request(&app);
@@ -3147,6 +3184,9 @@ pub async fn import_booth_library(
                     report.scanned_files = scan_report.indexed;
                     report.linked_files = scan_report.linked;
                     let _ = app.emit("library-changed", ());
+                    app.state::<AppState>()
+                        .extension_bridge
+                        .notify_library_changed();
                 }
                 Err(err) => {
                     crate::browser::browser_log(
@@ -3161,8 +3201,11 @@ pub async fn import_booth_library(
 }
 
 #[tauri::command]
-pub fn cancel_booth_library() {
+pub fn cancel_booth_library(state: State<'_, AppState>) {
     crate::browser::request_library_walk_cancel();
+    state
+        .extension_bridge
+        .request_cancel(Some(crate::extension_bridge::WalkKind::Library));
 }
 
 #[tauri::command]
@@ -3171,14 +3214,31 @@ pub async fn import_booth_purchases(
     force_full: Option<bool>,
     account_id: Option<String>,
 ) -> Result<crate::purchase_walk::PurchaseWalkReport, String> {
+    let builtin_on = {
+        let state = app.state::<AppState>();
+        let connection = db(&state)?;
+        db::settings(&connection)?.builtin_browser
+    };
     // 移動と eval は import_purchases_for の中で dispatch_ui に渡す。
     // `force_full` は「最初から読み直す」。前回の完了印があっても一覧を最後まで読む。
-    crate::browser::import_purchases_for(app, force_full.unwrap_or(false), account_id).await
+    let report = if builtin_on {
+        crate::browser::import_purchases_for(app.clone(), force_full.unwrap_or(false), account_id)
+            .await?
+    } else {
+        crate::extension_bridge::import_purchases(app.clone(), force_full.unwrap_or(false)).await?
+    };
+    app.state::<AppState>()
+        .extension_bridge
+        .notify_purchases_changed();
+    Ok(report)
 }
 
 #[tauri::command]
-pub fn cancel_booth_purchases() {
+pub fn cancel_booth_purchases(state: State<'_, AppState>) {
     crate::browser::request_purchase_walk_cancel();
+    state
+        .extension_bridge
+        .request_cancel(Some(crate::extension_bridge::WalkKind::Purchases));
 }
 
 #[tauri::command(async)]
@@ -3187,7 +3247,9 @@ pub fn purchase_history(
     query: crate::purchases::PurchaseQuery,
 ) -> Result<crate::purchases::PurchasePage, String> {
     let connection = db(&state)?;
-    crate::purchases::page(&connection, &query, crate::browser::purchase_walk_running())
+    let running =
+        crate::browser::purchase_walk_running() || state.extension_bridge.purchase_walk_running();
+    crate::purchases::page(&connection, &query, running)
 }
 
 #[tauri::command(async)]
@@ -3195,7 +3257,9 @@ pub fn purchase_status(
     state: State<'_, AppState>,
 ) -> Result<crate::purchases::PurchaseStatus, String> {
     let connection = db(&state)?;
-    crate::purchases::status(&connection, crate::browser::purchase_walk_running())
+    let running =
+        crate::browser::purchase_walk_running() || state.extension_bridge.purchase_walk_running();
+    crate::purchases::status(&connection, running)
 }
 
 #[tauri::command(async)]
@@ -3424,16 +3488,32 @@ pub async fn download_booth_file(
     generation: Option<u64>,
     downloadable_id: Option<String>,
 ) -> Result<String, String> {
-    crate::browser::download_one_file_for(
-        app,
-        booth_id,
-        variation,
-        filename,
-        account_id,
-        generation,
-        downloadable_id,
-    )
-    .await
+    let builtin_on = {
+        let state = app.state::<AppState>();
+        let connection = db(&state)?;
+        db::settings(&connection)?.builtin_browser
+    };
+    if builtin_on {
+        crate::browser::download_one_file_for(
+            app,
+            booth_id,
+            variation,
+            filename,
+            account_id,
+            generation,
+            downloadable_id,
+        )
+        .await
+    } else {
+        crate::extension_bridge::download_one_file(
+            app,
+            booth_id,
+            variation,
+            filename,
+            downloadable_id,
+        )
+        .await
+    }
 }
 
 /// 「このアセットを更新しますか？」で更新するとき、ライブラリを読み直したあとに受け取るファイル。
@@ -3594,16 +3674,18 @@ pub async fn fetch_purchased_files(
     }
     let app_for_check = app.clone();
     let id_for_check = booth_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let builtin_on = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_check.state::<AppState>();
         let connection = db(&state)?;
-        if !db::settings(&connection)?.builtin_browser {
-            return Err("内蔵ブラウザを有効にしてから押してください".to_string());
-        }
-        db::free_files_target(&connection, &id_for_check)
+        let builtin = db::settings(&connection)?.builtin_browser;
+        db::free_files_target(&connection, &id_for_check)?;
+        Ok::<bool, String>(builtin)
     })
     .await
     .map_err(|_| "商品を確認できません".to_string())??;
+    if !builtin_on {
+        return crate::extension_bridge::fetch_purchased_files(app, booth_id).await;
+    }
     let source = crate::browser_surface::active_view(&app)
         .map(|view| view.label().to_string())
         .unwrap_or_default();
@@ -3712,7 +3794,9 @@ fn reveal_instead_of_opening(path: &Path, meta: &std::fs::Metadata) -> bool {
 #[tauri::command]
 pub fn update_product(state: State<'_, AppState>, update: ProductUpdate) -> Result<(), String> {
     let mut connection = db(&state)?;
-    db::update_product(&mut connection, &update)
+    db::update_product(&mut connection, &update)?;
+    state.extension_bridge.notify_library_changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -3725,7 +3809,10 @@ pub fn move_product_genre(
     avatarIds: Option<Vec<String>>,
 ) -> Result<ClassificationSnapshot, String> {
     let mut connection = db(&state)?;
-    db::move_product_genre_with_avatars(&mut connection, &boothId, &kind, &genre, avatarIds)
+    let snapshot =
+        db::move_product_genre_with_avatars(&mut connection, &boothId, &kind, &genre, avatarIds)?;
+    state.extension_bridge.notify_library_changed();
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -3734,7 +3821,9 @@ pub fn restore_product_classification(
     snapshot: ClassificationSnapshot,
 ) -> Result<(), String> {
     let mut connection = db(&state)?;
-    db::restore_product_classification(&mut connection, &snapshot)
+    db::restore_product_classification(&mut connection, &snapshot)?;
+    state.extension_bridge.notify_library_changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -3744,7 +3833,9 @@ pub fn unpin_product_classification(
     boothId: String,
 ) -> Result<ClassificationSnapshot, String> {
     let mut connection = db(&state)?;
-    db::unpin_product_classification(&mut connection, &boothId)
+    let snapshot = db::unpin_product_classification(&mut connection, &boothId)?;
+    state.extension_bridge.notify_library_changed();
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -3755,7 +3846,9 @@ pub fn register_owned_body(
     name: Option<String>,
 ) -> Result<RegisterOwnedBodyResult, String> {
     let mut connection = db(&state)?;
-    db::register_manual_owned_body(&mut connection, &boothId, name.as_deref())
+    let result = db::register_manual_owned_body(&mut connection, &boothId, name.as_deref())?;
+    state.extension_bridge.notify_library_changed();
+    Ok(result)
 }
 
 #[tauri::command(async)]
@@ -3912,7 +4005,7 @@ pub fn reresolve(state: State<'_, AppState>) -> Result<u32, String> {
     db::reapply_catalog(&mut connection)
 }
 
-async fn run_library_scan(app: &AppHandle, path: &str) -> Result<ScanReport, String> {
+pub(crate) async fn run_library_scan(app: &AppHandle, path: &str) -> Result<ScanReport, String> {
     let root = path.to_string();
     let progress = ProgressGuard::new(app.clone(), "scan");
     progress.update(0, 0, "フォルダを調べています");

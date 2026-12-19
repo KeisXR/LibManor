@@ -7,10 +7,9 @@ pub struct Frame {
     pub height: f64,
 }
 
-/// `area` is a top-left DOM rectangle. `layout` is NSWindow.contentLayoutRect,
-/// converted into the page's superview coordinates (not the full contentView).
-/// AppKit reserves the visible titlebar even when Tauri enables FullSizeContentView;
-/// WKWebView's DOM viewport starts below it. No backing-scale conversion is needed.
+/// `area` is a top-left DOM rectangle. `layout` is the DOM viewport in the
+/// page's superview: its full bounds for the integrated overlay, or the converted
+/// NSWindow.contentLayoutRect below a standard titlebar. All units are points.
 pub fn panel_frame(area: Frame, layout: Frame, flipped: bool) -> Frame {
     Frame {
         x: layout.x + area.x,
@@ -91,6 +90,24 @@ mod tests {
                 height: 200.
             }
         );
+    }
+
+    #[test]
+    fn integrated_toolbar_is_already_part_of_the_dom_offset() {
+        let viewport = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1180.,
+            height: 800.,
+        };
+        let page = Frame {
+            x: 880.,
+            y: 52. + 48.,
+            width: 300.,
+            height: 700.,
+        };
+        assert_eq!(panel_frame(page, viewport, false).y, 0.);
+        assert_eq!(panel_frame(page, viewport, true).y, 100.);
     }
 
     #[test]

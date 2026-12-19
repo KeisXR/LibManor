@@ -11,9 +11,8 @@ import { errorText } from "../ui";
 import { NOTICE_DURATION_MS } from "../notice";
 import { ImportMethodWizard } from "./ImportMethodWizard";
 import { confirmAction } from "../confirm";
+import { isLibManor, repositoryUrl } from "../desktopProduct";
 
-export const EXTENSION_RELEASES_URL =
-  "https://github.com/KeisXR/VRCLibMan/releases";
 export const LIBRARY_URL = "https://accounts.booth.pm/library";
 
 /** 拡張機能を読み込ませるフォルダの状態と、ブラウザへの読み込み方。 */
@@ -95,7 +94,11 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
         <li>
           Chrome は chrome://extensions、Edge は edge://extensions を開き、デベロッパーモードをオンにします。
         </li>
-        <li>以前に zip から読み込んだ VRCLibMan の拡張機能があれば「削除」します。</li>
+        <li>
+          {isLibManor()
+            ? "以前に zip から読み込んだ LibManor（または旧 VRCLibMan）の拡張機能があれば「削除」します。"
+            : "以前に zip から読み込んだ VRCLibMan の拡張機能があれば「削除」します。"}
+        </li>
         <li>
           「パッケージ化されていない拡張機能を読み込む」を押し、上のフォルダを選びます。フォルダを選ぶ画面のアドレス欄に、コピーしたパスを貼り付けると早く選べます。
         </li>
@@ -107,7 +110,7 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
       <button
         className="button secondary"
         type="button"
-        onClick={() => void openExternal(EXTENSION_RELEASES_URL)}
+        onClick={() => void openExternal(`${repositoryUrl()}/releases`)}
       >
         zip で入れる（自動では更新されません）
       </button>
@@ -305,7 +308,7 @@ export function BoothImportSettings({
       )}
       {requireChoice && state && !chosen && (
         <p className="note-strong" role="status">
-          「読み込み方を選ぶ」から選んでください。おすすめは内蔵ブラウザです。
+          「読み込み方を選ぶ」から選んでください。
         </p>
       )}
       {state && chosen && state.mode !== "browser" && (

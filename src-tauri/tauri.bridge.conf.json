@@ -1,0 +1,5 @@
+{
+  "plugins": {
+    "libmanor-bridge": true
+  }
+}

@@ -88,5 +88,5 @@ test("expanded list scrolls inside max-height; title ellipsizes; motion is opaci
 test("product card shows new-file badge and folds superseded missing files", () => {
   assert.match(avatarDetail, /file\.isNew \? <span className="badge new-file">新しいファイル<\/span> : null/);
   assert.match(avatarDetail, /以前のファイル \{superseded\.length\}件/);
-  assert.match(component, /内蔵ブラウザが有効なら BOOTH ライブラリから最新のファイル情報も読み直して商品カードへ反映/);
+  assert.match(component, /内蔵ブラウザが有効なときや拡張機能が接続されているとき、BOOTH ライブラリから最新のファイル情報も読み直して商品カードへ反映/);
 });

@@ -838,8 +838,7 @@ mod tests {
         // The tray menu is still 「開く」「終了」.
         assert!(code.contains(r#"MenuItem::with_id(app, "tray-open", "開く""#));
         assert!(code.contains(r#"MenuItem::with_id(app, "tray-quit", "終了""#));
-        assert!(code.contains(".tooltip(TRAY_TOOLTIP)"));
-        assert!(code.contains(r#"pub(crate) const TRAY_TOOLTIP: &str = "VRCLibMan";"#));
+        assert!(code.contains(".tooltip(product_name(app))"));
         // Linux's tray is untouched.
         let linux = include_str!("presence_linux.rs");
         assert!(!linux.contains("project_sync"));

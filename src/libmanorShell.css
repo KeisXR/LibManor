@@ -1,0 +1,143 @@
+/* Only the normal desktop window has a frame. Keep migration, the external
+   browser, and the bridge independent of the main webview's backdrop. */
+:root[data-frame] .app-shell {
+  position: relative;
+  isolation: isolate;
+  height: calc(100% - var(--titlebar-height));
+  background: var(--sidebar);
+}
+:root[data-frame] .setup-screen { top: var(--titlebar-height); }
+
+/* One surface from the first resize gutter through the right panel. The grid
+   line follows the rail during resizing and collapse without moving its hitbox. */
+[data-frame] .app-shell > .rail {
+  background: transparent;
+  border-right-color: transparent;
+}
+[data-frame] .app-shell::before {
+  content: "";
+  position: absolute;
+  grid-column: 2 / -1;
+  inset: 0 0 0 -1px;
+  z-index: -1;
+  border-left: 1px solid var(--line);
+  border-top-left-radius: var(--radius-control);
+  background: var(--bg);
+  pointer-events: none;
+}
+.desktop-titlebar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(38%, 460px) minmax(0, 1fr);
+  align-items: center;
+  height: var(--titlebar-height);
+  background: var(--sidebar);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.titlebar-navigation, .titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  padding-inline: 12px;
+}
+.titlebar-navigation .rail-toggle:disabled {
+  opacity: .38;
+  cursor: default;
+  background: transparent;
+}
+.titlebar-actions { justify-content: flex-end; }
+.titlebar-actions .right-panel-launcher { position: static; background: transparent; }
+.desktop-titlebar button:not(:disabled):hover { background: var(--selected); color: var(--text); }
+.titlebar-search { position: relative; }
+.titlebar-search > svg {
+  position: absolute;
+  inset: 50% auto auto 11px;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  width: 16px;
+  pointer-events: none;
+}
+.titlebar-search .search {
+  height: 32px;
+  padding: 0 12px 0 34px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+}
+.titlebar-search .search:focus {
+  background: var(--surface);
+  border-color: var(--control-border);
+  box-shadow: none;
+}
+.titlebar-search .search:focus-visible {
+  border-color: transparent;
+  outline-width: 1px;
+  outline-offset: -1px;
+}
+
+[data-frame="windows"] .titlebar-actions { padding-right: 150px; }
+.desktop-titlebar .browser-window-controls {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: var(--titlebar-height);
+}
+.desktop-titlebar .browser-window-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: default;
+}
+.desktop-titlebar .browser-window-controls button:hover { background: var(--selected); }
+.desktop-titlebar .browser-window-controls .browser-window-close:hover { color: white; background: #c42b1c; }
+.desktop-titlebar .browser-window-controls button:focus-visible { outline-offset: -3px; }
+
+[data-frame] .rail nav { position: relative; }
+[data-frame] .rail :is(.nav-link, .nav-sub-link).active::before,
+.rail-indicator::before {
+  left: 0;
+  height: 16px;
+}
+.rail-indicator {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  width: var(--accent-bar);
+  height: 16px;
+  transform: translateY(-50%);
+}
+.chip-indicator {
+  position: absolute;
+  pointer-events: none;
+  transform-origin: left center;
+  border-radius: var(--radius-sm);
+  background: var(--selected);
+}
+[data-frame] .chip-bar-item { transition-property: color, box-shadow; }
+.chip-bar-track:has(> .chip-indicator:not([hidden])) .chip-bar-item.active { background: transparent; }
+.chip-bar-track:has(> .chip-indicator:not([hidden])) .chip-bar-item.active::after,
+.rail nav:has(> .rail-indicator:not([hidden])) :is(.nav-link, .nav-sub-link).active::before {
+  visibility: hidden;
+}
+
+[data-frame="macos"] .titlebar-navigation { padding-left: 88px; }
+
+/* Use one continuous tint over standard Mica, including the rounded corner. */
+:root[data-backdrop] body:has(.app-shell) { background: transparent; }
+:root[data-backdrop] .app-shell,
+[data-backdrop] .desktop-titlebar {
+  background: color-mix(in srgb, var(--sidebar) var(--rail-tint), transparent);
+}
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root[data-backdrop] body:has(.app-shell) { background: var(--bg); }
+  :root[data-backdrop] .app-shell,
+  [data-backdrop] .desktop-titlebar { background: var(--sidebar); }
+}
+@media (forced-colors: active) {
+  [data-frame] .rail [aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .titlebar-search .search:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}

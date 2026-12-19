@@ -818,7 +818,23 @@ fn skill_dirs(env: &Env, client: &Client) -> Vec<PathBuf> {
         .collect()
 }
 
+fn skill_marker_value(version: &str, product: &str) -> String {
+    if product == "VRCLibMan" {
+        version.to_string()
+    } else {
+        format!("{version}\n{product}")
+    }
+}
+
+fn skill_marker_matches(text: &str, version: &str, product: &str) -> bool {
+    text.trim().replace("\r\n", "\n") == skill_marker_value(version, product)
+}
+
 fn skill_state(env: &Env, client: &Client, version: &str) -> SkillState {
+    skill_state_for_product(env, client, version, crate::product_name())
+}
+
+fn skill_state_for_product(env: &Env, client: &Client, version: &str, product: &str) -> SkillState {
     let dirs = skill_dirs(env, client);
     if dirs.is_empty() {
         return SkillState::Unsupported;
@@ -830,7 +846,7 @@ fn skill_state(env: &Env, client: &Client, version: &str) -> SkillState {
         } else {
             match std::fs::read_to_string(dir.join(SKILL_MARKER)) {
                 Err(_) => SkillState::Foreign,
-                Ok(text) if text.trim() == version => SkillState::Current,
+                Ok(text) if skill_marker_matches(&text, version, product) => SkillState::Current,
                 Ok(_) => SkillState::Outdated,
             }
         };
@@ -991,6 +1007,17 @@ pub(crate) fn change_skill(
     version: &str,
     add: bool,
 ) -> Result<ChangeReport, String> {
+    change_skill_for_product(env, id, source, version, add, crate::product_name())
+}
+
+fn change_skill_for_product(
+    env: &Env,
+    id: &str,
+    source: &Path,
+    version: &str,
+    add: bool,
+    product: &str,
+) -> Result<ChangeReport, String> {
     let client = find(id)?;
     let dirs = skill_dirs(env, client);
     if dirs.is_empty() {
@@ -1004,11 +1031,16 @@ pub(crate) fn change_skill(
     for dir in &dirs {
         if dir.exists() && !dir.join(SKILL_MARKER).is_file() {
             return Err(format!(
-                "{} に、VRCLibMan が入れたものではない同じ名前のフォルダがあります。書き換えないので、不要なら自分で移してください",
-                dir.display()
+                "{} に、{} が入れたものではない同じ名前のフォルダがあります。書き換えないので、不要なら自分で移してください",
+                dir.display(),
+                product
             ));
         }
     }
+    if add {
+        std::fs::read_dir(source).map_err(|err| format!("同梱の SKILL が見つかりません: {err}"))?;
+    }
+    let marker = skill_marker_value(version, product);
     for dir in dirs {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|err| format!("SKILL を消せません: {err}"))?;
@@ -1017,8 +1049,8 @@ pub(crate) fn change_skill(
             }
         }
         if add {
-            copy_tree(source, &dir)?;
-            std::fs::write(dir.join(SKILL_MARKER), version)
+            copy_tree(source, &dir, product)?;
+            std::fs::write(dir.join(SKILL_MARKER), &marker)
                 .map_err(|err| format!("SKILL を入れられません: {err}"))?;
             report.changed.push(dir.display().to_string());
         }
@@ -1026,7 +1058,7 @@ pub(crate) fn change_skill(
     Ok(report)
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_tree(from: &Path, to: &Path, product: &str) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|err| format!("SKILL を入れられません: {err}"))?;
     let entries =
         std::fs::read_dir(from).map_err(|err| format!("同梱の SKILL が見つかりません: {err}"))?;
@@ -1036,11 +1068,27 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
             .map_err(|err| format!("同梱の SKILL を読めません: {err}"))?;
         let target = to.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
+            copy_tree(&entry.path(), &target, product)?;
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)
-                .map_err(|err| format!("SKILL を入れられません: {err}"))?;
+            copy_skill_file(&entry.path(), &target, product)?;
         }
+    }
+    Ok(())
+}
+
+fn copy_skill_file(from: &Path, to: &Path, product: &str) -> Result<(), String> {
+    let is_markdown = from
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if is_markdown && product != "VRCLibMan" {
+        let text = std::fs::read_to_string(from)
+            .map_err(|err| format!("同梱の SKILL を読めません: {err}"))?;
+        let rendered = crate::format_product_text(&text, product);
+        std::fs::write(to, rendered.as_bytes())
+            .map_err(|err| format!("SKILL を入れられません: {err}"))?;
+    } else {
+        std::fs::copy(from, to).map_err(|err| format!("SKILL を入れられません: {err}"))?;
     }
     Ok(())
 }
@@ -1161,6 +1209,48 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn libmanor_reregistration_changes_only_the_existing_server_and_is_repeatable() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(dir.path());
+        let new_exe = r"C:\Apps\LibManor\LibManor.exe";
+        for (id, file, other) in [
+            (
+                "cursor",
+                ".cursor/mcp.json",
+                r#"{"mcpServers":{"other":{"command":"unchanged"}}}"#,
+            ),
+            (
+                "codex",
+                ".codex/config.toml",
+                "[mcp_servers.other]\ncommand = 'unchanged'\n",
+            ),
+        ] {
+            let path = env.home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, other).unwrap();
+            change_config(&env, id, EXE, true).unwrap();
+            let previous = std::fs::read(&path).unwrap();
+            assert_eq!(statuses_for(&env, id, new_exe), ConfigState::OtherPath);
+            assert_eq!(std::fs::read(&path).unwrap(), previous);
+            let report = change_config(&env, id, new_exe, true).unwrap();
+            assert_eq!(report.backups.len(), 1);
+            assert_eq!(std::fs::read(&report.backups[0]).unwrap(), previous);
+            assert_eq!(statuses_for(&env, id, new_exe), ConfigState::Current);
+            let updated = std::fs::read_to_string(&path).unwrap();
+            assert!(updated.contains("unchanged"));
+            assert_eq!(updated.matches("--mcp").count(), 1);
+            assert!(!updated.contains("VRCLibMan.exe"));
+            assert!(
+                change_config(&env, id, new_exe, true)
+                    .unwrap()
+                    .changed
+                    .is_empty()
+            );
+            assert_eq!(std::fs::read(&report.backups[0]).unwrap(), previous);
+        }
     }
 
     #[test]
@@ -1375,5 +1465,89 @@ mod tests {
         }
         assert_eq!(CLIENTS.len(), 24);
         assert!(codex_block("C:\\it's\\x.exe").is_none());
+    }
+
+    #[test]
+    fn libmanor_skill_transforms_markdown_on_deploy_and_updates_same_version_legacy_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(dir.path());
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("agent-skill")
+            .join("vrclibman");
+        let codex = find("codex").unwrap();
+
+        change_skill_for_product(&env, "codex", &bundled, "1.2.0", true, "VRCLibMan").unwrap();
+        let shared = env.home.join(".agents").join("skills").join("vrclibman");
+        let codex_dir = env.home.join(".codex").join("skills").join("vrclibman");
+        assert_eq!(
+            std::fs::read_to_string(shared.join(SKILL_MARKER)).unwrap(),
+            "1.2.0"
+        );
+        let legacy_skill = std::fs::read_to_string(shared.join("SKILL.md")).unwrap();
+        assert!(legacy_skill.contains("name: vrclibman"));
+        assert!(legacy_skill.contains("# VRCLibMan library"));
+        assert!(!legacy_skill.contains("LibManor"));
+        assert_eq!(
+            skill_state_for_product(&env, codex, "1.2.0", "VRCLibMan"),
+            SkillState::Current
+        );
+        assert_eq!(
+            skill_state_for_product(&env, codex, "1.2.0", "LibManor"),
+            SkillState::Outdated
+        );
+
+        change_skill_for_product(&env, "codex", &bundled, "1.2.0", true, "LibManor").unwrap();
+        for installed in [&shared, &codex_dir] {
+            let skill = std::fs::read_to_string(installed.join("SKILL.md")).unwrap();
+            assert!(skill.contains("name: vrclibman"));
+            assert!(skill.contains("(`vrclibman`)"));
+            assert!(skill.contains("# LibManor library"));
+            assert!(!skill.contains("VRCLibMan"));
+            let workflow =
+                std::fs::read_to_string(installed.join("references").join("workflow.md")).unwrap();
+            assert!(workflow.contains("# Importing a LibManor package into Unity"));
+            assert!(!workflow.contains("VRCLibMan"));
+            assert_eq!(
+                std::fs::read_to_string(installed.join(SKILL_MARKER)).unwrap(),
+                "1.2.0\nLibManor"
+            );
+        }
+        assert_eq!(
+            skill_state_for_product(&env, codex, "1.2.0", "LibManor"),
+            SkillState::Current
+        );
+        assert_eq!(
+            skill_state_for_product(&env, codex, "1.2.0", "VRCLibMan"),
+            SkillState::Outdated
+        );
+        assert_eq!(
+            skill_state_for_product(&env, codex, "1.2.0", "LibManor Preview"),
+            SkillState::Outdated
+        );
+        // 同梱元の SKILL は書き換えない。
+        assert!(
+            std::fs::read_to_string(bundled.join("SKILL.md"))
+                .unwrap()
+                .contains("# VRCLibMan library")
+        );
+
+        let cursor = find("cursor").unwrap();
+        let foreign = env.home.join(".cursor").join("skills").join("vrclibman");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("SKILL.md"), "user's own").unwrap();
+        assert_eq!(
+            skill_state_for_product(&env, cursor, "1.2.0", "LibManor"),
+            SkillState::Foreign
+        );
+        let err = change_skill_for_product(&env, "cursor", &bundled, "1.2.0", true, "LibManor")
+            .unwrap_err();
+        assert!(
+            err.contains("LibManor") && !err.contains("VRCLibMan"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(foreign.join("SKILL.md")).unwrap(),
+            "user's own"
+        );
     }
 }

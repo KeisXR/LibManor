@@ -24,21 +24,32 @@ namespace VRCLibMan.Editor
 
     internal static class Bridge
     {
-        const string DefaultIdentifier = "app.vrclibman.desktop";
+        internal const string ProductName = "VRCLibMan";
+        const string LegacyIdentifier = "app.vrclibman.desktop";
+        const string NewIdentifier = "app.libmanor.desktop";
         const string TokenFile = "unity-token";
         const int TimeoutMs = 180000;
         internal const int ImportProtocol = 4;
 
-        /// アプリの識別子。確かめのために VRCLIBMAN_IDENTIFIER で変えられる（英小文字・数字・. だけ）。
-        static string Identifier()
+        // A committed library owns the integration even when the user has turned it off.
+        // Never try a second token after a missing file or a failed server proof.
+        internal static string TokenPath(string root, string identifier)
         {
-            var value = Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER");
-            if (string.IsNullOrEmpty(value)) return DefaultIdentifier;
-            foreach (var c in value)
+            if (string.IsNullOrEmpty(identifier))
             {
-                if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.') return DefaultIdentifier;
+                var current = Path.Combine(root, NewIdentifier);
+                identifier = File.Exists(Path.Combine(current, "library.sqlite")) ||
+                             File.Exists(Path.Combine(current, ".libmanor-import-v1"))
+                    ? NewIdentifier : LegacyIdentifier;
             }
-            return value;
+            else
+            {
+                // Explicit test profiles must never read either user's token.
+                if (identifier.StartsWith(".") || identifier.EndsWith(".")) return null;
+                foreach (var c in identifier)
+                    if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.') return null;
+            }
+            return Path.Combine(root, identifier, TokenFile);
         }
 
         /// アプリのデータフォルダ（Tauri の app_data_dir と同じ場所）。
@@ -60,10 +71,9 @@ namespace VRCLibMan.Editor
         /// 認証コードのファイルが存在するか（設定で「Unity の中から使う」がオンかどうかの軽い確認）。
         public static bool HasToken()
         {
-            var path = Path.Combine(DataRoot(), Identifier(), TokenFile);
             try
             {
-                return File.Exists(path);
+                return File.Exists(TokenPath(DataRoot(), Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER")));
             }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
@@ -71,7 +81,8 @@ namespace VRCLibMan.Editor
 
         static string ReadToken()
         {
-            var path = Path.Combine(DataRoot(), Identifier(), TokenFile);
+            var path = TokenPath(DataRoot(), Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER"));
+            if (path == null) throw new BridgeException("Unity 連携のアプリ識別子を確認してください。");
             try
             {
                 var token = File.ReadAllText(path).Trim();
@@ -79,7 +90,7 @@ namespace VRCLibMan.Editor
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
+            throw new BridgeException("アプリの「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
         }
 
         /// POST して本文を返す。別のスレッドから呼ぶ（Unity の窓を止めない）。
@@ -107,13 +118,13 @@ namespace VRCLibMan.Editor
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
-                    ? "VRCLibMan が応答しません（エラー " + status + "）"
+                    ? Bridge.ProductName + " が応答しません（エラー " + status + "）"
                     : message, status);
             }
             catch (WebException error) when (error.Status == WebExceptionStatus.Timeout)
             {
                 Forget();
-                throw new BridgeException("VRCLibMan の応答が制限時間（" + (TimeoutMs / 1000) + " 秒）を超えました。対象を減らしてもう一度お試しください。");
+                throw new BridgeException(Bridge.ProductName + " の応答が制限時間（" + (TimeoutMs / 1000) + " 秒）を超えました。対象を減らしてもう一度お試しください。");
             }
             catch (WebException)
             {
@@ -144,7 +155,7 @@ namespace VRCLibMan.Editor
             catch (Exception) { }
         }
 
-        const string ConnectFailed = "VRCLibMan に接続できません。アプリを起動してから「読み直す」を押してください。";
+        const string ConnectFailed = Bridge.ProductName + " に接続できません。アプリを起動してから「読み直す」を押してください。";
 
         /// token が null なら Authorization を付けない（hello）。HTTP のエラーは WebException のまま投げる。
         static byte[] Send(string route, string token, string json, int timeoutMs)
@@ -175,7 +186,7 @@ namespace VRCLibMan.Editor
         const long VerifyWindowMs = 3000;
         /// 応答の上限。いちばん大きいのはプロジェクト・検索の JSON で、サムネイル（96px の PNG）はずっと小さい。
         const int MaxResponseBytes = 8 * 1024 * 1024;
-        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してから「読み直す」を押してください（古い版の VRCLibMan なら、アプリを更新してください）。";
+        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは " + Bridge.ProductName + " ではない可能性があります。" + Bridge.ProductName + " を起動し直してから「読み直す」を押してください（古い版の " + Bridge.ProductName + " なら、アプリを更新してください）。";
 
         static readonly object verifyLock = new object();
         static string verifiedToken;
@@ -213,8 +224,8 @@ namespace VRCLibMan.Editor
                 // 相手が本物か分からないので、本文の文は見せない。404 は VRCLibMan ではないか hello の無い古い版。
                 var status = (int)response.StatusCode;
                 response.Close();
-                if (status == 403) throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
-                if (status == 429 || status == 503) throw new BridgeException("VRCLibMan が混み合っています。少し待ってから「読み直す」を押してください。");
+                if (status == 403) throw new BridgeException(Bridge.ProductName + " の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
+                if (status == 429 || status == 503) throw new BridgeException(Bridge.ProductName + " が混み合っています。少し待ってから「読み直す」を押してください。");
                 throw new BridgeException(NotVrcLibMan);
             }
             catch (WebException)
@@ -240,7 +251,7 @@ namespace VRCLibMan.Editor
             using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token))) expected = hmac.ComputeHash(message);
             if (proof == null || !SameBytes(proof, expected)) throw new BridgeException(NotVrcLibMan);
             if (reply.importProtocol != ImportProtocol)
-                throw new BridgeException("取り込み手順の版が異なります。VRCLibMan とエディタ拡張の版をそろえてください。");
+                throw new BridgeException("取り込み手順の版が異なります。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。");
             lock (verifyLock)
             {
                 verifiedToken = token;
@@ -339,7 +350,7 @@ namespace VRCLibMan.Editor
         {
             using (response)
             {
-                if (response.ContentLength > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                if (response.ContentLength > MaxResponseBytes) throw new BridgeException(Bridge.ProductName + " の応答が大きすぎます。");
                 using (var stream = response.GetResponseStream())
                 using (var memory = new MemoryStream())
                 {
@@ -347,7 +358,7 @@ namespace VRCLibMan.Editor
                     int read;
                     while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                     {
-                        if (memory.Length + read > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                        if (memory.Length + read > MaxResponseBytes) throw new BridgeException(Bridge.ProductName + " の応答が大きすぎます。");
                         memory.Write(buffer, 0, read);
                     }
                     return memory.ToArray();

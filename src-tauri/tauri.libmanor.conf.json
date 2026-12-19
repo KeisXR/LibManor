@@ -1,0 +1,48 @@
+{
+  "productName": "LibManor",
+  "mainBinaryName": "LibManor",
+  "identifier": "app.libmanor.desktop",
+  "build": {
+    "beforeDevCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && node scripts/stage-unity.mjs libmanor && npm run dev",
+    "beforeBuildCommand": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && node scripts/stage-unity.mjs libmanor && npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LibManor",
+        "width": 1180,
+        "height": 800,
+        "minWidth": 920,
+        "minHeight": 640,
+        "dragDropEnabled": false,
+        "create": false
+      }
+    ]
+  },
+  "bundle": {
+    "resources": {
+      "../extension/": null,
+      "../dist-artifacts/bundled-extension/": "extension/",
+      "unity-package/": null,
+      "../dist-artifacts/libmanor-unity/": "unity-package/"
+    },
+    "icon": [
+      "icons/libmanor/32x32.png",
+      "icons/libmanor/128x128.png",
+      "icons/libmanor/128x128@2x.png",
+      "icons/libmanor/icon.icns",
+      "icons/libmanor/icon.ico"
+    ],
+    "publisher": "LibManor",
+    "windows": { "nsis": { "installerHooks": null } }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/KeisXR/LibManor/releases/latest/download/libmanor-latest.json"]
+    },
+    "deep-link": {
+      "desktop": { "schemes": ["libmanor", "vrclibman"] }
+    }
+  }
+}

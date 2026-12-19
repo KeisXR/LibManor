@@ -26,6 +26,7 @@ mod commands;
 mod compat;
 mod db;
 mod existing_import;
+mod extension_bridge;
 mod extension_delivery;
 mod extension_library;
 mod extension_package;
@@ -38,11 +39,13 @@ mod hero_image;
 mod import_data;
 mod integration;
 mod library_files;
+mod library_migration;
 mod library_walk;
 mod local_import;
 mod matching;
 mod mcp_api;
 pub mod mcp_stdio;
+mod migration_bridge;
 mod model;
 #[cfg(test)]
 mod nav_bench;
@@ -104,16 +107,62 @@ pub struct AppState {
     pub staged_left: Mutex<Vec<model::StagedLeftover>>,
     /// 拡張の「アプリで開く」で頼まれた行き先。メイン画面が 1 回だけ受け取る。
     pub extension_route: Mutex<Option<String>>,
+    /// 拡張のサイドパネルから「Unityで開く」を頼まれたファイル。メイン画面が 1 回だけ受け取る。
+    pub extension_unity_open: Mutex<Option<extension_bridge::ExtensionUnityOpen>>,
+    /// アプリ ⇄ 拡張の双方向リアルタイムブリッジ（コマンド配送・変更通知）。
+    pub extension_bridge: extension_bridge::ExtensionBridge,
+}
+
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+// --mcp runs without an AppHandle. Read the same bundled configuration in both processes.
+static IDENTITY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+fn identity(config: &tauri::Config) -> (String, String) {
+    (
+        config.identifier.clone(),
+        config
+            .product_name
+            .clone()
+            .unwrap_or_else(|| "VRCLibMan".into()),
+    )
+}
+
+fn bundled_identity() -> &'static (String, String) {
+    IDENTITY.get_or_init(|| identity(context().config()))
+}
+
+pub(crate) fn product_name() -> &'static str {
+    &bundled_identity().1
+}
+
+/// Only for application-owned copy, never for paths, keys, or user-supplied text.
+pub(crate) fn format_product_text<'a>(text: &'a str, product: &str) -> std::borrow::Cow<'a, str> {
+    if product != "VRCLibMan" && text.contains("VRCLibMan") {
+        std::borrow::Cow::Owned(text.replace("VRCLibMan", product))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
+    format_product_text(text, product_name())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = context();
+    let _ = IDENTITY.set(identity(context.config()));
     project_sync::process_start();
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            presence::show_main_later(app);
+            if app.try_state::<AppState>().is_some() || app.get_window("main").is_some() {
+                presence::show_main_later(app);
+            }
         }));
     }
     #[cfg(target_os = "macos")]
@@ -138,11 +187,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && library_migration::copying(window.app_handle())
+            {
+                api.prevent_close();
+                return;
+            }
             presence::handle_main_close(window, event);
             browser_surface::handle_window_event(window, event);
         })
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
+            if library_migration::intercept(app)? {
+                return Ok(());
+            }
             updater::initialize(app.handle());
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
@@ -183,6 +241,8 @@ pub fn run() {
                 background_mode: AtomicBool::new(false),
                 staged_left: Mutex::new(Vec::new()),
                 extension_route: Mutex::new(None),
+                extension_unity_open: Mutex::new(None),
+                extension_bridge: extension_bridge::ExtensionBridge::new(),
             });
             let _ = browser::refresh_account_cache(app.handle());
             arrival_notice::init(app.handle());
@@ -221,7 +281,7 @@ pub fn run() {
                 let urls = event.urls();
                 let ours = urls
                     .iter()
-                    .any(|url| url.as_str().to_ascii_lowercase().starts_with("vrclibman:"));
+                    .any(|url| matches!(url.scheme(), "libmanor" | "vrclibman" | "libmanor-preview"));
                 if ours {
                     presence::show_main_later(&handle);
                 }
@@ -237,11 +297,17 @@ pub fn run() {
                 let settings =
                     db::settings(&connection).map_err(std::io::Error::other)?;
                 browser_dark::set_enabled(settings.browser_force_dark);
-                let report = db::sweep_staged_downloads(&mut connection);
+                // The staging directory in Downloads belongs to the installed
+                // product. A preview must not move its pending files on launch.
+                let left = if app.config().identifier == library_migration::PREVIEW_ID {
+                    Vec::new()
+                } else {
+                    db::sweep_staged_downloads(&mut connection).left
+                };
                 (
                     settings.background_mode,
                     settings.launch_at_login,
-                    report.left,
+                    left,
                 )
             };
             presence::remember_background(app.handle(), background_mode);
@@ -297,6 +363,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            library_migration::library_migration_status,
+            library_migration::migrate_library,
+            library_migration::acknowledge_legacy_changes,
+            library_migration::restart_after_migration,
+            library_migration::close_migration_window,
+            library_migration::libmanor_bridge_platform,
+            migration_bridge::start_libmanor_migration,
             commands::updater_status,
             commands::check_app_update,
             commands::download_app_update,
@@ -304,6 +377,7 @@ pub fn run() {
             commands::import_export,
             commands::extension_link,
             commands::take_extension_route,
+            commands::take_extension_unity_open,
             commands::extension_package_status,
             commands::install_extension_package,
             commands::integration_status,
@@ -517,7 +591,7 @@ pub fn run() {
             project_sync::background::project_sync_close_window,
             project_sync::progress::project_sync_progress,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(presence::handle_run_event);
 }

@@ -2,6 +2,17 @@
 // ポップアップを閉じても続く。進み具合と結果はサービスワーカーへ送り、保存と送信はあちらが受け持つ。
 const shared = globalThis.VrcLibManShared;
 let active = null;
+let sharedBoothGate = null;
+
+function getSharedBoothGate(intervalMs) {
+  if (!sharedBoothGate && typeof globalThis.VrcLibManWalker?.createBoothGate === "function") {
+    sharedBoothGate = globalThis.VrcLibManWalker.createBoothGate({
+      policy: globalThis.VrcLibManRequestPolicy,
+      intervalMs,
+    });
+  }
+  return sharedBoothGate;
+}
 
 function report(message) {
   return chrome.runtime.sendMessage({ source: "offscreen", ...message }).catch(() => {});
@@ -23,6 +34,7 @@ function appRequester(id) {
 }
 
 function walkerFor(job, state) {
+  const boothGate = getSharedBoothGate(job.intervalMs);
   return globalThis.VrcLibManWalker.createWalker({
     fetch: (url, options) => fetch(url, options),
     DOMParser,
@@ -31,6 +43,7 @@ function walkerFor(job, state) {
     policy: globalThis.VrcLibManRequestPolicy,
     shared,
     intervalMs: job.intervalMs,
+    ...(boothGate ? { boothGate } : {}),
     isCancelled: () => state.cancelled,
     progress: (info) => report({ type: "walk-progress", id: job.id, ...info }),
     app: job.app ? appRequester(job.id) : undefined,
@@ -56,7 +69,8 @@ async function run(job) {
     let notice = "";
     if (job.kind === "library" || job.kind === "library-new") {
       const known = job.kind === "library-new" ? new Set((job.knownIds || []).map(String)) : null;
-      const walked = await walker.walkLibrary({ knownIds: known });
+      const knownFiles = job.kind === "library-new" && job.knownFiles && typeof job.knownFiles === "object" ? job.knownFiles : null;
+      const walked = await walker.walkLibrary({ knownIds: known, knownFiles });
       products = walked.products;
       pages = walked.pages;
       complete = walked.complete;
@@ -109,6 +123,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     walkerFor({ id: "order", intervalMs: message.intervalMs }, state)
       .readOrderDetail(message.orderId)
       .then((value) => respond({ value }), (error) => respond({ error: error.message }));
+    return true;
+  } else if (message.type === "fetch-purchased-files") {
+    const state = { cancelled: false };
+    walkerFor({ id: message.id || "purchased-files", intervalMs: message.intervalMs }, state)
+      .fetchPurchasedFiles({
+        boothIds: message.boothIds,
+        maxPages: message.maxPages,
+        intervalMs: message.intervalMs,
+      })
+      .then((value) => respond({ value }), (error) => respond({ error: error.message || String(error) }));
     return true;
   } else if (message.type === "blob-url") {
     const url = URL.createObjectURL(new Blob([message.json], { type: "application/json" }));

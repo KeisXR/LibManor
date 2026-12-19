@@ -126,7 +126,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           "no method is preselected",
         );
         assert.ok(button("次へ", wizard()).disabled, "the wizard waits for a choice");
-        assert.ok(wizard().querySelector(".badge.recommend"), "the built-in browser is marked as recommended");
+        assert.equal(wizard().querySelector(".badge.recommend"), null, "no import method is recommended");
+        assert.match(wizard().textContent, /保存時に確認が出る場合あり/);
         assert.ok(wizard().querySelector(".import-mark.yes") && wizard().querySelector(".import-mark.no"), "the table shows what each method can and cannot do");
         assert.equal(wizard().querySelector(".import-mark.no").getAttribute("aria-label"), "できない", "the marks are announced, not only drawn");
         assert.match(wizard().querySelector("tr.is-emphasis").textContent, /ログイン状態をアプリに保存しない/, "the login row is emphasized");
@@ -1238,6 +1239,77 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(separator());
       assert.equal(rail().querySelector('a[href="#/worlds"]').getAttribute("title"), null);
     });
+    await t.test("LibManor keeps a single search field when collapsed and macOS owns the traffic lights", async () => {
+      const renderFrame = async (platform) => {
+        window.__LIBMANOR_FRAME__ = platform;
+        await act(async () => root.render(createElement(App)));
+      };
+      try {
+        await renderFrame("windows");
+        const bar = document.querySelector(".desktop-titlebar");
+        const search = bar.querySelector(".sidebar-search input");
+        assert.ok(search);
+        assert.equal(bar.querySelectorAll(".browser-window-controls button").length, 3);
+        assert.equal(document.querySelector(".rail-head"), null);
+        const toggle = bar.querySelector('[aria-controls="main-sidebar-nav"]');
+        await click(toggle);
+        await wait(() => document.querySelector(".rail.collapsed"));
+        assert.equal(document.querySelectorAll(".sidebar-search input").length, 1);
+        assert.equal(document.querySelector(".sidebar-search input"), search);
+        assert.equal(document.querySelector('.rail a[href="#/search"]'), null);
+        await click(toggle);
+        await wait(async () => (await api.settings()).uiRailCollapsed === false);
+        // Exercise actual row changes with a scrolled viewport and interrupt a
+        // flight before its completion callback. Linkedom has no layout/WAAPI.
+        const nav = document.querySelector("#main-sidebar-nav");
+        const indicator = nav.querySelector(".rail-indicator");
+        const rect = (top, height = 36) => ({ top, height, left: 16 });
+        nav.scrollTop = 35;
+        nav.getBoundingClientRect = () => rect(48, 480);
+        nav.querySelector('a[href="#/worlds"]').getBoundingClientRect = () => rect(140);
+        nav.querySelector('a[href="#/assets"]').getBoundingClientRect = () => rect(104);
+        indicator.getBoundingClientRect = () => rect(128, 16);
+        const flights = [];
+        indicator.animate = (frames) => {
+          const animation = { frames, cancel() { this.cancelled = true; } };
+          flights.push(animation);
+          return animation;
+        };
+        await route("#/assets");
+        assert.equal(indicator.hidden, false);
+        assert.equal(indicator.style.top, "109px");
+        assert.match(flights[0].frames[0].transform, /36px/);
+        assert.match(flights[0].frames[1].transform, /scaleY/);
+        await route("#/worlds");
+        assert.equal(flights[0].cancelled, true);
+        assert.match(flights[1].frames[0].transform, /-22px/);
+        flights[0].onfinish();
+        assert.equal(indicator.hidden, false);
+        flights[1].onfinish();
+        assert.equal(indicator.hidden, true);
+        const originalMatch = window.matchMedia;
+        try {
+          window.matchMedia = () => ({ matches: true });
+          await route("#/assets");
+          assert.equal(flights.length, 2);
+          assert.equal(indicator.hidden, true);
+        } finally {
+          window.matchMedia = originalMatch;
+        }
+        await renderFrame("macos");
+        assert.equal(document.querySelector(".rail-indicator"), indicator);
+        await route("#/worlds");
+        assert.equal(flights.length, 3, "macOS reuses the moving selection indicator");
+        flights[2].onfinish();
+        assert.equal(indicator.hidden, true);
+        assert.equal(document.querySelector(".browser-window-controls"), null);
+        assert.equal(document.querySelector(".desktop-titlebar .search"), search);
+      } finally {
+        await renderFrame(undefined);
+      }
+      assert.equal(document.querySelector(".desktop-titlebar"), null);
+      assert.ok(document.querySelector(".rail-head .sidebar-search"));
+    });
     await t.test(
       "import guidance follows the selected method and logout explains its deletion scope",
       async () => {
@@ -1272,8 +1344,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           await delay();
         });
         await wait(() => document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
-        assert.ok(!button("新しい商品を取り込む", document.querySelector("main")));
-        assert.ok(!button("すべて再取得", document.querySelector("main")));
+        assert.ok(button("新しい商品を取り込む", document.querySelector("main"))?.disabled);
+        assert.ok(button("すべて再取得", document.querySelector("main"))?.disabled);
       },
     );
     await t.test("genre move menu pins a product and can be undone from the notice", async () => {

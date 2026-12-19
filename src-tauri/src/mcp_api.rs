@@ -35,6 +35,19 @@ const MAX_LISTED_ARCHIVES: usize = 8;
 /// 1 回の `import_to_unity` で指定できる zip 内パッケージ数の上限。
 const MAX_IMPORT_ENTRIES: usize = 20;
 pub(crate) const BODY_LIMIT: usize = 4096;
+const WRONG_TOKEN_ERROR: &str =
+    "接続用のコードが違います。VRCLibMan の「設定 → AI エージェント」を確かめてください";
+const DISABLED_ERROR: &str = "VRCLibMan の設定で「AI エージェント連携」をオンにしてください";
+
+use crate::{format_product_text, product_name};
+
+fn static_product_text(
+    slot: &'static std::sync::OnceLock<String>,
+    template: &'static str,
+) -> &'static str {
+    slot.get_or_init(|| format_product_text(template, product_name()).into_owned())
+        .as_str()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -355,10 +368,8 @@ pub(crate) fn gate(
         .map(str::trim)
         .unwrap_or("");
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
-        return Err((
-            401,
-            "接続用のコードが違います。VRCLibMan の「設定 → AI エージェント」を確かめてください",
-        ));
+        static MESSAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return Err((401, static_product_text(&MESSAGE, WRONG_TOKEN_ERROR)));
     }
     let path = path.split('?').next().unwrap_or("");
     route(path).ok_or((
@@ -380,10 +391,8 @@ pub(crate) fn hello_gate(
         return Err((405, "この操作には対応していません"));
     }
     if !enabled {
-        return Err((
-            403,
-            "VRCLibMan の設定で「AI エージェント連携」をオンにしてください",
-        ));
+        static MESSAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return Err((403, static_product_text(&MESSAGE, DISABLED_ERROR)));
     }
     Ok(())
 }
@@ -598,6 +607,15 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Result<Reply, String> {
+    handle_for_product(connection, route, body, product_name())
+}
+
+fn handle_for_product(
+    connection: &Connection,
+    route: Route,
+    body: &str,
+    product: &str,
+) -> Result<Reply, String> {
     let perms = permissions(connection)?;
     let adult_ok = perms.include_adult;
     let body = if body.trim().is_empty() { "{}" } else { body };
@@ -613,10 +631,11 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }))),
         Route::UnityProject => {
             if !perms.allow_unity_project {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「Unity プロジェクト情報の閲覧」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Some(project) = serde_json::from_str::<UnityProjectBody>(body)
                 .ok()
@@ -632,15 +651,16 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::DownloadFile => {
             if !perms.download.is_allowed() {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「BOOTH からのダウンロード」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Ok(body) = serde_json::from_str::<DownloadBody>(body) else {
                 return Ok(Reply::error(400, "ダウンロードの指定を読めません"));
             };
-            plan_download(connection, body)
+            plan_download(connection, body, product)
         }
         Route::CancelUnityImport => {
             let Ok(id) = serde_json::from_str::<String>(body) else {
@@ -653,10 +673,11 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::ImportToUnity => {
             if !perms.allow_unity_import {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「Unity へのインポート」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Ok(body) = serde_json::from_str::<ImportToUnityBody>(body) else {
                 return Ok(Reply::error(400, "インポートの指定を読めません"));
@@ -665,10 +686,11 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::Search => {
             if !perms.allow_library {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Ok(body) = serde_json::from_str::<SearchBody>(body) else {
                 return Ok(Reply::error(400, "検索の指定を読めません"));
@@ -677,13 +699,15 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::Avatars => {
             if !perms.allow_library {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let snapshot = visible_snapshot(connection, adult_ok)?;
-            let avatars: Vec<Value> = view::panel_avatars(&snapshot)
+            let avatars: Vec<Value> = view::panel_library(&snapshot)
+                .avatars
                 .into_iter()
                 .map(|avatar| {
                     let record = snapshot.avatars.iter().find(|row| row.id == avatar.id);
@@ -695,7 +719,7 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
                         "id": avatar.id,
                         "name": avatar.display_name,
                         "aliases": record.map(|row| row.aliases.clone()).unwrap_or_default(),
-                        "owned": record.is_some_and(|row| row.owned),
+                        "owned": avatar.owned,
                         "baseBody": base,
                         "itemCount": avatar.item_count,
                     })
@@ -705,10 +729,11 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::AvatarAssets => {
             if !perms.allow_library {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Ok(body) = serde_json::from_str::<AvatarBody>(body) else {
                 return Ok(Reply::error(400, "アバターの指定を読めません"));
@@ -766,10 +791,11 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
         }
         Route::ProductFiles => {
             if !perms.allow_files {
-                return Ok(Reply::error(
-                    403,
+                let message = format_product_text(
                     "VRCLibMan の設定で「手元ファイル・パスの閲覧」がオフです",
-                ));
+                    product,
+                );
+                return Ok(Reply::error(403, &message));
             }
             let Some(id) = serde_json::from_str::<FilesBody>(body)
                 .ok()
@@ -817,7 +843,11 @@ pub(crate) fn product_files(
 }
 
 /// 頼まれた 1 ファイルを、ライブラリのファイル行から 1 つに決める。R-18 と除外した商品は、設定によらず受けない。
-fn plan_download(connection: &Connection, body: DownloadBody) -> Result<Reply, String> {
+fn plan_download(
+    connection: &Connection,
+    body: DownloadBody,
+    product: &str,
+) -> Result<Reply, String> {
     let id = body.booth_id.trim().to_string();
     if !valid_id(&id) {
         return Ok(Reply::error(400, "商品IDを読めません"));
@@ -828,10 +858,11 @@ fn plan_download(connection: &Connection, body: DownloadBody) -> Result<Reply, S
         return Ok(Reply::error(404, "この商品はライブラリにありません"));
     }
     if facts.adult.contains(id.as_str()) {
-        return Ok(Reply::error(
-            403,
+        let message = format_product_text(
             "年齢制限のある商品は、AI エージェントからはダウンロードできません。VRCLibMan の画面から取得してください",
-        ));
+            product,
+        );
+        return Ok(Reply::error(403, &message));
     }
     let filename = body.filename.trim();
     let wanted = body.variation.as_deref().map(str::trim);
@@ -1234,6 +1265,16 @@ pub(crate) fn unity_project_reply(
     contents: &crate::unity_index_store::ProjectContents,
     missing: &[String],
 ) -> Result<Value, String> {
+    unity_project_reply_for_product(connection, project, contents, missing, product_name())
+}
+
+fn unity_project_reply_for_product(
+    connection: &Connection,
+    project: &crate::unity_projects::UnityProject,
+    contents: &crate::unity_index_store::ProjectContents,
+    missing: &[String],
+    product: &str,
+) -> Result<Value, String> {
     use crate::unity_index::Verdict;
     let adult_ok = include_adult(connection)?;
     let snapshot = visible_snapshot(connection, adult_ok)?;
@@ -1277,12 +1318,20 @@ pub(crate) fn unity_project_reply(
     match contents.scanned_at {
         None => {
             value["note"] = json!(
-                "このプロジェクトはまだ調べていません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べます。調べるまでは、入っていないとは言えません。"
+                format_product_text(
+                    "このプロジェクトはまだ調べていません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べます。調べるまでは、入っていないとは言えません。",
+                    product,
+                )
+                .as_ref()
             )
         }
         Some(_) if contents.stale => {
             value["note"] = json!(
-                "前に調べたあとにライブラリかプロジェクトが変わったので、入っている商品は返していません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べ直します。"
+                format_product_text(
+                    "前に調べたあとにライブラリかプロジェクトが変わったので、入っている商品は返していません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べ直します。",
+                    product,
+                )
+                .as_ref()
             )
         }
         Some(_) if !contents.complete => {
@@ -2268,5 +2317,149 @@ mod tests {
             .0,
             404
         );
+    }
+
+    #[test]
+    fn libmanor_branding_updates_user_messages_and_keeps_protocol_constants() {
+        use crate::unity_index_store::ProjectContents;
+        assert_eq!(PROOF_LABEL, b"vrclibman-mcp-server-proof-v1");
+        assert_eq!(TOKEN_FILE, "mcp-token");
+
+        let legacy_wrong = format_product_text(WRONG_TOKEN_ERROR, "VRCLibMan");
+        assert!(matches!(legacy_wrong, std::borrow::Cow::Borrowed(_)));
+        assert!(legacy_wrong.contains("VRCLibMan") && !legacy_wrong.contains("LibManor"));
+        let libmanor_wrong = format_product_text(WRONG_TOKEN_ERROR, "LibManor");
+        assert!(libmanor_wrong.contains("LibManor") && !libmanor_wrong.contains("VRCLibMan"));
+        let libmanor_off = format_product_text(DISABLED_ERROR, "LibManor");
+        assert!(libmanor_off.contains("LibManor") && !libmanor_off.contains("VRCLibMan"));
+        let preview_off = format_product_text(DISABLED_ERROR, "LibManor Preview");
+        assert!(preview_off.contains("LibManor Preview") && !preview_off.contains("VRCLibMan"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_library, _outside, mut connection) = library();
+        let all_off = McpPermissions {
+            allow_library: false,
+            allow_files: false,
+            allow_unity_project: false,
+            download: DownloadPermission::Off,
+            allow_unity_import: false,
+            include_adult: false,
+        };
+        save(&mut connection, dir.path(), true, &all_off).unwrap();
+        for (route, body) in [
+            (Route::Search, r#"{"query":"パーカー"}"#),
+            (Route::Avatars, ""),
+            (Route::AvatarAssets, r#"{"avatar":"x"}"#),
+            (Route::ProductFiles, r#"{"boothId":"4242"}"#),
+            (Route::UnityProject, r#"{"project":"Plum"}"#),
+            (
+                Route::DownloadFile,
+                r#"{"boothId":"4242","filename":"missing.zip"}"#,
+            ),
+            (
+                Route::ImportToUnity,
+                r#"{"boothId":"4242","filename":"pack.unitypackage"}"#,
+            ),
+        ] {
+            let (status, libmanor) =
+                json_of(handle_for_product(&connection, route, body, "LibManor").unwrap());
+            assert_eq!(status, 403);
+            let msg = libmanor["error"].as_str().unwrap();
+            assert!(
+                msg.contains("LibManor") && !msg.contains("VRCLibMan"),
+                "{msg}"
+            );
+
+            let (status, legacy) =
+                json_of(handle_for_product(&connection, route, body, "VRCLibMan").unwrap());
+            assert_eq!(status, 403);
+            let msg = legacy["error"].as_str().unwrap();
+            assert!(
+                msg.contains("VRCLibMan") && !msg.contains("LibManor"),
+                "{msg}"
+            );
+        }
+
+        let dl_on = McpPermissions {
+            download: DownloadPermission::Ask,
+            include_adult: true,
+            ..McpPermissions::default()
+        };
+        save(&mut connection, dir.path(), true, &dl_on).unwrap();
+        connection
+            .execute(
+                "INSERT INTO product_files (booth_id, filename) VALUES ('5353', 'adult.zip')",
+                [],
+            )
+            .unwrap();
+        let (status, adult_err) = json_of(
+            handle_for_product(
+                &connection,
+                Route::DownloadFile,
+                r#"{"boothId":"5353","filename":"adult.zip"}"#,
+                "LibManor",
+            )
+            .unwrap(),
+        );
+        assert_eq!(status, 403);
+        let msg = adult_err["error"].as_str().unwrap();
+        assert!(
+            msg.contains("LibManor") && !msg.contains("VRCLibMan"),
+            "{msg}"
+        );
+
+        let project = crate::unity_projects::UnityProject {
+            id: "0".repeat(16),
+            name: "Plum".into(),
+            path: "D:\\SecretProjects\\Plum".into(),
+            state: "ok",
+            version: "2022.3.22f1".into(),
+            kind: "avatar",
+            packages: vec![],
+            source: "alcom",
+            hidden: false,
+            running: "closed",
+            editor_available: true,
+            avatars: vec![],
+            modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
+            bridge_needs_repair: false,
+        };
+        for contents in [
+            ProjectContents {
+                scanned_at: None,
+                complete: false,
+                stale: false,
+                products: vec![],
+            },
+            ProjectContents {
+                scanned_at: Some(1),
+                complete: true,
+                stale: true,
+                products: vec![],
+            },
+        ] {
+            let libmanor =
+                unity_project_reply_for_product(&connection, &project, &contents, &[], "LibManor")
+                    .unwrap();
+            let note = libmanor["note"].as_str().unwrap();
+            assert!(
+                note.contains("LibManor") && !note.contains("VRCLibMan"),
+                "{note}"
+            );
+
+            let legacy =
+                unity_project_reply_for_product(&connection, &project, &contents, &[], "VRCLibMan")
+                    .unwrap();
+            let note = legacy["note"].as_str().unwrap();
+            assert!(
+                note.contains("VRCLibMan") && !note.contains("LibManor"),
+                "{note}"
+            );
+        }
     }
 }

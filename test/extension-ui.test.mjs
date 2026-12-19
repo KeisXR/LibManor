@@ -152,7 +152,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
             window.sent.push(message);
             if(message.type==='connection')return {hasToken:true,status:window.online?200:null};
             if(message.type==='product-status')return {products:message.ids.map(id=>({boothId:id,registered:true,owned:true,localRecorded:false,filesKnown:true,savedFiles:[],avatars:pageAvatars[id]||[]}))};
-            if(message.type==='library-avatars')return {avatars:[{id:'lime',displayName:'ライム',thumbnailId:'100001',itemCount:3},{id:'plum',displayName:'プラム',thumbnailId:null,itemCount:36},{id:'manuka',displayName:'マヌカ',thumbnailId:null,itemCount:35}],assetCount:40,worldCount:2};
+            if(message.type==='library-avatars')return {avatars:[{id:'lime',displayName:'ライム',owned:false,thumbnailId:null,itemCount:3},{id:'plum',displayName:'プラム',owned:true,thumbnailId:null,itemCount:36},{id:'manuka',displayName:'マヌカ',owned:true,thumbnailId:null,itemCount:35}],compatibleAssetIds:['200002','200035'],assetCount:40,worldCount:2};
             if(message.type==='library-items'){
               if(message.kind)return {sections:[{key:'outfit',label:'衣装',items:items('すべての衣装',40)}]};
               return {sections:[{key:'avatar',label:'アバター本体',items:items(message.avatar+'の本体',1)},{key:'outfit',label:'衣装',items:items(message.avatar+'の衣装',35,{viaBaseBody:message.avatar==='plum'})}]};
@@ -206,6 +206,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     await press("document.querySelector('.more')");
     await wait(`${rows}===36`);
     // Thumbnails come from the app with the pairing code, one request per saved image.
+    await evaluate("document.querySelector('.tile .thumb').scrollIntoView({block:'center'})");
     await wait("document.querySelector('.tile .thumb img')?.src.startsWith('blob:')");
     assert.ok(await evaluate("window.fetched.length>0&&window.fetched.every(row=>row.url==='http://127.0.0.1:17321/library/thumb'&&row.auth==='Bearer ABCD-2345'&&row.credentials==='omit')"));
     assert.equal(await evaluate("window.fetched.some(row=>row.body==='{\"id\":\"200001\"}')"),true);
@@ -233,11 +234,11 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     assert.match(await evaluate("document.querySelector('.genre[open]:nth-of-type(2) .tile').textContent"),/共通素体/);
     assert.equal(await evaluate("window.saved.at(-1).panelScope"),'avatar:lime','following a page is not saved as the user\'s choice');
     // The filter narrows by name and shop, and clears when switching avatars.
-    await evaluate("(() => {const input=document.querySelector('.lib input');input.value='衣装 35';input.dispatchEvent(new Event('input'));})()");
+    await evaluate("(() => {const input=document.querySelector('.lib input[type=search]');input.value='衣装 35';input.dispatchEvent(new Event('input'));})()");
     await wait(`${rows}===1`);
     await press(`${scopes}.find(b=>b.textContent.includes('ライム'))`);
     await wait(`${pressed}==='ライム'`);
-    assert.equal(await evaluate("document.querySelector('.lib input').value"),'','switching avatar clears stale filter text');
+    assert.equal(await evaluate("document.querySelector('.lib input[type=search]').value"),'','switching avatar clears stale filter text');
     // Return to プラム before checking opt-out behavior.
     await press(`${scopes}.find(b=>b.textContent.includes('プラム'))`);
     await wait(`${pressed}==='プラム'`);
@@ -253,6 +254,20 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     await wait("document.querySelector('.genre summary')?.textContent==='衣装40'");
     assert.equal(await evaluate(rows),0);
     await press("document.querySelector('.genre summary')");
+    await wait(`${rows}===30`);
+    await press("document.querySelector('#owned-avatars-only')");
+    assert.deepEqual(await evaluate(`${scopes}.map(b=>b.title)`),['プラム','マヌカ','すべて','ワールド']);
+    assert.deepEqual(await evaluate("window.saved.at(-1)"),{panelOwnedOnly:true});
+    assert.equal(await evaluate(rows),30);
+    await press("document.querySelector('#compatible-assets-only')");
+    await wait(`${rows}===2`);
+    assert.deepEqual(await evaluate("window.saved.at(-1)"),{panelCompatibleOnly:true});
+    assert.equal(await evaluate("document.querySelector('.genre summary').textContent"),'衣装2');
+    // Merely checking the connection on focus must not postpone refreshing ownership information.
+    await evaluate("window.sent=[];sidePanelUnderTest.library.state.lastRefreshAt=Date.now()-61000;window.dispatchEvent(new Event('focus'))");
+    await wait("window.sent.some(m=>m.type==='library-items'&&m.kind==='asset')");
+    assert.equal(await evaluate(rows),2);
+    await press("document.querySelector('#compatible-assets-only')");
     await wait(`${rows}===30`);
     // Away from BOOTH there is no item card, a compact open-library bar is shown, the library stays, and a product opens in a new tab.
     await evaluate("window.currentTab={id:2,windowId:1,status:'complete',active:true};window.listeners.activated[0]({tabId:2,windowId:1})");
@@ -274,9 +289,19 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     assert.equal(await evaluate("document.querySelectorAll('.tile').length"),0);
     assert.equal(await evaluate("document.querySelector('.rail').hidden"),true);
     // Opened again later away from BOOTH (no page to follow), the panel starts from the saved choice.
-    await openSidePanel({panelScope:'kind:world'},{id:2,windowId:1,status:'complete',active:true});
+    await openSidePanel({panelScope:'kind:world',panelOwnedOnly:true,panelCompatibleOnly:true},{id:2,windowId:1,status:'complete',active:true});
     await wait(`${pressed}==='ワールド'`);
+    assert.equal(await evaluate("document.querySelector('#owned-avatars-only').checked"),true);
+    assert.equal(await evaluate("document.querySelector('#compatible-assets-only').checked"),true);
+    assert.equal(await evaluate("document.querySelector('#compatible-assets-only').closest('.lib-filter').hidden"),true);
+    assert.deepEqual(await evaluate(`${scopes}.map(b=>b.title)`),['プラム','マヌカ','すべて','ワールド']);
     assert.ok(await evaluate("window.sent.some(m=>m.type==='library-items'&&m.kind==='world')"));
+    // Back on the asset list in a narrow panel, both saved filters are still effective.
+    await page('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:false});
+    await press(`${scopes}.find(b=>b.title==='すべて')`);
+    await wait(`${rows}===2`);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.lib-filter .num')].map(n=>n.textContent)"),['2 体','2 件']);
+    assert.ok(await evaluate("[...document.querySelectorAll('.lib-filter')].every(n=>n.scrollWidth<=n.clientWidth&&n.getBoundingClientRect().right<=innerWidth)"));
   }finally{
     socket?.close();chrome.kill();await vite.close();await pause(200);await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }

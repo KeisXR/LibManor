@@ -108,15 +108,10 @@ pub async fn project_sync_close_window(view: tauri::Webview, app: AppHandle) -> 
 
 /// トレイのヒント。
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub(crate) fn tray_tooltip(label: Option<&str>) -> String {
+pub(crate) fn tray_tooltip(product: &str, label: Option<&str>) -> String {
     match label {
-        Some(label) if !label.is_empty() => {
-            format!(
-                "{}（プロジェクト同期：{label}）",
-                crate::presence::TRAY_TOOLTIP
-            )
-        }
-        _ => crate::presence::TRAY_TOOLTIP.to_string(),
+        Some(label) if !label.is_empty() => format!("{product}（プロジェクト同期：{label}）"),
+        _ => product.to_string(),
     }
 }
 
@@ -145,7 +140,10 @@ pub(crate) fn spawn_tray_loop(
                     .try_state::<ProjectSyncState>()
                     .is_some_and(|state| state.has_active_foreground_progress());
                 if !foreground_busy && let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
-                    let _ = tray.set_tooltip(Some(tray_tooltip(Some(&label))));
+                    let _ = tray.set_tooltip(Some(tray_tooltip(
+                        crate::presence::product_name(&app),
+                        Some(&label),
+                    )));
                 }
                 match stopped.recv_timeout(TRAY_EVERY) {
                     Err(RecvTimeoutError::Timeout) => {}
@@ -153,7 +151,10 @@ pub(crate) fn spawn_tray_loop(
                 }
             }
             if let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
-                let _ = tray.set_tooltip(Some(tray_tooltip(None)));
+                let _ = tray.set_tooltip(Some(tray_tooltip(
+                    crate::presence::product_name(&app),
+                    None,
+                )));
             }
         })
         .ok()?;
@@ -246,10 +247,10 @@ mod tests {
     #[test]
     fn the_tray_tooltip_adds_the_summary_and_restores_the_plain_one() {
         assert_eq!(
-            tray_tooltip(Some("同期済み 1 件")),
+            tray_tooltip("VRCLibMan", Some("同期済み 1 件")),
             "VRCLibMan（プロジェクト同期：同期済み 1 件）"
         );
-        assert_eq!(tray_tooltip(Some("")), "VRCLibMan");
-        assert_eq!(tray_tooltip(None), "VRCLibMan");
+        assert_eq!(tray_tooltip("VRCLibMan", Some("")), "VRCLibMan");
+        assert_eq!(tray_tooltip("LibManor", None), "LibManor");
     }
 }

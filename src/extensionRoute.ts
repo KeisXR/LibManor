@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { api, isTauri } from "./api";
+import { api, isTauri, listenExtensionUnityOpen } from "./api";
 
 /**
  * 拡張・Unity 連携の「アプリで開く」で届く行き先。Rust が登録済みの商品またはプロジェクトから組み立てるが、
@@ -51,6 +51,40 @@ export function useExtensionRoute(onRepeat?: () => void): void {
         if (alive) stop = unlisten;
         else unlisten();
       });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+}
+
+/**
+ * 起動した直後と、拡張のサイドパネルから「Unityで開く」を頼まれたときに、
+ * 対象ファイルを 1 回だけ消費して本体の UnityOpenDialog を開く。
+ */
+export function useExtensionUnityOpen(
+  openInUnity: (target: { path: string; boothId: string }) => Promise<void>,
+): void {
+  const openRef = useRef(openInUnity);
+  openRef.current = openInUnity;
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let stop = () => undefined as void;
+    const take = () => {
+      api.takeExtensionUnityOpen().then(
+        (target) => {
+          if (!alive || !target || !target.path || !target.boothId) return;
+          void openRef.current(target);
+        },
+        () => undefined,
+      );
+    };
+    take();
+    void listenExtensionUnityOpen(take).then((unlisten) => {
+      if (alive) stop = unlisten;
+      else unlisten();
+    });
     return () => {
       alive = false;
       stop();

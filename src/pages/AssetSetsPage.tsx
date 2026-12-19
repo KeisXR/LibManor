@@ -9,6 +9,7 @@ import { toolRelation } from "../components/AvatarSetReview";
 import { useUnityOpen } from "../components/UnityOpenDialog";
 import { jumpToAppLocation } from "../appSearchJump";
 import { confirmAction } from "../confirm";
+import { productName, unityProductName } from "../desktopProduct";
 import { popoverOpensUp } from "../popoverPlacement";
 import { openProductByBoothId } from "../productNavigation";
 import { matchesSearch } from "../searchUtils";
@@ -717,8 +718,8 @@ function AssetSetsListView({
           <aside className="as-section avatar-set-guide" aria-label="Unity から作成する手順">
             <h2 className="as-section-title">開いている Unity から連携して作成する</h2>
             <ol>
-              <li>設定で「Unity の中から使う」をオンにし、プロジェクトに VRCLibMan のエディタ拡張を追加します。</li>
-              <li>Unity の Hierarchy でアバターを右クリックし、<strong>VRCLibMan → このアバターからマイセットを作る…</strong> を選びます。</li>
+              <li>設定で「Unity の中から使う」をオンにし、プロジェクトに {productName} のエディタ拡張を追加します。</li>
+              <li>Unity の Hierarchy でアバターを右クリックし、<strong>{unityProductName()} → このアバターからマイセットを作る…</strong> を選びます。</li>
               <li>ここに開く確認画面で対象アバターと商品を確認し、作成ボタンを押します。</li>
             </ol>
             <div className="avatar-set-actions">

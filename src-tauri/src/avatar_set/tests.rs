@@ -46,6 +46,18 @@ fn begin(inbox: &Inbox) -> (String, Input) {
 }
 
 #[test]
+fn unsaved_review_blocks_bridge_exit() {
+    let inbox = Inbox::default();
+    let (id, input) = begin(&inbox);
+    assert!(inbox.has_pending_work());
+    inbox.publish(id.clone(), input, evidence()).unwrap();
+    assert_eq!(inbox.pending().unwrap().len(), 1);
+    crate::migration_bridge::assert_pending_blocks_migration(inbox, |inbox| {
+        inbox.dismiss(&id).unwrap()
+    });
+}
+
+#[test]
 fn optional_observation_size_keeps_older_extensions_compatible() {
     let mut msg = opening();
     assert_eq!(parse(msg.clone()).refs[0].asset_bytes, 0);

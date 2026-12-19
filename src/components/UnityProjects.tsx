@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onUnityIndexChanged, onUnityProjectsChanged } from "../api";
 import { useShell } from "../App";
 import { confirmAction } from "../confirm";
+import { productName, unityProductName } from "../desktopProduct";
 import type { UnityProject, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { canOpenProject, linkableProjects, markProjectId, projectDetailHref, projectStateNote } from "../unityProjects";
@@ -195,7 +196,7 @@ export async function repairUnityBridge(
 ) {
   if (!project.bridgeNeedsRepair || project.state !== "ok") return;
   const confirmed = await confirmAction(
-    `「${project.name}」の Packages/manifest.json で、VRCLibMan の Unity エディタ拡張の参照先だけをこの PC の同梱版に変更します。\n\n` +
+    `「${project.name}」の Packages/manifest.json で、${productName} の Unity エディタ拡張の参照先だけをこの PC の同梱版に変更します。\n\n` +
       "「Unity の中から使う」をオンにします。このプロジェクトを別の PC で使うときは、そちらでも参照先の再設定が必要です。\n\n参照を修復しますか？",
   );
   if (!confirmed) return;
@@ -237,7 +238,7 @@ export function UnityBridgePrompt({
     if (
       !repair &&
       !(await confirmAction(
-        `「${target.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+        `「${target.name}」の Packages/manifest.json に ${productName} の Unity エディタ拡張を追加します。続けますか？`,
       ))
     ) {
       return;
@@ -250,7 +251,7 @@ export function UnityBridgePrompt({
       }
       const next = await api.installUnityBridgeToProject(target.id);
       onInstalled(next);
-      notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
+      notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > ${unityProductName()}」が使えます`);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -261,7 +262,7 @@ export function UnityBridgePrompt({
   const installAll = async () => {
     if (
       !(await confirmAction(
-        `未導入の ${projects.length} 件のプロジェクトの Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+        `未導入の ${projects.length} 件のプロジェクトの Packages/manifest.json に ${productName} の Unity エディタ拡張を追加します。続けますか？`,
       ))
     ) {
       return;
@@ -292,12 +293,12 @@ export function UnityBridgePrompt({
     : scope === "list" ? `「${target.name}」に追加` : "このプロジェクトに追加";
   const busyLabel = repair ? "修復しています…" : "追加しています…";
   const text = repair
-    ? "このプロジェクトは、別の環境の Unity エディタ拡張を参照しています。この PC の VRCLibMan に合わせて参照先を変更できます。"
+    ? `このプロジェクトは、別の環境の Unity エディタ拡張を参照しています。この PC の ${productName} に合わせて参照先を変更できます。`
     : scope === "project"
-      ? "このプロジェクトには VRCLibMan の Unity エディタ拡張が入っていません。追加すると、Unity の中からアセットの確認・取り込みや、サムネイルの撮影・自動取得ができます。"
+      ? `このプロジェクトには ${productName} の Unity エディタ拡張が入っていません。追加すると、Unity の中からアセットの確認・取り込みや、サムネイルの撮影・自動取得ができます。`
       : installedCount > 0
         ? `まだ Unity エディタ拡張が入っていないプロジェクトが ${projects.length} 件あります。1 件ずつ選んで追加するか、まとめてすべてに追加できます。`
-        : "VRCLibMan の Unity エディタ拡張を追加すると、Unity の中からアセットの取り込みや、シーンのサムネイル撮影・アップロード時の自動取得ができます。";
+        : `${productName} の Unity エディタ拡張を追加すると、Unity の中からアセットの取り込みや、シーンのサムネイル撮影・アップロード時の自動取得ができます。`;
 
   return (
     <div className="project-bridge-banner" role="region" aria-label={repair ? "Unity 拡張の参照切れ" : "Unity エディタ拡張の導入案内"}>

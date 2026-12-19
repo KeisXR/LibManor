@@ -83,7 +83,7 @@
   --space-6: 32px;
 
   /* レイアウト */
-  --sidebar-width: 212px;
+  --sidebar-width: 212px; /* 開閉中も切り替え先の幅を保持 */
   --sidebar-collapsed-width: 60px;
   --content-max: 1120px;
 
@@ -155,8 +155,8 @@
 }
 
 /* 確認レベルの選択枠と、目盛りを結ぶ直線 */
-.confirmation-thumb { border-color: var(--line-accent); }
-.confirmation-scale:has(input:focus-visible) .confirmation-thumb {
+.confirmation-thumb { stroke: var(--line-accent); }
+.confirmation-scale:has(input:focus-visible) button[aria-pressed="true"] .confirmation-shield {
   outline: 2px solid var(--line-accent); outline-offset: 3px;
 }
 .confirmation-scale button:focus-visible { outline: 2px solid var(--line-accent); }
@@ -212,3 +212,27 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .files-baseline > span { min-width: 0; }
 .files-list .row-actions { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
 .files-list .row-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+:root[data-product="libmanor"] {
+  --sidebar: #f3f7fc;
+  --hover: #edf2f9;
+  --selected: rgba(53, 117, 212, 0.1);
+  --line-accent: #486fa9;
+  --line-selection: rgba(72, 111, 169, 0.55);
+  --titlebar-height: 48px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-product="libmanor"] {
+    --sidebar: #111722;
+    --hover: #222934;
+    --selected: rgba(107, 167, 255, 0.17);
+    --line-accent: #8ebafd;
+    --line-selection: rgba(142, 186, 253, 0.65);
+  }
+}
+:root[data-frame="macos"] {
+  --titlebar-height: 52px;
+}
+:root[data-frame="windows"] {
+  --rail-tint: 32%;
+}

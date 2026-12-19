@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, openExternal } from "../api";
-import { HOW_TO_USE_URL } from "../helpLinks";
+import { howToUseUrl } from "../helpLinks";
+import { productName } from "../desktopProduct";
 import { useShell } from "../App";
 import { AV_SCAN_PRIVACY, CONFIRMATION_LIMITS, ImportConfirmation } from "../components/ImportConfirmation";
 import { claimWindowsAvHint } from "../unityOpen";
@@ -77,13 +78,12 @@ export function SetupWizard({
   onRefresh: () => void;
   stats: LibraryStats | null;
 }) {
-  const { revision, notify, fail } = useShell();
+  const { notify, fail } = useShell();
   const [step, setStep] = useState<Step>("intro");
   const [backgroundChoice, setBackgroundChoice] = useState<"unset" | "on" | "off">("unset");
   const [loginChoice, setLoginChoice] = useState<"unset" | "on" | "off">("unset");
   const [importReady, setImportReady] = useState(false);
   const [message, setMessage] = useState("");
-  const [browserEnabled, setBrowserEnabled] = useState(false);
   const [storageFolder, setStorageFolder] = useState("");
   const [routeChoice, setRouteChoice] = useState<"unset" | "on" | "off">("unset");
   const [security, setSecurity] = useState<Settings | null>(null);
@@ -104,20 +104,6 @@ export function SetupWizard({
     // 起動直後の Enter／Space で確認なしにセットアップが終わってしまう。
     (titleRef.current ?? card).focus();
   }, [step]);
-
-  useEffect(() => {
-    let alive = true;
-    void api.integrationStatus().then(
-      (value) => {
-        if (!alive) return;
-        setBrowserEnabled(value.mode !== "extension");
-      },
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
-  }, [revision, step]);
 
   // ファイルの置き場所の手順に入ったら、保存済みのフォルダと自動整理を読む。
   useEffect(() => {
@@ -310,7 +296,7 @@ export function SetupWizard({
         </div>
         <h1 id={titleId} ref={titleRef} tabIndex={-1}>
           {step === "intro"
-            ? "VRCLibMan へようこそ"
+            ? `${productName} へようこそ`
             : step === "extension"
               ? "BOOTH の購入リストをどう取り込みますか？"
               : step === "storage"
@@ -345,17 +331,16 @@ export function SetupWizard({
           <p className="meta">まずは 1 の準備として、基本設定を {SETUP_STEPS.length} つ選びます。すべて設定画面からいつでも変えられます。</p>
           <div className="row-actions setup-actions">
             <button className="button primary" type="button" onClick={startSetup}>1 の準備へ進む</button>
-            <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
+            <button className="button secondary" type="button" onClick={() => void openExternal(howToUseUrl()).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
           </div>
           {message && <p className="note-strong error-text" role="alert">{message}</p>}
         </>}
         {step === "extension" && (
           <>
-            <p>手順 1 の購入リストを読み込む方法を選びます。迷ったらおすすめの内蔵ブラウザが手軽です。</p>
+            <p>購入リストの読み込みには、アプリの内蔵ブラウザや普段の Chrome / Edge を使えます。</p>
             <BoothImportSettings
               requireChoice
-              onChange={(mode) => {
-                setBrowserEnabled(mode !== "extension");
+              onChange={() => {
                 onRefresh();
               }}
               onFail={setMessage}
@@ -401,8 +386,7 @@ export function SetupWizard({
               </button>
             </div>
             <p className="meta">
-              自動整理をオンにすると、BOOTH から自分でダウンロードしたファイルだけを商品ごとのフォルダへ移します。
-              {browserEnabled ? "置いたままにすると、商品カードからのダウンロードは使えません。" : ""}
+              自動整理をオンにすると、BOOTH から自分でダウンロードしたファイルだけを商品ごとのフォルダへ移します。置いたままにすると、商品カードからのダウンロードは使えません。
             </p>
             <p className="meta">あとから「設定 → ライブラリ」で変更できます。</p>
             {message && <p className="note-strong error-text" role="alert">{message}</p>}

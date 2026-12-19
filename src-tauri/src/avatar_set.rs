@@ -23,7 +23,7 @@ const EXPIRED: &str = "確認の期限が切れたか、すでに処理されま
 const CHANGED: &str = "商品の照合結果が変わりました。もう一度候補を取得してください";
 const INVALID: &str = "アバターの参照情報が正しくありません";
 const ORDER: &str = "アバターの情報がそろっていません。Unity からもう一度お試しください";
-const BUSY: &str = "確認待ちのアバターが多すぎます。先に VRCLibMan で確認してください";
+const BUSY: &str = "確認待ちのアバターが多すぎます。先にアプリで確認してください";
 const TOO_BIG: &str = "アバターの参照が多すぎます。対象を確認してください";
 const LOCKED: &str = "マイセットの確認情報を読み取れません";
 type HttpError = (u16, String);
@@ -170,6 +170,13 @@ impl Session {
 pub(crate) struct Inbox(Mutex<Vec<Session>>);
 
 impl Inbox {
+    pub(crate) fn has_pending_work(&self) -> bool {
+        let Ok(sessions) = self.sessions() else {
+            return true;
+        };
+        sessions.iter().any(|s| !matches!(s.phase, Phase::Closed))
+    }
+
     fn sessions(&self) -> Result<MutexGuard<'_, Vec<Session>>, String> {
         let mut sessions = self.0.lock().map_err(|_| LOCKED.to_string())?;
         let now = Instant::now();
@@ -219,6 +226,9 @@ impl Inbox {
         let found = sessions.iter().position(|s| s.request == chunk.request_id);
         let index = match (found, project) {
             (None, Some(project)) if chunk.sequence == 0 => {
+                if crate::migration_bridge::running() {
+                    return Err((409, crate::migration_bridge::BUSY.into()));
+                }
                 if sessions
                     .iter()
                     .filter(|s| !matches!(s.phase, Phase::Closed))

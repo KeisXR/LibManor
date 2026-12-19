@@ -1242,7 +1242,7 @@ pub async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
         let c = state.db.lock().map_err(|_| "設定を読めません")?;
         // While a library walk reads BOOTH (pages, then public item JSON), the automatic check
         // waits for a later minute instead of adding a second stream of requests.
-        if crate::browser::library_walk_running() {
+        if crate::browser::library_walk_running() || state.extension_bridge.library_walk_running() {
             return status(&c);
         }
         let meta = load_meta(&c)?;
@@ -1274,14 +1274,30 @@ pub async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     if manual {
-        let use_browser = {
+        let (use_browser, has_targets) = {
             let c = state.db.lock().map_err(|_| "設定を読めません")?;
             let meta = load_meta(&c)?;
-            db::settings(&c)?.builtin_browser && target_rows(&c, &meta)?.iter().any(|r| r.enabled)
+            let has_targets = target_rows(&c, &meta)?.iter().any(|r| r.enabled);
+            (
+                db::settings(&c)?.builtin_browser && has_targets,
+                has_targets,
+            )
         };
         if use_browser {
             let walk = crate::browser::import_library(app.clone()).await?;
             let _ = app.emit("library-changed", ());
+            state.extension_bridge.notify_library_changed();
+            let _ = app.emit_to("main", "asset-updates-changed", ());
+            if walk.cancelled || !walk.notice.is_empty() {
+                if !walk.notice.is_empty() {
+                    return Err(walk.notice);
+                }
+                return Ok(());
+            }
+        } else if has_targets && state.extension_bridge.is_connected() {
+            let walk = crate::extension_bridge::import_library(app.clone(), false).await?;
+            let _ = app.emit("library-changed", ());
+            state.extension_bridge.notify_library_changed();
             let _ = app.emit_to("main", "asset-updates-changed", ());
             if walk.cancelled || !walk.notice.is_empty() {
                 if !walk.notice.is_empty() {

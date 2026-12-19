@@ -37,8 +37,8 @@ namespace VRCLibMan.Editor
             public bool ok = false;
         }
 
-        const string Menu = "GameObject/VRCLibMan/このアバターからマイセットを作る…";
-        const string Title = "VRCLibMan でマイセットを作成";
+        const string Menu = "GameObject/" + Bridge.ProductName + "/このアバターからマイセットを作る…";
+        const string Title = Bridge.ProductName + " でマイセットを作成";
         const string Route = "avatar-set";
         static AvatarSetTransfer running;
 
@@ -72,11 +72,11 @@ namespace VRCLibMan.Editor
             }
             if (!Bridge.HasToken())
             {
-                EditorUtility.DisplayDialog(Title, "VRCLibMan を起動し、設定の「Unity の中から使う」をオンにしてください。", "閉じる");
+                EditorUtility.DisplayDialog(Title, Bridge.ProductName + " を起動し、設定の「Unity の中から使う」をオンにしてください。", "閉じる");
                 return;
             }
             if (selected != root && !EditorUtility.DisplayDialog(Title,
-                "「" + ShortName(root.name) + "」のアセットを調べます。保存する商品は VRCLibMan で確認できます。", "調べる", "キャンセル")) return;
+                "「" + ShortName(root.name) + "」のアセットを調べます。保存する商品は " + Bridge.ProductName + " で確認できます。", "調べる", "キャンセル")) return;
             running = new AvatarSetTransfer(root);
             EditorApplication.update += running.Tick;
             EditorApplication.hierarchyChanged += running.Abort;
@@ -138,7 +138,7 @@ namespace VRCLibMan.Editor
                 var done = sending ? sent : collector.Current;
                 var count = sending ? total : collector.Total;
                 var progress = count == 0 ? "" : "  " + done + " / " + count;
-                var action = sending ? "VRCLibMan に確認画面を用意しています" : collector.Status;
+                var action = sending ? Bridge.ProductName + " に確認画面を用意しています" : collector.Status;
                 if (EditorUtility.DisplayCancelableProgressBar(Title + " ・ " + name, action + progress,
                     count == 0 ? 0 : (float)done / count)) Abort();
             }
@@ -215,7 +215,7 @@ namespace VRCLibMan.Editor
                     token.ThrowIfCancellationRequested();
                     started = true;
                     if (JsonUtility.FromJson<Reply>(post(Route, chunks[i]))?.ok != true)
-                        throw new BridgeException("VRCLibMan の応答を確認できません。アプリと拡張のバージョンを確かめてください。");
+                        throw new BridgeException(Bridge.ProductName + " の応答を確認できません。アプリと拡張のバージョンを確かめてください。");
                     token.ThrowIfCancellationRequested();
                 }
             }

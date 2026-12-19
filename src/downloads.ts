@@ -6,9 +6,12 @@ import { formatBytes } from "./media";
  * 判定の正本は Rust（`download_booth_file` も同じ条件で断る）。ここは、始めてから失敗させて
  * サイドバーに失敗を残す前に、設定へ案内するためだけに見る。
  */
-export function downloadBlocker(settings: Pick<Settings, "builtinBrowser" | "routeDownloads" | "libraryFolder">): string | null {
-  if (!settings.builtinBrowser) {
-    return "商品カードからのダウンロードには内蔵ブラウザを使います。設定の「BOOTH の読み込み方」で内蔵ブラウザを選んでください";
+export function downloadBlocker(
+  settings: Pick<Settings, "builtinBrowser" | "routeDownloads" | "libraryFolder">,
+  options?: { extensionConnected?: boolean },
+): string | null {
+  if (!settings.builtinBrowser && options?.extensionConnected === false) {
+    return "Chrome / Edge の拡張機能と接続されていません。ブラウザを起動した状態で、もう一度押してください";
   }
   if (!settings.libraryFolder.trim()) {
     return "ダウンロードするには、ライブラリのフォルダを選んで「ダウンロードを自動整理」をオンにしてください";
@@ -20,7 +23,7 @@ export function downloadBlocker(settings: Pick<Settings, "builtinBrowser" | "rou
 }
 
 /**
- * 内蔵ブラウザで受け取るファイルの一覧（サイドバーの「ダウンロード」）。
+ * 内蔵ブラウザまたは拡張機能で受け取るファイルの一覧（サイドバーの「ダウンロード」）。
  * Rust の `booth-file-download` と、画面から呼んだ結果の両方で更新する。決まりは docs/design/README.md#ダウンロード。
  */
 export type DownloadPhase = "starting" | "queued" | "receiving" | "moving" | "done" | "error";

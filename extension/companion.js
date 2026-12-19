@@ -47,5 +47,18 @@
   function isAsset(filename) {
     return /\.(unitypackage|zip|rar|7z|vrm|fbx|blend|obj|exr|hdr|mp4|mp3|wav|ogg|flac|m4a|aac|png|jpg|jpeg|webp|psd|clip)$/i.test(String(filename || ''));
   }
-  return { boothUrl, downloadId, choose, productById, chips, labels, avatarNames, saved, matches, isAsset };
+  function hasExplicitExtension(filename) {
+    const name = String(filename || '').trim();
+    if (!name || /^\d+$/.test(name)) return false;
+    const match = /\.([A-Za-z0-9]{1,16})$/.exec(name);
+    if (!match) return false;
+    return /[A-Za-z]/.test(match[1]);
+  }
+  function isAllowedDownloadName(filename) {
+    const name = String(filename || '').trim();
+    if (!name) return false;
+    if (hasExplicitExtension(name)) return isAsset(name);
+    return true;
+  }
+  return { boothUrl, downloadId, choose, productById, chips, labels, avatarNames, saved, matches, isAsset, hasExplicitExtension, isAllowedDownloadName };
 });

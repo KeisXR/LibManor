@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { assetUpdates, isTauri, openBoothLink } from "../api";
 import { useShell } from "../App";
 import { formatLogTime } from "../classificationLog";
+import { productName } from "../desktopProduct";
 import type { AssetUpdateFile, AssetUpdateRecord, AssetUpdateStatus } from "../types";
 import { errorText } from "../ui";
 import { SettingsLink } from "../components/SettingsLink";
@@ -60,7 +61,7 @@ export function AssetUpdateLogPage({ onAcknowledge }: { onAcknowledge: () => voi
   }
   return <section className="log-page">
     <div className="page-head"><div><h1>アセット更新記録</h1>
-      <p className="meta">VRCLibManが差分を見つけた日時を表示します。BOOTHでの公開日時とは異なります。</p></div></div>
+      <p className="meta">{productName}が差分を見つけた日時を表示します。BOOTHでの公開日時とは異なります。</p></div></div>
     {status?.running && <p role="status">アセットの更新を確認中… {status.progress ? `${status.progress.done} / ${status.progress.total} 件` : "確認の準備中です。"}</p>}
     {error && <div className="banner error" role="alert">{error} <button className="button secondary" type="button" onClick={() => setReload(n => n + 1)}>再読み込み</button></div>}
     {candidates.length > 0 && <details open id="asset-update-pending">

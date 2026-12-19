@@ -685,7 +685,7 @@ fn tray_progress_label(event: &ProjectSyncProgressEvent, active_count: usize) ->
 fn completion_copy(raw: &SyncProgress) -> (String, String) {
     let title = format_label(raw);
     let body = if raw.error.is_some() {
-        "VRCLibMan を開いて詳細を確認してください".to_string()
+        crate::display_text("VRCLibMan を開いて詳細を確認してください").into_owned()
     } else if raw.operation == "clone" {
         "クリックしてプロジェクト同期を開く".to_string()
     } else {
@@ -794,9 +794,10 @@ fn apply_tray<R: Runtime>(app: &AppHandle<R>, state: &ProjectSyncState, tray_syn
     match tray_sync {
         TraySync::Unchanged => {}
         TraySync::Active(progress) => {
-            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(Some(
-                &progress.tooltip_label,
-            ))));
+            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(
+                crate::presence::product_name(app),
+                Some(&progress.tooltip_label),
+            )));
             #[cfg(target_os = "macos")]
             let _ = tray.set_title(progress.macos_title.as_deref());
         }
@@ -807,7 +808,10 @@ fn apply_tray<R: Runtime>(app: &AppHandle<R>, state: &ProjectSyncState, tray_syn
                 let statuses = service.statuses();
                 service.tray(statuses.len()).label
             });
-            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(base.as_deref())));
+            let _ = tray.set_tooltip(Some(super::background::tray_tooltip(
+                crate::presence::product_name(app),
+                base.as_deref(),
+            )));
         }
     }
 }

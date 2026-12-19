@@ -1373,6 +1373,42 @@
     return libraryLastPageInfo(document, baseHref).lastPage;
   }
 
+  // 現在のページより先のページ送り（rel="next"、「次へ」リンク、現在ページより大きい page= リンク）があるか判定する。
+  function libraryHasMorePages(document, baseHref) {
+    if (!document || !document.querySelectorAll) return false;
+    let currentPage = 1;
+    try {
+      const raw = new URL(baseHref || "https://accounts.booth.pm/library").searchParams.get("page");
+      const parsed = raw === null ? 1 : Number(raw);
+      if (Number.isInteger(parsed) && parsed >= 1) currentPage = parsed;
+    } catch {
+      currentPage = 1;
+    }
+    for (const node of document.querySelectorAll('a[rel~="next"], link[rel~="next"]')) {
+      const href = clean(node.getAttribute && node.getAttribute("href"));
+      if (!href || href.startsWith("#") || /^javascript:/i.test(href)) continue;
+      if (node.getAttribute && node.getAttribute("aria-disabled") === "true") continue;
+      return true;
+    }
+    for (const link of document.querySelectorAll("a[href]")) {
+      const href = clean(link.getAttribute && link.getAttribute("href"));
+      if (!href || href.startsWith("#") || /^javascript:/i.test(href)) continue;
+      if (link.getAttribute && link.getAttribute("aria-disabled") === "true") continue;
+      try {
+        const url = new URL(href, baseHref || "https://accounts.booth.pm/library");
+        const page = Number(url.searchParams.get("page"));
+        if (Number.isInteger(page) && page > currentPage) return true;
+        const text = clean(link.textContent);
+        if (/^(次へ|次のページ|next)$/i.test(text) && (url.protocol === "https:" || url.protocol === "http:")) {
+          return true;
+        }
+      } catch {
+        // 壊れたリンクは次ページとして数えない。
+      }
+    }
+    return false;
+  }
+
   const UNAVAILABLE_TEXT = "公開終了（取得できず）";
 
   function noteIfUnpublished(product, htmlStatus, jsonStatus) {
@@ -1387,7 +1423,67 @@
     return product;
   }
 
-  function takeUntilKnown(products, knownIds) {
+  function downloadIdentityKey(download) {
+    if (!download || typeof download !== "object") return "";
+    const id = String(download.downloadableId ?? download.downloadable_id ?? "").trim();
+    if (id) return `id:${id}`;
+    const name = String(download.filename || "").trim();
+    if (name) return `name:${name}`;
+    return "";
+  }
+
+  function knownFileSetFor(knownFiles, id) {
+    if (!knownFiles) return null;
+    const raw = knownFiles instanceof Map
+      ? knownFiles.get(id)
+      : (Object.prototype.hasOwnProperty.call(knownFiles, id) ? knownFiles[id] : undefined);
+    if (!raw) return null;
+    if (raw instanceof Set) return raw;
+    if (Array.isArray(raw)) {
+      return new Set(raw.map((value) => String(value || "").trim()).filter(Boolean));
+    }
+    return null;
+  }
+
+  // 内蔵ブラウザ（library_walk::should_stop_on_known）と同じ判定:
+  // 既知商品であっても knownFiles に無い配布ファイルが 1 つでもあれば追加ファイルありとして取り込む。
+  function shouldStopOnKnown(product, knownIds, knownFiles = null) {
+    const id = product && product.boothId != null ? String(product.boothId).trim() : "";
+    if (!id) return false;
+    const inIds = knownIds
+      ? (knownIds instanceof Set ? knownIds.has(id) : Array.isArray(knownIds) && knownIds.includes(id))
+      : false;
+    const fileSet = knownFileSetFor(knownFiles, id);
+    if (!inIds && !fileSet) return false;
+    if (!fileSet) return true;
+    if (!Array.isArray(product.downloads)) return true;
+    for (const file of product.downloads) {
+      const key = downloadIdentityKey(file);
+      if (key && !fileSet.has(key)) return false;
+    }
+    return true;
+  }
+
+  // 内蔵ブラウザ（WalkMachine::accept）と同じ新着ページ判定:
+  // 既知商品に当たってもページ末尾まで確認し、既知の後ろに新規・追加ファイル付き商品が無かったときだけ打ち切る。
+  function filterNewPage(products, knownIds, knownFiles = null) {
+    if (!knownIds && !knownFiles) return { products: products || [], stopped: false };
+    const fresh = [];
+    let sawKnown = false;
+    let newAfterKnown = false;
+    for (const product of products || []) {
+      if (shouldStopOnKnown(product, knownIds, knownFiles)) {
+        sawKnown = true;
+        continue;
+      }
+      if (sawKnown) newAfterKnown = true;
+      fresh.push(product);
+    }
+    return { products: fresh, stopped: sawKnown && !newAfterKnown };
+  }
+
+  function takeUntilKnown(products, knownIds, knownFiles) {
+    if (knownFiles !== undefined) return filterNewPage(products, knownIds, knownFiles);
     if (!knownIds) return { products: products || [], stopped: false };
     const fresh = [];
     for (const product of products || []) {
@@ -1487,10 +1583,14 @@
     libraryPageUrl,
     libraryLastPage,
     libraryLastPageInfo,
+    libraryHasMorePages,
     dedupeProducts,
     mergeProduct,
     extractOrderDetail,
     isOrderDetailUrl,
+    downloadIdentityKey,
+    shouldStopOnKnown,
+    filterNewPage,
     takeUntilKnown,
     noteIfUnpublished,
     diagnose,

@@ -67,6 +67,7 @@ export function useDownloadBoard({
   refresh,
   openInUnity,
   defaultAccountId,
+  extensionConnected,
 }: {
   notify: (message: string, action?: NoticeAction, options?: NotifyOptions) => void;
   fail: (message: string) => void;
@@ -75,12 +76,15 @@ export function useDownloadBoard({
   refresh: () => void;
   openInUnity?: (target: UnityOpenTarget) => Promise<void>;
   defaultAccountId?: string | null;
+  extensionConnected?: boolean;
 }): DownloadsValue {
   const [board, setBoard] = useState<DownloadBoard>(EMPTY_DOWNLOADS);
   const boardRef = useRef(board);
   boardRef.current = board;
   const defaultAccountIdRef = useRef<string | null>(defaultAccountId ?? null);
   defaultAccountIdRef.current = defaultAccountId ?? null;
+  const extensionConnectedRef = useRef<boolean | undefined>(extensionConnected);
+  extensionConnectedRef.current = extensionConnected;
   const [vanished, setVanished] = useState<VanishedFile[]>([]);
   const vanishedRef = useRef(vanished);
   vanishedRef.current = vanished;
@@ -227,12 +231,14 @@ export function useDownloadBoard({
         .settings()
         .then(
           (settings) => {
-            const blocked = downloadBlocker(settings);
+            const extConnected = extensionConnectedRef.current;
+            const extensionBlocked = !settings.builtinBrowser && extConnected === false;
+            const blocked = downloadBlocker(settings, { extensionConnected: extConnected });
             if (!blocked) {
               receive(target, options);
               return;
             }
-            const section = settings.builtinBrowser ? "settings-library" : "settings-booth";
+            const section = extensionBlocked ? "settings-booth" : "settings-library";
             handlers.current.notify(blocked, { label: "設定を開く", run: () => openSettingsSection(section) }, { persist: true });
           },
           // 設定を読めないときは Rust の判定に任せる。

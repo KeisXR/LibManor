@@ -166,6 +166,13 @@ namespace VRCLibMan.Editor
             return JsonUtility.ToJson(instance);
         }
 
+        static bool HasMenu(Type type, string path)
+        {
+            return type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .SelectMany(m => m.GetCustomAttributesData())
+                .Any(a => a.AttributeType == typeof(MenuItem) && (string)a.ConstructorArguments[0].Value == path);
+        }
+
         static void AssertDisposableTestProject(bool requireFixtureFile)
         {
             var root = Directory.GetParent(Application.dataPath);
@@ -173,6 +180,10 @@ namespace VRCLibMan.Editor
             Check(Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") == "app.vrclibman.bridge.test",
                 "isolated test identifier");
             Check(!Bridge.HasToken(), "no token file in test identifier (never connect to real endpoint)");
+            var product = Environment.GetEnvironmentVariable("BRIDGE_TEST_PRODUCT") ?? "VRCLibMan";
+            Check(HasMenu(typeof(LibraryWindow), "Tools/" + product), "Tools menu: " + product);
+            Check(HasMenu(typeof(AvatarSetTransfer), "GameObject/" + product + "/このアバターからマイセットを作る…"),
+                "Hierarchy menu: " + product);
             Check(root != null && root.Name == "VRCLibManQueueCheck" &&
                 root.Parent != null && root.Parent.Name.StartsWith("vrclibman-bridge-"),
                 "disposable project path");
@@ -258,12 +269,44 @@ namespace VRCLibMan.Editor
             }
         }
 
+        static void CheckMigrationTokenPath()
+        {
+            var root = ProjectFile("MigrationData");
+            var old = Path.Combine(root, "app.vrclibman.desktop");
+            var next = Path.Combine(root, "app.libmanor.desktop");
+            Directory.CreateDirectory(old);
+            Directory.CreateDirectory(next);
+            var legacy = Path.Combine(old, "unity-token");
+            var current = Path.Combine(next, "unity-token");
+            File.WriteAllText(legacy, "fixture");
+            var preview = Directory.CreateDirectory(Path.Combine(root, "app.libmanor.preview")).FullName;
+            File.WriteAllText(Path.Combine(preview, "library.sqlite"), "fixture");
+            File.WriteAllText(Path.Combine(preview, "unity-token"), "preview");
+            Check(Bridge.TokenPath(root, null) == legacy, "empty destination does not select LibManor");
+            Check(Bridge.TokenPath(root, "app.libmanor.preview") == Path.Combine(preview, "unity-token"),
+                "preview credentials require an explicit preview profile");
+            File.WriteAllText(Path.Combine(next, "library.sqlite"), "fixture");
+            Check(Bridge.TokenPath(root, null) == current && !File.Exists(current),
+                "a disabled new integration cannot fall back to the old token");
+            File.WriteAllText(current, "fixture");
+            Check(Bridge.TokenPath(root, null) == current, "the migrated library wins");
+            File.Delete(Path.Combine(next, "library.sqlite"));
+            File.Delete(current);
+            File.WriteAllText(Path.Combine(next, ".libmanor-import-v1"), "fixture");
+            Check(Bridge.TokenPath(root, null) == current && !File.Exists(current),
+                "a migration receipt alone prevents fallback to legacy credentials");
+            Check(Bridge.TokenPath(root, "app.vrclibman.bridge.test") ==
+                Path.Combine(root, "app.vrclibman.bridge.test", "unity-token"), "explicit profile stays isolated");
+            Check(Bridge.TokenPath(root, "..") == null, "invalid profile cannot access a user token");
+        }
+
         public static void Run()
         {
             try
             {
                 ClearTestState();
                 AssertDisposableTestProject(true);
+                CheckMigrationTokenPath();
                 RunUnitChecks();
                 Log("Phase 0 unit checks passed: " + Checks);
                 AvatarSetTests.Run(Check);

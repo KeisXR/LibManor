@@ -25,6 +25,7 @@ import type {
   RegisterOwnedBodyResult,
   ExtensionLink,
   ExtensionPackage,
+  ExtensionUnityOpen,
   BrowserDiagnostic,
   BoothAccount,
   BoothAccountColor,
@@ -173,6 +174,61 @@ export const appUpdater = {
   check: (manual = true) => call<AppUpdateStatus>("check_app_update", { manual }),
   download: () => call<AppUpdateStatus>("download_app_update"),
   install: () => call<AppUpdateStatus>("install_app_update"),
+};
+
+export type LibrarySource = "legacy" | "preview";
+
+interface LibraryChoice {
+  source: LibrarySource;
+  bytes: number;
+  files: number;
+  error: string | null;
+}
+
+export interface LibraryMigrationStatus {
+  kind: "ready" | "blocked" | "diverged" | "complete";
+  message: string;
+  choices: LibraryChoice[];
+}
+
+export type LibmanorBridgePlatform = "windows" | "macos" | null;
+
+export const libraryMigration = {
+  status: (): Promise<LibraryMigrationStatus> =>
+    isTauri()
+      ? invoke<LibraryMigrationStatus>("library_migration_status")
+      : Promise.resolve({
+          kind: "blocked",
+          message: "データの引き継ぎはデスクトップアプリで行えます。",
+          choices: [],
+        }),
+  migrate: (source: LibrarySource): Promise<void> =>
+    isTauri()
+      ? invoke<void>("migrate_library", { source })
+      : Promise.reject(new Error("データの引き継ぎはデスクトップアプリで行えます。")),
+  acknowledgeLegacyChanges: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("acknowledge_legacy_changes")
+      : Promise.reject(new Error("データの確認はデスクトップアプリで行えます。")),
+  restart: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("restart_after_migration")
+      : Promise.reject(new Error("再起動はデスクトップアプリで行えます。")),
+  closeWindow: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("close_migration_window")
+      : Promise.resolve(),
+};
+
+export const libmanorMigration = {
+  bridgePlatform: (): Promise<LibmanorBridgePlatform> =>
+    isTauri()
+      ? invoke<LibmanorBridgePlatform>("libmanor_bridge_platform")
+      : Promise.resolve(null),
+  start: (): Promise<void> =>
+    isTauri()
+      ? invoke<void>("start_libmanor_migration")
+      : Promise.reject(new Error("移行はデスクトップアプリで行えます。")),
 };
 
 export function listenUpdaterChanged(onStatus: (status: AppUpdateStatus) => void): Promise<() => void> {
@@ -400,6 +456,26 @@ export function listenProgress(onProgress: (progress: JobProgress) => void): Pro
   );
 }
 
+/** ブラウザ拡張との常駐接続（extension_bridge）がつながった・切れた知らせ。 */
+export function listenExtensionBridgeChanged(cb: (connected: boolean) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return Promise.resolve(() => undefined);
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<boolean>("extension-bridge-changed", (event) => cb(Boolean(event.payload))),
+  );
+}
+
+/** 拡張のサイドパネルから「Unityで開く」が頼まれた知らせ。 */
+export function listenExtensionUnityOpen(cb: () => void): Promise<() => void> {
+  if (!isTauri()) {
+    return Promise.resolve(() => undefined);
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen("extension-unity-open", () => cb()),
+  );
+}
+
 export const api = {
   assetSets: () => call<AssetSet[]>("list_asset_sets"),
   pendingAvatarSets: () => call<AvatarSetDraft[]>("pending_avatar_sets"),
@@ -526,6 +602,8 @@ export const api = {
   updateProduct: (update: ProductUpdate) => call<void>("update_product", { update }),
   /** 拡張の「アプリで開く」で頼まれた行き先。1 回読むと消える。 */
   takeExtensionRoute: () => call<string | null>("take_extension_route"),
+  /** 拡張のサイドパネルから「Unityで開く」で頼まれたファイル。1 回読むと消える。 */
+  takeExtensionUnityOpen: () => call<ExtensionUnityOpen | null>("take_extension_unity_open"),
   browserAutoPending: () => call<{ boothId: string; title: string }[]>("browser_auto_pending"),
   browserAutoFinish: (boothId: string) => call<void>("browser_auto_finish", { boothId }),
   productAvatarSuggestions: (boothId: string) => call<{ avatarIds: string[]; unresolvedNames: string[] }>("product_avatar_suggestions", { boothId }),

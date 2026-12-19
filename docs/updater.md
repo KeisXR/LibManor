@@ -1,5 +1,7 @@
 # 配布とアプリ内更新
 
+通常の VRCLibMan の配布について説明します。改名用の中継版と LibManor のビルド条件、更新情報の固定、引き継ぎの検証状況は [LibManor への移行実装](libmanor-implementation.md) を参照してください。
+
 配布担当向けの手順と更新の技術仕様です。利用者の更新操作は [使い方ガイド](../how-to-use.md#対応表とバージョン)、ビルド環境は [開発ガイド](development.md) を参照してください。
 
 Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。設定の「アプリ情報 → アプリの更新」から、更新確認、ダウンロード、再起動して適用を順に実行します。サイドバーにも更新の進捗を表示します。起動時の更新確認は設定でオンにしたときだけ GitHub へ1回問い合わせます（既定はオフ）。定期的な外部通信や、無断のダウンロード・再起動はしません。画面を移動・閉じても、起動中のプロセス内に更新状態を保持します。アプリ自体を終了した場合は、再度確認・ダウンロードが必要です。
@@ -74,9 +76,11 @@ Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。�
 
 ## Unity エディタ拡張の VPM 配布
 
-[VCC / ALCOM に登録する URL](../how-to-use.md#vpm-で導入する) は `https://github.com/KeisXR/VRCLibMan/releases/latest/download/vpm.json` です。VPM 対応版を初めて Latest として公開した時点から使えます。GitHub Pages の設定は不要です。
+[VCC / ALCOM に登録する URL](../how-to-use.md#vpm-で導入する) は LibManor では `https://github.com/KeisXR/LibManor/releases/latest/download/vpm.json`、旧版と中継版では `https://github.com/KeisXR/VRCLibMan/releases/latest/download/vpm.json` です。リポジトリ ID `app.vrclibman.vpm` とパッケージ ID `app.vrclibman.unity` は共通です。旧 URL の転送を維持するため、GitHub で旧リポジトリ名を再利用しないでください。
 
-タグのビルドでは、公開済みの正式版で最後に配布した `vpm.json` を読み、既存の版を残して今回の版を加えます。初回は今回の版だけです。取得失敗や不正な一覧、同じ版や古い版の追加では処理を止めます。下書きは順番に作り、前の版を公開してから次のタグを打ってください。「Run workflow」では今回の版だけを Artifacts の `vpm` に保存します。
+LibManor の同梱版と VPM 版はどちらも `node scripts/stage-unity.mjs libmanor` で用意します。VPM 版は続けて `python scripts/build_vpm.py --product LibManor --repository KeisXR/LibManor --source dist-artifacts/libmanor-unity/app.vrclibman.unity --previous <前回のvpm.json>` を実行します。旧版と中継版は `--previous` 以外を省略できます。過去の版は新旧どちらの正規 URL も検証し、配布時の URL と SHA-256 を保持します。
+
+タグのビルドでは、公開済みの正式版で最後に配布した `vpm.json` を読み、既存の版を残して今回の版を加えます。LibManor の初回も旧版の一覧が必要です。一覧が見つからない場合や取得失敗、不正な一覧、同じ版や古い版の追加では処理を止めます。下書きは順番に作り、前の版を公開してから次のタグを打ってください。「Run workflow」では今回の版だけを Artifacts の `vpm` に保存します。
 
 公開前に、[VPM 一覧](https://vcc.docs.vrchat.com/vpm/repos/) の今回の版が `releases/download/v<版>/app.vrclibman.unity-<版>.zip` を指し、[一覧の zipSHA256](https://vcc.docs.vrchat.com/vpm/packages/) が ZIP の SHA-256 と一致することを確認します。公開後は登録用 URL から一覧を取得し、検証用プロジェクトで同じ版を追加できることを確認します。
 

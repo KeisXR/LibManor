@@ -42,12 +42,40 @@ function samePage(left, right) {
 async function settings() {
   return chrome.storage.local.get({
     ...shared.DEFAULTS,
+    routeDownloadsDirty: false,
+    routeDownloadsDirtyToken: "",
+    lastRouteRev: 0,
+    lastRouteInstance: "",
+    bridgeClientId: "",
     pendingDeliveries: [],
     downloadIntents: [],
     downloadLog: [],
     importHistory: [],
     checkoutSeen: [],
   });
+}
+
+// ツールバーアイコンのバッジを更新する（ジョブ実行中は "..."、未送信通知があれば件数）。
+async function updateActionBadge() {
+  if (!chrome.action?.setBadgeText) return;
+  try {
+    const job = await readJob();
+    if (job?.state === "running") {
+      await chrome.action.setBadgeText({ text: "..." });
+      await chrome.action.setBadgeBackgroundColor?.({ color: "#a6361f" });
+      return;
+    }
+    const { pendingDeliveries } = await chrome.storage.local.get({ pendingDeliveries: [] });
+    const count = Array.isArray(pendingDeliveries) ? pendingDeliveries.length : 0;
+    if (count > 0) {
+      await chrome.action.setBadgeText({ text: count > 99 ? "99+" : String(count) });
+      await chrome.action.setBadgeBackgroundColor?.({ color: "#8a6a12" });
+    } else {
+      await chrome.action.setBadgeText({ text: "" });
+    }
+  } catch {
+    // テスト環境などで chrome.action が使えないときは無視する。
+  }
 }
 
 // ---- アプリとの通信 ----
@@ -96,10 +124,19 @@ async function exchangeCode(stored, timeoutMs) {
   const id = await shared.connectionId(crypto.subtle, data.key);
   // そのコードのときに記録した未送信の通知と取得の対応は、この鍵の接続のものとして引き継ぐ。
   const from = normalized(stored.pairingToken);
-  const current = await chrome.storage.local.get({ pendingDeliveries: [], downloadIntents: [], pairingToken: "" });
+  const current = await chrome.storage.local.get({
+    pendingDeliveries: [],
+    downloadIntents: [],
+    pairingToken: "",
+    routeDownloadsDirty: false,
+    routeDownloadsDirtyToken: "",
+  });
   // 送っている間に別のコードが入力されたら、この鍵は使わない（次の確認で新しいコードを替える）。
   if (normalized(current.pairingToken) !== from) return null;
   const retag = (row) => (row.token === from ? { ...row, token: id } : row);
+  const dirtyTokenPatch = current.routeDownloadsDirty && current.routeDownloadsDirtyToken === from
+    ? { routeDownloadsDirtyToken: id }
+    : {};
   await chrome.storage.local.set({
     extensionKey: data.key,
     connectionId: id,
@@ -107,6 +144,7 @@ async function exchangeCode(stored, timeoutMs) {
     pairingToken: "",
     pendingDeliveries: current.pendingDeliveries.map(retag),
     downloadIntents: current.downloadIntents.map(retag),
+    ...dirtyTokenPatch,
   });
   return "paired";
 }
@@ -146,7 +184,7 @@ async function afterKeyRequest(auth, status) {
 
 function linkError(status) {
   if (status === null) {
-    const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
+    const failure = new Error(`アプリに接続できません。${shared.APP_NAME} を起動してください`);
     failure.unreachable = true;
     return failure;
   }
@@ -172,7 +210,7 @@ async function appRequest(path, { body, timeoutMs } = {}) {
     });
   } catch (error) {
     await afterKeyRequest(auth, null);
-    const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
+    const failure = new Error(`アプリに接続できません。${shared.APP_NAME} を起動してください`);
     // A timeout may mean the app received the request; only a refused connection is safe to retry.
     failure.unreachable = !["TimeoutError", "AbortError"].includes(error?.name);
     throw failure;
@@ -270,7 +308,7 @@ function reachable(status) {
 }
 
 function connectError(status) {
-  if (status === null) return new Error("アプリに接続できません。VRCLibMan を起動してもう一度お試しください");
+  if (status === null) return new Error(`アプリに接続できません。${shared.APP_NAME} を起動してもう一度お試しください`);
   return new Error(shared.connectionState(status, true).message || `アプリとの接続を確認してください（エラー ${status}）`);
 }
 
@@ -354,6 +392,7 @@ async function readJob() {
 }
 async function writeJob(job) {
   await chrome.storage.session.set({ job });
+  updateActionBadge().catch(() => {});
 }
 // Progress and results arrive as separate messages; one queue keeps a late progress note from reviving a finished job.
 let jobSerial = Promise.resolve();
@@ -407,28 +446,62 @@ function dedupe(products) {
   });
 }
 
+function fileHasRealName(filename, downloadableId) {
+  const name = String(filename || "").trim();
+  if (!name) return false;
+  const id = String(downloadableId || "").trim();
+  if (id && name === id) return false;
+  return !/^\d{4,12}$/.test(name);
+}
+
+function countProductFiles(products) {
+  let files = 0;
+  let namedFiles = 0;
+  let unnamedFiles = 0;
+  for (const product of Array.isArray(products) ? products : []) {
+    for (const file of Array.isArray(product?.downloads) ? product.downloads : []) {
+      files += 1;
+      if (fileHasRealName(file?.filename, file?.downloadableId)) namedFiles += 1;
+      else unnamedFiles += 1;
+    }
+  }
+  return { files, namedFiles, unnamedFiles };
+}
+
 async function startJob(message) {
   const kind = message.kind;
-  if (!shared.JOB_LABELS[kind]) throw new Error("この操作には対応していません");
-  const current = await readJob();
-  if (current?.state === "running" && (await offscreenRunning(current.id))) {
-    throw new Error("ほかの読み込みを実行中です。終わるか中止してから、もう一度押してください");
-  }
-  const stored = await settings();
-  const job = { id: crypto.randomUUID(), kind, intervalMs: stored.boothIntervalMs, version: version() };
-  const view = {
-    id: job.id,
-    kind,
-    label: shared.JOB_LABELS[kind],
-    state: "running",
-    line: "準備しています",
-    current: 0,
-    total: 0,
-    count: 0,
-    startedAt: new Date().toISOString(),
-  };
-  await jobLock(() => writeJob(view));
+  const bridgeCommandId = message.bridgeCommandId ? String(message.bridgeCommandId) : "";
+  if (bridgeCommandId) activeBridgeCommands.add(bridgeCommandId);
+  let handoffToOffscreen = false;
+  let cancelledDuringStart = false;
+  let caughtError = null;
+  let jobId = "";
   try {
+    if (!shared.JOB_LABELS[kind]) throw new Error("この操作には対応していません");
+    const current = await readJob();
+    if (current?.state === "running" && (await offscreenRunning(current.id))) {
+      throw new Error("ほかの読み込みを実行中です。終わるか中止してから、もう一度押してください");
+    }
+    const stored = await settings();
+    const job = { id: crypto.randomUUID(), kind, intervalMs: stored.boothIntervalMs, version: version() };
+    jobId = job.id;
+    const view = {
+      id: job.id,
+      kind,
+      label: shared.JOB_LABELS[kind],
+      state: "running",
+      line: "準備しています",
+      current: 0,
+      total: 0,
+      count: 0,
+      startedAt: new Date().toISOString(),
+      ...(bridgeCommandId ? { bridgeCommandId } : {}),
+    };
+    await jobLock(() => writeJob(view));
+    const isStillRunning = async () => {
+      const latest = await readJob();
+      return Boolean(latest && latest.id === job.id && latest.state === "running");
+    };
     if (kind === "page") {
       const tab = await chrome.tabs.get(message.tabId);
       if (!companion.boothUrl(tab.url)) throw new Error("BOOTH の商品ページかライブラリを開いてから実行してください");
@@ -437,26 +510,68 @@ async function startJob(message) {
     } else if (kind === "library-new" || kind === "purchases" || kind === "purchases-full") {
       if (!shared.isPaired(stored)) throw new Error("この操作にはアプリとの接続が必要です。ポップアップまたは設定でペアリングコードを保存してください");
       const status = await ensureApp();
+      if (!(await isStillRunning())) {
+        cancelledDuringStart = true;
+        return { ok: true, id: job.id, cancelled: true };
+      }
       if (!reachable(status)) throw connectError(status);
       if (kind === "library-new") {
         const data = await appRequest("/known-ids", { timeoutMs: 8000 });
+        if (!(await isStillRunning())) {
+          cancelledDuringStart = true;
+          return { ok: true, id: job.id, cancelled: true };
+        }
         job.knownIds = (Array.isArray(data.ids) ? data.ids : []).map(String);
+        if (data.files && typeof data.files === "object" && !Array.isArray(data.files)) {
+          job.knownFiles = data.files;
+        }
       } else {
         const state = await appRequest("/purchases/state", { timeoutMs: 8000 });
+        if (!(await isStillRunning())) {
+          cancelledDuringStart = true;
+          return { ok: true, id: job.id, cancelled: true };
+        }
         job.complete = state.complete === true;
         // 見えない文書には鍵もコードも渡さない。アプリへの送信はここ（walk-app）が代わりに行う。
         job.app = true;
       }
     }
-    const latest = await readJob();
-    if (!latest || latest.id !== job.id || latest.state !== "running") return { ok: true, id: job.id };
+    if (!(await isStillRunning())) {
+      cancelledDuringStart = true;
+      return { ok: true, id: job.id, cancelled: true };
+    }
     await ensureOffscreen();
+    if (!(await isStillRunning())) {
+      cancelledDuringStart = true;
+      return { ok: true, id: job.id, cancelled: true };
+    }
     const answer = await toOffscreen({ type: "walk", job });
     if (answer?.error) throw new Error(answer.error);
+    handoffToOffscreen = true;
     return { ok: true, id: job.id };
   } catch (error) {
-    await finishJob(job.id, { state: "error", line: error.message });
+    caughtError = error;
+    if (jobId) {
+      const latest = await readJob();
+      if (latest && latest.id === jobId && latest.state === "running") {
+        await finishJob(jobId, { state: "error", line: error.message });
+      }
+    }
     throw error;
+  } finally {
+    if (bridgeCommandId && !handoffToOffscreen) {
+      if (cancelledDuringStart) {
+        await reportBridgeResult({ commandId: bridgeCommandId, ok: false, cancelled: true });
+      } else if (caughtError) {
+        await reportBridgeResult({
+          commandId: bridgeCommandId,
+          ok: false,
+          error: caughtError?.message || "読み込みを開始できませんでした",
+        });
+      } else {
+        activeBridgeCommands.delete(bridgeCommandId);
+      }
+    }
   }
 }
 
@@ -471,6 +586,9 @@ async function cancelJob() {
     }
   }
   await finishJob(job.id, { state: "cancelled", line: "中止しました" });
+  if (job.bridgeCommandId) {
+    await reportBridgeResult({ commandId: job.bridgeCommandId, ok: false, cancelled: true });
+  }
   return { ok: true };
 }
 
@@ -481,16 +599,32 @@ async function recoverJob() {
   if (Date.now() - Date.parse(job.startedAt) < 20000) return;
   if (await offscreenRunning(job.id)) return;
   await finishJob(job.id, { state: "error", line: "読み込みが中断しました。もう一度実行してください" });
+  if (job.bridgeCommandId) {
+    reportBridgeResult({
+      commandId: job.bridgeCommandId,
+      ok: false,
+      error: "読み込みが中断しました。もう一度実行してください",
+    }).catch(() => {});
+  }
 }
 
 async function onProgress(message) {
-  await updateJob(message.id, (job) => job.state !== "running" ? null : {
+  const updated = await updateJob(message.id, (job) => job.state !== "running" ? null : {
     ...job,
     line: message.line ?? job.line,
     current: message.current ?? job.current,
     total: message.total ?? job.total,
     count: message.count ?? job.count,
   });
+  if (updated?.bridgeCommandId) {
+    bridgeReport({
+      commandId: updated.bridgeCommandId,
+      kind: "progress",
+      current: Number(updated.current) || 0,
+      total: Number(updated.total) || 0,
+      message: String(updated.line || ""),
+    }).catch(() => {});
+  }
 }
 
 function sentText(report, count) {
@@ -561,6 +695,21 @@ async function onResult(message) {
       await addHistory({ kind: message.kind, pages: result.pages || 0, added: result.added || 0, details: result.details || 0, note: result.notice || "" });
     }
     await finishJob(job.id, { state: result.cancelled ? "cancelled" : result.notice ? "error" : "done", line });
+    if (job.bridgeCommandId) {
+      const hardError = !result.cancelled && !read && Boolean(result.notice);
+      await reportBridgeResult({
+        commandId: job.bridgeCommandId,
+        ok: !result.cancelled && !hardError,
+        cancelled: Boolean(result.cancelled),
+        notice: hardError ? "" : (result.notice || ""),
+        ...(hardError ? { error: result.notice } : {}),
+        pages: Number(result.pages) || 0,
+        added: Number(result.added) || 0,
+        removed: Number(result.removed) || 0,
+        details: Number(result.details) || 0,
+        skippedDetails: Number(result.skippedDetails) || 0,
+      });
+    }
     return;
   }
   const products = Array.isArray(message.products) ? message.products : [];
@@ -573,6 +722,24 @@ async function onResult(message) {
     const line = message.cancelled ? "中止しました" : message.error || [empty, message.notice].filter(Boolean).join("。");
     if (!message.cancelled && !message.error) await addHistory({ kind: job.kind, products: 0, pages: message.pages || 0 });
     await finishJob(job.id, { state: message.cancelled ? "cancelled" : message.error ? "error" : "done", line });
+    if (job.bridgeCommandId) {
+      await reportBridgeResult({
+        commandId: job.bridgeCommandId,
+        ok: !message.cancelled && !message.error,
+        cancelled: Boolean(message.cancelled),
+        notice: message.notice || "",
+        ...(message.error ? { error: message.error } : {}),
+        pages: Number(message.pages) || 0,
+        products: 0,
+        inserted: 0,
+        updated: 0,
+        unchanged: 0,
+        files: 0,
+        namedFiles: 0,
+        unnamedFiles: 0,
+        stoppedEarly: Boolean(message.stopped),
+      });
+    }
     return;
   }
   await updateJob(job.id, (current) => current.state === "running" ? { ...current, line: "アプリへ送っています" } : null);
@@ -585,6 +752,13 @@ async function onResult(message) {
     if (message.error) notes.push(message.error);
     if (message.notice) notes.push(message.notice);
     const report = sent.report || {};
+    const extractedCounts = countProductFiles(products);
+    const hasReportDownloads = typeof report.downloads === "number" && Number.isFinite(report.downloads);
+    const files = hasReportDownloads ? Math.max(0, Math.floor(report.downloads)) : extractedCounts.files;
+    const unnamedFiles = typeof report.unnamedDownloads === "number" && Number.isFinite(report.unnamedDownloads)
+      ? Math.max(0, Math.min(files, Math.floor(report.unnamedDownloads)))
+      : extractedCounts.unnamedFiles;
+    const namedFiles = Math.max(0, files - unnamedFiles);
     await addHistory({
       kind: job.kind,
       products: products.length,
@@ -600,8 +774,33 @@ async function onResult(message) {
       state: message.error ? "error" : message.cancelled ? "cancelled" : "done",
       line: [sent.text, ...notes].join("。"),
     });
+    if (job.bridgeCommandId) {
+      await reportBridgeResult({
+        commandId: job.bridgeCommandId,
+        ok: !message.error && !message.cancelled && !sent.saved,
+        cancelled: Boolean(message.cancelled),
+        notice: message.notice || "",
+        ...(message.error ? { error: message.error } : sent.saved ? { error: sent.text } : {}),
+        pages: Number(message.pages) || 0,
+        products: products.length,
+        inserted: Number(report.inserted) || 0,
+        updated: Number(report.updated) || 0,
+        unchanged: Number(report.unchanged) || 0,
+        files,
+        namedFiles,
+        unnamedFiles,
+        stoppedEarly: Boolean(message.stopped),
+      });
+    }
   } catch (error) {
     await finishJob(job.id, { state: "error", line: error.message });
+    if (job.bridgeCommandId) {
+      await reportBridgeResult({
+        commandId: job.bridgeCommandId,
+        ok: false,
+        error: error.message || "商品情報をアプリへ送れませんでした",
+      });
+    }
   }
 }
 
@@ -657,15 +856,12 @@ async function queueCheckout(message, sender) {
       checkout,
     }],
   });
+  updateActionBadge().catch(() => {});
   return { ok: true };
 }
 
-async function readCheckoutOrder(orderId, intervalMs) {
-  await ensureOffscreen();
-  const answer = await toOffscreen({ type: "order-detail", orderId, intervalMs });
-  closeOffscreenLater();
-  if (answer?.value) await appRequest("/purchases/detail", { body: answer.value, timeoutMs: 8000 });
-}
+// 購入完了ページからの自動追加取得（注文詳細・購入ライブラリ）は行わない。
+// 利用者が明示的に「購入履歴を読み込む」「購入したファイルを読み込む」を実行したときだけ取得する。
 
 // 購入履歴の読み込み（見えない文書）からの、アプリへの送信。経路は購入履歴の 4 つだけで、走っている
 // 購入履歴の読み込みのものだけを受ける。
@@ -766,7 +962,6 @@ async function manualCheckout(tabId) {
     await chrome.storage.local.set({ checkoutSeen: [checkout.orderId, ...current.checkoutSeen].slice(0, 200) });
   }
   await addHistory({ kind: "manual-checkout", products: checkout.products.length, inserted: result.registered || 0 });
-  if (result.needsDetail) readCheckoutOrder(checkout.orderId, stored.boothIntervalMs).catch(() => {});
   return { ok: true, text: `購入を登録しました（商品 ${checkout.products.length} 件）` };
 }
 
@@ -813,8 +1008,31 @@ async function ordersPage(message, sender) {
   const job = await readJob();
   if (job?.state === "running" && (job.kind === "purchases" || job.kind === "purchases-full")) return { ok: true };
   const { path, body } = page;
-  // Only a page the user opened, while the app is running. Nothing is queued or retried.
-  await appRequest(path, { body, timeoutMs: 8000 }).catch(() => {});
+  try {
+    await appRequest(path, { body, timeoutMs: 8000 });
+  } catch (error) {
+    if (error?.unreachable) {
+      await exclusive(async () => {
+        const current = await settings();
+        if (!shared.isPaired(current)) return;
+        const id = message.kind === "detail"
+          ? `orders-detail-${body.detail.orderId}`
+          : `orders-list-${bare(body.href)}`;
+        const entry = {
+          id,
+          kind: "orders-page",
+          token: shared.connectionIdentity(current),
+          path,
+          body,
+          lastError: error.message,
+        };
+        await chrome.storage.local.set({
+          pendingDeliveries: [...current.pendingDeliveries.filter((row) => row.id !== id), entry],
+        });
+      });
+      updateActionBadge().catch(() => {});
+    }
+  }
   return { ok: true };
 }
 
@@ -852,6 +1070,10 @@ function permanentRejection(error) {
   return status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
 }
 
+function isNonDownloadEntry(entry) {
+  return entry.kind === "checkout" || entry.kind === "order-detail" || entry.kind === "orders-page";
+}
+
 async function flush({ ids = null, includePermanent = false } = {}) {
   const stored = await settings();
   if (!shared.isPaired(stored)) return;
@@ -859,6 +1081,12 @@ async function flush({ ids = null, includePermanent = false } = {}) {
   // 通知は記録したときの接続（鍵から作った印、古い経路ではコード）にだけ送る。別の接続のものは保留する。
   const identity = shared.connectionIdentity(stored);
   for (const entry of stored.pendingDeliveries) {
+    if (entry.kind === "order-detail") {
+      // 以前の版で残った注文詳細の自動再取得は BOOTH へ取りに行かず未送信から外す。
+      const current = await settings();
+      await chrome.storage.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
+      continue;
+    }
     if (entry.token !== identity) continue;
     if (ids && !ids.includes(entry.id)) continue;
     if (entry.permanentError && !includePermanent) continue;
@@ -866,14 +1094,17 @@ async function flush({ ids = null, includePermanent = false } = {}) {
       if (entry.kind === "checkout") {
         const result = await appRequest("/purchases/checkout", { body: entry.checkout, timeoutMs: 8000 });
         await addHistory({ kind: "checkout", products: entry.checkout.products.length, inserted: result.registered || 0 });
-        if (result.needsDetail) {
-          readCheckoutOrder(entry.checkout.orderId, stored.boothIntervalMs).catch(() => {});
-        }
+      } else if (entry.kind === "orders-page") {
+        if (!["/purchases/list", "/purchases/detail"].includes(entry.path)) throw new Error("送信先が不正です");
+        await appRequest(entry.path, { body: entry.body, timeoutMs: 8000 });
       } else {
         if (entry.product) {
           await appRequest("/import", { body: { format: "vrclibman.booth-export", version: 1, products: [entry.product] }, timeoutMs: 8000 });
         }
         await appRequest("/download-finished", { body: entry.notice, timeoutMs: 8000 });
+        if (entry.notice?.bridgeCommandId) {
+          activeBridgeCommands.delete(String(entry.notice.bridgeCommandId));
+        }
         await markLog(entry.notice?.notificationId, "done", "ライブラリに移しました");
       }
       const current = await settings();
@@ -891,17 +1122,28 @@ async function flush({ ids = null, includePermanent = false } = {}) {
           return next;
         }),
       });
-      if (entry.kind !== "checkout") await markLog(entry.notice?.notificationId, "pending", error.message);
+      if (!isNonDownloadEntry(entry)) await markLog(entry.notice?.notificationId, "pending", error.message);
     }
   }
   await chrome.storage.local.set({ deliveryError: failure });
+  updateActionBadge().catch(() => {});
 }
 
 // サイドパネルの「再送」。アプリが断った記録も、本人が押したときは 1 回送り直す。
-async function retryDelivery(id) {
+// forceCurrent が true のときは、前の接続の記録も現在の接続へ付け替えて再送する。
+async function retryDelivery(id, { forceCurrent = false } = {}) {
   const key = String(id || "");
   const stored = await settings();
-  if (!stored.pendingDeliveries.some((row) => row.id === key)) return { ok: true };
+  const target = stored.pendingDeliveries.find((row) => row.id === key);
+  if (!target) return { ok: true };
+  if (forceCurrent && shared.isPaired(stored)) {
+    const identity = shared.connectionIdentity(stored);
+    if (target.token !== identity) {
+      await chrome.storage.local.set({
+        pendingDeliveries: stored.pendingDeliveries.map((row) => row.id === key ? { ...row, token: identity } : row),
+      });
+    }
+  }
   await flush({ ids: [key], includePermanent: true });
   const current = await settings();
   const left = current.pendingDeliveries.find((row) => row.id === key);
@@ -915,7 +1157,16 @@ async function dismissDelivery(id) {
   const entry = stored.pendingDeliveries.find((row) => row.id === key);
   if (!entry) return { ok: true };
   await chrome.storage.local.set({ pendingDeliveries: stored.pendingDeliveries.filter((row) => row.id !== key) });
-  if (entry.kind !== "checkout") await markLog(entry.notice?.notificationId, "error", "送らずに取り消しました");
+  if (!isNonDownloadEntry(entry)) await markLog(entry.notice?.notificationId, "error", "送らずに取り消しました");
+  if (entry.notice?.bridgeCommandId) {
+    reportBridgeResult({
+      commandId: entry.notice.bridgeCommandId,
+      ok: false,
+      errorKind: "cancelled",
+      error: "送らずに取り消しました",
+    }).catch(() => {});
+  }
+  updateActionBadge().catch(() => {});
   return { ok: true };
 }
 
@@ -925,13 +1176,20 @@ async function queueNotice(notice, intent, downloadId) {
   const namespace = profile.deliveryProfile || crypto.randomUUID();
   if (!profile.deliveryProfile) await chrome.storage.local.set({ deliveryProfile: namespace });
   const id = `${namespace}-${downloadId}`;
+  const skipImport = Boolean(intent?.bridgeCommandId || intent?.recordedOnly);
   if (!stored.pendingDeliveries.some((row) => row.id === id)) {
     await chrome.storage.local.set({
       pendingDeliveries: [...stored.pendingDeliveries, {
         id,
         token: intent?.token || shared.connectionIdentity(stored),
-        product: intent?.product,
-        notice: { ...notice, variation: intent?.file.variation || "", ...(intent ? { downloadableId: intent.file.downloadableId } : {}), notificationId: id },
+        product: skipImport ? undefined : intent?.product,
+        notice: {
+          ...notice,
+          variation: intent?.file.variation || "",
+          ...(intent ? { downloadableId: intent.file.downloadableId } : {}),
+          ...(intent?.bridgeCommandId ? { bridgeCommandId: intent.bridgeCommandId } : {}),
+          notificationId: id,
+        },
       }],
     });
   }
@@ -950,6 +1208,85 @@ async function queueNotice(notice, intent, downloadId) {
   }
   // Remove an intent only once its completed notice is durable.
   if (intent) await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+  updateActionBadge().catch(() => {});
+}
+
+const UNROUTED_MAX = 50;
+const UNROUTED_MESSAGE = "保存先の決定が先だったため、ブラウザのダウンロードフォルダへ保存されました（自動整理の対象外）";
+const unroutedBoothDownloads = new Map();
+
+async function persistUnroutedDownloads() {
+  try {
+    await chrome.storage.session.set({ unroutedBoothDownloads: [...unroutedBoothDownloads.values()].slice(-UNROUTED_MAX) });
+  } catch {
+    // テスト環境などで session 書き込みに失敗してもメモリ保持で継続する。
+  }
+}
+
+async function loadUnroutedDownloads() {
+  if (unroutedBoothDownloads.size > 0) return;
+  try {
+    const stored = await chrome.storage.session.get({ unroutedBoothDownloads: [] });
+    for (const row of Array.isArray(stored.unroutedBoothDownloads) ? stored.unroutedBoothDownloads : []) {
+      if (row && row.downloadId != null) unroutedBoothDownloads.set(row.downloadId, row);
+    }
+  } catch {
+    // 無視する。
+  }
+}
+
+async function recordUnroutedBoothDownload(entry) {
+  await loadUnroutedDownloads();
+  unroutedBoothDownloads.delete(entry.downloadId);
+  unroutedBoothDownloads.set(entry.downloadId, entry);
+  while (unroutedBoothDownloads.size > UNROUTED_MAX) {
+    const oldestKey = unroutedBoothDownloads.keys().next().value;
+    unroutedBoothDownloads.delete(oldestKey);
+  }
+  await persistUnroutedDownloads();
+}
+
+async function findUnroutedByDownloadId(downloadId) {
+  await loadUnroutedDownloads();
+  return unroutedBoothDownloads.get(downloadId) || null;
+}
+
+async function findUnroutedByDownloadableId(downloadableId) {
+  await loadUnroutedDownloads();
+  const id = String(downloadableId || "");
+  if (!id) return null;
+  const now = Date.now();
+  let matched = null;
+  for (const row of unroutedBoothDownloads.values()) {
+    if (row.downloadableId !== id) continue;
+    const started = Date.parse(row.startedAt || "");
+    if (Number.isFinite(started) && now - started > UNBOUND_INTENT_MS) continue;
+    matched = row;
+  }
+  return matched;
+}
+
+async function upsertUnroutedLog(entry, meta = {}) {
+  if (!entry || entry.downloadId == null) return;
+  const logId = `unrouted-${entry.downloadId}`;
+  const { downloadLog } = await chrome.storage.local.get({ downloadLog: [] });
+  const existing = downloadLog.find((row) => row.id === logId);
+  const nextRow = {
+    id: logId,
+    status: "unrouted",
+    state: "unrouted",
+    downloadId: entry.downloadId,
+    downloadableId: entry.downloadableId || existing?.downloadableId || "",
+    filename: meta.filename || existing?.filename || entry.filename || "ダウンロードしたファイル",
+    variation: meta.variation || existing?.variation || "",
+    title: meta.title || existing?.title || "",
+    boothId: meta.boothId || existing?.boothId || "",
+    message: UNROUTED_MESSAGE,
+    at: new Date().toISOString(),
+  };
+  await chrome.storage.local.set({
+    downloadLog: [nextRow, ...downloadLog.filter((row) => row.id !== logId)].slice(0, 30),
+  });
 }
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
@@ -965,15 +1302,80 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     const intents = stored.downloadIntents.filter((row) => row.file.downloadableId === id && (row.downloadId == null || row.downloadId === item.id));
     if (intents.length === 1) {
       const intent = intents[0];
-      finish({ filename: `VRCLibMan/${intent.product.boothId}/${intent.file.filename}`, conflictAction: "uniquify" });
-      exclusive(async () => {
-        const current = await settings();
-        await chrome.storage.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: item.id } : row) });
-      }).catch(() => {});
-    } else finish(route.decideFilename(item, stored.routeDownloads));
+      const explicitName = companion.hasExplicitExtension(intent.file.filename);
+      if (explicitName) {
+        finish({ filename: `VRCLibMan/${intent.product.boothId}/${intent.file.filename}`, conflictAction: "uniquify" });
+        exclusive(async () => {
+          const current = await settings();
+          await chrome.storage.local.set({
+            downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: item.id } : row),
+          });
+        }).catch(() => {});
+      } else {
+        const actualName = route.safeDownloadName(item.filename || item.finalUrl || "");
+        if (actualName && companion.isAsset(actualName)) {
+          finish({ filename: `VRCLibMan/${intent.product.boothId}/${actualName}`, conflictAction: "uniquify" });
+          exclusive(async () => {
+            const current = await settings();
+            await chrome.storage.local.set({
+              downloadIntents: current.downloadIntents.map((row) => row.id === intent.id
+                ? { ...row, downloadId: item.id, file: { ...row.file, filename: actualName } }
+                : row),
+            });
+          }).catch(() => {});
+        } else {
+          // 仮ファイル名で開始したが、実ファイル名が許可形式でないため自動整理フォルダには配置しない。
+          finish(null);
+          exclusive(async () => {
+            const current = await settings();
+            await chrome.storage.local.set({
+              downloadIntents: current.downloadIntents.map((row) => row.id === intent.id
+                ? { ...row, downloadId: item.id, unsupportedActualName: actualName || String(item.filename || "") }
+                : row),
+            });
+          }).catch(() => {});
+        }
+      }
+    } else {
+      const decision = route.decideFilename(item, stored.routeDownloads);
+      finish(decision);
+      if (!decision && stored.routeDownloads === true && shared.isPaired(stored) && id) {
+        const candidateName = route.safeDownloadName(item.filename || "");
+        if (!candidateName || companion.isAllowedDownloadName(candidateName)) {
+          exclusive(() => recordUnroutedBoothDownload({
+            downloadId: item.id,
+            downloadableId: id,
+            filename: candidateName || String(item.filename || ""),
+            url: String(item.url || ""),
+            startedAt: item.startTime || new Date().toISOString(),
+          })).catch(() => {});
+        }
+      }
+    }
   }).catch(() => finish(null));
   return true;
 });
+
+function isAgeGateUrl(href) {
+  try {
+    const url = new URL(String(href || ""));
+    const path = url.pathname.toLowerCase();
+    const query = url.search.toLowerCase();
+    if (/age[_-]?verif|adult[_-]?confirm|confirm[_-]?age/i.test(path) || /age[_-]?verif|adult[_-]?confirm/i.test(query)) return true;
+    const bounded = /(?:^|[^a-z0-9])r-?18(?:[^a-z0-9]|$)/i;
+    return bounded.test(path) || bounded.test(query);
+  } catch {
+    return false;
+  }
+}
+
+function downloadErrorKind(item) {
+  const err = String(item?.error || "");
+  if (err === "SERVER_BAD_CONTENT") return "gone";
+  if (err === "USER_CANCELED") return "cancelled";
+  if (err === "SERVER_UNAUTHORIZED" || err === "SERVER_FORBIDDEN") return "login";
+  return "failed";
+}
 
 async function handleDownload(item, { skipFlush = false } = {}) {
   if (item?.state === "interrupted") {
@@ -983,6 +1385,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
       // 再開できる中断は取得中の行（サイドパネル）が知らせる。再開できないときだけ記録に失敗として残す。
       // `deliveryError` はアプリへの送信の失敗だけに使う（ここで書くと、送るものが無いあいだ消えずに残るため）。
       if (!item.canResume) {
+        stopBridgeDownloadMonitor(item.id);
         await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== item.id) });
         await addDownloadErrorLog(
           `interrupted-${item.id}`,
@@ -991,6 +1394,13 @@ async function handleDownload(item, { skipFlush = false } = {}) {
           intent.product.boothId,
           "取得が中止されました。必要ならファイルを選び直してください。",
         );
+        if (intent.bridgeCommandId) {
+          await reportBridgeResult({
+            commandId: intent.bridgeCommandId,
+            ok: false,
+            errorKind: downloadErrorKind(item),
+          });
+        }
       }
     }
     return;
@@ -998,25 +1408,98 @@ async function handleDownload(item, { skipFlush = false } = {}) {
   if (!item || item.state !== "complete") return;
   const stored = await settings();
   const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
-  let notice = route.completionNotice(item);
-  if (!notice || (!intent && (!stored.routeDownloads || !shared.isPaired(stored)))) return;
-  // Staged product ID must agree with the exact clicked file's product.
-  if (intent && intent.product.boothId !== notice.boothId) return;
+  if (intent?.bridgeCommandId) stopBridgeDownloadMonitor(item.id);
   if (/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(item.mime || "")) {
-    await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent?.id) });
-    await addDownloadErrorLog(
-      `html-${item.id}`,
-      intent?.file.filename || notice.filename,
-      intent?.file.variation || "",
-      notice.boothId,
-      "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
-    );
+    if (intent) {
+      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+    }
+    const notice = route.completionNotice(item);
+    if (intent || (notice && stored.routeDownloads && shared.isPaired(stored))) {
+      await addDownloadErrorLog(
+        `html-${item.id}`,
+        intent?.file.filename || notice?.filename || "ダウンロードしたファイル",
+        intent?.file.variation || "",
+        intent?.product.boothId || notice?.boothId || "",
+        "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
+      );
+    }
+    if (intent?.bridgeCommandId) {
+      await reportBridgeResult({
+        commandId: intent.bridgeCommandId,
+        ok: false,
+        errorKind: isAgeGateUrl(item.finalUrl) ? "age_gate" : "login",
+      });
+    }
+    return;
+  }
+  if (intent) {
+    const actualName = route.safeDownloadName(item.filename || "");
+    if (!actualName || !companion.isAsset(actualName)) {
+      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await addDownloadErrorLog(
+        `unsupported-${item.id}`,
+        actualName || intent.file.filename || "ダウンロードしたファイル",
+        intent.file.variation || "",
+        intent.product.boothId || "",
+        "このファイル形式は自動整理の対象外です。ブラウザのダウンロードフォルダを確認してください。",
+      );
+      if (intent.bridgeCommandId) {
+        await reportBridgeResult({
+          commandId: intent.bridgeCommandId,
+          ok: false,
+          errorKind: "unsupported",
+          error: "このファイル形式は自動整理の対象外です",
+        });
+      }
+      return;
+    }
+  }
+  let notice = route.completionNotice(item);
+  if (!notice || (!intent && (!stored.routeDownloads || !shared.isPaired(stored)))) {
+    if (intent?.bridgeCommandId) {
+      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await reportBridgeResult({
+        commandId: intent.bridgeCommandId,
+        ok: false,
+        errorKind: "failed",
+        error: "ダウンロードしたファイルを確認できませんでした",
+      });
+    } else if (!intent && stored.routeDownloads && shared.isPaired(stored)) {
+      const unrouted = await findUnroutedByDownloadId(item.id);
+      if (unrouted) {
+        const actualName = route.safeDownloadName(item.filename || "") || unrouted.filename;
+        if (!actualName || companion.isAsset(actualName)) {
+          await upsertUnroutedLog(unrouted, { filename: actualName });
+        }
+      }
+    }
+    return;
+  }
+  // Staged product ID must agree with the exact clicked file's product.
+  if (intent && intent.product.boothId !== notice.boothId) {
+    if (intent.bridgeCommandId) {
+      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await reportBridgeResult({
+        commandId: intent.bridgeCommandId,
+        ok: false,
+        errorKind: "failed",
+        error: "ダウンロードした商品のIDが一致しませんでした",
+      });
+    }
     return;
   }
   if (!intent) {
     const session = await chrome.storage.session.get({ pageNotes: [] });
     const note = session.pageNotes.find((row) => row.boothId === notice.boothId);
     if (note) notice = { ...notice, title: note.title || "", ...(note.isFree ? { isFree: true } : {}), ...(note.isAdult ? { isAdult: true } : {}) };
+  }
+  if (intent?.bridgeCommandId) {
+    bridgeReport({
+      commandId: intent.bridgeCommandId,
+      kind: "download-progress",
+      phase: "moving",
+      message: "ライブラリへ移しています",
+    }).catch(() => {});
   }
   await queueNotice({ ...notice, startedAt: item.startTime || intent?.startedAt || "" }, intent, item.id);
   if (!skipFlush) await flush();
@@ -1086,15 +1569,63 @@ async function pruneIntents({ flushNow = true } = {}) {
 chrome.downloads.onErased?.addListener((downloadId) => {
   exclusive(async () => {
     const stored = await settings();
-    if (!stored.downloadIntents.some((row) => row.downloadId === downloadId)) return;
+    const removed = stored.downloadIntents.filter((row) => row.downloadId === downloadId);
+    if (removed.length === 0) return;
+    stopBridgeDownloadMonitor(downloadId);
     await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== downloadId) });
+    for (const intent of removed) {
+      if (intent.bridgeCommandId) {
+        reportBridgeResult({ commandId: intent.bridgeCommandId, ok: false, errorKind: "cancelled" }).catch(() => {});
+      }
+    }
   }).catch(() => {});
 });
 
 function eligibleFile(selected) {
   return selected && /^\d{4,12}$/.test(selected.product.boothId)
     && route.safeDownloadName(selected.file.filename) === selected.file.filename
-    && companion.isAsset(selected.file.filename);
+    && companion.isAllowedDownloadName(selected.file.filename);
+}
+
+// ページ起点・サイドパネル起点・アプリ起点のすべてで共通の重複ダウンロード判定。
+async function hasActiveDownload(stored, { downloadableId, boothId = "", variation = "", filename = "" }) {
+  const id = String(downloadableId || "").trim();
+  const cleanBoothId = String(boothId || "").trim();
+  const cleanVariation = String(variation || "");
+  const cleanFilename = String(filename || "").trim();
+  const intents = Array.isArray(stored.downloadIntents) ? stored.downloadIntents : [];
+  if (intents.some((row) => {
+    if (id && row?.file?.downloadableId === id) return true;
+    if (cleanBoothId && cleanFilename
+      && String(row?.product?.boothId || "") === cleanBoothId
+      && String(row?.file?.variation || "") === cleanVariation
+      && String(row?.file?.filename || "") === cleanFilename) {
+      return true;
+    }
+    return false;
+  })) {
+    return true;
+  }
+  if (id) {
+    const url = `https://booth.pm/downloadables/${id}`;
+    try {
+      const active = await chrome.downloads.search({ url, state: "in_progress" });
+      if (Array.isArray(active) && active.some((row) => row?.state === "in_progress" && companion.downloadId(row.url) === id)) {
+        return true;
+      }
+    } catch {
+      // 検索失敗時は intents 判定の結果を使う。
+    }
+  }
+  return false;
+}
+
+function downloadOptionsFor(url, boothId, safeName) {
+  if (companion.hasExplicitExtension(safeName)) {
+    return { url, filename: `VRCLibMan/${boothId}/${safeName}`, conflictAction: "uniquify" };
+  }
+  // 数字だけの仮ファイル名など拡張子が無いときはサーバーの実ファイル名を受け取り、onDeterminingFilename で検査・配置する。
+  return { url, conflictAction: "uniquify" };
 }
 
 // Reachable only from an explicit file button: our popup, or a trusted click on our button in the page.
@@ -1109,7 +1640,12 @@ async function startDownload(tabId, downloadableId) {
   await pruneIntents();
   const stored = await settings();
   if (!shared.isPaired(stored) || !stored.routeDownloads) throw new Error("アプリとの接続と「ダウンロードを自動整理」を設定してください");
-  if (stored.downloadIntents.some((row) => row.file.downloadableId === file.downloadableId)) {
+  if (await hasActiveDownload(stored, {
+    downloadableId: file.downloadableId,
+    boothId: product.boothId,
+    variation: file.variation || "",
+    filename: file.filename,
+  })) {
     throw new Error("このファイルはすでに取得中です。ブラウザのダウンロード一覧を確かめてください");
   }
   const url = `https://booth.pm/downloadables/${file.downloadableId}`;
@@ -1117,7 +1653,7 @@ async function startDownload(tabId, downloadableId) {
   await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   let id;
   try {
-    id = await chrome.downloads.download({ url, filename: `VRCLibMan/${product.boothId}/${file.filename}`, conflictAction: "uniquify" });
+    id = await chrome.downloads.download(downloadOptionsFor(url, product.boothId, file.filename));
   } catch {
     await chrome.storage.local.set({ downloadIntents: stored.downloadIntents });
     throw new Error("取得を開始できません。BOOTHへのログイン状態を確認してください");
@@ -1125,6 +1661,81 @@ async function startDownload(tabId, downloadableId) {
   const current = await settings();
   await chrome.storage.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: id } : row) });
   return { ok: true };
+}
+
+// 記録済み商品からの 1 件取得（アプリ起点・サイドパネル起点の共通処理）。
+// 仮の商品で `/import` を送らず、既存の分類や取得元を保ったまま `/download-finished` のみ送る。
+async function startRecordedDownload({
+  boothId: rawBoothId,
+  downloadableId: rawDownloadableId,
+  filename: rawFilename,
+  variation: rawVariation = "",
+  title: rawTitle = "",
+  bridgeCommandId = "",
+  requireRoute = false,
+} = {}) {
+  const boothId = String(rawBoothId || "").trim();
+  const downloadableId = String(rawDownloadableId || "").trim();
+  const variation = String(rawVariation || "");
+  const title = String(rawTitle || "").slice(0, 300);
+  const safeName = route.safeDownloadName(rawFilename || "");
+  if (!/^\d{4,12}$/.test(boothId) || !/^\d{4,12}$/.test(downloadableId)) {
+    return { ok: false, errorKind: "failed", error: "ダウンロード対象の指定が不正です" };
+  }
+  if (!safeName || !companion.isAllowedDownloadName(safeName)) {
+    return { ok: false, errorKind: "unsupported", error: "このファイルはここからは取得できません" };
+  }
+  await pruneIntents();
+  const stored = await settings();
+  if (!shared.isPaired(stored)) {
+    return { ok: false, errorKind: "failed", error: "アプリとの接続を設定してください" };
+  }
+  if (requireRoute && !stored.routeDownloads) {
+    return { ok: false, errorKind: "failed", error: "アプリとの接続と「ダウンロードを自動整理」を設定してください" };
+  }
+  if (await hasActiveDownload(stored, { downloadableId, boothId, variation, filename: safeName })) {
+    return { ok: false, errorKind: "duplicate", error: "このファイルはダウンロード中です" };
+  }
+  const url = `https://booth.pm/downloadables/${downloadableId}`;
+  const intent = {
+    id: crypto.randomUUID(),
+    token: shared.connectionIdentity(stored),
+    recordedOnly: true,
+    ...(bridgeCommandId ? { bridgeCommandId } : {}),
+    product: { boothId, title: title || `item ${boothId}` },
+    file: { downloadableId, filename: safeName, variation },
+    url,
+    startedAt: new Date().toISOString(),
+  };
+  await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
+  let downloadId;
+  try {
+    downloadId = await chrome.downloads.download(downloadOptionsFor(url, boothId, safeName));
+  } catch {
+    const current = await settings();
+    await chrome.storage.local.set({ downloadIntents: current.downloadIntents.filter((row) => row.id !== intent.id) });
+    return { ok: false, errorKind: "failed", error: "取得を開始できません。BOOTH へのログイン状態を確認してください" };
+  }
+  const current = await settings();
+  await chrome.storage.local.set({
+    downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId } : row),
+  });
+  if (bridgeCommandId) startBridgeDownloadMonitor(downloadId, bridgeCommandId);
+  return { ok: true, downloadId };
+}
+
+async function showBrowserDownload(downloadId) {
+  const id = Number(downloadId);
+  if (!Number.isInteger(id) || id < 0) return { ok: false, error: "ダウンロード ID が不正です" };
+  if (typeof chrome.downloads?.show !== "function") {
+    return { ok: false, error: "ブラウザのダウンロード場所を開けません" };
+  }
+  try {
+    await chrome.downloads.show(id);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error?.message || "保存場所を開けませんでした" };
+  }
 }
 
 async function rememberDownload(tabId, downloadableId) {
@@ -1135,6 +1746,16 @@ async function rememberDownload(tabId, downloadableId) {
   const result = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const selected = companion.choose(result?.products, downloadableId);
   if (!eligibleFile(selected)) return { ok: true };
+  const unrouted = await findUnroutedByDownloadableId(downloadableId);
+  if (unrouted) {
+    await upsertUnroutedLog(unrouted, {
+      boothId: selected.product.boothId,
+      title: selected.product.title || "",
+      variation: selected.file.variation || "",
+      filename: unrouted.filename || selected.file.filename,
+    });
+    return { ok: true };
+  }
   if (stored.downloadIntents.some((row) => row.file.downloadableId === downloadableId)) return { ok: true };
   const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), ...selected, url: `https://booth.pm/downloadables/${downloadableId}`, startedAt: new Date().toISOString() };
   await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
@@ -1161,44 +1782,576 @@ async function rememberNotes(notes) {
   await chrome.storage.session.set({ pageNotes: [...map.values()].slice(-40) });
 }
 
+// ---- 双方向ブリッジ（アプリからの指示受信・変更通知・進捗報告） ----
+
+const BRIDGE_POLL_WAIT_MS = 20000;
+const BRIDGE_BACKOFF_STEPS = [3000, 10000, 30000];
+const bridgeSessionId = crypto.randomUUID();
+let cachedBridgeClientId = "";
+let bridgeRunning = false;
+let bridgeBackoffIndex = 0;
+let bridgeRetryTimer = null;
+let bridgeLibraryRev = null;
+let bridgePurchasesRev = null;
+let routeCursor = null;
+let routeWriteCount = 0;
+let activeConnectionIdentity = "";
+const activeBridgeCommands = new Set();
+const reportedBridgeResults = new Set();
+const bridgeDownloadMonitors = new Map();
+
+function isRouteWriteInFlight() {
+  return routeWriteCount > 0;
+}
+
+async function getBridgeClientId() {
+  if (cachedBridgeClientId) return cachedBridgeClientId;
+  try {
+    const stored = await chrome.storage.local.get({ bridgeClientId: "" });
+    const existing = typeof stored.bridgeClientId === "string" ? stored.bridgeClientId.trim() : "";
+    if (existing && existing.length <= 64 && /^[A-Za-z0-9._-]+$/.test(existing)) {
+      cachedBridgeClientId = existing;
+      return existing;
+    }
+    const generated = crypto.randomUUID();
+    cachedBridgeClientId = generated;
+    await chrome.storage.local.set({ bridgeClientId: generated });
+    return generated;
+  } catch {
+    if (!cachedBridgeClientId) cachedBridgeClientId = crypto.randomUUID();
+    return cachedBridgeClientId;
+  }
+}
+
+async function collectActiveBridgeCommandIds(stored) {
+  const ids = new Set();
+  for (const id of activeBridgeCommands) {
+    if (id) ids.add(String(id));
+  }
+  const job = await readJob().catch(() => null);
+  if (job?.state === "running" && job.bridgeCommandId) {
+    ids.add(String(job.bridgeCommandId));
+  }
+  for (const row of Array.isArray(stored?.downloadIntents) ? stored.downloadIntents : []) {
+    if (row?.bridgeCommandId) ids.add(String(row.bridgeCommandId));
+  }
+  for (const row of Array.isArray(stored?.pendingDeliveries) ? stored.pendingDeliveries : []) {
+    if (row?.notice?.bridgeCommandId) ids.add(String(row.notice.bridgeCommandId));
+  }
+  return [...ids].slice(0, 64);
+}
+
+async function bridgeReport(payload) {
+  const commandId = payload?.commandId ? String(payload.commandId) : "";
+  if (payload?.kind === "result" && commandId) {
+    activeBridgeCommands.delete(commandId);
+  }
+  try {
+    const clientId = await getBridgeClientId();
+    const body = clientId ? { ...payload, clientId } : payload;
+    await appRequest("/extension/bridge/report", { body, timeoutMs: 8000 });
+  } catch {
+    // 報告の失敗でメイン処理やジョブを落とさない。
+  }
+}
+
+async function reportBridgeResult(payload) {
+  const commandId = payload?.commandId ? String(payload.commandId) : "";
+  if (!commandId) return;
+  if (reportedBridgeResults.has(commandId)) return;
+  reportedBridgeResults.add(commandId);
+  if (reportedBridgeResults.size > 200) {
+    const oldest = reportedBridgeResults.values().next().value;
+    reportedBridgeResults.delete(oldest);
+  }
+  activeBridgeCommands.delete(commandId);
+  await bridgeReport({ ...payload, commandId, kind: "result" });
+}
+
+function broadcastBridgeChanged(libraryRev, purchasesRev, routeDownloads) {
+  try {
+    chrome.runtime.sendMessage({
+      type: "bridge-changed",
+      libraryRev,
+      purchasesRev,
+      routeDownloads,
+    })?.catch?.(() => {});
+  } catch {
+    // 受信側（サイドパネル等）が開いていないときは無視する。
+  }
+}
+
+function stopBridgeDownloadMonitor(downloadId) {
+  const timer = bridgeDownloadMonitors.get(downloadId);
+  if (timer != null) {
+    clearTimeout(timer);
+    bridgeDownloadMonitors.delete(downloadId);
+  }
+}
+
+function startBridgeDownloadMonitor(downloadId, commandId) {
+  stopBridgeDownloadMonitor(downloadId);
+  const poll = async () => {
+    if (!bridgeDownloadMonitors.has(downloadId)) return;
+    let item = null;
+    try {
+      const found = await chrome.downloads.search({ id: downloadId });
+      item = found?.[0] || null;
+    } catch {
+      item = null;
+    }
+    if (!item || item.state !== "in_progress") {
+      stopBridgeDownloadMonitor(downloadId);
+      return;
+    }
+    const received = Number.isFinite(item.bytesReceived) && item.bytesReceived >= 0 ? Math.floor(item.bytesReceived) : undefined;
+    const totalBytes = Number.isFinite(item.totalBytes) && item.totalBytes > 0 ? Math.floor(item.totalBytes) : undefined;
+    bridgeReport({
+      commandId,
+      kind: "download-progress",
+      phase: "receiving",
+      message: "ダウンロード中",
+      ...(received !== undefined ? { received } : {}),
+      ...(totalBytes !== undefined ? { totalBytes } : {}),
+    }).catch(() => {});
+    if (bridgeDownloadMonitors.has(downloadId)) {
+      bridgeDownloadMonitors.set(downloadId, setTimeout(poll, 500));
+    }
+  };
+  bridgeDownloadMonitors.set(downloadId, setTimeout(poll, 500));
+}
+
+async function handleBridgeFetchPurchasedFiles(cmd) {
+  const commandId = String(cmd.id || "");
+  if (commandId) activeBridgeCommands.add(commandId);
+  const boothId = String(cmd.boothId || "").trim();
+  if (!/^\d{4,12}$/.test(boothId)) {
+    await reportBridgeResult({ commandId, ok: false, error: "商品IDを読めません" });
+    return;
+  }
+  const stored = await settings();
+  try {
+    await ensureOffscreen();
+    const answer = await toOffscreen({
+      type: "fetch-purchased-files",
+      id: commandId,
+      boothIds: [boothId],
+      maxPages: 3,
+      intervalMs: stored.boothIntervalMs,
+    });
+    closeOffscreenLater();
+    if (answer?.error) {
+      await reportBridgeResult({ commandId, ok: false, error: answer.error, errorKind: "failed" });
+      return;
+    }
+    const res = answer?.value || {};
+    if (res.error) {
+      await reportBridgeResult({
+        commandId,
+        ok: false,
+        error: res.error,
+        errorKind: res.errorKind || "failed",
+      });
+      return;
+    }
+    const products = Array.isArray(res.products) ? res.products : [];
+    let fileCount = 0;
+    if (products.length > 0) {
+      fileCount = products.reduce((sum, product) => sum + (Array.isArray(product.downloads) ? product.downloads.length : 0), 0);
+      await appRequest("/import", {
+        body: {
+          format: "vrclibman.booth-export",
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          source: "purchased-files",
+          complete: false,
+          products,
+        },
+        timeoutMs: 15000,
+      });
+    }
+    await reportBridgeResult({ commandId, ok: true, files: fileCount });
+  } catch (error) {
+    await reportBridgeResult({
+      commandId,
+      ok: false,
+      error: error?.message || "購入したファイルを確認できませんでした",
+      errorKind: "failed",
+    });
+  } finally {
+    if (commandId) activeBridgeCommands.delete(commandId);
+  }
+}
+
+async function handleBridgeDownloadFile(cmd) {
+  const commandId = String(cmd.id || "");
+  if (commandId) activeBridgeCommands.add(commandId);
+  await exclusive(async () => {
+    const result = await startRecordedDownload({
+      boothId: cmd.boothId,
+      downloadableId: cmd.downloadableId,
+      filename: cmd.filename,
+      variation: cmd.variation,
+      title: cmd.title,
+      bridgeCommandId: commandId,
+      requireRoute: false,
+    });
+    if (!result.ok) {
+      await reportBridgeResult({
+        commandId,
+        ok: false,
+        errorKind: result.errorKind || "failed",
+        ...(result.error ? { error: result.error } : {}),
+      });
+    }
+  });
+}
+
+async function handleBridgeCommand(cmd) {
+  if (!cmd || typeof cmd.id !== "string" || !cmd.id) return;
+  switch (cmd.kind) {
+    case "import-library": {
+      const kind = cmd.mode === "new" ? "library-new" : "library";
+      activeBridgeCommands.add(cmd.id);
+      try {
+        await startJob({ kind, bridgeCommandId: cmd.id });
+      } catch (error) {
+        await reportBridgeResult({
+          commandId: cmd.id,
+          ok: false,
+          error: error?.message || "ライブラリの読み込みを開始できませんでした",
+        });
+      }
+      return;
+    }
+    case "import-purchases": {
+      const kind = cmd.forceFull === true ? "purchases-full" : "purchases";
+      activeBridgeCommands.add(cmd.id);
+      try {
+        await startJob({ kind, bridgeCommandId: cmd.id });
+      } catch (error) {
+        await reportBridgeResult({
+          commandId: cmd.id,
+          ok: false,
+          error: error?.message || "購入履歴の読み込みを開始できませんでした",
+        });
+      }
+      return;
+    }
+    case "fetch-purchased-files":
+      await handleBridgeFetchPurchasedFiles(cmd);
+      return;
+    case "download-file":
+      await handleBridgeDownloadFile(cmd);
+      return;
+    case "cancel-job": {
+      const current = await readJob();
+      if (!current || current.state !== "running") return;
+      if (!cmd.targetCommandId || current.bridgeCommandId === cmd.targetCommandId) {
+        await cancelJob();
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+async function syncConnectionIdentity(stored) {
+  const identity = shared.connectionIdentity(stored);
+  if (activeConnectionIdentity && identity && activeConnectionIdentity !== identity) {
+    routeCursor = null;
+    bridgeLibraryRev = null;
+    bridgePurchasesRev = null;
+    await chrome.storage.local.set({ lastRouteRev: 0, lastRouteInstance: "" });
+  }
+  if (identity) activeConnectionIdentity = identity;
+  return identity;
+}
+
+// A revision is ordered only within the lifetime of one desktop bridge.
+function routePosition(stored) {
+  return routeCursor ?? {
+    lastRouteInstance: stored.lastRouteInstance || "",
+    lastRouteRev: Number(stored.lastRouteRev) || 0,
+  };
+}
+
+function recordRouteRevision(data, stored) {
+  if (!Number.isSafeInteger(data.routeRev) || data.routeRev <= 0) return {};
+  const current = routePosition(stored);
+  const instance = data.instanceId || "";
+  routeCursor = {
+    lastRouteInstance: instance,
+    lastRouteRev: current.lastRouteInstance === instance
+      ? Math.max(current.lastRouteRev, data.routeRev) : data.routeRev,
+  };
+  return routeCursor;
+}
+
+async function applyRemoteRoute(enabled, routeRev, stored, instanceId = "", requestedInstance = routePosition(stored).lastRouteInstance) {
+  if (typeof enabled !== "boolean") return stored.routeDownloads === true;
+  if (isRouteWriteInFlight()) return stored.routeDownloads === true;
+  if (stored.routeDownloadsDirty) {
+    return syncDirtyRoute(stored);
+  }
+  const hasRev = Number.isSafeInteger(routeRev) && routeRev > 0;
+  if (hasRev) {
+    const current = routePosition(stored);
+    // Ignore a delayed response if a newer connection already replaced its instance.
+    if (instanceId === current.lastRouteInstance
+      ? routeRev <= current.lastRouteRev
+      : requestedInstance !== current.lastRouteInstance) {
+      return stored.routeDownloads === true;
+    }
+    const revision = recordRouteRevision({ instanceId, routeRev }, stored);
+    await chrome.storage.local.set({ routeDownloads: enabled, ...revision });
+    return enabled;
+  }
+  if (stored.routeDownloads !== enabled) {
+    await chrome.storage.local.set({ routeDownloads: enabled });
+  }
+  return enabled;
+}
+
+async function syncDirtyRoute(stored) {
+  if (!stored.routeDownloadsDirty || !shared.isPaired(stored)) return stored.routeDownloads === true;
+  const identity = await syncConnectionIdentity(stored);
+  const dirtyToken = String(stored.routeDownloadsDirtyToken || "");
+  // 別のペアリング先へ切り替わっていたら未同期変更を破棄し、新しい接続先の設定を読む（別接続へ絶対に送らない）。
+  if (!dirtyToken || dirtyToken !== identity) {
+    routeCursor = null;
+    await chrome.storage.local.set({
+      routeDownloadsDirty: false,
+      routeDownloadsDirtyToken: "",
+      lastRouteRev: 0, lastRouteInstance: "",
+    });
+    try {
+      const state = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
+      const fresh = await settings();
+      return await applyRemoteRoute(state.enabled === true, state.routeRev, fresh, state.instanceId);
+    } catch {
+      return stored.routeDownloads === true;
+    }
+  }
+  routeWriteCount += 1;
+  try {
+    const data = await appRequest("/route-downloads", { body: { enabled: stored.routeDownloads === true }, timeoutMs: 4000 });
+    const enabled = typeof data.enabled === "boolean" ? data.enabled : stored.routeDownloads === true;
+    const revPatch = recordRouteRevision(data, stored);
+    await chrome.storage.local.set({
+      routeDownloads: enabled,
+      routeDownloadsDirty: false,
+      routeDownloadsDirtyToken: "",
+      ...revPatch,
+    });
+    return enabled;
+  } catch (error) {
+    if (!error.unreachable && error.status !== undefined && error.status !== shared.UNVERIFIED) {
+      try {
+        const state = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
+        const enabled = state.enabled === true;
+        const revPatch = recordRouteRevision(state, stored);
+        await chrome.storage.local.set({
+          routeDownloads: enabled,
+          routeDownloadsDirty: false,
+          routeDownloadsDirtyToken: "",
+          ...revPatch,
+        });
+        return enabled;
+      } catch {
+        // アプリの状態が読めないときは保留のままにする。
+      }
+    }
+    return stored.routeDownloads === true;
+  } finally {
+    routeWriteCount = Math.max(0, routeWriteCount - 1);
+  }
+}
+
+function scheduleBridgeRetry() {
+  if (bridgeRetryTimer != null) return;
+  const delay = BRIDGE_BACKOFF_STEPS[Math.min(bridgeBackoffIndex, BRIDGE_BACKOFF_STEPS.length - 1)];
+  bridgeBackoffIndex = Math.min(bridgeBackoffIndex + 1, BRIDGE_BACKOFF_STEPS.length - 1);
+  bridgeRetryTimer = setTimeout(() => {
+    bridgeRetryTimer = null;
+    startBridgeLoop().catch(() => {});
+  }, delay);
+}
+
+async function startBridgeLoop() {
+  if (bridgeRunning) return;
+  if (bridgeRetryTimer != null) {
+    clearTimeout(bridgeRetryTimer);
+    bridgeRetryTimer = null;
+  }
+  bridgeRunning = true;
+  try {
+    for (;;) {
+      const stored = await settings();
+      if (!shared.isPaired(stored)) break;
+      await syncConnectionIdentity(stored);
+      const auth = await authorize(4000);
+      if (!auth.token) {
+        if (auth.status === null || auth.status === 503 || auth.status === 429) {
+          scheduleBridgeRetry();
+        }
+        break;
+      }
+      const clientId = await getBridgeClientId();
+      const activeCommandIds = await collectActiveBridgeCommandIds(stored);
+      const { lastRouteRev: currentRouteRev, lastRouteInstance: requestedInstance } = routePosition(stored);
+      const pollBody = {
+        waitMs: BRIDGE_POLL_WAIT_MS,
+        clientId,
+        sessionId: bridgeSessionId,
+        activeCommandIds,
+      };
+      if (bridgeLibraryRev != null) pollBody.sinceLibraryRev = bridgeLibraryRev;
+      if (bridgePurchasesRev != null) pollBody.sincePurchasesRev = bridgePurchasesRev;
+      if (currentRouteRev > 0) pollBody.sinceRouteRev = currentRouteRev;
+      let response;
+      try {
+        response = await fetch(`${shared.LOCAL_BASE}/extension/bridge/poll`, {
+          method: "POST",
+          credentials: "omit",
+          signal: AbortSignal.timeout(BRIDGE_POLL_WAIT_MS + 5000),
+          headers: shared.localHeaders(auth.token, version(), true),
+          body: JSON.stringify(pollBody),
+        });
+      } catch (error) {
+        await afterKeyRequest(auth, null);
+        if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+          continue;
+        }
+        scheduleBridgeRetry();
+        break;
+      }
+      await afterKeyRequest(auth, response.status);
+      if (response.status === 404 || response.status === 401 || response.status === 403) {
+        break;
+      }
+      if (!response.ok) {
+        scheduleBridgeRetry();
+        break;
+      }
+      const data = await response.json().catch(() => null);
+      if (!data || !Array.isArray(data.commands)) {
+        break;
+      }
+      bridgeBackoffIndex = 0;
+      noteSeen(response.status);
+      if (data.superseded === true) {
+        break;
+      }
+      const nextLibRev = typeof data.libraryRev === "number" ? data.libraryRev : null;
+      const nextPurRev = typeof data.purchasesRev === "number" ? data.purchasesRev : null;
+      const nextRouteRev = typeof data.routeRev === "number" ? data.routeRev : null;
+      const latest = await settings();
+      const { lastRouteRev: prevRouteRev, lastRouteInstance } = routePosition(latest);
+      const revChanged = (data.instanceId || "") !== lastRouteInstance
+        || (nextLibRev != null && bridgeLibraryRev != null && nextLibRev !== bridgeLibraryRev)
+        || (nextPurRev != null && bridgePurchasesRev != null && nextPurRev !== bridgePurchasesRev)
+        || (nextRouteRev != null && prevRouteRev > 0 && nextRouteRev > prevRouteRev);
+      if (nextLibRev != null) bridgeLibraryRev = nextLibRev;
+      if (nextPurRev != null) bridgePurchasesRev = nextPurRev;
+      let effectiveRoute = latest.routeDownloads === true;
+      if (typeof data.routeDownloads === "boolean") {
+        effectiveRoute = await applyRemoteRoute(data.routeDownloads, nextRouteRev, latest, data.instanceId, requestedInstance);
+      }
+      if (revChanged) {
+        broadcastBridgeChanged(bridgeLibraryRev, bridgePurchasesRev, effectiveRoute);
+      }
+      for (const cmd of data.commands) {
+        handleBridgeCommand(cmd).catch(() => {});
+      }
+    }
+  } finally {
+    bridgeRunning = false;
+  }
+}
+
+function wakeBridge() {
+  if (bridgeRetryTimer != null) {
+    clearTimeout(bridgeRetryTimer);
+    bridgeRetryTimer = null;
+  }
+  bridgeBackoffIndex = 0;
+  startBridgeLoop().catch(() => {});
+}
+
 // ---- 設定画面とポップアップ ----
 
 async function connection() {
   const stored = await settings();
   recoverJob().catch(() => {});
   if (!shared.isPaired(stored)) return { hasToken: false, status: null, routeDownloads: stored.routeDownloads };
+  await syncConnectionIdentity(stored);
   const status = await probe();
   let routeDownloads = stored.routeDownloads;
   // 確かめたあとの 401 で鍵を捨てたときは、コードの入力を待つ。
   if (!shared.isPaired(await linkState())) return { hasToken: false, status, routeDownloads };
   if (reachable(status)) {
     try {
-      const data = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
-      routeDownloads = data.enabled === true;
-      await chrome.storage.local.set({ routeDownloads });
+      const latest = await settings();
+      if (latest.routeDownloadsDirty) {
+        routeDownloads = await syncDirtyRoute(latest);
+      } else if (!isRouteWriteInFlight()) {
+        const requestedInstance = routePosition(latest).lastRouteInstance;
+        const data = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
+        const afterFetch = await settings();
+        routeDownloads = await applyRemoteRoute(data.enabled === true, data.routeRev, afterFetch, data.instanceId, requestedInstance);
+      }
     } catch {
       // アプリの設定が読めないときは、拡張に保存した値のままにする。
     }
   }
   await chrome.storage.local.set({ lastConnection: { at: new Date().toISOString(), status } });
-  if (reachable(status)) await applyUpdate(lastHealth?.extension, { reload: false });
+  if (reachable(status)) {
+    await applyUpdate(lastHealth?.extension, { reload: false });
+    wakeBridge();
+  }
   return { hasToken: true, status, routeDownloads };
 }
 
 async function setRoute(enabled) {
-  await chrome.storage.local.set({ routeDownloads: enabled });
-  const stored = await settings();
-  if (!shared.isPaired(stored)) return { ok: true, enabled };
+  routeWriteCount += 1;
   try {
-    const data = await appRequest("/route-downloads", { body: { enabled }, timeoutMs: 4000 });
-    return { ok: true, enabled: data.enabled === true ? true : enabled };
-  } catch (error) {
-    if (error.unreachable || error.status === undefined || error.status === shared.UNVERIFIED) {
-      const note = error.status === shared.UNVERIFIED ? error.message : "アプリに接続できないため、拡張機能側に設定を保存しました";
-      return { ok: true, enabled, note };
+    const before = await settings();
+    await syncConnectionIdentity(before);
+    const prev = before.routeDownloads === true;
+    const identity = shared.connectionIdentity(before);
+    await chrome.storage.local.set({ routeDownloads: enabled });
+    if (!shared.isPaired(before)) return { ok: true, enabled };
+    try {
+      const data = await appRequest("/route-downloads", { body: { enabled }, timeoutMs: 4000 });
+      const next = typeof data.enabled === "boolean" ? data.enabled : enabled;
+      const revPatch = recordRouteRevision(data, before);
+      await chrome.storage.local.set({
+        routeDownloads: next,
+        routeDownloadsDirty: false,
+        routeDownloadsDirtyToken: "",
+        ...revPatch,
+      });
+      return { ok: true, enabled: next };
+    } catch (error) {
+      if (error.unreachable || error.status === undefined || error.status === shared.UNVERIFIED) {
+        await chrome.storage.local.set({
+          routeDownloadsDirty: true,
+          routeDownloadsDirtyToken: identity,
+        });
+        const note = error.status === shared.UNVERIFIED ? error.message : "アプリに接続できないため、拡張機能側に設定を保存しました";
+        return { ok: true, enabled, note };
+      }
+      await chrome.storage.local.set({
+        routeDownloads: prev,
+        routeDownloadsDirty: false,
+        routeDownloadsDirtyToken: "",
+      });
+      return { ok: false, enabled: prev, error: error.message || "自動整理の設定をアプリへ保存できませんでした" };
     }
-    await chrome.storage.local.set({ routeDownloads: false });
-    return { ok: false, enabled: false, error: error.message || "自動整理の設定をアプリへ保存できませんでした" };
+  } finally {
+    routeWriteCount = Math.max(0, routeWriteCount - 1);
   }
 }
 
@@ -1258,13 +2411,54 @@ async function libraryRequest(path, body) {
   return appRequest(path, { body, timeoutMs: 15000 });
 }
 
+async function openInApp(id) {
+  const boothId = String(id || "").trim();
+  if (!/^\d{4,12}$/.test(boothId)) throw new Error("商品IDを読めません");
+  const stored = await settings();
+  if (!shared.isPaired(stored)) throw new Error("アプリとの接続を設定してください");
+  try {
+    return await appRequest("/library/open", { body: { id: boothId }, timeoutMs: 15000 });
+  } catch (error) {
+    if (!error.unreachable) throw error;
+    const status = await ensureApp({ active: true, keepOnFail: true });
+    if (!reachable(status)) throw connectError(status);
+    return appRequest("/library/open", { body: { id: boothId }, timeoutMs: 15000 });
+  }
+}
+
+async function openFileInApp(boothId, fileId, action) {
+  const cleanBoothId = String(boothId || "").trim();
+  const cleanFileId = String(fileId || "").trim();
+  const cleanAction = action === "unity" ? "unity" : action === "reveal" ? "reveal" : "";
+  if (!/^\d{4,12}$/.test(cleanBoothId)) throw new Error("商品IDを読めません");
+  if (!cleanFileId || cleanFileId.length > 64) throw new Error("ファイルの指定を読めません");
+  if (!cleanAction) throw new Error("操作の指定が不正です");
+  const stored = await settings();
+  if (!shared.isPaired(stored)) throw new Error("アプリとの接続を設定してください");
+  const body = { boothId: cleanBoothId, fileId: cleanFileId, action: cleanAction };
+  try {
+    return await appRequest("/library/open-file", { body, timeoutMs: 15000 });
+  } catch (error) {
+    if (!error.unreachable) throw error;
+    const status = await ensureApp({ active: true, keepOnFail: true });
+    if (!reachable(status)) throw connectError(status);
+    return appRequest("/library/open-file", { body, timeoutMs: 15000 });
+  }
+}
+
 async function pageState() {
   const stored = await settings();
+  const activeDownloads = [...new Set(
+    (stored.downloadIntents || [])
+      .map((row) => String(row?.file?.downloadableId || ""))
+      .filter((id) => /^\d{4,12}$/.test(id)),
+  )];
   return {
     paired: shared.isPaired(stored),
     routeDownloads: stored.routeDownloads === true,
     showBadges: stored.showBadges !== false,
     autoPurchase: stored.autoPurchase !== false,
+    ...(activeDownloads.length ? { activeDownloads } : {}),
   };
 }
 
@@ -1320,6 +2514,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }), respond);
       case "orders-page":
         return answer(ordersPage(message, sender), respond);
+      case "open-in-app":
+        // BOOTH ページからは boothId（4..12 桁数字）指定のみ許可する（拡張自身の画面用 { id } 経路は開けない）。
+        if (typeof message.boothId !== "string") return undefined;
+        return answer(openInApp(message.boothId), respond);
       default:
         return undefined;
     }
@@ -1334,10 +2532,21 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return answer(cancelJob(), respond);
       case "start-download":
         return answer(exclusive(() => startDownload(message.tabId, message.downloadableId)), respond);
+      case "start-recorded-download":
+        return answer(exclusive(() => startRecordedDownload({
+          boothId: message.boothId,
+          downloadableId: message.downloadableId,
+          filename: message.filename,
+          variation: message.variation,
+          title: message.title,
+          requireRoute: true,
+        })), respond);
+      case "show-browser-download":
+        return answer(showBrowserDownload(message.downloadId), respond);
       case "retry-deliveries":
         return answer(exclusive(() => reconcile({ includePermanent: true })), respond, "送り直せませんでした");
       case "retry-delivery":
-        return answer(exclusive(() => retryDelivery(message.id)), respond);
+        return answer(exclusive(() => retryDelivery(message.id, { forceCurrent: message.forceCurrent === true })), respond);
       case "dismiss-delivery":
         return answer(exclusive(() => dismissDelivery(message.id)), respond);
       case "manual-checkout":
@@ -1369,7 +2578,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return answer(libraryRequest("/library/product", { id: String(message.id || "") }), respond);
       // 本人が押した「アプリで開く」。アプリのメイン画面を、登録済みの商品 1 件の場所へ移す。
       case "open-in-app":
-        return answer(libraryRequest("/library/open", { id: String(message.id || "") }), respond);
+        return answer(openInApp(message.id ?? message.boothId), respond);
+      // 登録済みの手元ファイルの保存先フォルダまたは「Unity で開く」ダイアログをアプリで開く。
+      case "open-file":
+        return answer(openFileInApp(message.boothId, message.fileId, message.action), respond);
       default:
         return undefined;
     }
@@ -1378,14 +2590,40 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "bridge-keepalive") {
+    wakeBridge();
+    return;
+  }
   if (alarm.name !== "retry-deliveries") return;
   // Finish pending deliveries first, so a reload never cuts one off midway.
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate().catch(() => {}));
 });
 function initialize() {
   chrome.alarms.create("retry-deliveries", { periodInMinutes: 1 });
+  chrome.alarms.create("bridge-keepalive", { periodInMinutes: 0.5 });
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate({ force: true }).catch(() => {}));
   recoverJob().catch(() => {});
+  updateActionBadge().catch(() => {});
+  wakeBridge();
 }
 chrome.runtime.onStartup.addListener(initialize);
 chrome.runtime.onInstalled.addListener(initialize);
+chrome.tabs?.onActivated?.addListener(() => wakeBridge());
+chrome.tabs?.onUpdated?.addListener((_tabId, change) => {
+  if (change.status === "complete") wakeBridge();
+});
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId !== chrome.windows?.WINDOW_ID_NONE) wakeBridge();
+});
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === "local") {
+    if (changes.pairingToken || changes.extensionKey || changes.connectionId) {
+      routeCursor = null;
+      bridgeLibraryRev = null;
+      bridgePurchasesRev = null;
+      wakeBridge();
+    }
+    if (changes.pendingDeliveries) updateActionBadge().catch(() => {});
+  }
+  if (area === "session" && changes.job) updateActionBadge().catch(() => {});
+});

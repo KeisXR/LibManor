@@ -611,7 +611,10 @@ impl Batch {
                         | AvScan::NoTargets
                 )
         }) {
-            return Err("パッケージに確認が必要です。VRCLibMan の「Unityで開く」で検査結果を確認してください".into());
+            return Err(
+                "パッケージに確認が必要です。アプリの「Unityで開く」で検査結果を確認してください"
+                    .into(),
+            );
         }
         let indices = (0..self.items.len()).collect::<Vec<_>>();
         self.check_selection(&indices, false)?;
@@ -664,9 +667,29 @@ fn matches_request(filter: Option<&Owner>, owner: &Owner) -> bool {
 }
 
 impl Registry {
+    pub(crate) fn has_pending_work(&self) -> bool {
+        let Ok(active) = self.2.lock() else {
+            return true;
+        };
+        if active.flag.upgrade().is_some() {
+            return true;
+        }
+        drop(active);
+        let Ok(pending) = self.0.lock() else {
+            return true;
+        };
+        let now = Instant::now();
+        pending
+            .values()
+            .any(|job| job.expires > now && !job.cancelled.load(Ordering::Acquire))
+    }
+
     // MCP の受信口では import_to_unity を同時に一件しか受け付けない。
     pub(crate) fn begin_mcp(&self, request: Option<String>) -> Result<Arc<AtomicBool>, String> {
         let mut active = self.2.lock().map_err(|_| STOPPED)?;
+        if crate::migration_bridge::running() {
+            return Err(crate::migration_bridge::BUSY.into());
+        }
         let now = Instant::now();
         active.early.retain(|(_, expires)| *expires > now);
         if request
@@ -725,6 +748,11 @@ impl Registry {
         // TempDir の破棄はファイルを消すため、ロックを解放してから行う。
         let _expired;
         let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
+        // Check under the same lock as has_pending_work. Once the bridge has
+        // passed its final check, no new batch may appear before it exits.
+        if crate::migration_bridge::running() {
+            return Err(crate::migration_bridge::BUSY.into());
+        }
         let now = Instant::now();
         if let Some(request) = &request_id {
             let mut early = self.1.lock().map_err(|_| EXPIRED)?;
@@ -1611,6 +1639,25 @@ mod tests {
             package_label("春服 (v2.1).unitypackage").as_deref(),
             Some("春服 (v2.1)")
         );
+    }
+
+    #[test]
+    fn pending_sequence_blocks_bridge_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owner::Desktop(LaunchMode::Unity, None);
+        let registry = Registry::default();
+        let (id, _) = registry.start(owner.clone(), None).unwrap();
+        let batch = make_batch(dir.path(), &["Assets/a.png", "Assets/b.png"]);
+        registry.finish(id.clone(), Ok(batch)).unwrap();
+        let mut batch = registry.take(&id, &owner, &[0, 1], true).unwrap();
+        let tag = batch.tag_import(0).unwrap();
+        registry.watch_import(&id, 42, tag).unwrap();
+        batch.sending(0).unwrap();
+        registry.resume(&id, batch, &[1]).unwrap();
+        assert_eq!(registry.import_status(&id, 1).unwrap(), "pending");
+        crate::migration_bridge::assert_pending_blocks_migration(registry, |registry| {
+            registry.cancel(&id, &owner)
+        });
     }
 
     #[test]
