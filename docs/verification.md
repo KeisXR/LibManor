@@ -1,5 +1,11 @@
 # 検証記録
 
+## 中継版の公開と GitHub の改名（2026-12-19）
+
+`d41b49f` の [配布試験](https://github.com/KeisXR/LibManor/actions/runs/50428968027) と [v1.3.0 のビルド](https://github.com/KeisXR/LibManor/actions/runs/50438925512) が成功。下書きの全 9 ファイルを GitHub の SHA-256 と照合し、Windows x64 と Apple Silicon Mac の更新ファイルおよび署名内のコメントを従来の更新公開鍵で検証した。VPM 一覧は 1.1.0 と 1.2.0 の項目を維持し、1.3.0 の ZIP と一覧の SHA-256 が一致した。
+
+公開後、改名前後に旧 URL から取得した `latest.json`、`vpm.json`、1.3.0 の Unity ZIP と両 OS の更新ファイルが下書きと一致した。キャッシュを避けた旧 Latest の要求でも LibManor への 301 転送を確認した。固定した `latest.json` の SHA-256 は `6f9e4017188688dae7ec142be4d60d9562dba13b3225e21a26d30e5be25dd318`。今回は HTTP での取得とファイル検証までで、公開版を使った旧アプリからの更新操作と VCC / ALCOM での導入は未確認。
+
 ## 引き継ぎ元の選択と別ビルドへのアプリ内更新（2026-12-18、macOS 27.3、Apple Silicon）
 
 `2aecf09` の作業コピーから試験用の 2.0.0 と 2.2.0 を別々にビルドし、実行ファイルの SHA-256 が異なることを確認した。両方ともアドホック署名のデバッグビルドで、アプリ本体のデバッグアサーションを無効にして同梱リソースを使った。Preview も試験用に Mac 向けにビルドした。起動と画面操作には Cua Driver を使用した。
