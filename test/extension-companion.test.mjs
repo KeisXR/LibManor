@@ -862,6 +862,26 @@ test('review #3 & placeholder name: duplicate downloadableId is blocked across p
   assert.ok(w.sent.some(r=>r.path==='/download-finished'&&r.body.downloadableId==='777777'));
 });
 
+test('route revisions restart with the desktop, including after worker suspension',async()=>{
+  const w=worker({routeDownloads:true,lastRouteRev:5,lastRouteInstance:'old'},[],{app:{
+    '/route-downloads/state':()=>({enabled:false,routeRev:2,instanceId:'new'}),
+    '/route-downloads':body=>({enabled:body.enabled,routeRev:1,instanceId:'third'}),
+  }});
+  await w.message({type:'connection'});
+  assert.equal(w.data.routeDownloads,false);
+  assert.equal(w.data.lastRouteRev,2);
+  assert.equal(w.data.lastRouteInstance,'new');
+  await w.context.applyRemoteRoute(true,6,w.data,'old','old');
+  await w.context.applyRemoteRoute(true,1,w.data,'new','new');
+  assert.equal(w.data.routeDownloads,false);
+  await w.message({type:'set-route',enabled:true});
+  assert.equal(w.data.lastRouteRev,1);
+  assert.equal(w.data.lastRouteInstance,'third');
+  await w.context.applyRemoteRoute(false,1,w.data,'fourth','third');
+  assert.equal(w.data.routeDownloads,false);
+  assert.equal(w.data.lastRouteInstance,'fourth');
+});
+
 test('review #4: stale poll routeRev does not revert routeDownloads off and dirty route is never sent to another pairing',async()=>{
   const w=worker({routeDownloads:true},[],{app:{
     '/route-downloads':(body)=>({enabled:body.enabled,routeRev:5}),

@@ -327,6 +327,7 @@ impl Inner {
 }
 
 pub struct ExtensionBridge {
+    pub(crate) instance_id: String,
     inner: Arc<Mutex<Inner>>,
     notify: Arc<Condvar>,
     slots_cv: Arc<Condvar>,
@@ -355,7 +356,11 @@ fn sanitize_id(raw: Option<&str>, fallback: &str) -> String {
 
 impl ExtensionBridge {
     pub fn new() -> Self {
+        // The extension worker and its completed-command cache can outlive the app.
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).expect("OS entropy");
         Self {
+            instance_id: format!("{:032x}", u128::from_le_bytes(nonce)),
             inner: Arc::new(Mutex::new(Inner::default())),
             notify: Arc::new(Condvar::new()),
             slots_cv: Arc::new(Condvar::new()),
@@ -365,7 +370,7 @@ impl ExtensionBridge {
 
     fn next_command_id(&self, prefix: &str) -> String {
         let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
-        format!("{prefix}-{seq}")
+        format!("{prefix}-{}-{seq}", self.instance_id)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -670,6 +675,7 @@ impl ExtensionBridge {
 
         let mut payload = json!({
             "commands": commands,
+            "instanceId": self.instance_id,
             "libraryRev": library_rev,
             "purchasesRev": purchases_rev,
             "routeRev": route_rev,
@@ -1655,6 +1661,26 @@ pub async fn download_one_file(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn restart_changes_command_ids_and_poll_instance() {
+        let first = ExtensionBridge::new();
+        let second = ExtensionBridge::new();
+        for bridge in [&first, &second] {
+            let reply = bridge.poll(
+                None,
+                PollRequest {
+                    wait_ms: Some(0),
+                    ..Default::default()
+                },
+                || false,
+            );
+            assert_eq!(reply["instanceId"], bridge.instance_id);
+        }
+        assert_ne!(first.next_command_id("lib"), second.next_command_id("lib"));
+        second.next_id.store(u64::MAX, Ordering::SeqCst);
+        assert!(second.next_command_id("cancel").len() <= 64);
+    }
 
     #[test]
     fn poll_wakes_immediately_on_command_and_library_change() {

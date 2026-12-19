@@ -45,6 +45,7 @@ async function settings() {
     routeDownloadsDirty: false,
     routeDownloadsDirtyToken: "",
     lastRouteRev: 0,
+    lastRouteInstance: "",
     bridgeClientId: "",
     pendingDeliveries: [],
     downloadIntents: [],
@@ -1792,7 +1793,7 @@ let bridgeBackoffIndex = 0;
 let bridgeRetryTimer = null;
 let bridgeLibraryRev = null;
 let bridgePurchasesRev = null;
-let lastRouteRev = 0;
+let routeCursor = null;
 let routeWriteCount = 0;
 let activeConnectionIdentity = "";
 const activeBridgeCommands = new Set();
@@ -2059,29 +2060,52 @@ async function handleBridgeCommand(cmd) {
 async function syncConnectionIdentity(stored) {
   const identity = shared.connectionIdentity(stored);
   if (activeConnectionIdentity && identity && activeConnectionIdentity !== identity) {
-    lastRouteRev = 0;
+    routeCursor = null;
     bridgeLibraryRev = null;
     bridgePurchasesRev = null;
-    await chrome.storage.local.set({ lastRouteRev: 0 });
+    await chrome.storage.local.set({ lastRouteRev: 0, lastRouteInstance: "" });
   }
   if (identity) activeConnectionIdentity = identity;
   return identity;
 }
 
-async function applyRemoteRoute(enabled, routeRev, stored) {
+// A revision is ordered only within the lifetime of one desktop bridge.
+function routePosition(stored) {
+  return routeCursor ?? {
+    lastRouteInstance: stored.lastRouteInstance || "",
+    lastRouteRev: Number(stored.lastRouteRev) || 0,
+  };
+}
+
+function recordRouteRevision(data, stored) {
+  if (!Number.isSafeInteger(data.routeRev) || data.routeRev <= 0) return {};
+  const current = routePosition(stored);
+  const instance = data.instanceId || "";
+  routeCursor = {
+    lastRouteInstance: instance,
+    lastRouteRev: current.lastRouteInstance === instance
+      ? Math.max(current.lastRouteRev, data.routeRev) : data.routeRev,
+  };
+  return routeCursor;
+}
+
+async function applyRemoteRoute(enabled, routeRev, stored, instanceId = "", requestedInstance = routePosition(stored).lastRouteInstance) {
   if (typeof enabled !== "boolean") return stored.routeDownloads === true;
   if (isRouteWriteInFlight()) return stored.routeDownloads === true;
   if (stored.routeDownloadsDirty) {
     return syncDirtyRoute(stored);
   }
-  const hasRev = typeof routeRev === "number" && Number.isFinite(routeRev);
+  const hasRev = Number.isSafeInteger(routeRev) && routeRev > 0;
   if (hasRev) {
-    const currentRev = Math.max(lastRouteRev, Number(stored.lastRouteRev) || 0);
-    if (routeRev <= currentRev) {
+    const current = routePosition(stored);
+    // Ignore a delayed response if a newer connection already replaced its instance.
+    if (instanceId === current.lastRouteInstance
+      ? routeRev <= current.lastRouteRev
+      : requestedInstance !== current.lastRouteInstance) {
       return stored.routeDownloads === true;
     }
-    lastRouteRev = routeRev;
-    await chrome.storage.local.set({ routeDownloads: enabled, lastRouteRev: routeRev });
+    const revision = recordRouteRevision({ instanceId, routeRev }, stored);
+    await chrome.storage.local.set({ routeDownloads: enabled, ...revision });
     return enabled;
   }
   if (stored.routeDownloads !== enabled) {
@@ -2096,16 +2120,16 @@ async function syncDirtyRoute(stored) {
   const dirtyToken = String(stored.routeDownloadsDirtyToken || "");
   // 別のペアリング先へ切り替わっていたら未同期変更を破棄し、新しい接続先の設定を読む（別接続へ絶対に送らない）。
   if (!dirtyToken || dirtyToken !== identity) {
-    lastRouteRev = 0;
+    routeCursor = null;
     await chrome.storage.local.set({
       routeDownloadsDirty: false,
       routeDownloadsDirtyToken: "",
-      lastRouteRev: 0,
+      lastRouteRev: 0, lastRouteInstance: "",
     });
     try {
       const state = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
       const fresh = await settings();
-      return await applyRemoteRoute(state.enabled === true, state.routeRev, fresh);
+      return await applyRemoteRoute(state.enabled === true, state.routeRev, fresh, state.instanceId);
     } catch {
       return stored.routeDownloads === true;
     }
@@ -2114,10 +2138,7 @@ async function syncDirtyRoute(stored) {
   try {
     const data = await appRequest("/route-downloads", { body: { enabled: stored.routeDownloads === true }, timeoutMs: 4000 });
     const enabled = typeof data.enabled === "boolean" ? data.enabled : stored.routeDownloads === true;
-    const revPatch = typeof data.routeRev === "number" && Number.isFinite(data.routeRev) && data.routeRev > 0
-      ? { lastRouteRev: Math.max(lastRouteRev, Number(stored.lastRouteRev) || 0, data.routeRev) }
-      : {};
-    if (revPatch.lastRouteRev != null) lastRouteRev = revPatch.lastRouteRev;
+    const revPatch = recordRouteRevision(data, stored);
     await chrome.storage.local.set({
       routeDownloads: enabled,
       routeDownloadsDirty: false,
@@ -2130,10 +2151,7 @@ async function syncDirtyRoute(stored) {
       try {
         const state = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
         const enabled = state.enabled === true;
-        const revPatch = typeof state.routeRev === "number" && Number.isFinite(state.routeRev) && state.routeRev > 0
-          ? { lastRouteRev: Math.max(lastRouteRev, Number(stored.lastRouteRev) || 0, state.routeRev) }
-          : {};
-        if (revPatch.lastRouteRev != null) lastRouteRev = revPatch.lastRouteRev;
+        const revPatch = recordRouteRevision(state, stored);
         await chrome.storage.local.set({
           routeDownloads: enabled,
           routeDownloadsDirty: false,
@@ -2182,7 +2200,7 @@ async function startBridgeLoop() {
       }
       const clientId = await getBridgeClientId();
       const activeCommandIds = await collectActiveBridgeCommandIds(stored);
-      const currentRouteRev = Math.max(lastRouteRev, Number(stored.lastRouteRev) || 0);
+      const { lastRouteRev: currentRouteRev, lastRouteInstance: requestedInstance } = routePosition(stored);
       const pollBody = {
         waitMs: BRIDGE_POLL_WAIT_MS,
         clientId,
@@ -2230,15 +2248,16 @@ async function startBridgeLoop() {
       const nextPurRev = typeof data.purchasesRev === "number" ? data.purchasesRev : null;
       const nextRouteRev = typeof data.routeRev === "number" ? data.routeRev : null;
       const latest = await settings();
-      const prevRouteRev = Math.max(lastRouteRev, Number(latest.lastRouteRev) || 0);
-      const revChanged = (nextLibRev != null && bridgeLibraryRev != null && nextLibRev !== bridgeLibraryRev)
+      const { lastRouteRev: prevRouteRev, lastRouteInstance } = routePosition(latest);
+      const revChanged = (data.instanceId || "") !== lastRouteInstance
+        || (nextLibRev != null && bridgeLibraryRev != null && nextLibRev !== bridgeLibraryRev)
         || (nextPurRev != null && bridgePurchasesRev != null && nextPurRev !== bridgePurchasesRev)
         || (nextRouteRev != null && prevRouteRev > 0 && nextRouteRev > prevRouteRev);
       if (nextLibRev != null) bridgeLibraryRev = nextLibRev;
       if (nextPurRev != null) bridgePurchasesRev = nextPurRev;
       let effectiveRoute = latest.routeDownloads === true;
       if (typeof data.routeDownloads === "boolean") {
-        effectiveRoute = await applyRemoteRoute(data.routeDownloads, nextRouteRev, latest);
+        effectiveRoute = await applyRemoteRoute(data.routeDownloads, nextRouteRev, latest, data.instanceId, requestedInstance);
       }
       if (revChanged) {
         broadcastBridgeChanged(bridgeLibraryRev, bridgePurchasesRev, effectiveRoute);
@@ -2278,9 +2297,10 @@ async function connection() {
       if (latest.routeDownloadsDirty) {
         routeDownloads = await syncDirtyRoute(latest);
       } else if (!isRouteWriteInFlight()) {
+        const requestedInstance = routePosition(latest).lastRouteInstance;
         const data = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
         const afterFetch = await settings();
-        routeDownloads = await applyRemoteRoute(data.enabled === true, data.routeRev, afterFetch);
+        routeDownloads = await applyRemoteRoute(data.enabled === true, data.routeRev, afterFetch, data.instanceId, requestedInstance);
       }
     } catch {
       // アプリの設定が読めないときは、拡張に保存した値のままにする。
@@ -2306,10 +2326,7 @@ async function setRoute(enabled) {
     try {
       const data = await appRequest("/route-downloads", { body: { enabled }, timeoutMs: 4000 });
       const next = typeof data.enabled === "boolean" ? data.enabled : enabled;
-      const revPatch = typeof data.routeRev === "number" && Number.isFinite(data.routeRev) && data.routeRev > 0
-        ? { lastRouteRev: Math.max(lastRouteRev, Number(before.lastRouteRev) || 0, data.routeRev) }
-        : {};
-      if (revPatch.lastRouteRev != null) lastRouteRev = revPatch.lastRouteRev;
+      const revPatch = recordRouteRevision(data, before);
       await chrome.storage.local.set({
         routeDownloads: next,
         routeDownloadsDirty: false,
@@ -2601,7 +2618,7 @@ chrome.windows?.onFocusChanged?.addListener((windowId) => {
 chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area === "local") {
     if (changes.pairingToken || changes.extensionKey || changes.connectionId) {
-      lastRouteRev = 0;
+      routeCursor = null;
       bridgeLibraryRev = null;
       bridgePurchasesRev = null;
       wakeBridge();

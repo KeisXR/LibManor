@@ -507,7 +507,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         return cors_json(
             origin.as_deref(),
             200,
-            serde_json::json!({ "enabled": enabled, "routeRev": route_rev }).to_string(),
+            serde_json::json!({ "enabled": enabled, "routeRev": route_rev, "instanceId": state.extension_bridge.instance_id }).to_string(),
         );
     }
     if let Gate::Library(route) = &gate {
@@ -878,7 +878,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         return cors_json(
             origin.as_deref(),
             200,
-            serde_json::json!({ "enabled": saved, "routeRev": route_rev }).to_string(),
+            serde_json::json!({ "enabled": saved, "routeRev": route_rev, "instanceId": state.extension_bridge.instance_id }).to_string(),
         );
     }
     if matches!(gate, Gate::DownloadFinished) {
