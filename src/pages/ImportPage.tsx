@@ -1730,7 +1730,7 @@ export function ImportPage({
             </button>
           </SettingRow>
 
-          <SettingRow label="BOOTH の読み込み方" help="内蔵ブラウザと拡張機能の切り替えや詳しい設定を行います。">
+          <SettingRow label="BOOTH の読み込み方" help="拡張機能（推奨）と内蔵ブラウザ（代替手段）の切り替えや詳しい設定を行います。">
             <SettingsLink section="settings-booth">読み込み方の変更</SettingsLink>
           </SettingRow>
 

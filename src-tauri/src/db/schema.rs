@@ -537,6 +537,13 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
             )
             .sql()?;
     }
+    // 旧設定の 500ms・250ms や不明な値は「通常（1000ms）」へ移行する。750ms は維持する。
+    let normalized_interval = booth_page_interval_ms(connection)?.to_string();
+    if setting(connection, "booth_page_interval_ms")?.as_deref()
+        != Some(normalized_interval.as_str())
+    {
+        set_setting(connection, "booth_page_interval_ms", &normalized_interval)?;
+    }
     let mut seeded = 0;
     if setting(connection, "initialized")?.as_deref() != Some("1") {
         merge_seed(connection, 0)?;

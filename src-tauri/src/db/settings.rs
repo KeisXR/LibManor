@@ -405,7 +405,7 @@ pub(crate) fn set_booth_page_interval_ms(
     interval_ms: u64,
 ) -> Result<(), String> {
     if !crate::library_walk::allowed_page_delay_ms(interval_ms) {
-        return Err("BOOTH のアクセス間隔は 250、500、1000 ミリ秒から選んでください".into());
+        return Err("BOOTH へのアクセス速度の設定が不正です".into());
     }
     set_setting(
         connection,

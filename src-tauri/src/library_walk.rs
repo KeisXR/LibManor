@@ -1,6 +1,6 @@
 //! 拡張の「すべて読み込む」と同じページの進み方。
 //! ライブラリ、ギフト、無料ダウンロードを `?page=` で 1 ページずつ読む。
-//! 既定は 1 秒、250ms は明示的な高速設定のみ。ファイルは取りに行かない。
+//! 既定は通常（1,000ms）、高速は 750ms。ファイルは取りに行かない。
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -11,6 +11,9 @@ use url::Url;
 /// Default pacing for new installs and unknown or invalid stored values.
 pub const PAGE_DELAY_MS: u64 = 1000;
 pub const PAGE_DELAY: Duration = Duration::from_millis(PAGE_DELAY_MS);
+/// Fast pacing option (750ms).
+pub const FAST_PAGE_DELAY_MS: u64 = 750;
+pub const FAST_PAGE_DELAY: Duration = Duration::from_millis(FAST_PAGE_DELAY_MS);
 /// Public item JSON is slower than a library page. Never faster than a few seconds.
 pub const DETAIL_DELAY_MS: u64 = 3000;
 pub const DETAIL_DELAY: Duration = Duration::from_millis(DETAIL_DELAY_MS);
@@ -46,7 +49,7 @@ fn remaining_label(seconds: f64) -> String {
 }
 
 pub fn allowed_page_delay_ms(value: u64) -> bool {
-    matches!(value, 1000 | 500 | 250)
+    matches!(value, PAGE_DELAY_MS | FAST_PAGE_DELAY_MS)
 }
 
 pub fn normalize_page_delay_ms(value: u64) -> u64 {
@@ -778,6 +781,21 @@ impl WalkMachine {
 }
 
 pub fn drive_library_walk<R, S, P>(
+    read: R,
+    sleep_between: S,
+    on_progress: P,
+    cancel: &AtomicBool,
+) -> CollectedWalk
+where
+    R: FnMut(&Url) -> Result<PageSnapshot, String>,
+    S: FnMut(Duration),
+    P: FnMut(&str),
+{
+    drive_library_walk_with_delay(PAGE_DELAY_MS, read, sleep_between, on_progress, cancel)
+}
+
+pub fn drive_library_walk_with_delay<R, S, P>(
+    delay_ms: u64,
     mut read: R,
     mut sleep_between: S,
     mut on_progress: P,
@@ -788,6 +806,7 @@ where
     S: FnMut(Duration),
     P: FnMut(&str),
 {
+    let page_delay = Duration::from_millis(normalize_page_delay_ms(delay_ms));
     let mut machine = WalkMachine::new();
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -804,7 +823,7 @@ where
                 machine.cancel();
                 break;
             }
-            sleep_between(PAGE_DELAY);
+            sleep_between(page_delay);
             if cancel.load(Ordering::SeqCst) {
                 machine.cancel();
                 break;
@@ -855,17 +874,21 @@ mod tests {
 
     #[test]
     fn page_urls_match_the_extension_and_reject_age_gates() {
-        assert!(allowed_page_delay_ms(250));
-        assert!(allowed_page_delay_ms(500));
         assert!(allowed_page_delay_ms(1000));
+        assert!(allowed_page_delay_ms(750));
+        assert!(!allowed_page_delay_ms(500));
+        assert!(!allowed_page_delay_ms(250));
         assert!(!allowed_page_delay_ms(100));
-        assert_eq!(normalize_page_delay_ms(250), 250);
-        assert_eq!(normalize_page_delay_ms(500), 500);
         assert_eq!(normalize_page_delay_ms(1000), 1000);
+        assert_eq!(normalize_page_delay_ms(750), 750);
+        assert_eq!(normalize_page_delay_ms(500), 1000);
+        assert_eq!(normalize_page_delay_ms(250), 1000);
         assert_eq!(normalize_page_delay_ms(1), 1000);
         assert_eq!(PAGE_DELAY_MS, 1000);
+        assert_eq!(FAST_PAGE_DELAY_MS, 750);
         assert_eq!(detail_pause(PAGE_DELAY), DETAIL_DELAY);
-        assert_eq!(detail_pause(Duration::from_millis(250)), DETAIL_DELAY);
+        assert_eq!(detail_pause(FAST_PAGE_DELAY), DETAIL_DELAY);
+        assert_eq!(detail_pause(Duration::from_millis(750)), DETAIL_DELAY);
         assert_eq!(
             detail_progress_line(1, 4, DETAIL_DELAY),
             "商品情報を確認中 1/4（残り1分未満）"
@@ -1939,5 +1962,42 @@ process.stdout.write(JSON.stringify({ products, lastPage }));
         assert!(dynamic.authoritative_complete);
         assert_eq!(dynamic.product_count(), 3);
         assert!(opened_dyn.iter().any(|u| u.ends_with("/library?page=3")));
+    }
+
+    #[test]
+    fn library_walk_uses_1000ms_or_750ms_and_normalizes_legacy_delays() {
+        for (configured, expected_ms) in [(1000, 1000), (750, 750), (500, 1000), (250, 1000), (0, 1000)]
+        {
+            let cancel = AtomicBool::new(false);
+            let mut sleeps = Vec::new();
+            let collected = drive_library_walk_with_delay(
+                configured,
+                |url| {
+                    Ok(PageSnapshot {
+                        href: url.to_string(),
+                        products: Vec::new(),
+                        last_page: 1,
+                        truncated: false,
+                    })
+                },
+                |duration| sleeps.push(duration),
+                |_| {},
+                &cancel,
+            );
+            assert_eq!(collected.stop, WalkStop::Finished);
+            assert_eq!(
+                sleeps,
+                vec![
+                    Duration::from_millis(expected_ms),
+                    Duration::from_millis(expected_ms)
+                ],
+                "configured={configured}"
+            );
+            assert_eq!(
+                detail_pause(Duration::from_millis(expected_ms)),
+                Duration::from_millis(3000),
+                "public item detail wait remains at least 3000ms"
+            );
+        }
     }
 }

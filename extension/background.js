@@ -1,9 +1,10 @@
 // VRCLibMan のサービスワーカー。設定・状態の保存、アプリへの送信、ファイル取得の追跡を受け持つ。
 // BOOTH のページを読む長い処理は offscreen 文書（offscreen.js）で動かし、ここでは結果だけを扱う。
 // Cookie やパスワードは読み出さず、アプリにもページにも渡さない。ペアリングコードと接続鍵はページへのメッセージに載せない。
-importScripts("shared.js", "download-route.js", "companion.js");
+importScripts("shared.js", "request-policy.js", "download-route.js", "companion.js");
 
 const shared = globalThis.VrcLibManShared;
+const policy = globalThis.VrcLibManRequestPolicy;
 const companion = globalThis.VrcLibManCompanion;
 const route = globalThis.VrcLibManRoute;
 const OFFSCREEN = "offscreen.html";
@@ -483,7 +484,7 @@ async function startJob(message) {
       throw new Error("ほかの読み込みを実行中です。終わるか中止してから、もう一度押してください");
     }
     const stored = await settings();
-    const job = { id: crypto.randomUUID(), kind, intervalMs: stored.boothIntervalMs, version: version() };
+    const job = { id: crypto.randomUUID(), kind, intervalMs: policy.normalizeIntervalMs(stored.boothIntervalMs), version: version() };
     jobId = job.id;
     const view = {
       id: job.id,
@@ -1937,7 +1938,7 @@ async function handleBridgeFetchPurchasedFiles(cmd) {
       id: commandId,
       boothIds: [boothId],
       maxPages: 3,
-      intervalMs: stored.boothIntervalMs,
+      intervalMs: policy.normalizeIntervalMs(stored.boothIntervalMs),
     });
     closeOffscreenLater();
     if (answer?.error) {
@@ -2598,7 +2599,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   // Finish pending deliveries first, so a reload never cuts one off midway.
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate().catch(() => {}));
 });
+async function migrateBoothInterval() {
+  const stored = await chrome.storage.local.get("boothIntervalMs");
+  const normalized = policy.normalizeIntervalMs(stored.boothIntervalMs);
+  if (stored.boothIntervalMs !== normalized) {
+    await chrome.storage.local.set({ boothIntervalMs: normalized });
+  }
+}
 function initialize() {
+  migrateBoothInterval().catch(() => {});
   chrome.alarms.create("retry-deliveries", { periodInMinutes: 1 });
   chrome.alarms.create("bridge-keepalive", { periodInMinutes: 0.5 });
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate({ force: true }).catch(() => {}));

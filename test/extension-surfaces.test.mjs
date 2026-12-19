@@ -13,9 +13,23 @@ function load(context, files) {
   for (const file of files) runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
 }
 
-async function optionsHarness({ connection = { status: 200, hasToken: true }, fakeTimers = false, sendImpl = null } = {}) {
+async function optionsHarness({ connection = { status: 200, hasToken: true }, fakeTimers = false, sendImpl = null, stored = {} } = {}) {
   const { window } = parseHTML(readFileSync("extension/options.html", "utf8"));
-  const local = { pairingToken: "ABCD-2345", routeDownloads: false, autoPurchase: true, showBadges: true, followPageAvatar: true };
+  // linkedom の <select> は .value を持たないため、ブラウザ相当の選択状態を補う。
+  for (const select of window.document.querySelectorAll("select")) {
+    let selectedValue = select.querySelector("option")?.getAttribute("value") ?? "";
+    Object.defineProperty(select, "value", {
+      configurable: true,
+      get: () => selectedValue,
+      set: (next) => {
+        const value = String(next);
+        if ([...select.querySelectorAll("option")].some((opt) => opt.getAttribute("value") === value)) {
+          selectedValue = value;
+        }
+      },
+    });
+  }
+  const local = { pairingToken: "ABCD-2345", routeDownloads: false, autoPurchase: true, showBadges: true, followPageAvatar: true, ...stored };
   let now = 1_000_000;
   let nextTimer = 1;
   const timers = new Map();
@@ -126,6 +140,49 @@ test("the settings page puts each result under the card that was used, after the
     assert.equal(h.document.querySelector("#status").textContent, "ページを移っても、選んだアバターのままにします");
   } finally {
     h.cleanup();
+  }
+});
+
+test("extension options expose only Normal (recommended) and Fast without concrete seconds, and migrate legacy intervals", async () => {
+  for (const legacy of [500, 250, "unknown"]) {
+    const h = await optionsHarness({ stored: { boothIntervalMs: legacy } });
+    try {
+      const select = h.document.querySelector("#booth-interval");
+      const options = [...select.querySelectorAll("option")].map((opt) => ({ value: opt.value, text: opt.textContent }));
+      assert.deepEqual(options, [
+        { value: "1000", text: "通常（推奨）" },
+        { value: "750", text: "高速" },
+      ]);
+      const cardText = select.closest(".setrow").textContent;
+      assert.match(cardText, /高速にすると、BOOTHへのアクセス頻度が増加します。/);
+      assert.doesNotMatch(cardText, /\d+(?:\.\d+)?\s*(?:秒|ms)/, "no concrete seconds in setting UI");
+      assert.equal(select.value, "1000", `legacy ${legacy} selects normal`);
+      assert.equal(h.local.boothIntervalMs, 1000, `legacy ${legacy} persists as 1000`);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 750ms はそのまま維持され、切り替え通知にも具体的な秒数を出さない。
+  const hFast = await optionsHarness({ stored: { boothIntervalMs: 750 } });
+  try {
+    const select = hFast.document.querySelector("#booth-interval");
+    assert.equal(select.value, "750");
+    assert.equal(hFast.local.boothIntervalMs, 750);
+    select.value = "1000";
+    select.dispatchEvent(new hFast.window.Event("change"));
+    await ticks();
+    assert.equal(hFast.local.boothIntervalMs, 1000);
+    assert.equal(hFast.cardNote("#booth-interval"), "BOOTH へのアクセス速度を「通常」にしました");
+    assert.doesNotMatch(hFast.cardNote("#booth-interval"), /\d+(?:\.\d+)?\s*(?:秒|ms)/);
+    select.value = "750";
+    select.dispatchEvent(new hFast.window.Event("change"));
+    await ticks();
+    assert.equal(hFast.local.boothIntervalMs, 750);
+    assert.equal(hFast.cardNote("#booth-interval"), "BOOTH へのアクセス速度を「高速」にしました");
+    assert.doesNotMatch(hFast.cardNote("#booth-interval"), /\d+(?:\.\d+)?\s*(?:秒|ms)/);
+  } finally {
+    hFast.cleanup();
   }
 });
 

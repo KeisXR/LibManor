@@ -59,11 +59,10 @@
         <section class="card" aria-labelledby="h-read">
           <h2 id="h-read" class="h">読み込み</h2>
           <div class="setrow">
-            <label class="settext" for="booth-interval"><b>BOOTH へのアクセス間隔</b><span class="note">短い間隔ほど、アクセス制限やアカウントへの影響の可能性が上がります。速くしてもアクセス制限は回避しません。</span></label>
+            <label class="settext" for="booth-interval"><b>BOOTH へのアクセス速度</b><span class="note">高速にすると、BOOTHへのアクセス頻度が増加します。</span></label>
             <select id="booth-interval" class="field auto">
-              <option value="1000">1.0 秒（推奨）</option>
-              <option value="500">0.5 秒（やや速い）</option>
-              <option value="250">0.25 秒（高リスク）</option>
+              <option value="1000">通常（推奨）</option>
+              <option value="750">高速</option>
             </select>
           </div>
           <div class="setrow">

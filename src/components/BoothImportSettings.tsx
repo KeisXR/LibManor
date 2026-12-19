@@ -283,7 +283,7 @@ export function BoothImportSettings({
           <span className="meta">現在の読み込み方</span>
           <strong>{!state ? "確認しています" : method ? method.name : "まだ選んでいません"}</strong>
           <span className="meta">
-            {method ? method.summary : "内蔵ブラウザ・拡張機能・両方から選びます。"}
+            {method ? method.summary : "拡張機能（推奨）・内蔵ブラウザ（代替手段）・両方（上級者向け）から選びます。拡張機能ではアプリ本体に BOOTH のログイン状態を保存しません。"}
           </span>
         </div>
         <button

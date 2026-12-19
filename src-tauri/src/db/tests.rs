@@ -5030,14 +5030,55 @@ fn stale_classification_counts_only_old_versions() {
 fn booth_interval_is_safe_by_default_and_only_accepts_known_values() {
     let connection = open_memory().unwrap();
     assert_eq!(booth_page_interval_ms(&connection).unwrap(), 1000);
-    for interval in [1000, 500, 250] {
+    for interval in [1000, 750] {
         set_booth_page_interval_ms(&connection, interval).unwrap();
         assert_eq!(booth_page_interval_ms(&connection).unwrap(), interval);
     }
-    assert!(set_booth_page_interval_ms(&connection, 50).is_err());
-    assert_eq!(booth_page_interval_ms(&connection).unwrap(), 250);
-    set_setting(&connection, "booth_page_interval_ms", "invalid").unwrap();
-    assert_eq!(booth_page_interval_ms(&connection).unwrap(), 1000);
+    for rejected in [500, 250, 50] {
+        assert!(set_booth_page_interval_ms(&connection, rejected).is_err());
+    }
+    assert_eq!(booth_page_interval_ms(&connection).unwrap(), 750);
+    for legacy in ["500", "250", "invalid", ""] {
+        set_setting(&connection, "booth_page_interval_ms", legacy).unwrap();
+        assert_eq!(booth_page_interval_ms(&connection).unwrap(), 1000);
+    }
+}
+
+#[test]
+fn booth_interval_migrates_legacy_values_on_reopen_and_preserves_750ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    // 旧設定の 500ms・250ms・不明な値・未設定は起動時に 1000ms（通常）へ移行する。
+    for legacy in [Some("500"), Some("250"), Some("unknown"), None] {
+        {
+            let db = open(&path).unwrap();
+            match legacy {
+                Some(value) => set_setting(&db, "booth_page_interval_ms", value).unwrap(),
+                None => {
+                    db.execute("DELETE FROM settings WHERE key = 'booth_page_interval_ms'", [])
+                        .unwrap();
+                }
+            }
+        }
+        let reopened = open(&path).unwrap();
+        assert_eq!(booth_page_interval_ms(&reopened).unwrap(), 1000, "{legacy:?}");
+        assert_eq!(
+            setting(&reopened, "booth_page_interval_ms").unwrap().as_deref(),
+            Some("1000"),
+            "{legacy:?}"
+        );
+    }
+    // 新しい 750ms（高速）設定は再起動後も維持される。
+    {
+        let db = open(&path).unwrap();
+        set_booth_page_interval_ms(&db, 750).unwrap();
+    }
+    let reopened = open(&path).unwrap();
+    assert_eq!(booth_page_interval_ms(&reopened).unwrap(), 750);
+    assert_eq!(
+        setting(&reopened, "booth_page_interval_ms").unwrap().as_deref(),
+        Some("750")
+    );
 }
 
 #[test]

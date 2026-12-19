@@ -191,7 +191,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   { key: "agent-perm:presets", title: "まとめて変更（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "既定に戻す", "すべて制限する", "プリセット"], href: "#/settings/agent-permissions", target: "agent-perm-presets", fallback: "agent-perm-scope" },
   { key: "agent-perm:about", title: "常に渡さないもの（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "プライバシー", "除外", "購入金額"], href: "#/settings/agent-permissions", target: "agent-perm-about", fallback: "agent-perm-scope" },
   setting("settings-booth", "settings-extension-pairing", "ペアリングコード", ["拡張機能をつなぐ", "コードをコピー", "コードを作り直す"], { requires: "extension" }),
-  setting("settings-booth", "settings-booth-interval", "BOOTH へのアクセス間隔", ["間隔", "ライブラリ全取得", "速さ"], { requires: "builtinBrowser" }),
+  setting("settings-booth", "settings-booth-interval", "BOOTH へのアクセス速度", ["アクセス間隔", "間隔", "速度", "ライブラリ全取得", "速さ"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-browser-troubleshooting", "内蔵ブラウザのトラブルシューティング", ["診断情報", "ログ"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-booth-link-target", "商品ページを開くブラウザ", ["リンク", "既定のブラウザ", "内蔵ブラウザ"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-force-dark", "強制ダークモード", ["ダーク", "ダークテーマ", "暗い", "反転"], { requires: "builtinBrowser" }),
