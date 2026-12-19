@@ -405,6 +405,8 @@ mod tests {
             background_mode: std::sync::atomic::AtomicBool::new(false),
             staged_left: Mutex::new(Vec::new()),
             extension_route: Mutex::new(None),
+            extension_unity_open: Mutex::new(None),
+            extension_bridge: crate::extension_bridge::ExtensionBridge::new(),
         });
         let (sender, _receiver) = mpsc::sync_channel(1);
         app.manage(SyncState {

@@ -55,7 +55,7 @@ test("settings use the words people look for, and the old names still find them"
 test("the built-in browser comes first and is confirmed in the app, not with an OS dialog", async () => {
   await withModules(["/src/importMethods.ts"], ({ BUILTIN_BROWSER_CONFIRM, IMPORT_METHODS, IMPORT_COMPARISON, switchNotes }) => {
     assert.deepEqual(BUILTIN_BROWSER_CONFIRM.map((group) => group.title), ["保存するもの", "使う場面", "しないこと", "注意"]);
-    assert.deepEqual(IMPORT_METHODS.map((method) => method.mode), ["browser", "extension", "both"], "the recommended choice is first");
+    assert.deepEqual(IMPORT_METHODS.map((method) => method.mode), ["browser", "extension", "both"], "keep the comparison column order");
     for (const row of IMPORT_COMPARISON.flatMap((group) => group.rows)) {
       for (const mode of ["browser", "extension", "both"]) assert.equal(typeof row[mode].can, "boolean", row.label);
     }
@@ -72,6 +72,7 @@ test("the built-in browser comes first and is confirmed in the app, not with an 
     assert.deepEqual(titles("both", "browser"), ["拡張機能について"]);
   });
   const source = readFileSync("src/components/ImportMethodWizard.tsx", "utf8");
+  assert.doesNotMatch(source, /おすすめ|推奨/);
   assert.doesNotMatch(source, /window\.confirm/);
 });
 

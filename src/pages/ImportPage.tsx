@@ -5,6 +5,7 @@ import {
   assetUpdates,
   chooseFolder,
   isTauri,
+  listenExtensionBridgeChanged,
   listenProgress,
   openExternal,
   saveLibraryAndScan,
@@ -368,6 +369,22 @@ export function ImportPage({
     };
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    let stop = () => {};
+    void listenExtensionBridgeChanged((connected) => {
+      if (!alive) return;
+      setIntegration((prev) => (prev ? { ...prev, extensionBridgeConnected: connected } : prev));
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+
   async function walk(incremental: boolean) {
     setWalking(true);
     setBusy(true);
@@ -609,6 +626,8 @@ export function ImportPage({
 
   const mode = integration?.mode ?? (builtinBrowser ? "both" : "extension");
   const browserActive = mode !== "extension" && builtinBrowser;
+  const extensionConnected = Boolean(integration?.extensionBridgeConnected);
+  const canDirectWalk = browserActive || (mode === "extension" && extensionConnected);
   const latestImport = latestReceiptTime(integration);
   const assetStatus = assetUpdate.status;
   const watchedCount = assetStatus?.rows.filter((row) => row.enabled).length ?? 0;
@@ -799,9 +818,11 @@ export function ImportPage({
                         ? loggedIn
                           ? "running"
                           : "todo"
-                        : integration?.paired
+                        : extensionConnected
                           ? "running"
-                          : "todo"
+                          : integration?.paired
+                            ? "running"
+                            : "todo"
                   }`}
                 >
                   {step1Done
@@ -810,9 +831,11 @@ export function ImportPage({
                       ? loggedIn
                         ? "ログイン済み"
                         : "ログインが必要"
-                      : integration?.paired
-                        ? "ペアリング済み"
-                        : "未接続"}
+                      : extensionConnected
+                        ? "拡張接続中"
+                        : integration?.paired
+                          ? "ペアリング済み"
+                          : "未接続"}
                 </span>
               </button>
               {openStep === 1 && (
@@ -902,7 +925,9 @@ export function ImportPage({
                   ) : (
                     <>
                       <p>
-                        普段のブラウザ（Chrome / Edge）の拡張機能から BOOTH のライブラリをすべて読み込みます。
+                        {extensionConnected
+                          ? "接続中の Chrome / Edge の拡張機能を使って、購入・ギフト・無料ダウンロードの商品一覧を読み込み、分類まで自動で行います（ファイルはダウンロードしません）。"
+                          : "普段のブラウザ（Chrome / Edge）の拡張機能から BOOTH のライブラリをすべて読み込みます。Chrome / Edge を開くとアプリから直接取り込めます。"}
                       </p>
                       {pairingCode && (
                         <div className="import-pairing-inline">
@@ -915,19 +940,57 @@ export function ImportPage({
                           >
                             {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
                           </button>
-                          <span className="meta">{receiverStatus}</span>
+                          <span className="meta">{extensionConnected ? "拡張接続中" : receiverStatus}</span>
                         </div>
                       )}
                       <div className="row-actions">
                         <button
-                          className="button primary"
+                          className={extensionConnected ? "button primary" : "button secondary"}
+                          type="button"
+                          disabled={!extensionConnected || busy || walkRunning}
+                          title={!extensionConnected ? "Chrome / Edge を開くとアプリから直接取り込めます" : undefined}
+                          onClick={() => void walk(false)}
+                        >
+                          すべて取り込んで分類する
+                        </button>
+                        <button
+                          className={extensionConnected ? "button secondary" : "button primary"}
                           type="button"
                           onClick={() => void openExternal(LIBRARY_URL)}
                         >
                           BOOTH ライブラリを開く
                         </button>
+                        {walkRunning && (
+                          <button
+                            className="button secondary"
+                            type="button"
+                            onClick={() =>
+                              void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))
+                            }
+                          >
+                            中止
+                          </button>
+                        )}
                         <SettingsLink section="settings-booth">読み込み方の変更</SettingsLink>
                       </div>
+                      {walkRunning && (
+                        <div className="inline-progress" role="status">
+                          <p className="meta">
+                            {activeWalkProgress?.message || "ライブラリを読み込んでいます"}
+                          </p>
+                          <ProgressTrack
+                            current={activeWalkProgress?.current ?? 0}
+                            total={activeWalkProgress?.total ?? 0}
+                            state={activeWalkProgress?.state}
+                            label={activeWalkProgress?.message || "ライブラリを読み込んでいます"}
+                          />
+                        </div>
+                      )}
+                      {walkReport && (
+                        <p className="meta">
+                          {walkResultSummary(walkReport)}
+                        </p>
+                      )}
                       <details className="settings-details">
                         <summary>拡張機能の入れ方（4 手順）</summary>
                         <ExtensionInstructions />
@@ -1107,14 +1170,18 @@ export function ImportPage({
                   ? canIncrementalWalk
                     ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの結び付けまで自動で行います。"
                     : "BOOTH から商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
-                  : integration?.paired
-                    ? "普段のブラウザで BOOTH を開き、拡張機能の「新しい購入を送る」を押すと自動分類まで完了します。"
-                    : "まず「管理・詳細」タブのペアリングコードで拡張機能を接続してください。"}
+                  : extensionConnected
+                    ? canIncrementalWalk
+                      ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの結び付けまで自動で行います。"
+                      : "接続中の拡張機能から BOOTH の商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
+                    : integration?.paired
+                      ? "Chrome / Edge を開くとアプリから直接取り込めます。普段のブラウザで BOOTH を開き、拡張機能から送ることもできます。"
+                      : "まず「管理・詳細」タブのペアリングコードで拡張機能を接続してください。Chrome / Edge を開くとアプリから直接取り込めます。"}
               </p>
             </div>
             {mode === "extension" && (
-              <span className={`state-chip ${integration?.paired ? "done" : "todo"}`}>
-                {integration?.paired ? "ペアリング済み" : "未接続"}
+              <span className={`state-chip ${extensionConnected ? "done" : integration?.paired ? "running" : "todo"}`}>
+                {extensionConnected ? "拡張接続中" : integration?.paired ? "ペアリング済み" : "未接続"}
               </span>
             )}
             {mode !== "extension" && multiAccounts && activeAccount && (
@@ -1158,7 +1225,16 @@ export function ImportPage({
             ) : (
               <>
                 <button
-                  className="button primary"
+                  className={extensionConnected ? "button primary" : "button secondary"}
+                  type="button"
+                  disabled={!extensionConnected || busy || walkRunning}
+                  title={!extensionConnected ? "Chrome / Edge を開くとアプリから直接取り込めます" : undefined}
+                  onClick={() => void walk(canIncrementalWalk)}
+                >
+                  {canIncrementalWalk ? "新しい商品を取り込む" : "すべて取り込む"}
+                </button>
+                <button
+                  className={extensionConnected ? "button secondary" : "button primary"}
                   type="button"
                   onClick={() => void openExternal(LIBRARY_URL)}
                 >
@@ -1176,9 +1252,24 @@ export function ImportPage({
                     ペアリング設定を開く
                   </button>
                 )}
+                {walkRunning && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))}
+                  >
+                    中止
+                  </button>
+                )}
               </>
             )}
           </div>
+
+          {mode === "extension" && !extensionConnected && (
+            <p className="meta">
+              Chrome / Edge を開くとアプリから直接取り込めます。
+            </p>
+          )}
 
           {!builtinBrowser && mode !== "extension" && (
             <p className="meta">
@@ -1331,7 +1422,7 @@ export function ImportPage({
                 <button
                   className="button primary"
                   type="button"
-                  disabled={!builtinBrowser || busy || walkRunning}
+                  disabled={!canDirectWalk || busy || walkRunning}
                   onClick={() => void walk(false)}
                 >
                   全ページを再取得する
@@ -1351,7 +1442,9 @@ export function ImportPage({
             <span>
               {mode !== "extension"
                 ? "内蔵ブラウザ（ファイルはダウンロードしません）"
-                : `拡張機能・${receiverStatus}`}
+                : extensionConnected
+                  ? "拡張機能・接続中（ファイルはダウンロードしません）"
+                  : `拡張機能・${receiverStatus}`}
             </span>
             <div className="import-foot-links">
               <button
@@ -1362,19 +1455,16 @@ export function ImportPage({
               >
                 無料 URL を追加
               </button>
-              {mode !== "extension" && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    className="button import-text-action"
-                    type="button"
-                    disabled={!builtinBrowser || busy || walkRunning}
-                    onClick={() => setConfirmFullOpen((open) => !open)}
-                  >
-                    すべて再取得
-                  </button>
-                </>
-              )}
+              <span aria-hidden="true">·</span>
+              <button
+                className="button import-text-action"
+                type="button"
+                disabled={!canDirectWalk || busy || walkRunning}
+                title={mode === "extension" && !extensionConnected ? "Chrome / Edge を開くと実行できます" : undefined}
+                onClick={() => setConfirmFullOpen((open) => !open)}
+              >
+                すべて再取得
+              </button>
             </div>
           </div>
         </section>
@@ -1469,15 +1559,19 @@ export function ImportPage({
             <h2 id="import-other">詳細・メンテナンス</h2>
           </header>
 
-          {mode !== "extension" && (
-            <SettingRow
-              label="ライブラリをすべて再取得"
-              help="BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。"
-            >
+          <SettingRow
+            label="ライブラリをすべて再取得"
+            help={
+              mode === "extension" && !extensionConnected
+                ? "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。Chrome / Edge を開くと実行できます。"
+                : "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。"
+            }
+          >
+            <div className="inline-control">
               <button
                 className="button secondary"
                 type="button"
-                disabled={!builtinBrowser || busy || walkRunning}
+                disabled={!canDirectWalk || busy || walkRunning}
                 onClick={() =>
                   void (async () => {
                     if (
@@ -1492,8 +1586,17 @@ export function ImportPage({
               >
                 すべて再取得
               </button>
-            </SettingRow>
-          )}
+              {walkRunning && (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))}
+                >
+                  中止
+                </button>
+              )}
+            </div>
+          </SettingRow>
 
           <details
             className="settings-details"

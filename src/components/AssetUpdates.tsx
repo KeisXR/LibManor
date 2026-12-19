@@ -131,7 +131,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
   return (
     <div className="settings-subsection" id="settings-asset-updates">
       <h3 className="settings-subhead">アセットの更新</h3>
-      <p className="settings-subsection-note">公開情報（商品説明・無料ファイル一覧）の変更を確認します。内蔵ブラウザが有効なときは、手動確認で最新の配布ファイル一覧も読み直します（同じ名前・番号のファイル差し替えは検出できません）。</p>
+      <p className="settings-subsection-note">公開情報（商品説明・無料ファイル一覧）の変更を確認します。内蔵ブラウザが有効なときや、Chrome / Edge の拡張機能が接続されているときは、手動確認で最新の配布ファイル一覧も読み直します（同じ名前・番号のファイル差し替えは検出できません）。</p>
       <SettingRow
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
@@ -168,7 +168,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
       <SettingRow
         id="settings-asset-updates-check"
         label="確認対象と実行"
-        help="「今すぐ確認」では、内蔵ブラウザが有効なら BOOTH ライブラリから最新のファイル情報も読み直して商品カードへ反映し、あわせて商品説明と無料ファイル一覧を比較します。"
+        help="「今すぐ確認」では、内蔵ブラウザが有効なときや拡張機能が接続されているとき、BOOTH ライブラリから最新のファイル情報も読み直して商品カードへ反映し、あわせて商品説明と無料ファイル一覧を比較します。"
         note={<span role="status">{summary}</span>}
       >
         <div className="inline-control">

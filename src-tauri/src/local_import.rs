@@ -14,6 +14,8 @@ pub const AUTH_LOCK_SECS: u64 = 30;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 /// サイドパネルのライブラリの問い合わせ（ID かアバター 1 つ）の本文の上限。
 const LIBRARY_BODY: usize = 4096;
+/// 拡張ブリッジの進捗・結果報告の本文の上限。
+const BRIDGE_REPORT_BODY: usize = 64 * 1024;
 const LIBRARY_THUMB_WORKERS: usize = 4;
 const LIBRARY_THUMB_QUEUE: usize = 64;
 const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -136,6 +138,14 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                     serve_hello(&app, request, surface);
                     continue;
                 }
+                // 拡張ブリッジのロングポーリングは最大 20 秒待つため、認証を通った要求だけを
+                // 専用スレッドへ渡してメインの受信口を止めない。
+                if request.method().as_str().eq_ignore_ascii_case("POST")
+                    && path == "/extension/bridge/poll"
+                {
+                    serve_bridge_poll(&app, request);
+                    continue;
+                }
                 if let Some(slot) = busy_slot(&path) {
                     let authorized = match authorize_agent(&app, &request, &path) {
                         Ok(authorized) => authorized,
@@ -251,6 +261,8 @@ fn trusted_body_limit(app: &AppHandle, request: &Request, path: &str) -> Option<
     );
     match gate {
         Gate::Reject { .. } | Gate::Preflight => None,
+        Gate::Library(_) | Gate::BridgePoll => Some(LIBRARY_BODY),
+        Gate::BridgeReport => Some(BRIDGE_REPORT_BODY),
         _ => Some(MAX_BODY),
     }
 }
@@ -376,6 +388,8 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             | Gate::Purchases(_)
             | Gate::Library(_)
             | Gate::Pair
+            | Gate::BridgePoll
+            | Gate::BridgeReport
     ) {
         if let Ok(mut guard) = state.import_guard.lock() {
             guard.record_success(&origin_key);
@@ -429,7 +443,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
     }
     if matches!(gate, Gate::KnownIds) {
         discard_body(request);
-        let ids = {
+        let (ids, files) = {
             let connection = match state.db.lock() {
                 Ok(connection) => connection,
                 Err(_) => {
@@ -440,8 +454,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                     );
                 }
             };
-            match db::extension_known_booth_ids(&connection) {
-                Ok(ids) => ids,
+            match db::extension_known_booth_ids(&connection).and_then(|ids| {
+                let files = db::extension_known_files_map(&connection, &ids)?;
+                Ok((ids, files))
+            }) {
+                Ok(result) => result,
                 Err(err) => {
                     return response_for(
                         origin.as_deref(),
@@ -455,7 +472,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 }
             }
         };
-        let body = serde_json::json!({ "ids": ids }).to_string();
+        let body = serde_json::json!({ "ids": ids, "files": files }).to_string();
         return cors_json(origin.as_deref(), 200, body);
     }
     if matches!(gate, Gate::RouteRead) {
@@ -486,10 +503,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 }
             }
         };
+        let route_rev = state.extension_bridge.route_rev();
         return cors_json(
             origin.as_deref(),
             200,
-            serde_json::json!({ "enabled": enabled }).to_string(),
+            serde_json::json!({ "enabled": enabled, "routeRev": route_rev }).to_string(),
         );
     }
     if let Gate::Library(route) = &gate {
@@ -575,6 +593,24 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 crate::presence::show_main_later(app);
                 cors_json(origin.as_deref(), 200, r#"{"ok":true}"#.into())
             }
+            Ok(Reply::RevealFile { path }) => {
+                match tauri_plugin_opener::reveal_item_in_dir(&path) {
+                    Ok(()) => cors_json(origin.as_deref(), 200, r#"{"ok":true}"#.into()),
+                    Err(_) => cors_json(
+                        origin.as_deref(),
+                        500,
+                        r#"{"error":"保存先のフォルダを開けませんでした"}"#.into(),
+                    ),
+                }
+            }
+            Ok(Reply::UnityOpenFile { path, booth_id }) => {
+                if let Ok(mut pending) = state.extension_unity_open.lock() {
+                    *pending = Some(crate::extension_bridge::ExtensionUnityOpen { path, booth_id });
+                }
+                let _ = app.emit_to("main", "extension-unity-open", ());
+                crate::presence::show_main_later(app);
+                cors_json(origin.as_deref(), 200, r#"{"ok":true}"#.into())
+            }
             Err(error) => cors_json(
                 origin.as_deref(),
                 500,
@@ -624,9 +660,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             Ok(outcome) => {
                 if outcome.purchases_changed {
                     let _ = app.emit("purchases-changed", ());
+                    state.extension_bridge.notify_purchases_changed();
                 }
                 if outcome.library_changed {
                     let _ = app.emit("library-changed", ());
+                    state.extension_bridge.notify_library_changed();
                 }
                 if outcome.prompt {
                     let _ = app.emit_to("main", "browser-auto-pending", ());
@@ -638,6 +676,101 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 origin.as_deref(),
                 500,
                 serde_json::json!({ "error": error }).to_string(),
+            ),
+        };
+    }
+    if matches!(gate, Gate::BridgePoll) {
+        if content_length.is_some_and(|length| length > LIBRARY_BODY) {
+            return response_for(
+                origin.as_deref(),
+                Gate::reject(413, "JSONが大きすぎます"),
+                None,
+            );
+        }
+        let body = match read_limited(request.as_reader(), LIBRARY_BODY).map(String::from_utf8) {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => {
+                return response_for(
+                    origin.as_deref(),
+                    Gate::reject(400, "JSONを読めません"),
+                    None,
+                );
+            }
+            Err(()) => {
+                return response_for(
+                    origin.as_deref(),
+                    Gate::reject(413, "JSONが大きすぎます"),
+                    None,
+                );
+            }
+        };
+        let poll_req = if body.trim().is_empty() {
+            crate::extension_bridge::PollRequest::default()
+        } else {
+            match serde_json::from_str::<crate::extension_bridge::PollRequest>(&body) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return cors_json(
+                        origin.as_deref(),
+                        400,
+                        r#"{"error":"問い合わせを読めません"}"#.into(),
+                    );
+                }
+            }
+        };
+        let reply = state.extension_bridge.poll(Some(app), poll_req, || {
+            state
+                .db
+                .lock()
+                .ok()
+                .and_then(|c| db::settings(&c).ok())
+                .map(|s| s.route_downloads)
+                .unwrap_or(false)
+        });
+        return cors_json(origin.as_deref(), 200, reply.to_string());
+    }
+    if matches!(gate, Gate::BridgeReport) {
+        if content_length.is_some_and(|length| length > BRIDGE_REPORT_BODY) {
+            return response_for(
+                origin.as_deref(),
+                Gate::reject(413, "JSONが大きすぎます"),
+                None,
+            );
+        }
+        let body =
+            match read_limited(request.as_reader(), BRIDGE_REPORT_BODY).map(String::from_utf8) {
+                Ok(Ok(text)) => text,
+                Ok(Err(_)) => {
+                    return response_for(
+                        origin.as_deref(),
+                        Gate::reject(400, "JSONを読めません"),
+                        None,
+                    );
+                }
+                Err(()) => {
+                    return response_for(
+                        origin.as_deref(),
+                        Gate::reject(413, "JSONが大きすぎます"),
+                        None,
+                    );
+                }
+            };
+        let report = match serde_json::from_str::<crate::extension_bridge::ReportRequest>(&body) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return cors_json(
+                    origin.as_deref(),
+                    400,
+                    r#"{"error":"報告の内容を読めません"}"#.into(),
+                );
+            }
+        };
+        return match state.extension_bridge.report(report) {
+            Ok(()) => cors_json(origin.as_deref(), 200, r#"{"ok":true}"#.into()),
+            Err(err) => cors_json(
+                origin.as_deref(),
+                400,
+                serde_json::json!({ "error": err }).to_string(),
             ),
         };
     }
@@ -732,7 +865,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                     return response_for(
                         origin.as_deref(),
                         Gate::Reject {
-                            status: 500,
+                            status: 400,
                             message: "",
                             message_owned: Some(err),
                         },
@@ -741,10 +874,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 }
             }
         };
+        let route_rev = state.extension_bridge.notify_route_changed();
         return cors_json(
             origin.as_deref(),
             200,
-            serde_json::json!({ "enabled": saved }).to_string(),
+            serde_json::json!({ "enabled": saved, "routeRev": route_rev }).to_string(),
         );
     }
     if matches!(gate, Gate::DownloadFinished) {
@@ -815,6 +949,15 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 );
             }
         };
+        let bridge_command_id = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("bridgeCommandId")
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.is_empty() && id.len() <= 64)
+                    .map(str::to_string)
+            });
         let started_at = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|value| {
@@ -865,6 +1008,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             match prepared {
                 Ok(plan) => plan,
                 Err(err) => {
+                    if let Some(cmd_id) = bridge_command_id.as_deref() {
+                        state
+                            .extension_bridge
+                            .complete_download(cmd_id, Err(err.clone()));
+                    }
                     return response_for(
                         origin.as_deref(),
                         Gate::Reject {
@@ -889,11 +1037,16 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 .flatten()
             });
             if resolved.is_none() {
+                let err = "どのファイルか確かめられません。ページを再読み込みしてください";
+                if let Some(cmd_id) = bridge_command_id.as_deref() {
+                    state
+                        .extension_bridge
+                        .complete_download(cmd_id, Err(err.to_string()));
+                }
                 return cors_json(
                     origin.as_deref(),
                     400,
-                    r#"{"error":"どのファイルか確かめられません。ページを再読み込みしてください"}"#
-                        .into(),
+                    serde_json::json!({ "error": err }).to_string(),
                 );
             }
         }
@@ -909,6 +1062,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         let placed = match placed_result {
             Ok(path) => path,
             Err(err) => {
+                if let Some(cmd_id) = bridge_command_id.as_deref() {
+                    state
+                        .extension_bridge
+                        .complete_download(cmd_id, Err(err.clone()));
+                }
                 return response_for(
                     origin.as_deref(),
                     Gate::Reject {
@@ -945,7 +1103,13 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         })();
         return match recorded {
             Ok(()) => {
+                if let Some(cmd_id) = bridge_command_id.as_deref() {
+                    state
+                        .extension_bridge
+                        .complete_download(cmd_id, Ok(placed.display().to_string()));
+                }
                 let _ = app.emit("library-changed", ());
+                state.extension_bridge.notify_library_changed();
                 crate::unity_index_jobs::wake(app);
                 crate::arrival_notice::file_added(app, &plan.booth_id);
                 cors_json(
@@ -959,18 +1123,25 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                     .to_string(),
                 )
             }
-            Err(err) => response_for(
-                origin.as_deref(),
-                Gate::Reject {
-                    status: 500,
-                    message: "",
-                    message_owned: Some(err),
-                },
-                None,
-            ),
+            Err(err) => {
+                if let Some(cmd_id) = bridge_command_id.as_deref() {
+                    state
+                        .extension_bridge
+                        .complete_download(cmd_id, Err(err.clone()));
+                }
+                response_for(
+                    origin.as_deref(),
+                    Gate::Reject {
+                        status: 500,
+                        message: "",
+                        message_owned: Some(err),
+                    },
+                    None,
+                )
+            }
         };
     }
-    let imported = {
+    let (imported, detail_ids, scan_folder) = {
         let mut connection = match state.db.lock() {
             Ok(connection) => connection,
             Err(_) => {
@@ -995,27 +1166,72 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 db::ImportOrigin::Extension,
             )
         };
+        let mut detail_ids = Vec::new();
+        let mut scan_folder = None;
         if let Ok(ref report) = imported {
             let _ = crate::integration::record_import(&connection, "extension", report);
             if complete && report.inserted + report.updated + report.unchanged > 0 {
                 let _ = crate::integration::mark_library_complete(&connection);
+                // アプリ起点の全取得（extension_bridge が実行中）では commands::import_booth_library
+                // 側で 1 回だけスキャンするため、ここでは拡張単体実行時のみスキャンを予約する。
+                if !state.extension_bridge.library_walk_running()
+                    && let Ok(saved) = db::settings(&connection)
+                {
+                    let trimmed = saved.library_folder.trim();
+                    if !trimmed.is_empty() && std::path::Path::new(trimmed).is_dir() {
+                        scan_folder = Some(trimmed.to_string());
+                    }
+                }
             } else if partial_library_export(&text) && report.inserted + report.updated > 0 {
                 // 拡張が途中までしか読めなかった一覧を取り込んだ。次の新着確認が
                 // ここで入った商品で止まらないよう、次はすべて取り込むように戻す。
                 let _ = crate::integration::clear_library_complete(&connection);
             }
+            if request.url().split('?').next() != Some("/import-download")
+                && report.inserted + report.updated > 0
+            {
+                let imported_ids = imported_booth_ids(&text);
+                if !imported_ids.is_empty()
+                    && let Ok(needing) = db::products_needing_booth_detail(&connection)
+                {
+                    detail_ids = needing
+                        .into_iter()
+                        .filter(|id| imported_ids.contains(id))
+                        .collect();
+                }
+            }
         }
-        imported
+        (imported, detail_ids, scan_folder)
     };
     match imported {
         Ok(report) => {
             let _ = app.emit("library-changed", ());
+            state.extension_bridge.notify_library_changed();
             let download = request.url().split('?').next() == Some("/import-download");
-            // 拡張から受け取った商品は、続けて未分類を分類する。ダウンロードから届いた 1 件は
-            // 「取得した商品の分類」で本人が決めるので、ここでは分類しない。
+            // 拡張から受け取った商品は、公開情報が未取得なら補完したうえで未分類を分類する。
+            // ダウンロードから届いた 1 件は「取得した商品の分類」で本人が決めるので、ここでは分類しない。
             if !download && report.inserted + report.updated > 0 {
-                crate::auto_classify::request(app);
+                if detail_ids.is_empty() {
+                    crate::auto_classify::request(app);
+                } else {
+                    crate::browser::fill_page_details_later(app, detail_ids, true);
+                }
                 crate::arrival_notice::products_received(app, report.inserted, report.updated);
+            }
+            if let Some(folder) = scan_folder {
+                let app_for_scan = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::commands::run_library_scan(&app_for_scan, &folder)
+                        .await
+                        .is_ok()
+                    {
+                        let _ = app_for_scan.emit("library-changed", ());
+                        app_for_scan
+                            .state::<AppState>()
+                            .extension_bridge
+                            .notify_library_changed();
+                    }
+                });
             }
             if download {
                 let _ = app.emit_to("main", "browser-auto-pending", ());
@@ -1037,6 +1253,53 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             },
             None,
         ),
+    }
+}
+
+fn imported_booth_ids(text: &str) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return ids;
+    };
+    let collect_one = |item: &serde_json::Value, out: &mut std::collections::HashSet<String>| {
+        let raw = match item.get("boothId") {
+            Some(serde_json::Value::String(id)) => Some(id.trim().to_string()),
+            Some(serde_json::Value::Number(n)) => n.as_u64().map(|v| v.to_string()),
+            _ => None,
+        };
+        if let Some(id) = raw
+            && crate::library_files::valid_booth_id(&id)
+        {
+            out.insert(id);
+        }
+    };
+    if let Some(products) = value.get("products").and_then(|v| v.as_array()) {
+        for item in products {
+            collect_one(item, &mut ids);
+        }
+    } else {
+        collect_one(&value, &mut ids);
+    }
+    ids
+}
+
+/// 拡張ブリッジのロングポーリングを認証通過後だけ専用スレッドで処理する。
+/// 未認証の要求ではスレッドを作らず、その場で `respond`（締め出し記録込み）で返す。
+fn serve_bridge_poll(app: &AppHandle, mut request: Request) {
+    if trusted_body_limit(app, &request, "/extension/bridge/poll").is_none() {
+        let response = respond(app, &mut request);
+        let _ = request.respond(response);
+        return;
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("vrclibman-ext-poll".into())
+        .spawn(move || {
+            let response = respond(&app, &mut request);
+            let _ = request.respond(response);
+        });
+    if spawned.is_err() {
+        // スレッド生成失敗時は Drop で 500 が返る。
     }
 }
 
@@ -1656,13 +1919,31 @@ fn serve_mcp(
             }
         }
         // 画面の「ダウンロード」と同じ経路と条件。進み具合はサイドバーのダウンロード一覧にも出る。
+        // 内蔵ブラウザが無効（拡張機能モード）のときは、拡張ブリッジ経由で受け取る。
         Ok(mcp_api::Reply::Download(plan)) => {
-            let result = tauri::async_runtime::block_on(crate::browser::download_one_file(
-                app.clone(),
-                plan.booth_id.clone(),
-                plan.variation.clone(),
-                plan.filename.clone(),
-            ));
+            let builtin_on = state
+                .db
+                .lock()
+                .ok()
+                .and_then(|c| db::settings(&c).ok())
+                .map(|s| s.builtin_browser)
+                .unwrap_or(false);
+            let result = if builtin_on {
+                tauri::async_runtime::block_on(crate::browser::download_one_file(
+                    app.clone(),
+                    plan.booth_id.clone(),
+                    plan.variation.clone(),
+                    plan.filename.clone(),
+                ))
+            } else {
+                tauri::async_runtime::block_on(crate::extension_bridge::download_one_file(
+                    app.clone(),
+                    plan.booth_id.clone(),
+                    plan.variation.clone(),
+                    plan.filename.clone(),
+                    None,
+                ))
+            };
             match result {
                 Ok(path) => plain_json(200, mcp_api::downloaded(&plan, &path).to_string()),
                 Err(error) => mcp_error(409, &error),
@@ -1704,6 +1985,10 @@ enum Gate {
     Library(crate::extension_library::Route),
     /// `POST /pair`: 拡張に接続鍵を渡す。
     Pair,
+    /// `POST /extension/bridge/poll`: アプリからの指示と変更通知をロングポーリングで待つ。
+    BridgePoll,
+    /// `POST /extension/bridge/report`: 拡張からの進捗・結果を報告する。
+    BridgeReport,
     Reject {
         status: u16,
         message: &'static str,
@@ -1770,6 +2055,12 @@ fn classify(request: RequestView<'_>, access: Access<'_>) -> Gate {
     let path = request.path.split('?').next().unwrap_or("");
     if request.method.eq_ignore_ascii_case("POST") && path == "/pair" {
         return Gate::Pair;
+    }
+    if request.method.eq_ignore_ascii_case("POST") && path == "/extension/bridge/poll" {
+        return Gate::BridgePoll;
+    }
+    if request.method.eq_ignore_ascii_case("POST") && path == "/extension/bridge/report" {
+        return Gate::BridgeReport;
     }
     if let Some(route) = crate::extension_purchases::route(request.method, path) {
         return Gate::Purchases(route);
@@ -1839,7 +2130,9 @@ fn response_for(
         | Gate::ProductStatus
         | Gate::Purchases(_)
         | Gate::Library(_)
-        | Gate::Pair => (200, "{}".to_string()),
+        | Gate::Pair
+        | Gate::BridgePoll
+        | Gate::BridgeReport => (200, "{}".to_string()),
         Gate::Import => (
             200,
             serde_json::to_string(&report.expect("import report")).unwrap_or_else(|_| "{}".into()),
@@ -2778,6 +3071,8 @@ mod tests {
             "/library/items",
             "/library/thumb",
             "/library/product",
+            "/library/open",
+            "/library/open-file",
         ] {
             // ウェブページからは、コードが合っていても商品名もサムネイルも読めない。
             assert!(matches!(
@@ -2818,6 +3113,69 @@ mod tests {
     }
 
     #[test]
+    fn bridge_routes_share_the_origin_and_token_boundary() {
+        let access = || Access {
+            token: "ABCD2345",
+            key: None,
+            pinned: None,
+            locked: false,
+        };
+        for path in ["/extension/bridge/poll", "/extension/bridge/report"] {
+            assert!(matches!(
+                classify(
+                    view(
+                        "POST",
+                        path,
+                        Some("https://booth.pm"),
+                        Some("Bearer ABCD2345")
+                    ),
+                    access()
+                ),
+                Gate::Reject { status: 403, .. }
+            ));
+            assert!(matches!(
+                classify(view("POST", path, None, Some("Bearer ABCD2345")), access()),
+                Gate::Reject { status: 403, .. }
+            ));
+            assert!(matches!(
+                classify(view("POST", path, Some(EXTENSION), None), access()),
+                Gate::Reject { status: 401, .. }
+            ));
+            assert!(matches!(
+                classify(
+                    view("GET", path, Some(EXTENSION), Some("Bearer ABCD2345")),
+                    access()
+                ),
+                Gate::Reject { status: 404, .. }
+            ));
+        }
+        assert!(matches!(
+            classify(
+                view(
+                    "POST",
+                    "/extension/bridge/poll",
+                    Some(EXTENSION),
+                    Some("Bearer ABCD-2345")
+                ),
+                access()
+            ),
+            Gate::BridgePoll
+        ));
+        assert!(matches!(
+            classify(
+                view(
+                    "POST",
+                    "/extension/bridge/report",
+                    Some(EXTENSION),
+                    Some("Bearer ABCD-2345")
+                ),
+                access()
+            ),
+            Gate::BridgeReport
+        ));
+    }
+
+    #[test]
     fn only_a_finished_library_walk_counts_as_a_complete_file_list() {
         assert!(complete_library_export(
             r#"{"source":"library","complete":true,"products":[]}"#
@@ -2832,6 +3190,13 @@ mod tests {
             r#"{"source":"library","products":[]}"#
         ));
         assert!(!complete_library_export("[]"));
+        // 個別補完（source: "purchased-files"）は中断した全取得とは見なさず完了印を消さない。
+        assert!(partial_library_export(
+            r#"{"source":"library","complete":false,"products":[]}"#
+        ));
+        assert!(!partial_library_export(
+            r#"{"source":"purchased-files","complete":false,"products":[]}"#
+        ));
     }
 
     #[test]

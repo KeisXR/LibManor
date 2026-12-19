@@ -678,6 +678,18 @@ pub(crate) fn plan_browser_download_for_account(
     filename: &str,
     explicit_account_id: Option<&str>,
 ) -> Result<BrowserFilePlan, String> {
+    plan_download_for_account(connection, booth_id, variation, filename, explicit_account_id, true)
+}
+
+pub(crate) const EXTENSION_AMBIGUOUS_ID_MESSAGE: &str =
+    "このファイルの配布情報を拡張機能側で特定できません。拡張機能からライブラリを読み直してから、もう一度お試しください";
+
+pub(crate) fn plan_extension_download(
+    connection: &Connection,
+    booth_id: &str,
+    variation: &str,
+    filename: &str,
+) -> Result<BrowserFilePlan, String> {
     let booth_id = booth_id.trim();
     if !crate::library_files::valid_booth_id(booth_id) {
         return Err("商品IDを特定できません".into());
@@ -686,7 +698,61 @@ pub(crate) fn plan_browser_download_for_account(
         return Err("この商品は除外されています".into());
     }
     let saved = settings(connection)?;
-    if !saved.builtin_browser {
+    if !saved.route_downloads {
+        return Err("ダウンロードの自動整理はオフです".into());
+    }
+    if saved.library_folder.trim().is_empty() {
+        return Err("ライブラリのフォルダを選んでから、自動整理をオンにしてください".into());
+    }
+    let variation = crate::library_files::clean_variation(variation).unwrap_or_default();
+    let filename = crate::library_files::safe_filename(filename)
+        .ok_or_else(|| "ファイル名を読めません".to_string())?;
+    if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename) {
+        return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
+    }
+    let downloadable_id = match resolve_extension_download_id(connection, booth_id, &variation, &filename)? {
+        ExtensionDownloadId::Resolved(id) => id,
+        ExtensionDownloadId::Ambiguous => return Err(EXTENSION_AMBIGUOUS_ID_MESSAGE.into()),
+        ExtensionDownloadId::Missing => {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM product_files WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3)",
+                    params![booth_id, variation, filename],
+                    |row| row.get(0),
+                )
+                .sql()?;
+            if !exists {
+                return Err("ダウンロード項目がありません".into());
+            }
+            return Err(BROWSER_MISSING_ID_MESSAGE.into());
+        }
+    };
+    Ok(BrowserFilePlan {
+        account_id: String::new(),
+        booth_id: booth_id.to_string(),
+        variation,
+        filename,
+        downloadable_id,
+    })
+}
+
+fn plan_download_for_account(
+    connection: &Connection,
+    booth_id: &str,
+    variation: &str,
+    filename: &str,
+    explicit_account_id: Option<&str>,
+    require_builtin_browser: bool,
+) -> Result<BrowserFilePlan, String> {
+    let booth_id = booth_id.trim();
+    if !crate::library_files::valid_booth_id(booth_id) {
+        return Err("商品IDを特定できません".into());
+    }
+    if product_excluded(connection, booth_id)? {
+        return Err("この商品は除外されています".into());
+    }
+    let saved = settings(connection)?;
+    if require_builtin_browser && !saved.builtin_browser {
         return Err(BROWSER_OFF_MESSAGE.into());
     }
     if !saved.route_downloads {

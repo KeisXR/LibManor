@@ -25,6 +25,7 @@ import type {
   RegisterOwnedBodyResult,
   ExtensionLink,
   ExtensionPackage,
+  ExtensionUnityOpen,
   BrowserDiagnostic,
   BoothAccount,
   BoothAccountColor,
@@ -455,6 +456,26 @@ export function listenProgress(onProgress: (progress: JobProgress) => void): Pro
   );
 }
 
+/** ブラウザ拡張との常駐接続（extension_bridge）がつながった・切れた知らせ。 */
+export function listenExtensionBridgeChanged(cb: (connected: boolean) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return Promise.resolve(() => undefined);
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<boolean>("extension-bridge-changed", (event) => cb(Boolean(event.payload))),
+  );
+}
+
+/** 拡張のサイドパネルから「Unityで開く」が頼まれた知らせ。 */
+export function listenExtensionUnityOpen(cb: () => void): Promise<() => void> {
+  if (!isTauri()) {
+    return Promise.resolve(() => undefined);
+  }
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen("extension-unity-open", () => cb()),
+  );
+}
+
 export const api = {
   assetSets: () => call<AssetSet[]>("list_asset_sets"),
   pendingAvatarSets: () => call<AvatarSetDraft[]>("pending_avatar_sets"),
@@ -581,6 +602,8 @@ export const api = {
   updateProduct: (update: ProductUpdate) => call<void>("update_product", { update }),
   /** 拡張の「アプリで開く」で頼まれた行き先。1 回読むと消える。 */
   takeExtensionRoute: () => call<string | null>("take_extension_route"),
+  /** 拡張のサイドパネルから「Unityで開く」で頼まれたファイル。1 回読むと消える。 */
+  takeExtensionUnityOpen: () => call<ExtensionUnityOpen | null>("take_extension_unity_open"),
   browserAutoPending: () => call<{ boothId: string; title: string }[]>("browser_auto_pending"),
   browserAutoFinish: (boothId: string) => call<void>("browser_auto_finish", { boothId }),
   productAvatarSuggestions: (boothId: string) => call<{ avatarIds: string[]; unresolvedNames: string[] }>("product_avatar_suggestions", { boothId }),

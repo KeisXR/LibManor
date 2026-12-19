@@ -308,7 +308,7 @@ export function BoothImportSettings({
       )}
       {requireChoice && state && !chosen && (
         <p className="note-strong" role="status">
-          「読み込み方を選ぶ」から選んでください。おすすめは内蔵ブラウザです。
+          「読み込み方を選ぶ」から選んでください。
         </p>
       )}
       {state && chosen && state.mode !== "browser" && (

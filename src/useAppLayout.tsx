@@ -33,8 +33,13 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
   const [railMotion, setRailMotion] = useState<RailMotion>("none");
   // Only the column that switches between icons and labels replays its label motion.
   const [railFlip, setRailFlip] = useState<RailMotionFlip>({ rail: false, genre: false });
-  const railMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (railMotionTimer.current) clearTimeout(railMotionTimer.current); }, []);
+  // Start the timeout after React commits the new width. Rendering a long
+  // list must not consume the slide's lifetime before the first paint.
+  useEffect(() => {
+    if (railMotion === "none") return;
+    const timer = setTimeout(() => setRailMotion("none"), RAIL_MOTION_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [railMotion, railFlip]);
 
   useEffect(() => {
     void api.settings().then((settings) => {
@@ -86,8 +91,6 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
     const after = computeAppLayout({ ...input, ...change });
     setRailFlip(railMotionFlip(before, after));
     setRailMotion(railMotionHoldsPanel(before, after) ? "hold" : "slide");
-    if (railMotionTimer.current) clearTimeout(railMotionTimer.current);
-    railMotionTimer.current = setTimeout(() => setRailMotion("none"), RAIL_MOTION_HOLD_MS);
   }, []);
 
   const setRailCollapsed = useCallback((next: boolean) => {

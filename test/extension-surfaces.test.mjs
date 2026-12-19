@@ -296,7 +296,7 @@ test("sidepanel auto-dismisses successful route-downloads status after 3s and ke
   assert.equal([...timers.values()].filter((t) => t.ms === 3000).length, 0, "warn route status does not schedule auto-dismiss");
 });
 
-function libraryHarness() {
+function libraryHarness(catalog) {
   const { window } = parseHTML("<!doctype html><html><body></body></html>");
   window.HTMLElement.prototype.scrollIntoView = () => {};
   const scopes = [];
@@ -312,7 +312,7 @@ function libraryHarness() {
   load(context, ["shared.js", "ui.js", "library.js"]);
   const send = async (message) => {
     if (message.type === "library-avatars") {
-      return { avatars: [{ id: "lime", displayName: "ライム", itemCount: 1 }, { id: "plum", displayName: "プラム", itemCount: 1 }], assetCount: 1, worldCount: 0 };
+      return catalog ?? { avatars: [{ id: "lime", displayName: "ライム", itemCount: 1 }, { id: "plum", displayName: "プラム", itemCount: 1 }], assetCount: 1, worldCount: 0 };
     }
     if (message.type === "library-items") {
       return { sections: [{ key: "outfit", label: "衣装", items: [{ boothId: "111111", title: `${message.avatar || message.kind}のワンピース`, shop: "店" }] }] };
@@ -335,11 +335,57 @@ function libraryHarness() {
   };
 }
 
+test("owned avatars and compatible products filter independently, including after a refresh", async () => {
+  const catalog = {
+    avatars: [{ id: "lime", displayName: "ライム", owned: false }, { id: "plum", displayName: "プラム", owned: true }],
+    compatibleAssetIds: ["111111"],
+  };
+  const h = libraryHarness(catalog);
+  const { library } = h;
+  const names = () => [...library.node.querySelectorAll(".rail-scroll .av")].map((b) => b.title);
+  library.setReachable(true);
+  await ticks();
+  h.type("ワンピ");
+  library.setFilters(true, false);
+  await ticks();
+  assert.deepEqual(names(), ["プラム"]);
+  assert.equal(library.state.scope, "avatar:plum");
+  library.setPage({ productId: "222222", avatarIds: ["lime"] });
+  assert.equal(library.state.scope, "avatar:plum");
+  assert.equal(h.input.value, "ワンピ");
+  library.setFilters(false, true);
+  assert.equal(h.input.value, "ワンピ");
+  h.press("すべて");
+  await ticks();
+  assert.equal(names().length, 2);
+  assert.equal(h.input.value, "");
+  h.type("ワンピ");
+  assert.ok(library.node.querySelector(".tile"));
+  catalog.compatibleAssetIds = [];
+  catalog.avatars[1].owned = false;
+  library.setFilters(true, true);
+  await library.refresh();
+  assert.deepEqual(names(), []);
+  assert.equal(library.state.scope, "kind:asset");
+  assert.deepEqual(h.buttons(), ["絞り込みを外す"]);
+  assert.equal(library.node.querySelector(".tile"), null);
+  library.node.querySelector(".empty-state button").dispatchEvent(new h.input.ownerDocument.defaultView.Event("click"));
+  assert.equal(library.state.compatibleOnly, false);
+  assert.equal(library.state.ownedOnly, true);
+  assert.ok(library.node.querySelector(".genre"));
+  library.setFilters(true, true);
+  h.press("ワールド");
+  await ticks();
+  assert.ok(library.node.querySelector(".genre"));
+  assert.equal(library.node.querySelector("#compatible-assets-only").closest(".lib-filter").hidden, true);
+});
+
 test("the side panel keeps the filter text when the page moves the selection, and clears it when the person switches", async () => {
   const h = libraryHarness();
   h.library.setReachable(true);
   await ticks();
   assert.equal(h.library.state.scope, "avatar:lime");
+  assert.ok([...h.library.node.querySelectorAll(".lib-filter")].every((row) => row.hidden), "old app without ownership data");
   h.type("ワンピ");
   // BOOTH の別の商品へ移り、自動でプラムに切り替わっても、打っている文字は残る。
   h.library.setPage({ productId: "222222", avatarIds: ["plum"] });
@@ -842,4 +888,153 @@ test("the side panel sends the key for thumbnails only to a listener that proves
   assert.equal(await legacy.token(), "ABCD-2345", "before any key, the code is used as before");
   const after = await panel({ pairingToken: "ABCD-2345", extensionKeyObtained: true }, KEY);
   assert.equal(await after.token(), "", "after a key was obtained, the code is never used as a bearer");
+});
+
+test("UX proposals: panel file drawer redownload vs open, non-BOOTH walk entry, auto-follow zero search to all assets, and unrouted log", async () => {
+  const { window } = parseHTML(readFileSync("extension/sidepanel.html", "utf8"));
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const sent = [];
+  let activeTab = { id: 10, url: "https://example.com/", status: "complete" };
+  let tabActivatedListener = null;
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    window,
+    URL,
+    Date,
+    setTimeout,
+    clearTimeout,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: "1.2.0", name: "LibManor" }),
+        getURL: (p) => `chrome-extension://test/${p}`,
+        openOptionsPage() {},
+        onMessage: { addListener() {} },
+        sendMessage: async (msg) => {
+          sent.push(msg);
+          if (msg.type === "connection") return { hasToken: true, status: 200 };
+          if (msg.type === "library-avatars") {
+            return {
+              avatars: [
+                { id: "av1", displayName: "アバターA", itemCount: 1, owned: true },
+                { id: "av2", displayName: "アバターB", itemCount: 1, owned: true },
+              ],
+              compatibleAssetIds: ["2001", "2002"],
+              assetCount: 2,
+              worldCount: 0,
+            };
+          }
+          if (msg.type === "library-items") {
+            if (msg.avatar === "av2") {
+              return { sections: [{ key: "outfit", label: "衣装", items: [{ boothId: "2002", title: "別アイテム", shop: "店B", hasThumbnail: false }] }] };
+            }
+            return { sections: [{ key: "outfit", label: "衣装", items: [{ boothId: "2001", title: "探したい服", shop: "店A", hasThumbnail: false }] }] };
+          }
+          if (msg.type === "library-product") {
+            return {
+              boothId: msg.id,
+              historyRead: true,
+              orderCount: 0,
+              orders: [],
+              appLink: true,
+              edition: null,
+              localFiles: [
+                { fileId: "pf:1", filename: "present.zip", variation: "通常", size: 100, exists: true, canUnityOpen: true },
+                { fileId: "pf:2", filename: "missing.zip", variation: "通常", size: 200, exists: false, canUnityOpen: false },
+              ],
+              downloadFiles: [
+                { fileId: "pf:1", variation: "通常", filename: "present.zip", size: 100, downloadableId: "111111", ambiguous: false, saved: true, exists: true, supported: true, placeholderName: false, canUnityOpen: true },
+                { fileId: "pf:2", variation: "通常", filename: "missing.zip", size: 200, downloadableId: "222222", ambiguous: false, saved: true, exists: false, supported: true, placeholderName: false, canUnityOpen: false },
+                { fileId: null, variation: "通常", filename: "555555", size: null, downloadableId: "555555", ambiguous: false, saved: false, exists: false, supported: true, placeholderName: true, canUnityOpen: false },
+              ],
+            };
+          }
+          if (msg.type === "product-status") {
+            return { products: [{ boothId: "2002", registered: true, owned: true, avatars: [{ id: "av2", name: "アバターB", viaBaseBody: false }] }] };
+          }
+          return { ok: true };
+        },
+      },
+      storage: {
+        onChanged: { addListener() {} },
+        local: {
+          get: async (d) => ({
+            ...d,
+            pairingToken: "ABCD-2345",
+            routeDownloads: true,
+            followPageAvatar: true,
+            downloadLog: [
+              { id: "log-1", status: "unrouted", state: "unrouted", downloadId: 99, filename: "sample.zip", message: "保存先の決定が先だったため、ブラウザのダウンロードフォルダへ保存されました（自動整理の対象外）", at: "2026-12-19T00:00:00Z" },
+            ],
+          }),
+          set: async () => {},
+        },
+        session: { get: async () => ({ job: null, panelView: "" }), remove: async () => {} },
+      },
+      tabs: {
+        query: async () => [activeTab],
+        sendMessage: async () => ({
+          products: [{
+            boothId: "2002",
+            title: "別アイテム",
+            downloads: [1, 2, 3, 4, 5].map((n) => ({ filename: `f${n}.zip`, downloadableId: `90000${n}`, variation: "" })),
+          }],
+        }),
+        onActivated: { addListener(fn) { tabActivatedListener = fn; } },
+        onUpdated: { addListener() {} },
+      },
+      downloads: { search: async () => [] },
+    },
+  });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]);
+  await ticks(30);
+  const doc = window.document;
+
+  // 1) BOOTH 外タブでも「新しい購入を送る」「購入履歴を読み込む」を直接押せる。
+  const nonBoothButtons = [...doc.querySelectorAll("#cards button")].map((b) => b.textContent);
+  assert.ok(nonBoothButtons.includes("新しい購入を送る"), "non-BOOTH tab offers library-new");
+  assert.ok(nonBoothButtons.includes("購入履歴を読み込む"), "non-BOOTH tab offers purchases");
+
+  // 2) サイドパネルのタイルからファイルドロワーを開き、実体ありは開く/Unity、実体なしは再取得、未取得は取得を区別。
+  const filesBtn = doc.querySelector('button[data-action="product-files"]');
+  assert.ok(filesBtn, "tile has file drawer button");
+  filesBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await ticks(20);
+  const drawer = doc.querySelector('[data-drawer="product-files"]');
+  assert.ok(drawer, "product file drawer opens");
+  assert.match(drawer.textContent, /保存先を開く/);
+  assert.match(drawer.textContent, /Unity で開く/);
+  assert.match(drawer.textContent, /実名が未確認/);
+  const redownloadBtn = drawer.querySelector('button[data-action="redownload-recorded"]');
+  assert.ok(redownloadBtn, "missing physical file offers redownload");
+  redownloadBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await ticks(10);
+  assert.ok(sent.some((m) => m.type === "start-recorded-download" && m.downloadableId === "222222"));
+
+  // 3) 検索中に別アバター商品へ移動（自動追従）→ 0 件時に範囲表示＆「検索語を残して「すべて」で探す」が出る。
+  const searchInput = doc.querySelector('input[type="search"]');
+  searchInput.value = "探したい服";
+  searchInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await ticks(10);
+  activeTab = { id: 11, url: "https://booth.pm/ja/items/2002", status: "complete" };
+  tabActivatedListener?.({ tabId: 11 });
+  await ticks(30);
+  assert.ok(doc.querySelector("details.files-fold"), "many page files (>4) render inside collapsible details");
+  const allBtn = doc.querySelector('button[data-action="search-all-assets"]');
+  assert.ok(allBtn, "auto-follow 0-hit offers search-all-assets button");
+  assert.match(doc.querySelector(".sections").textContent, /アバターB/);
+  allBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await ticks(20);
+  assert.equal(searchInput.value, "探したい服", "search query is preserved when switching to all assets");
+
+  // 4) 記録タブで通常保存（unrouted）と保存場所表示ボタンが出る。
+  doc.querySelector("#view-log").dispatchEvent(new window.Event("click", { bubbles: true }));
+  await ticks(10);
+  const showLocBtn = [...doc.querySelectorAll("#panel-log button")].find((b) => b.textContent.includes("保存場所を表示"));
+  assert.ok(showLocBtn, "unrouted log entry shows reveal button");
+  showLocBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await ticks(10);
+  assert.ok(sent.some((m) => m.type === "show-browser-download" && m.downloadId === 99));
 });

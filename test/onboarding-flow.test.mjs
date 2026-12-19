@@ -50,7 +50,8 @@ test("a card download explains missing settings instead of failing", async () =>
     assert.equal(downloadBlocker(ready), null);
     assert.match(downloadBlocker({ ...ready, routeDownloads: false }), /ダウンロードを自動整理」をオンに/);
     assert.match(downloadBlocker({ ...ready, routeDownloads: false, libraryFolder: "  " }), /ライブラリのフォルダを選んで/);
-    assert.match(downloadBlocker({ ...ready, builtinBrowser: false }), /内蔵ブラウザ/);
+    assert.equal(downloadBlocker({ ...ready, builtinBrowser: false }), null);
+    assert.match(downloadBlocker({ ...ready, builtinBrowser: false }, { extensionConnected: false }), /拡張機能/);
   });
 });
 

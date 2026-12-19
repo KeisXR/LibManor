@@ -83,7 +83,7 @@
   --space-6: 32px;
 
   /* レイアウト */
-  --sidebar-width: 212px;
+  --sidebar-width: 212px; /* 開閉中も切り替え先の幅を保持 */
   --sidebar-collapsed-width: 60px;
   --content-max: 1120px;
 
@@ -155,8 +155,8 @@
 }
 
 /* 確認レベルの選択枠と、目盛りを結ぶ直線 */
-.confirmation-thumb { border-color: var(--line-accent); }
-.confirmation-scale:has(input:focus-visible) .confirmation-thumb {
+.confirmation-thumb { stroke: var(--line-accent); }
+.confirmation-scale:has(input:focus-visible) button[aria-pressed="true"] .confirmation-shield {
   outline: 2px solid var(--line-accent); outline-offset: 3px;
 }
 .confirmation-scale button:focus-visible { outline: 2px solid var(--line-accent); }

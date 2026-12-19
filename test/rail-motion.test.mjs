@@ -110,9 +110,9 @@ test("rail motion: the old fade mode is gone", () => {
   assert.doesNotMatch(css, /data-rail-motion="fade"|rail-label-out|-in-soft|--motion-fade-out/);
 });
 
-test("rail motion: slide mode values are unchanged (C2)", () => {
+test("rail motion: opening reveals labels and closing keeps sidebar icons visible", () => {
   assert.ok(css.includes(".app-shell[data-rail-motion][data-rail-flip] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {\n  animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;"));
-  assert.ok(css.includes(".app-shell[data-rail-motion][data-rail-flip] .rail.collapsed :is(.nav-icon, .rail-toggle) {\n  animation: rail-icon-in var(--motion-fast) var(--ease-out) both;"));
+  assert.doesNotMatch(css, /\.rail\.collapsed [^{]*\.nav-icon[^{]*\{[^}]*rail-icon-in/);
   assert.ok(css.includes("@keyframes rail-label-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }"));
   assert.ok(css.includes("@keyframes rail-icon-in { from { opacity: 0; } to { opacity: 1; } }"));
   assert.doesNotMatch(css, /\[data-rail-motion="slide"\][^{]*\.rail/);

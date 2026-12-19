@@ -22,15 +22,19 @@ const levels = [
 
 function LevelShield({ level }: { level: Level }) {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 2.5c2.6 1.8 5.4 2.8 8 3.3v5.1c0 4.8-3.1 8.5-8 10.6-4.9-2.1-8-5.8-8-10.6V5.8c2.6-.5 5.4-1.5 8-3.3Z" />
-      {level === "minimal" && <path d="M9 11.5h6" />}
-      {level === "standard" && <path d="m8.6 11.6 2.3 2.3 4.7-5" />}
-      {level === "strict" && <>
-        <rect x="9" y="10.5" width="6" height="5" rx="1" strokeWidth="1.5" />
-        <path d="M10 10.5V9a2 2 0 0 1 4 0v1.5" strokeWidth="1.5" />
-      </>}
+    <svg className="confirmation-shield" viewBox="0 0 46 46" aria-hidden="true">
+      <circle className="confirmation-thumb" cx="23" cy="23" r="22" fill="none" strokeWidth="2" />
+      <circle className="confirmation-disc" cx="23" cy="23" r="17.5" />
+      <svg x="13" y="13" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 2.5c2.6 1.8 5.4 2.8 8 3.3v5.1c0 4.8-3.1 8.5-8 10.6-4.9-2.1-8-5.8-8-10.6V5.8c2.6-.5 5.4-1.5 8-3.3Z" />
+        {level === "minimal" && <path d="M9 11.5h6" />}
+        {level === "standard" && <path d="m8.6 11.6 2.3 2.3 4.7-5" />}
+        {level === "strict" && <>
+          <rect x="9" y="10.5" width="6" height="5" rx="1" strokeWidth="1.5" />
+          <path d="M10 10.5V9a2 2 0 0 1 4 0v1.5" strokeWidth="1.5" />
+        </>}
+      </svg>
     </svg>
   );
 }
@@ -93,16 +97,14 @@ export function ImportConfirmation({ value, onChange, disabled, windows }: {
   return (
     <div className="import-confirmation" data-level={active.value}>
       <div className="confirmation-scale">
-        <div className="confirmation-rail" aria-hidden="true">
-          <span className="confirmation-thumb" />
-        </div>
+        <div className="confirmation-rail" aria-hidden="true" />
         <input type="range" min={0} max={2} step={1} value={index < 0 ? 2 : index}
           aria-label="インポート時の確認レベル" aria-valuetext={active.label} aria-describedby={id}
           disabled={disabled} onChange={(e) => onChange(levels[Number(e.currentTarget.value)]!.value)} />
         {levels.map((level) => (
           <button type="button" key={level.value} aria-pressed={active === level} disabled={disabled}
             onClick={() => onChange(level.value)}>
-            <span className="confirmation-shield"><LevelShield level={level.value} /></span>
+            <LevelShield level={level.value} />
             <span className="confirmation-label">
               {level.label}{level.value === "standard" && <span className="confirmation-pick">推奨</span>}
             </span>

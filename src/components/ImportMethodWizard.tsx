@@ -131,7 +131,6 @@ export function ImportMethodWizard({
                           />
                           <strong>{item.name}</strong>
                           <span className="meta">{item.sub}</span>
-                          {item.mode === "browser" && <span className="badge recommend">おすすめ</span>}
                           {item.mode === current && <span className="meta">今の設定</span>}
                         </label>
                       </th>

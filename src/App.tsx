@@ -7,6 +7,7 @@ import {
   listenBoothAccountNotice,
   listenBoothAccountsChanged,
   listenBoothUsed,
+  listenExtensionBridgeChanged,
   listenProgress,
   onRefresh,
 } from "./api";
@@ -74,7 +75,7 @@ import { errorText } from "./ui";
 import { AssetSetsPage } from "./pages/AssetSetsPage";
 import { AssetSetsProvider, AssetSetIndicator } from "./assetSets";
 import { BrowserAutoClassification } from "./components/BrowserAutoClassification";
-import { useExtensionRoute } from "./extensionRoute";
+import { useExtensionRoute, useExtensionUnityOpen } from "./extensionRoute";
 import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
 import { ProgressStripBar } from "./components/ProgressStripBar";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
@@ -271,6 +272,7 @@ export default function App() {
   // unmount the input mid-composition and drop the text being converted.
   const searchComposing = useRef(false);
   const [builtinBrowser, setBuiltinBrowser] = useState(false);
+  const [extensionConnected, setExtensionConnected] = useState(false);
   const [boothAccounts, setBoothAccounts] = useState<BoothAccountsState | null>(null);
   const accountsSigRef = useRef<string | null>(null);
   const [accountView, setAccountView] = useState<AccountSnapshot>(checkingAccount());
@@ -611,7 +613,33 @@ export default function App() {
     };
   }, [builtinBrowser, loadedDefaultAccountId]);
 
+  useEffect(() => {
+    if (builtinBrowser) {
+      setExtensionConnected(false);
+      return;
+    }
+    let alive = true;
+    let stop = () => undefined as void;
+    void api.integrationStatus().then(
+      (next) => {
+        if (alive) setExtensionConnected(Boolean(next.extensionBridgeConnected));
+      },
+      () => undefined,
+    );
+    void listenExtensionBridgeChanged((connected) => {
+      if (alive) setExtensionConnected(connected);
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [builtinBrowser, revision]);
+
   const unityOpen = useUnityOpen({ notify, fail });
+  useExtensionUnityOpen(unityOpen.open);
   const downloads = useDownloadBoard({
     notify,
     fail,
@@ -619,6 +647,7 @@ export default function App() {
     refresh,
     openInUnity: unityOpen.open,
     defaultAccountId: loadedDefaultAccountId,
+    extensionConnected: builtinBrowser ? undefined : extensionConnected,
   });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
@@ -950,7 +979,7 @@ export default function App() {
             <StartupUpdateCheck enabled={checkUpdateOnStartup} />
             <SidebarUpdaterBadge onOpenSettings={openAppUpdateSettings} compact={collapsed} />
             <SidebarAssetUpdateButton compact={collapsed} status={assetUpdate.status} running={assetUpdate.running} run={assetUpdate.run} />
-            {builtinBrowser && (
+            {builtinBrowser ? (
               <AccountPill
                 view={accountView}
                 accountsState={boothAccounts}
@@ -977,6 +1006,12 @@ export default function App() {
                   await api.openBoothBrowser(next.defaultAccountId);
                 }}
                 onFail={(message) => fail(message)}
+              />
+            ) : (
+              <ExtensionPill
+                connected={extensionConnected}
+                compact={collapsed}
+                onOpenSettings={() => openSettingsSection("settings-booth")}
               />
             )}
             {!collapsed && (
@@ -1080,6 +1115,44 @@ function safeAvatar(url: string): string {
   } catch {
     return "";
   }
+}
+
+function ExtensionPill({
+  connected,
+  compact = false,
+  onOpenSettings,
+}: {
+  connected: boolean;
+  compact?: boolean;
+  onOpenSettings: () => void;
+}) {
+  const label = connected ? "拡張接続中" : "拡張未接続";
+  const sub = connected ? "Chrome / Edge" : "ブラウザを開くと接続";
+  const title = `${label}（設定の「BOOTH の読み込み方」を開く）`;
+  return (
+    <button
+      className={`account-pill extension-pill${connected ? "" : " neutral"}${compact ? " compact" : ""}`}
+      type="button"
+      onClick={onOpenSettings}
+      title={title}
+      aria-label={compact ? `${label}（${sub}）` : undefined}
+      data-extension-connected={connected ? "true" : "false"}
+    >
+      <span
+        className={`extension-pill-dot${connected ? " connected" : ""}`}
+        aria-hidden="true"
+      />
+      <span className="account-avatar" aria-hidden="true">
+        <svg className="glyph" width="16" height="16" viewBox="0 0 16 16">
+          <path d="M6.5 3.2a1.3 1.3 0 1 1 2.6 0V4.5h2.4a1 1 0 0 1 1 1v2.1h1.1a1.3 1.3 0 1 1 0 2.6h-1.1v2.3a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h2V3.2Z" />
+        </svg>
+      </span>
+      <span className="account-text">
+        <span className="account-name">{label}</span>
+        <span className="account-sub">{sub}</span>
+      </span>
+    </button>
+  );
 }
 
 function AccountPill({

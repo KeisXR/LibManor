@@ -7,6 +7,7 @@
   root.VrcLibManWalker = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const LOGIN_NOTICE = "BOOTH のログインが切れているようです。BOOTH にログインしてから、もう一度読み込んでください";
+  const AGE_GATE_NOTICE = "年齢確認は自動では通過しません。ブラウザで自分で確認してから、もう一度押してください";
   const LIST_UNREADABLE = "購入履歴の一覧を読めませんでした。時間を空けてもう一度お試しください";
   const DETAIL_UNREADABLE = "注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります";
   const MAX_CONSECUTIVE_DETAIL_SKIPS = 3;
@@ -14,10 +15,24 @@
   const TRUNCATED_NOTICE = "一覧が 200 ページを超えていたため、200 ページ目までで止めました。それより古いものは読んでいません";
   const PURCHASES_TRUNCATED_NOTICE = "購入履歴が 200 ページを超えていたため、200 ページ目までで止めました。それより古い注文は読んでいません";
 
-  function stop(message) {
+  function stop(message, errorKind = "") {
     const error = new Error(message);
     error.stopping = true;
+    if (errorKind) error.errorKind = errorKind;
     return error;
+  }
+
+  function isAgeGate(href) {
+    try {
+      const url = new URL(href);
+      const path = url.pathname.toLowerCase();
+      const query = url.search.toLowerCase();
+      if (/age[_-]?verif|adult[_-]?confirm|confirm[_-]?age/i.test(path) || /age[_-]?verif|adult[_-]?confirm/i.test(query)) return true;
+      const bounded = /(?:^|[^a-z0-9])r-?18(?:[^a-z0-9]|$)/i;
+      return bounded.test(path) || bounded.test(query);
+    } catch {
+      return false;
+    }
   }
 
   function cancelled() {
@@ -67,15 +82,124 @@
     }
   }
 
+  // 複数の巡回・個別照会（walkLibrary / walkPurchases / readOrderDetail / fetchPurchasedFiles / enrich）で
+  // 共有する単一の BOOTH アクセスゲート。直列ロック・要求間隔・429/503 クールダウン／停止状態を共有する。
+  function createBoothGate({ policy, sleep, now, intervalMs } = {}) {
+    const pause = sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const clock = now || (() => Date.now());
+    const normalize = (value) => (policy && typeof policy.normalizeIntervalMs === "function"
+      ? policy.normalizeIntervalMs(value)
+      : (Number(value) > 0 ? Number(value) : 1000));
+    const defaultIntervalMs = normalize(intervalMs);
+    let tail = Promise.resolve();
+    let nextAt = 0;
+    let blockedUntil = 0;
+    let blockedMessage = "";
+
+    function enqueue(task) {
+      const run = tail.then(task, task);
+      tail = run.catch(() => {});
+      return run;
+    }
+
+    async function waitInSteps(ms, checkCancel, pauseFn, clockFn) {
+      let remaining = Math.max(0, ms);
+      while (remaining > 0) {
+        checkCancel();
+        const step = Math.min(1000, remaining);
+        const before = clockFn();
+        await pauseFn(step);
+        const elapsed = clockFn() - before;
+        remaining -= elapsed > 0 ? elapsed : step;
+      }
+    }
+
+    function request({
+      url,
+      options,
+      fetchImpl,
+      policyImpl,
+      sleepImpl,
+      nowImpl,
+      intervalMs: reqIntervalMs,
+      signal = null,
+      checkCancel,
+      reportProgress,
+    }) {
+      const activePolicy = policyImpl || policy;
+      const pauseFn = sleepImpl || pause;
+      const clockFn = nowImpl || clock;
+      const effectiveInterval = activePolicy && typeof activePolicy.normalizeIntervalMs === "function"
+        ? activePolicy.normalizeIntervalMs(reqIntervalMs ?? defaultIntervalMs)
+        : (Number(reqIntervalMs) > 0 ? Number(reqIntervalMs) : defaultIntervalMs);
+      return enqueue(async () => {
+        checkCancel(signal);
+        if (blockedUntil > clockFn()) {
+          throw stop(
+            blockedMessage || "BOOTH のアクセス制限が続いているため、しばらく時間を空けてからもう一度お試しください",
+            "throttled",
+          );
+        }
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          checkCancel(signal);
+          if (attempt === 0) {
+            const delay = Math.max(0, nextAt - clockFn());
+            if (delay > 0) await waitInSteps(delay, () => checkCancel(signal), pauseFn, clockFn);
+          }
+          checkCancel(signal);
+          nextAt = clockFn() + effectiveInterval;
+          const fetchOptions = signal ? { ...options, signal } : options;
+          let response;
+          try {
+            response = await fetchImpl(url, fetchOptions);
+          } catch (error) {
+            if (signal?.aborted || error?.name === "AbortError") throw cancelled();
+            throw error;
+          }
+          if (!activePolicy.isThrottled(response.status)) return response;
+          const requested = activePolicy.retryAfterMs(
+            response.headers && response.headers.get ? response.headers.get("retry-after") : null,
+            clockFn(),
+          );
+          const waitMs = requested ?? activePolicy.DEFAULT_RETRY_MS;
+          if (attempt === 1) {
+            const cooldown = Math.min(activePolicy.MAX_RETRY_MS, waitMs);
+            blockedUntil = Math.max(blockedUntil, clockFn() + cooldown);
+            nextAt = Math.max(nextAt, blockedUntil);
+            blockedMessage = "BOOTH のアクセス制限が続いているため、ここまでで止めました";
+            throw stop(blockedMessage, "throttled");
+          }
+          if (waitMs > activePolicy.MAX_RETRY_MS) {
+            blockedUntil = Math.max(blockedUntil, clockFn() + waitMs);
+            nextAt = Math.max(nextAt, blockedUntil);
+            blockedMessage = "BOOTH から長い待機時間を指定されたため、再試行せずここまでで止めました";
+            throw stop(blockedMessage, "throttled");
+          }
+          nextAt = Math.max(nextAt, clockFn() + waitMs);
+          reportProgress({ line: `BOOTH のアクセス制限を受けたため ${Math.ceil(waitMs / 1000)} 秒待って一度だけ再試行します` });
+          await waitInSteps(waitMs, () => checkCancel(signal), pauseFn, clockFn);
+        }
+        throw stop("BOOTH から応答が得られず、ここまでで止めました");
+      });
+    }
+
+    function state() {
+      return { nextAt, blockedUntil, blockedMessage };
+    }
+
+    return { request, state };
+  }
+
   /**
    * deps: { fetch, DOMParser, extract, purchases, policy, shared, intervalMs, progress(info), isCancelled(),
-   *         sleep?(ms), now?(), app?(path, body) }
+   *         sleep?(ms), now?(), app?(path, body), boothGate? }
    */
   function createWalker(deps) {
     const { extract, purchases, policy, shared } = deps;
     const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const clock = deps.now || (() => Date.now());
-    const pace = policy.createPacer(policy.normalizeIntervalMs(deps.intervalMs), clock, sleep);
+    const defaultIntervalMs = policy.normalizeIntervalMs(deps.intervalMs);
+    const gate = deps.boothGate || createBoothGate({ policy, sleep, now: clock, intervalMs: defaultIntervalMs });
     const progress = (info) => {
       try {
         deps.progress(info);
@@ -84,35 +208,23 @@
       }
     };
 
-    function checkCancel() {
-      if (deps.isCancelled()) throw cancelled();
+    function checkCancel(signal) {
+      if (deps.isCancelled() || signal?.aborted) throw cancelled();
     }
 
-    async function waitInSteps(ms) {
-      const end = clock() + ms;
-      while (clock() < end) {
-        checkCancel();
-        await sleep(Math.min(1000, end - clock()));
-      }
-    }
-
-    async function boothFetch(url, options) {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        checkCancel();
-        await pace();
-        checkCancel();
-        const response = await deps.fetch(url, options);
-        if (!policy.isThrottled(response.status)) return response;
-        if (attempt === 1) throw stop("BOOTH のアクセス制限が続いているため、ここまでで止めました");
-        const requested = policy.retryAfterMs(response.headers && response.headers.get ? response.headers.get("retry-after") : null);
-        const waitMs = requested ?? policy.DEFAULT_RETRY_MS;
-        if (waitMs > policy.MAX_RETRY_MS) {
-          throw stop("BOOTH から長い待機時間を指定されたため、再試行せずここまでで止めました");
-        }
-        progress({ line: `BOOTH のアクセス制限を受けたため ${Math.ceil(waitMs / 1000)} 秒待って一度だけ再試行します` });
-        await waitInSteps(waitMs);
-      }
-      throw stop("BOOTH から応答が得られず、ここまでで止めました");
+    async function boothFetch(url, options, { intervalMs = defaultIntervalMs, signal = null, reportProgress = progress } = {}) {
+      return gate.request({
+        url,
+        options,
+        fetchImpl: deps.fetch,
+        policyImpl: policy,
+        sleepImpl: sleep,
+        nowImpl: clock,
+        intervalMs,
+        signal,
+        checkCancel,
+        reportProgress,
+      });
     }
 
     function parse(html, href) {
@@ -125,7 +237,7 @@
       return response.url || requested;
     }
 
-    async function readLibrarySection(section, knownIds, collected) {
+    async function readLibrarySection(section, knownIds, knownFiles, collected) {
       let lastPage = 1;
       for (let page = 1; page <= lastPage; page += 1) {
         const url = extract.libraryPageUrl(section.url, page);
@@ -137,7 +249,8 @@
         });
         const response = await boothFetch(url, { credentials: "include" });
         const landed = landedOn(response, url);
-        if (!libraryPage(landed)) throw stop(LOGIN_NOTICE);
+        if (isAgeGate(landed)) throw stop(AGE_GATE_NOTICE, "age_gate");
+        if (!libraryPage(landed)) throw stop(LOGIN_NOTICE, "login");
         if (!response.ok) throw stop(`${section.label}の ${page} ページ目を読めませんでした（エラー ${response.status}）`);
         if (!landedMatchesSectionPage(landed, section.url, page)) {
           collected.incompleteGap = true;
@@ -146,9 +259,6 @@
         const doc = parse(await response.text(), landed);
         const found = extract.extractPage(doc, landed);
         collected.pages += 1;
-        if (typeof extract.libraryHasMorePages === "function" && extract.libraryHasMorePages(doc, landed)) {
-          collected.incompleteGap = true;
-        }
         // 前後数ページだけを並べるページ送りもあるので、2 ページ目以降でも最後のページを読み直す。
         const info = extract.libraryLastPageInfo
           ? extract.libraryLastPageInfo(doc, landed)
@@ -163,6 +273,10 @@
           lastPage = pageLast;
         } else {
           lastPage = Math.max(lastPage, pageLast);
+        }
+        // 最後のページに到達したのに「次へ」等の続きが残っている場合は読み残し扱いとする。
+        if (page >= lastPage && typeof extract.libraryHasMorePages === "function" && extract.libraryHasMorePages(doc, landed)) {
+          collected.incompleteGap = true;
         }
         if (found.length === 0) {
           if (page === 1 && pageLast >= 2) {
@@ -180,7 +294,9 @@
             collected.incompleteGap = true;
           }
         }
-        const taken = extract.takeUntilKnown(found, knownIds);
+        const taken = typeof extract.filterNewPage === "function"
+          ? extract.filterNewPage(found, knownIds, knownFiles)
+          : extract.takeUntilKnown(found, knownIds, knownFiles);
         collected.products = extract.dedupeProducts(collected.products.concat(taken.products));
         if (taken.stopped) {
           collected.stopped = true;
@@ -189,18 +305,18 @@
       }
     }
 
-    // knownIds があれば、各一覧で登録済みの商品に出会うまで読む（新しい購入だけ）。
-    async function walkLibrary({ knownIds = null } = {}) {
+    // knownIds があれば、各一覧で既知商品（かつ追加ファイル無し）のみのページに当たるまで読む（新しい購入だけ）。
+    async function walkLibrary({ knownIds = null, knownFiles = null } = {}) {
       const collected = { products: [], pages: 0, stopped: false, truncated: false, incompleteGap: false };
       try {
         for (const section of shared.LIBRARY_SECTIONS) {
-          await readLibrarySection(section, knownIds, collected);
+          await readLibrarySection(section, knownIds, knownFiles, collected);
         }
         // 3 つの一覧を最後まで読めたときだけ、ファイル一覧の比較に使える。200 ページで切ったときは最後まで読めていない。
         if (collected.truncated) {
           return { ...collected, complete: false, notice: TRUNCATED_NOTICE };
         }
-        return { ...collected, complete: !knownIds && !collected.incompleteGap };
+        return { ...collected, complete: !knownIds && !knownFiles && !collected.incompleteGap };
       } catch (error) {
         return {
           ...collected,
@@ -360,7 +476,90 @@
       return detail && detail.orderId === id ? { href: landed, detail } : null;
     }
 
-    return { walkLibrary, enrich, walkPurchases, readOrderDetail, needsDetail };
+    // 購入ライブラリの先頭 1..maxPages を直列で読み、指定 boothIds に一致する商品のファイル行を補完する。
+    // 対象がすべて見つかったら即打ち切る。ログイン切れ・年齢確認・429/503 は walkLibrary と同じ安全規則に従う。
+    async function fetchPurchasedFiles({ boothIds, maxPages = 3, intervalMs, signal, onProgress } = {}) {
+      const wanted = new Set(
+        (Array.isArray(boothIds) ? boothIds : [])
+          .map((id) => String(id || "").trim())
+          .filter((id) => /^\d{4,12}$/.test(id)),
+      );
+      if (wanted.size === 0) {
+        return { products: [], pages: 0, found: 0, cancelled: false, error: "", errorKind: "" };
+      }
+      const limit = Math.max(1, Math.min(MAX_PAGE, Number(maxPages) || 3));
+      const effectiveIntervalMs = intervalMs != null ? intervalMs : defaultIntervalMs;
+      const reportProgress = (info) => {
+        if (typeof onProgress === "function") {
+          try {
+            onProgress(info);
+          } catch {
+            // 進捗通知の失敗で読み込みを止めない。
+          }
+        }
+        progress(info);
+      };
+      const byId = new Map();
+      let pages = 0;
+      let lastPage = 1;
+      try {
+        for (let page = 1; page <= Math.min(lastPage, limit); page += 1) {
+          checkCancel(signal);
+          const url = extract.libraryPageUrl(shared.LIBRARY_URL, page);
+          reportProgress({
+            line: `購入したファイルを確認 ${page} ページ目`,
+            current: page,
+            total: Math.min(lastPage, limit),
+            count: byId.size,
+          });
+          const response = await boothFetch(url, { credentials: "include" }, { intervalMs: effectiveIntervalMs, signal, reportProgress });
+          const landed = landedOn(response, url);
+          if (isAgeGate(landed)) throw stop(AGE_GATE_NOTICE, "age_gate");
+          if (!libraryPage(landed)) throw stop(LOGIN_NOTICE, "login");
+          if (!response.ok) throw stop(`購入ライブラリの ${page} ページ目を読めませんでした（エラー ${response.status}）`);
+          if (!landedMatchesSectionPage(landed, shared.LIBRARY_URL, page)) break;
+          const doc = parse(await response.text(), landed);
+          const found = extract.extractPage(doc, landed);
+          pages += 1;
+          for (const item of found) {
+            const id = item && item.boothId != null ? String(item.boothId).trim() : "";
+            if (!wanted.has(id)) continue;
+            const existing = byId.get(id);
+            if (existing && typeof extract.mergeProduct === "function") extract.mergeProduct(existing, item);
+            else byId.set(id, item);
+          }
+          if (byId.size >= wanted.size) break;
+          const info = extract.libraryLastPageInfo
+            ? extract.libraryLastPageInfo(doc, landed)
+            : { lastPage: extract.libraryLastPage(doc, landed), truncated: false };
+          const pageLast = Math.min(limit, Math.max(1, Number(info.lastPage) || 1));
+          lastPage = page === 1 ? pageLast : Math.max(lastPage, pageLast);
+          if (found.length === 0) {
+            if (page === 1 && pageLast >= 2) continue;
+            break;
+          }
+        }
+        return {
+          products: [...byId.values()],
+          pages,
+          found: byId.size,
+          cancelled: false,
+          error: "",
+          errorKind: "",
+        };
+      } catch (error) {
+        return {
+          products: [...byId.values()],
+          pages,
+          found: byId.size,
+          cancelled: Boolean(error.cancelled),
+          error: error.cancelled ? "" : messageOf(error),
+          errorKind: error.cancelled ? "cancelled" : (error.errorKind || "failed"),
+        };
+      }
+    }
+
+    return { walkLibrary, enrich, walkPurchases, readOrderDetail, fetchPurchasedFiles, needsDetail };
   }
 
   function summaryLine(kind, result, report) {
@@ -372,5 +571,5 @@
     return report || "";
   }
 
-  return { createWalker, summaryLine, LOGIN_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE, ordersPath, libraryPage };
+  return { createWalker, createBoothGate, summaryLine, LOGIN_NOTICE, AGE_GATE_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE, ordersPath, libraryPage, isAgeGate };
 });

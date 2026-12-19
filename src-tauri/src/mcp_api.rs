@@ -706,7 +706,8 @@ fn handle_for_product(
                 return Ok(Reply::error(403, &message));
             }
             let snapshot = visible_snapshot(connection, adult_ok)?;
-            let avatars: Vec<Value> = view::panel_avatars(&snapshot)
+            let avatars: Vec<Value> = view::panel_library(&snapshot)
+                .avatars
                 .into_iter()
                 .map(|avatar| {
                     let record = snapshot.avatars.iter().find(|row| row.id == avatar.id);
@@ -718,7 +719,7 @@ fn handle_for_product(
                         "id": avatar.id,
                         "name": avatar.display_name,
                         "aliases": record.map(|row| row.aliases.clone()).unwrap_or_default(),
-                        "owned": record.is_some_and(|row| row.owned),
+                        "owned": avatar.owned,
                         "baseBody": base,
                         "itemCount": avatar.item_count,
                     })

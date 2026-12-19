@@ -232,5 +232,5 @@ test("on the library the popup offers new purchases first, then the full read an
   assert.equal(h.document.querySelector("#pending").hidden, false);
   assert.equal(h.document.querySelector("#pending-count").textContent, "1");
   const other = await popupHarness({ tab: { id: 2, url: "https://example.com/", windowId: 1 } });
-  assert.deepEqual(other.buttons(), ["購入ライブラリを開く"]);
+  assert.deepEqual(other.buttons(), ["新しい購入を送る", "すべて読み込む", "購入履歴を読み込む", "購入ライブラリを開く"]);
 });

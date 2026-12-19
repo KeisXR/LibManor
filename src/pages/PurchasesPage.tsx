@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { api, listenProgress, listenPurchasesChanged, openBoothLink } from "../api";
+import { api, listenExtensionBridgeChanged, listenProgress, listenPurchasesChanged, openBoothLink } from "../api";
 import { useShell } from "../App";
 import { activeJob } from "../progress";
 import { SettingsLink } from "../components/SettingsLink";
@@ -68,7 +68,7 @@ function useChanges(): [number, () => void] {
   return [changes, bump];
 }
 
-function PurchaseGuide({ builtinBrowser }: { builtinBrowser: boolean }) {
+function PurchaseGuide({ builtinBrowser, extensionConnected }: { builtinBrowser: boolean; extensionConnected: boolean }) {
   return (
     <div className="empty purchase-guide">
       <p>
@@ -89,8 +89,10 @@ function PurchaseGuide({ builtinBrowser }: { builtinBrowser: boolean }) {
       ) : (
         <>
           <p>
-            拡張機能を使う場合は、普段のブラウザで BOOTH にログインし、購入ライブラリか購入履歴のページで拡張のポップアップを開いて「購入履歴を読み込む」を押します。
-            購入履歴を 1 ページずつ読み、そのあと注文の詳細を 1 件ずつ読みます。ポップアップを閉じても続き、進み具合は拡張のサイドパネルに出ます。
+            {extensionConnected
+              ? "「購入履歴を読み込む」を押すと、接続中の Chrome / Edge の拡張機能を使って BOOTH の購入履歴を 1 ページずつ読み込み、そのあと注文の詳細を 1 件ずつ読みます。"
+              : "Chrome / Edge を開いて拡張機能が接続されると、上の「購入履歴を読み込む」からアプリ内で直接読み込めます。普段のブラウザで BOOTH にログインし、拡張のポップアップから実行することもできます。"}
+            ギフトとして贈ったかどうかは詳細にしか出ないことがあるので、すべての注文の詳細を読みます。
           </p>
           <p>
             アクセスの間隔は拡張の設定（初期値 1 秒）に従います。途中で止めても、次は続きから読みます。購入やファイルのダウンロードはしません。
@@ -899,6 +901,7 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
   const { revision, notify, fail, builtinBrowser, refresh, progressBoard, boothAccounts } = useShell();
   const [changes, bump] = useChanges();
   const [status, setStatus] = useState<PurchaseStatus | null>(null);
+  const [extensionConnected, setExtensionConnected] = useState(false);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
   const walkProgress = activeJob(progressBoard, JOB);
@@ -940,6 +943,28 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
     };
   }, [bump]);
 
+  useEffect(() => {
+    let alive = true;
+    let stop = () => {};
+    void api.integrationStatus().then(
+      (next) => {
+        if (alive) setExtensionConnected(Boolean(next.extensionBridgeConnected));
+      },
+      () => undefined,
+    );
+    void listenExtensionBridgeChanged((connected) => {
+      if (alive) setExtensionConnected(connected);
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [revision]);
+
+  const canRead = builtinBrowser || extensionConnected;
   const running = starting || Boolean(status?.running) || walkProgress !== null;
   const walkMessage = walkProgress?.message || message || "購入履歴を読み込んでいます";
 
@@ -980,7 +1005,9 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
           <p className="meta">
             BOOTH で購入した注文を、新しい順に並べます。
             {status?.lastReadAt ? ` 最後に読み込んだ日時: ${formatReadAt(status.lastReadAt)}` : ""}
-            {!builtinBrowser && status && !empty ? " 新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます。" : ""}
+            {!builtinBrowser && !extensionConnected && status && !empty
+              ? " Chrome / Edge を開くと、上の「購入履歴を読み込む」から更新できます。"
+              : ""}
           </p>
         </div>
         <div className="row-actions">
@@ -996,19 +1023,28 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
               <span>{activeAccount.name}</span>
             </span>
           )}
-          {builtinBrowser && (
-            // 読み込み済みなら閲覧が主役なので、読み込みは副操作の見た目にする。
-            <button id="purchase-read" className={empty ? "button primary" : "button secondary"} type="button" disabled={running} onClick={() => void read()}>
-              購入履歴を読み込む
-            </button>
-          )}
-          {builtinBrowser && !empty && (
+          {/* 読み込み済みなら閲覧が主役なので、読み込みは副操作の見た目にする。 */}
+          <button
+            id="purchase-read"
+            className={empty ? "button primary" : "button secondary"}
+            type="button"
+            disabled={running || !canRead}
+            title={!canRead ? "Chrome / Edge を開くとアプリから直接読み込めます" : undefined}
+            onClick={() => void read()}
+          >
+            購入履歴を読み込む
+          </button>
+          {!empty && (
             <button
               id="purchase-read-full"
               className="button secondary"
               type="button"
-              disabled={running}
-              title="前回の続きからではなく、購入履歴の一覧を最後のページまで読み直します"
+              disabled={running || !canRead}
+              title={
+                !canRead
+                  ? "Chrome / Edge を開くとアプリから直接読み込めます"
+                  : "前回の続きからではなく、購入履歴の一覧を最後のページまで読み直します"
+              }
               onClick={() => void read(true)}
             >
               最初から読み直す
@@ -1035,7 +1071,7 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
       {!status ? (
         <p className="meta">読み込み中</p>
       ) : empty && !running ? (
-        <PurchaseGuide builtinBrowser={builtinBrowser} />
+        <PurchaseGuide builtinBrowser={builtinBrowser} extensionConnected={extensionConnected} />
       ) : (
         <>
           <nav className="tabs" aria-label="購入履歴の表示">
@@ -1049,7 +1085,9 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
           {status.pendingDetails > 0 && !running && (
             <p className="meta purchase-pending">
               詳細をまだ読んでいない注文が {status.pendingDetails} 件あります。
-              {builtinBrowser ? "「購入履歴を読み込む」で読み込みます。" : "拡張機能の「購入履歴を読み込む」で読み込みます。"}
+              {canRead
+                ? "「購入履歴を読み込む」で読み込みます。"
+                : "Chrome / Edge を開いて「購入履歴を読み込む」を押すと読み込みます。"}
             </p>
           )}
           {view === "summary" ? (

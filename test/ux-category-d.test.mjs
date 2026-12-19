@@ -465,7 +465,7 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
         const purchasesSrc = readFileSync("src/pages/PurchasesPage.tsx", "utf8");
         assert.match(purchasesSrc, /未所持アバターも表示する/);
         assert.doesNotMatch(purchasesSrc, /所持未登録/);
-        assert.match(purchasesSrc, /新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます/);
+        assert.match(purchasesSrc, /Chrome \/ Edge を開くと、上の「購入履歴を読み込む」から更新できます/);
       } finally {
         Object.assign(api, original);
         await act(async () => root.unmount());

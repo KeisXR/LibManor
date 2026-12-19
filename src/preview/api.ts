@@ -2073,6 +2073,7 @@ let boothPageIntervalMs = 1000;
 let importMode: BoothImportMode | null = null;
 const previewIntegration = {
   paired: true,
+  extensionBridgeConnected: false,
   expectedExtensionVersion: extensionManifest.version,
   extensionVersion: "0.1.10",
   extensionLastSeenAt: "2026-10-24T01:00:00Z",
@@ -3224,6 +3225,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "route_staged_download":
       desktopOnly();
     case "take_extension_route": return null as T;
+    case "take_extension_unity_open": return null as T;
     case "browser_auto_pending": return [] as T;
     case "browser_auto_finish": return undefined as T;
     case "list_staged_downloads":

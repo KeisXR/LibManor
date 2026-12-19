@@ -28,12 +28,15 @@ const state = {
     importHistory: [],
     deliveryError: "",
     panelScope: "",
+    panelOwnedOnly: false,
+    panelCompatibleOnly: false,
     extensionUpdate: null,
   },
   job: null,
   connection: undefined,
   progress: new Map(),
   note: "",
+  downloadNote: "",
   view: "library",
   // 開いているページ。ポップアップと同じカード（pagecards.js）に渡す。
   tab: null,
@@ -58,7 +61,6 @@ const state = {
 };
 let poller = null;
 let pageGeneration = 0;
-let libraryLoadedAt = 0;
 let libraryTimer = null;
 let routeTimer = null;
 
@@ -139,20 +141,18 @@ const library = globalThis.VrcLibManLibrary.create({
   openItem,
   onScope: (scope) => chrome.storage.local.set({ panelScope: scope }),
   getSavedScope: () => state.stored.panelScope,
+  onFilters: (patch) => chrome.storage.local.set(patch),
   openLibrary: () => chrome.tabs.create({ url: shared.LIBRARY_URL }),
+  getRouteDownloads: () => state.stored.routeDownloads === true,
+  getDownloadIntents: () => state.stored.downloadIntents || [],
 });
 librarySlot.replaceChildren(library.node);
-
-function refreshLibrary() {
-  libraryLoadedAt = Date.now();
-  return library.refresh();
-}
 
 // 取り込みやダウンロードの記録が変わったら、少し待ってから一覧と印を読み直す。
 function libraryChanged() {
   clearTimeout(libraryTimer);
   libraryTimer = setTimeout(() => {
-    refreshLibrary();
+    library.refresh();
     refreshStatuses();
   }, 600);
 }
@@ -193,21 +193,29 @@ const act = {
 
 // ---- 開いているページ ----
 
-function boothBar() {
-  return h("div", { class: "booth-bar" },
-    h("span", { class: "note grow", text: "BOOTH を開くと、ここから登録・取得できます。" }),
-    h("button", { class: "btn secondary small", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+function boothBar(view) {
+  return h("section", { class: "booth-bar" },
+    h("div", { class: "booth-bar-head" },
+      h("span", { class: "note grow", text: "このまま新着や購入履歴を取り込めます（個別ページ・注文の送信は BOOTH の対象ページで行います）。" }),
+      h("button", { class: "btn secondary small", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+    ),
+    h("div", { class: "booth-bar-actions" },
+      h("button", { class: "btn primary small", type: "button", text: "新しい購入を送る", disabled: view.busy, on: { click: () => act.startJob("library-new") } }),
+      h("button", { class: "btn secondary small", type: "button", text: "すべて読み込む", disabled: view.busy, on: { click: () => act.startJob("library") } }),
+      h("button", { class: "btn secondary small", type: "button", text: "購入履歴を読み込む", disabled: view.busy, on: { click: () => act.startJob("purchases") } }),
+    ),
+    act.message(),
   );
 }
 
 function pageCards() {
   const view = { ...state, busy: state.busy || running() };
   if (state.kind === "item") return [cards.itemCard(view, act, cards.purchaseLines(view, act)), cards.filesCard(view, act, ROUTE_HINT)];
-  if (state.kind === "library") return [cards.libraryCard(view, act, cards.pageCountLine(view))];
+  if (state.kind === "library") return [cards.libraryCard(view, act, cards.pageCountLine(view)), cards.filesCard(view, act, ROUTE_HINT)];
   if (state.kind === "order-detail") return [cards.ordersCard(view, act), cards.filesCard(view, act, ROUTE_HINT)];
   if (shared.isOrdersKind(state.kind)) return [cards.ordersCard(view, act)];
   if (state.kind === "checkout") return [cards.checkoutCard(view, act)];
-  return [boothBar()];
+  return [boothBar(view)];
 }
 
 async function readPage(tab, generation) {
@@ -345,8 +353,39 @@ function downloadRows() {
     ));
   }
   for (const entry of (state.stored.downloadLog || []).slice(0, 10)) {
-    const done = entry.state === "done";
-    const failed = entry.state === "error";
+    const unrouted = entry.status === "unrouted" || entry.state === "unrouted";
+    const done = !unrouted && (entry.state === "done" || entry.status === "done");
+    const failed = !unrouted && (entry.state === "error" || entry.status === "error");
+    if (unrouted) {
+      const reason = [entry.variation, entry.message || "自動整理の対象外のため通常のダウンロードフォルダへ保存されました"].filter(Boolean).join("・");
+      const showButton = entry.downloadId != null
+        ? h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: "保存場所を表示",
+          "data-action": "show-browser-download",
+          on: {
+            click: async () => {
+              state.downloadNote = "";
+              const result = await send({ type: "show-browser-download", downloadId: entry.downloadId });
+              state.downloadNote = result?.ok ? "" : result?.error || "保存場所を開けませんでした";
+              render();
+            },
+          },
+        })
+        : null;
+      rows.push(h("div", { class: "item local-file-row", "data-download-status": "unrouted" },
+        h("div", { class: "file" },
+          h("b", { text: entry.filename, title: entry.filename }),
+          h("span", { class: "file-sub-note warn", text: reason }),
+        ),
+        h("div", { class: "log-actions" },
+          ui.chip("通常保存", "warn"),
+          showButton,
+        ),
+      ));
+      continue;
+    }
     rows.push(h("div", { class: "item" },
       h("div", { class: "file" },
         h("b", { text: entry.filename, title: entry.filename }),
@@ -359,8 +398,8 @@ function downloadRows() {
 }
 
 // 1 件ずつの「再送」「取り消す」。アプリが受け付けなかった記録（permanentError）は自動では送り直さない。
-async function deliveryAction(type, id) {
-  const result = await send({ type, id });
+async function deliveryAction(type, id, extra = {}) {
+  const result = await send({ type, id, ...extra });
   state.note = result?.error || "";
   render();
 }
@@ -370,17 +409,34 @@ function pendingRows() {
   return (state.stored.pendingDeliveries || []).map((entry) => {
     const name = entry.kind === "checkout"
       ? `購入完了ページ（商品 ${entry.checkout?.products?.length || 0} 件）`
-      : entry.notice?.filename || "ダウンロードしたファイル";
+      : entry.kind === "order-detail"
+        ? `注文の詳細（#${entry.orderId || ""}）`
+        : entry.kind === "orders-page"
+          ? (entry.path === "/purchases/detail" ? `注文の詳細（#${entry.body?.detail?.orderId || ""}）` : "購入履歴のページ")
+          : entry.notice?.filename || "ダウンロードしたファイル";
     const otherToken = entry.token !== token;
     const reason = otherToken
-      ? "前のペアリングコードのときの記録です。そのコードに戻すまでアプリへ送りません"
+      ? "前のペアリングコードのときの記録です。別の接続先へ自動では送りません"
       : entry.permanentError
         ? `アプリが受け付けませんでした：${entry.permanentError}。自動では送り直しません`
         : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
     return h("div", { class: "item", "data-delivery": entry.id },
       h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { class: entry.permanentError ? "warn" : "", text: reason })),
       h("div", { class: "row" },
-        otherToken ? null : h("button", { class: "btn secondary small", type: "button", text: "再送", "data-action": "retry-delivery", on: { click: () => deliveryAction("retry-delivery", entry.id) } }),
+        otherToken
+          ? h("button", {
+            class: "btn secondary small",
+            type: "button",
+            text: "今の接続で再送",
+            "data-action": "retry-delivery-current",
+            on: {
+              click: () => {
+                if (typeof window?.confirm === "function" && !window.confirm("前のペアリングコードのときの記録を、現在接続しているアプリへ送りますか？")) return;
+                deliveryAction("retry-delivery", entry.id, { forceCurrent: true });
+              },
+            },
+          })
+          : h("button", { class: "btn secondary small", type: "button", text: "再送", "data-action": "retry-delivery", on: { click: () => deliveryAction("retry-delivery", entry.id) } }),
         h("button", { class: "btn secondary small", type: "button", text: "取り消す", "data-action": "dismiss-delivery", on: { click: () => deliveryAction("dismiss-delivery", entry.id) } }),
       ),
     );
@@ -407,7 +463,15 @@ function logParts() {
   const parts = [];
   const downloads = downloadRows();
   const pending = pendingRows();
-  if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
+  if (downloads.length) {
+    parts.push(
+      h("span", { class: "sec", text: "ダウンロード" }),
+      h("section", { class: "card" },
+        h("div", { class: "list" }, downloads),
+        state.downloadNote ? h("p", { class: "note warn", role: "status", text: state.downloadNote }) : null,
+      ),
+    );
+  }
   if (pending.length) {
     parts.push(
       h("span", { class: "sec num", text: `アプリへ未送信 ${pending.length} 件` }),
@@ -508,6 +572,7 @@ if (routeInput) {
       state.routeTone = "good";
     }
     state.stored.routeDownloads = result?.enabled === true;
+    library.syncRouteDownloads();
     render();
     clearRouteTimer();
     if (state.routeMessage && state.routeTone !== "warn" && typeof setTimeout === "function") {
@@ -548,7 +613,6 @@ async function refreshConnection() {
   state.connection = await send({ type: "connection" });
   if (state.connection?.error) state.connection = { status: null };
   const reachable = Boolean(link().reachable);
-  if (reachable) libraryLoadedAt = Date.now();
   library.setReachable(reachable);
   render();
   await refreshStatuses();
@@ -575,14 +639,32 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
-    if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
+    if (changes.downloadIntents) {
+      cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
+      library.syncDownloadIntents(changes.downloadIntents.newValue);
+    }
+    if (changes.routeDownloads) library.syncRouteDownloads();
     if (changes.followPageAvatar) library.setFollow(changes.followPageAvatar.newValue !== false);
+    if (changes.panelOwnedOnly || changes.panelCompatibleOnly) {
+      library.setFilters(state.stored.panelOwnedOnly === true, state.stored.panelCompatibleOnly === true);
+    }
     if (changes.pairingToken || changes.extensionKey) {
       thumbVerifier.forget();
       refreshConnection();
     }
     if (changes.importHistory || changes.downloadLog) libraryChanged();
   }
+  render();
+});
+
+chrome.runtime.onMessage?.addListener((message) => {
+  if (message?.type !== "bridge-changed") return;
+  if (typeof message.routeDownloads === "boolean") {
+    state.stored.routeDownloads = message.routeDownloads;
+    library.syncRouteDownloads();
+  }
+  refreshStatuses();
+  if (link().reachable) library.refresh();
   render();
 });
 
@@ -594,7 +676,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 window.addEventListener("focus", () => {
   syncPage();
   refreshConnection().then(() => {
-    if (link().reachable && Date.now() - libraryLoadedAt > LIBRARY_STALE_MS) refreshLibrary();
+    if (link().reachable && Date.now() - library.state.lastRefreshAt > LIBRARY_STALE_MS) library.refresh();
   });
 });
 
@@ -607,6 +689,7 @@ async function init() {
     chrome.storage.session.remove("panelView").catch(() => {});
   }
   library.setFollow(state.stored.followPageAvatar !== false);
+  library.setFilters(state.stored.panelOwnedOnly === true, state.stored.panelCompatibleOnly === true);
   render();
   await Promise.all([refreshConnection(), syncPage()]);
   pollDownloads();

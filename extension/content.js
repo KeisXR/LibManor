@@ -64,11 +64,13 @@
     .chip.warn { color: var(--on-page-warn); }
     .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: var(--badge-bg); color: var(--text-note); padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
     .btn { font: inherit; font-size: 12px; color: var(--text); background: var(--surface-secondary); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
+    .btn.btn-open { font-size: 11px; padding: 1px 8px; }
     .btn:hover { background: var(--hover); }
     .btn:disabled { opacity: 0.45; cursor: default; }
     .btn:focus-visible, .icon:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     .status { font-size: 11.5px; color: var(--on-page-warn); margin-left: 6px; }
     .status.good { color: var(--on-page-good); }
+    .hint { font-size: 11px; color: var(--on-page-secondary); }
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border-radius: 12px; box-shadow: var(--shadow), inset 0 0 0 1px var(--line); padding: 6px 8px 6px 10px; margin: 12px 0; font-size: 13px; }
     .bar label { color: var(--text-note); font-size: 12px; }
     .bar-note { color: var(--text-secondary); font-size: 11.5px; }
@@ -129,12 +131,12 @@
       return svgEl("svg", { viewBox: "0 0 120 120", "aria-hidden": "true", class: "mark" }, [
         svgEl("defs", {}, [
           svgEl("linearGradient", { id: "lm-mark-left", x1: "0%", y1: "0%", x2: "100%", y2: "20%" }, [
-            svgEl("stop", { offset: "0%", "stop-color": "#364e81" }),
-            svgEl("stop", { offset: "100%", "stop-color": "#182543" }),
+            svgEl("stop", { offset: "0%", "stop-color": "#577de4" }),
+            svgEl("stop", { offset: "100%", "stop-color": "#4765ca" }),
           ]),
           svgEl("linearGradient", { id: "lm-mark-right", x1: "0%", y1: "0%", x2: "100%", y2: "100%" }, [
-            svgEl("stop", { offset: "0%", "stop-color": "#364e81" }),
-            svgEl("stop", { offset: "100%", "stop-color": "#101d39" }),
+            svgEl("stop", { offset: "0%", "stop-color": "#7391ed" }),
+            svgEl("stop", { offset: "100%", "stop-color": "#5272d7" }),
           ]),
         ]),
         svgEl("g", { transform: "translate(0 1)" }, [
@@ -204,15 +206,23 @@
   let statuses = new Map();
   let connected = false;
   let selected = "";
+  const activeDownloads = new Set();
+  const startingDownloads = new Set();
   const files = new Map();
   const badges = new Map();
   let bar = null;
+  let lastHref = location.href;
 
   async function loadPageState() {
     try {
-      pageState = { ...pageState, ...(await send({ type: "page-state" })) };
+      const next = await send({ type: "page-state" });
+      pageState = { paired: false, routeDownloads: false, showBadges: true, ...(next || {}) };
     } catch {
       pageState = { paired: false, routeDownloads: false, showBadges: false };
+    }
+    activeDownloads.clear();
+    if (Array.isArray(pageState.activeDownloads)) {
+      for (const id of pageState.activeDownloads) activeDownloads.add(String(id));
     }
   }
 
@@ -302,6 +312,7 @@
   function registerButton(id, status) {
     const button = el("button", "btn", `${APP_NAME} に登録`);
     button.type = "button";
+    button.title = "アプリで分類を確認して登録します";
     button.addEventListener("click", async (event) => {
       if (!event.isTrusted) return;
       button.disabled = true;
@@ -321,14 +332,47 @@
     return button;
   }
 
+  function openInAppButton(boothId, status) {
+    const button = el("button", "btn btn-open", "アプリで開く");
+    button.type = "button";
+    button.addEventListener("click", async (event) => {
+      if (!event.isTrusted) return;
+      event.preventDefault();
+      event.stopPropagation();
+      button.disabled = true;
+      if (status) {
+        status.className = "status";
+        status.textContent = "";
+      }
+      try {
+        const result = await send({ type: "open-in-app", boothId: String(boothId) });
+        if (status) {
+          status.textContent = result?.error || `${APP_NAME} で開きました`;
+          status.className = result?.error ? "status" : "status good";
+        }
+      } catch {
+        if (status) {
+          status.textContent = "拡張機能を更新した場合はページを再読み込みしてください";
+          status.className = "status";
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
+  }
+
   function paintCard(info, row) {
     const wrap = el("div", "wrap");
     if (row?.registered) {
       for (const mark of api.chips(row)) wrap.append(el("span", mark.tone ? `chip ${mark.tone}` : "chip", mark.text));
       for (const name of api.avatarNames(row)) wrap.append(el("span", "badge", name));
+      const status = el("span", "status");
+      wrap.append(openInAppButton(info.id, status), status);
     } else if (libraryPage() && row) {
       const status = el("span", "status");
-      wrap.append(el("span", "chip warn", "未登録"), registerButton(info.id, status), status);
+      const hint = el("span", "hint", "アプリで分類を確認して登録します");
+      wrap.append(el("span", "chip warn", "未登録"), registerButton(info.id, status), hint, status);
     }
     info.body.replaceChildren(...(wrap.childElementCount ? [wrap] : []));
     info.host.node.hidden = wrap.childElementCount === 0;
@@ -432,29 +476,40 @@
     selected = "";
   }
 
+  function clearFiles() {
+    for (const info of files.values()) info.host.node.remove();
+    files.clear();
+  }
+
   // ---- ダウンロード欄 ----
 
   function paintFile(anchor, info) {
     const row = statuses.get(info.productId);
     const parts = [];
     if (connected && api.saved(row, info.id)) {
-      parts.push(el("span", "chip good", "保存記録あり"));
+      parts.push(el("span", "chip good", "保存記録あり"), openInAppButton(info.productId, info.status));
     } else if (pageState.routeDownloads) {
-      const button = el("button", "btn", `${APP_NAME} で取得`);
+      const inFlight = startingDownloads.has(info.id) || activeDownloads.has(info.id);
+      const button = el("button", "btn", inFlight ? "取得中…" : `${APP_NAME} で取得`);
       button.type = "button";
+      button.disabled = inFlight;
       button.addEventListener("click", async (event) => {
         if (!event.isTrusted) return;
-        button.disabled = true;
+        if (startingDownloads.has(info.id) || activeDownloads.has(info.id)) return;
+        startingDownloads.add(info.id);
         info.status.className = "status";
         info.status.textContent = "";
+        paintFile(anchor, info);
         try {
           const result = await send({ type: "start-download", downloadableId: info.id });
+          if (result?.ok) activeDownloads.add(info.id);
           info.status.textContent = result?.ok ? "取得を始めました" : result?.error || "取得を開始できません";
           info.status.className = result?.ok ? "status good" : "status";
         } catch {
           info.status.textContent = "拡張機能を更新した場合はページを再読み込みしてください";
         } finally {
-          button.disabled = false;
+          startingDownloads.delete(info.id);
+          paintFile(anchor, info);
         }
       });
       parts.push(button);
@@ -515,7 +570,10 @@
       if (!pageState.paired) {
         connected = false;
         statuses = new Map();
+        activeDownloads.clear();
+        startingDownloads.clear();
         clearBadges();
+        clearFiles();
         return;
       }
       decorateFiles();
@@ -593,16 +651,28 @@
     if (records.every((record) => [...record.addedNodes, ...record.removedNodes].every((node) => node.nodeType === 1 && node.hasAttribute?.("data-vrclibman")))) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
+      const urlChanged = location.href !== lastHref;
+      if (urlChanged) {
+        lastHref = location.href;
+        rememberPage();
+      }
       const rows = cards();
       const next = rows.map((row) => row.id).join(",");
       const unseenFile = [...document.querySelectorAll('a[href*="/downloadables/"], [data-href*="/downloadables/"]')].some((anchor) => !files.has(anchor));
-      if (next !== signature || unseenFile || rows.some((row) => !badges.has(row.card) && pageState.showBadges && connected)) {
+      if (urlChanged || next !== signature || unseenFile || rows.some((row) => !badges.has(row.card) && pageState.showBadges && connected)) {
         signature = next;
         refresh();
       }
     }, 400);
   });
   observer.observe(document.body, { subtree: true, childList: true });
+  window.addEventListener("popstate", () => {
+    if (location.href !== lastHref) {
+      lastHref = location.href;
+      rememberPage();
+      refresh();
+    }
+  });
   window.addEventListener("focus", () => refresh());
 
   rememberPage();

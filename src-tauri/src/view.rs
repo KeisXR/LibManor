@@ -3,7 +3,7 @@ use crate::model::{
     ProductFlag, VariationFact,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -811,6 +811,7 @@ pub struct PanelSection {
 pub struct PanelAvatar {
     pub id: String,
     pub display_name: String,
+    pub owned: bool,
     /// サムネイルを持つ本体の商品 ID。
     pub thumbnail_id: Option<String>,
     pub item_count: u32,
@@ -875,18 +876,31 @@ fn panel_genre_sections(
         .collect()
 }
 
-/// アプリのアバター一覧と同じアバター。数えるのはアバター詳細のジャンルの見出しに並ぶ商品。
-pub fn panel_avatars(snapshot: &Snapshot) -> Vec<PanelAvatar> {
+pub struct PanelLibrary<'s> {
+    pub avatars: Vec<PanelAvatar>,
+    pub compatible_asset_ids: BTreeSet<&'s str>,
+}
+
+/// 所持アバターの詳細画面の「対応アイテム」を集約する。本体・汎用・対応版未設定は含めない。
+pub fn panel_library(snapshot: &Snapshot) -> PanelLibrary<'_> {
     let lookup = Lookup::new(snapshot);
-    snapshot
+    let mut compatible_asset_ids = BTreeSet::new();
+    let avatars = snapshot
         .avatars
         .iter()
         .filter(|avatar| avatar.owned || referenced_only(&lookup, &avatar.id))
         .map(|avatar| {
             let classified = classify(snapshot, &lookup, avatar);
+            if avatar.owned {
+                for (_, items) in &classified.sections {
+                    compatible_asset_ids
+                        .extend(items.iter().map(|(product, _)| product.booth_id.as_str()));
+                }
+            }
             PanelAvatar {
                 id: avatar.id.clone(),
                 display_name: avatar.display_name.clone(),
+                owned: avatar.owned,
                 thumbnail_id: classified
                     .owned
                     .iter()
@@ -909,7 +923,11 @@ pub fn panel_avatars(snapshot: &Snapshot) -> Vec<PanelAvatar> {
                     .sum(),
             }
         })
-        .collect()
+        .collect();
+    PanelLibrary {
+        avatars,
+        compatible_asset_ids,
+    }
 }
 
 /// アバター詳細と同じ並び：本体、ジャンルごとの対応アイテム、汎用、対応版未設定。
@@ -1624,7 +1642,11 @@ mod tests {
         snapshot.products[3].thumbnail_url =
             Some("https://booth.pximg.net/61a3b2d7/i/4/outfit.jpg".into());
         snapshot.products[4].thumbnail_url = Some("http://booth.pximg.net/insecure.jpg".into());
-        let avatars = panel_avatars(&snapshot);
+        let panel = panel_library(&snapshot);
+        assert_eq!(panel.compatible_asset_ids, BTreeSet::from(["4"]));
+        let avatars = panel.avatars;
+        assert!(avatars.iter().find(|a| a.id == "lime").unwrap().owned);
+        assert!(!avatars.iter().find(|a| a.id == "shinano").unwrap().owned);
         assert_eq!(
             avatars
                 .iter()
@@ -1674,6 +1696,25 @@ mod tests {
                 && !json.contains("pximg.net"),
             "no path or URL leaves the app"
         );
+    }
+
+    #[test]
+    fn the_side_panel_matches_purchased_editions_and_shared_bodies_but_not_shared_hair() {
+        let mut snapshot = with_full_sets(&sample());
+        // ライム用を購入し、共通素体のプラムだけを所持。
+        for avatar in &mut snapshot.avatars {
+            avatar.owned = avatar.id == "plum";
+        }
+        assert_eq!(
+            panel_library(&snapshot).compatible_asset_ids,
+            BTreeSet::from(["4"])
+        );
+        snapshot.products[3].category = Some(Category::Hair);
+        assert!(panel_library(&snapshot).compatible_asset_ids.is_empty());
+        snapshot.avatars[0].owned = true;
+        assert!(panel_library(&snapshot).compatible_asset_ids.contains("4"));
+        snapshot.purchased_editions.remove("4");
+        assert!(panel_library(&snapshot).compatible_asset_ids.is_empty());
     }
 
     #[test]

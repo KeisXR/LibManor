@@ -30,13 +30,15 @@
   }
 
   // 空白で区切った語をすべて含む商品だけを残す（名前とショップ）。空になった見出しは落とす。
-  function filterSections(sections, text) {
+  function filterSections(sections, text, compatibleIds = null) {
     const terms = fold(text).split(/\s+/).filter(Boolean);
-    if (terms.length === 0) return sections || [];
+    if (!compatibleIds && terms.length === 0) return sections || [];
     return (sections || [])
       .map((section) => ({
         ...section,
         items: section.items.filter((item) => {
+          if (compatibleIds && !compatibleIds.has(item.boothId)) return false;
+          if (!terms.length) return true;
           const hay = fold(`${item.title} ${item.shop}`);
           return terms.every((term) => hay.includes(term));
         }),
@@ -163,27 +165,42 @@
   }
 
   // getSavedScope は一覧を読むたびに呼ぶ。作るときにはまだ保存値を読み込んでいないため。
-  function create({ send, getToken, onThumbFailed, openItem, onScope, getSavedScope, openLibrary }) {
+  function create({ send, getToken, onThumbFailed, openItem, onScope, getSavedScope, openLibrary, onFilters, getRouteDownloads, getDownloadIntents }) {
     const shared = root.VrcLibManShared;
     const ui = root.VrcLibManUi;
     const { h } = ui;
     const thumbs = createThumbs(getToken, onThumbFailed);
     const state = {
       reachable: false,
+      lastRefreshAt: 0,
       avatars: null,
+      compatibleIds: null,
+      ownedOnly: false,
+      compatibleOnly: false,
       counts: { assetCount: 0, worldCount: 0 },
       scope: "",
       sections: null,
       loading: false,
       error: "",
       filter: "",
+      autoFollowed: false,
       open: new Map(),
       shown: new Map(),
       follow: true,
       pageProduct: "",
       pageIds: [],
+      selectedProduct: null,
+      productDetail: null,
+      productLoading: false,
+      productError: "",
+      productMessage: "",
+      productTone: "",
+      busyDownloads: new Set(),
+      startedDownloads: new Set(),
+      openingFileId: "",
     };
     let generation = 0;
+    let detailGeneration = 0;
 
     const refreshButton = h("button", { class: "iconbtn", type: "button", "aria-label": "ライブラリを読み直す", title: "ライブラリを読み直す", on: { click: () => refresh() } }, ui.icon("refresh"));
     // アバターは横に並べて流し、「すべて」「ワールド」は右端に固定する。左右に続きがあるときはフェードと送りボタンを出す。
@@ -242,13 +259,36 @@
       on: {
         input: (event) => {
           state.filter = event.target.value;
+          state.autoFollowed = false;
           renderList();
         },
       },
     });
+    const ownedInput = h("input", {
+      type: "checkbox", class: "switch", id: "owned-avatars-only",
+      on: { change: () => {
+        setFilters(ownedInput.checked, state.compatibleOnly);
+        onFilters?.({ panelOwnedOnly: state.ownedOnly });
+      } },
+    });
+    const compatibleInput = h("input", {
+      type: "checkbox", class: "switch", id: "compatible-assets-only",
+      on: { change: () => {
+        setFilters(state.ownedOnly, compatibleInput.checked);
+        onFilters?.({ panelCompatibleOnly: state.compatibleOnly });
+      } },
+    });
+    const avatarCount = h("span", { class: "note num" });
+    const itemCount = h("span", { class: "note num", role: "status" });
+    const avatarFilter = h("div", { class: "lib-filter" },
+      h("label", {}, ownedInput, "所持アバターのみ"), avatarCount);
+    const itemFilter = h("div", { class: "lib-filter" },
+      h("label", { title: "所持アバターの「対応アイテム」にある商品だけを表示します" },
+        compatibleInput, "所持アバター対応のみ"), itemCount);
     const tools = h("div", { class: "tools" }, filterInput, refreshButton);
+    const productDrawer = h("section", { class: "card product-drawer", hidden: true, "data-drawer": "product-files" });
     const list = h("div", { class: "sections" });
-    const node = h("section", { class: "lib", "aria-label": "ライブラリ" }, rail, tools, list);
+    const node = h("section", { class: "lib", "aria-label": "ライブラリ" }, avatarFilter, rail, tools, itemFilter, productDrawer, list);
 
     const watcher = new IntersectionObserver((entries) => {
       for (const entry of entries) {
@@ -294,9 +334,297 @@
       );
     }
 
+    function visibleAvatars() {
+      const avatars = state.avatars || [];
+      return state.ownedOnly && state.compatibleIds ? avatars.filter((avatar) => avatar.owned) : avatars;
+    }
+
+    function setFilters(ownedOnly, compatibleOnly) {
+      if (state.ownedOnly === ownedOnly && state.compatibleOnly === compatibleOnly) return;
+      state.ownedOnly = ownedInput.checked = ownedOnly;
+      state.compatibleOnly = compatibleInput.checked = compatibleOnly;
+      if (state.avatars) {
+        const scope = defaultScope(visibleAvatars(), state.scope);
+        if (scope !== state.scope) {
+          select(scope, false);
+          state.autoFollowed = false;
+          return;
+        }
+        renderRail();
+        renderList();
+      }
+    }
+
+    function currentAvatarName() {
+      if (!state.scope.startsWith("avatar:")) return "";
+      const id = state.scope.slice("avatar:".length);
+      return (state.avatars || []).find((avatar) => avatar.id === id)?.displayName || "";
+    }
+
+    function syncTileButtons() {
+      const selectedId = state.selectedProduct?.boothId || "";
+      for (const button of list.querySelectorAll('[data-action="product-files"]')) {
+        button.setAttribute("aria-expanded", button.dataset.boothId === selectedId ? "true" : "false");
+      }
+    }
+
+    function closeProductDrawer() {
+      detailGeneration += 1;
+      state.selectedProduct = null;
+      state.productDetail = null;
+      state.productLoading = false;
+      state.productError = "";
+      state.productMessage = "";
+      state.productTone = "";
+      renderProductDrawer();
+    }
+
+    async function loadProductDetail(boothId, { quiet = false } = {}) {
+      const mine = ++detailGeneration;
+      if (!quiet) {
+        state.productLoading = true;
+        state.productError = "";
+        state.productDetail = null;
+        renderProductDrawer();
+      }
+      const result = await send({ type: "library-product", id: String(boothId) });
+      if (mine !== detailGeneration) return;
+      state.productLoading = false;
+      if (!result || result.error) {
+        state.productError = result?.error || "ファイル情報を読み込めませんでした";
+        if (!quiet) state.productDetail = null;
+      } else {
+        state.productError = "";
+        state.productDetail = result;
+      }
+      renderProductDrawer();
+    }
+
+    function toggleProductFiles(item) {
+      const id = String(item.boothId || "");
+      if (!/^\d{4,12}$/.test(id)) return;
+      if (state.selectedProduct?.boothId === id) {
+        closeProductDrawer();
+        return;
+      }
+      state.selectedProduct = { boothId: id, title: item.title || "", shop: item.shop || "" };
+      state.productMessage = "";
+      state.productTone = "";
+      loadProductDetail(id);
+      if (typeof productDrawer.scrollIntoView === "function") productDrawer.scrollIntoView({ block: "nearest" });
+    }
+
+    async function openDrawerFile(boothId, fileId, action) {
+      const busyKey = `${action}:${fileId}`;
+      state.openingFileId = busyKey;
+      state.productMessage = "";
+      state.productTone = "";
+      renderProductDrawer();
+      try {
+        const result = await send({ type: "open-file", boothId: String(boothId), fileId: String(fileId), action });
+        state.productMessage = result?.ok
+          ? (action === "unity"
+            ? `${shared.APP_NAME} で「Unity で開く」画面を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の ${shared.APP_NAME} を押してください。`
+            : "保存先フォルダを開きました。")
+          : result?.error || "ファイルを開けませんでした";
+        state.productTone = result?.ok ? "good" : "warn";
+      } finally {
+        state.openingFileId = "";
+        renderProductDrawer();
+      }
+    }
+
+    async function startDrawerDownload(boothId, file) {
+      const dlId = String(file.downloadableId || "");
+      if (!dlId) return;
+      state.busyDownloads.add(dlId);
+      state.productMessage = "";
+      state.productTone = "";
+      renderProductDrawer();
+      try {
+        const result = await send({
+          type: "start-recorded-download",
+          boothId: String(boothId),
+          downloadableId: dlId,
+          variation: file.variation || "",
+          filename: file.filename || "",
+          title: state.selectedProduct?.title || "",
+        });
+        state.busyDownloads.delete(dlId);
+        if (result?.ok) state.startedDownloads.add(dlId);
+        else state.startedDownloads.delete(dlId);
+        state.productMessage = result?.ok
+          ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。"
+          : result?.error || "取得を開始できません";
+        state.productTone = result?.ok ? "good" : "warn";
+      } catch (error) {
+        state.busyDownloads.delete(dlId);
+        state.startedDownloads.delete(dlId);
+        state.productMessage = error?.message || "取得を開始できません";
+        state.productTone = "warn";
+      }
+      renderProductDrawer();
+    }
+
+    function drawerLocalActionButtons(boothId, fileId, canUnityOpen) {
+      if (!fileId) return [];
+      const revealKey = `reveal:${fileId}`;
+      const unityKey = `unity:${fileId}`;
+      const openingReveal = state.openingFileId === revealKey;
+      const openingUnity = state.openingFileId === unityKey;
+      const buttons = [
+        h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: openingReveal ? "開いています…" : "保存先を開く",
+          "data-action": "reveal-file",
+          disabled: openingReveal || openingUnity,
+          on: { click: () => openDrawerFile(boothId, fileId, "reveal") },
+        }),
+      ];
+      if (canUnityOpen) {
+        buttons.push(h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: openingUnity ? "開いています…" : "Unity で開く",
+          "data-action": "unity-open-file",
+          disabled: openingReveal || openingUnity,
+          on: { click: () => openDrawerFile(boothId, fileId, "unity") },
+        }));
+      }
+      return buttons;
+    }
+
+    function renderProductDrawer() {
+      syncTileButtons();
+      if (!state.reachable || !state.selectedProduct) {
+        productDrawer.hidden = true;
+        productDrawer.replaceChildren();
+        return;
+      }
+      productDrawer.hidden = false;
+      const selected = state.selectedProduct;
+      const head = h("div", { class: "product-drawer-head" },
+        h("div", { class: "product-drawer-title" },
+          h("span", { class: "label", text: "配布ファイル・保存済み" }),
+          h("span", { class: "title", text: selected.title || `商品 ${selected.boothId}` }),
+        ),
+        h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: "閉じる",
+          "data-action": "close-product-drawer",
+          on: { click: closeProductDrawer },
+        }),
+      );
+      if (state.productLoading) {
+        productDrawer.replaceChildren(head, note("ファイル情報を読み込んでいます…"));
+        return;
+      }
+      if (state.productError) {
+        productDrawer.replaceChildren(head, note(state.productError, "warn"));
+        return;
+      }
+      const detail = state.productDetail || {};
+      const downloadFiles = Array.isArray(detail.downloadFiles) ? detail.downloadFiles : [];
+      const localFiles = Array.isArray(detail.localFiles) ? detail.localFiles : [];
+      const coveredFileIds = new Set(downloadFiles.map((df) => df.fileId).filter(Boolean));
+      const extraLocals = localFiles.filter((lf) => !lf.fileId || !coveredFileIds.has(lf.fileId));
+      const routeOn = typeof getRouteDownloads === "function" ? getRouteDownloads() === true : false;
+      const intents = typeof getDownloadIntents === "function" ? (getDownloadIntents() || []) : [];
+      const activeIntents = new Set(intents.map((row) => String(row.file?.downloadableId || "")));
+      const rows = [];
+      let needsRouteHint = false;
+
+      for (const file of downloadFiles) {
+        const subParts = [file.variation, shared.formatBytes(file.size)];
+        const notes = [];
+        let actions = [];
+        if (file.exists === true) {
+          subParts.push("保存済み");
+          actions = drawerLocalActionButtons(selected.boothId, file.fileId, file.canUnityOpen === true);
+          if (file.placeholderName) {
+            notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+          }
+        } else {
+          if (file.saved === true) {
+            subParts.push("保存記録あり（実体なし）");
+            notes.push(h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }));
+          }
+          if (file.placeholderName) {
+            notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+          }
+          if (file.ambiguous || !file.downloadableId) {
+            notes.push(h("span", { class: "file-sub-note", text: "ライブラリを読み直して確認してください" }));
+          } else if (!file.supported) {
+            if (!file.placeholderName) {
+              notes.push(h("span", { class: "file-sub-note", text: "自動整理の対象外形式です" }));
+            }
+          } else if (!routeOn) {
+            needsRouteHint = true;
+          } else {
+            const dlId = String(file.downloadableId);
+            const busy = state.busyDownloads.has(dlId);
+            const started = state.startedDownloads.has(dlId) || activeIntents.has(dlId);
+            const isRedownload = file.saved === true;
+            actions = [
+              h("button", {
+                class: "btn secondary small",
+                type: "button",
+                text: busy ? "取得を始めています…" : started ? "取得中" : isRedownload ? "再取得" : "取得",
+                "data-action": isRedownload ? "redownload-recorded" : "download-recorded",
+                disabled: busy || started,
+                on: { click: () => startDrawerDownload(selected.boothId, file) },
+              }),
+            ];
+          }
+        }
+        const sub = subParts.filter(Boolean).join("・");
+        rows.push(h("div", { class: "item local-file-row", "data-downloadable-id": file.downloadableId || undefined },
+          h("div", { class: "file" },
+            h("b", { text: file.filename, title: file.filename }),
+            sub ? h("span", { text: sub }) : null,
+            ...notes,
+          ),
+          actions.length ? h("div", { class: "file-actions" }, actions) : null,
+        ));
+      }
+
+      for (const file of extraLocals) {
+        const missing = file.exists === false;
+        const sub = [
+          file.variation,
+          file.isDir ? "フォルダ" : shared.formatBytes(file.size),
+          missing ? "保存記録あり（実体なし）" : "保存済み",
+        ].filter(Boolean).join("・");
+        const actions = missing ? [] : drawerLocalActionButtons(selected.boothId, file.fileId, file.canUnityOpen === true);
+        rows.push(h("div", { class: "item local-file-row", "data-local-file": file.fileId },
+          h("div", { class: "file" },
+            h("b", { text: file.filename, title: file.filename }),
+            sub ? h("span", { text: sub }) : null,
+            missing ? h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }) : null,
+          ),
+          actions.length ? h("div", { class: "file-actions" }, actions) : null,
+        ));
+      }
+
+      const body = rows.length
+        ? h("div", { class: "list product-drawer-files" }, rows)
+        : note("記録済みのファイル情報がありません。BOOTH の購入ライブラリを読み込むと表示されます。");
+      const routeNotice = needsRouteHint
+        ? h("p", { class: "note", text: "下の「ダウンロードを自動整理」をオンにすると、ここから取得・再取得できます。" })
+        : null;
+      const statusNode = state.productMessage
+        ? h("p", { class: state.productTone ? `note ${state.productTone}` : "note", role: "status", text: state.productMessage })
+        : null;
+      productDrawer.replaceChildren(...[head, body, routeNotice, statusNode].filter(Boolean));
+    }
+
     function renderRail() {
       const pageIds = state.follow ? state.pageIds : [];
-      avatarRail.replaceChildren(...orderAvatars(state.avatars, pageIds).map((avatar) => {
+      const avatars = visibleAvatars();
+      avatarCount.textContent = avatars.length ? `${avatars.length} 体` : "該当なし";
+      avatarRail.replaceChildren(...orderAvatars(avatars, pageIds).map((avatar) => {
         // 画像の無いアバターや読み込み前・失敗時は、名前の最初の 1 文字を顔の代わりにする。
         const initial = [...String(avatar.displayName || "")][0] || "";
         const face = thumb(avatar.thumbnailId, Boolean(avatar.thumbnailId), "face", initial);
@@ -324,7 +652,46 @@
         event.preventDefault();
         openItem(url, event);
       };
+      const openApp = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        send({ type: "open-in-app", id: String(item.boothId) });
+      };
+      const openFiles = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleProductFiles(item);
+      };
       const picture = thumb(item.boothId, item.hasThumbnail);
+      const validId = /^\d{4,12}$/.test(String(item.boothId || ""));
+      const filesButton = validId
+        ? h("button", {
+          class: "tile-files",
+          type: "button",
+          title: "ファイル",
+          "aria-label": `${item.title} のファイル`,
+          "aria-expanded": state.selectedProduct?.boothId === String(item.boothId) ? "true" : "false",
+          "data-action": "product-files",
+          "data-booth-id": String(item.boothId),
+          on: {
+            click: openFiles,
+            auxclick: (event) => { event.stopPropagation(); },
+          },
+        }, ui.icon("file"))
+        : null;
+      const appButton = validId
+        ? h("button", {
+          class: "tile-app",
+          type: "button",
+          title: "アプリで開く",
+          "aria-label": `${item.title} をアプリで開く`,
+          "data-action": "open-in-app",
+          on: {
+            click: openApp,
+            auxclick: (event) => { event.stopPropagation(); },
+          },
+        }, ui.icon("app"))
+        : null;
       return h("a", {
         class: "tile",
         href: url,
@@ -336,7 +703,7 @@
           },
         },
       },
-        h("span", { class: "tile-picture" }, picture, tags.length ? h("span", { class: "tags" }, tags.map((text) => h("span", { class: "tag", text }))) : null),
+        h("span", { class: "tile-picture" }, picture, filesButton, appButton, tags.length ? h("span", { class: "tags" }, tags.map((text) => h("span", { class: "tag", text }))) : null),
         h("b", { text: item.title }),
         item.shop ? h("span", { class: "tile-shop", text: item.shop }) : null,
       );
@@ -372,6 +739,10 @@
       tools.hidden = !state.reachable;
       filterInput.hidden = !usable || (!state.sections?.length && !state.filter);
       rail.hidden = !usable || !state.avatars;
+      // 旧版のアプリは所持情報を返さない。ワールドには対応アバターの条件を適用しない。
+      avatarFilter.hidden = rail.hidden || !state.compatibleIds;
+      itemFilter.hidden = avatarFilter.hidden || state.scope === "kind:world";
+      itemCount.textContent = "";
       if (!state.reachable) {
         list.replaceChildren(note("アプリを起動すると、登録済みの商品がここに並びます。"));
         return;
@@ -384,8 +755,39 @@
         list.replaceChildren(note("読み込んでいます…"));
         return;
       }
+      const filterText = state.filter.trim();
+      const avatarScope = state.scope.startsWith("avatar:");
       if (state.sections.length === 0) {
-        const empty = state.scope.startsWith("avatar:")
+        if (avatarScope && filterText && state.autoFollowed) {
+          const scopeName = currentAvatarName() || "このアバター";
+          list.replaceChildren(h("div", { class: "empty-state" },
+            note(`${scopeName} の中で「${filterText}」に一致する商品はありません。`),
+            h("div", { class: "empty-actions" },
+              h("button", {
+                class: "btn secondary small",
+                type: "button",
+                text: "絞り込みを外す",
+                on: {
+                  click: () => {
+                    state.filter = "";
+                    filterInput.value = "";
+                    state.autoFollowed = false;
+                    renderList();
+                  },
+                },
+              }),
+              h("button", {
+                class: "btn primary small",
+                type: "button",
+                text: "検索語を残して「すべて」で探す",
+                "data-action": "search-all-assets",
+                on: { click: () => selectKeepFilter("kind:asset") },
+              }),
+            ),
+          ));
+          return;
+        }
+        const empty = avatarScope
           ? "このアバター向けの商品は、まだ登録されていません。"
           : "まだ商品がありません。購入ライブラリを開いて「すべて読み込む」を押すと、ここに並びます。";
         list.replaceChildren(h("div", { class: "empty-state" },
@@ -394,23 +796,49 @@
         ));
         return;
       }
-      const filtering = fold(state.filter).trim() !== "";
-      const sections = filterSections(state.sections, state.filter);
+      const compatibleIds = state.compatibleOnly && !itemFilter.hidden ? state.compatibleIds : null;
+      const filtering = fold(state.filter).trim() !== "" || Boolean(compatibleIds);
+      const sections = filterSections(state.sections, state.filter, compatibleIds);
+      itemCount.textContent = `${sections.reduce((count, section) => count + section.items.length, 0)} 件`;
       if (sections.length === 0) {
-        list.replaceChildren(h("div", { class: "empty-state" },
-          note("絞り込みに合う商品がありません。"),
-          h("button", {
-            class: "btn secondary small",
-            type: "button",
-            text: "絞り込みを外す",
-            on: {
-              click: () => {
-                state.filter = "";
-                filterInput.value = "";
-                renderList();
-              },
+        const scopeName = currentAvatarName();
+        const emptyText = compatibleIds && !compatibleIds.size
+          ? "所持アバターの対応アイテムがまだありません。"
+          : avatarScope && filterText
+            ? `${scopeName || "このアバター"} の中で「${filterText}」に一致する商品はありません。`
+            : "絞り込みに合う商品がありません。";
+        const clearButton = h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: "絞り込みを外す",
+          on: {
+            click: () => {
+              state.filter = "";
+              filterInput.value = "";
+              state.autoFollowed = false;
+              if (compatibleIds) {
+                setFilters(state.ownedOnly, false);
+                onFilters?.({ panelCompatibleOnly: false });
+                return;
+              }
+              renderList();
             },
-          }),
+          },
+        });
+        const searchAllButton = avatarScope && filterText && state.autoFollowed
+          ? h("button", {
+            class: "btn primary small",
+            type: "button",
+            text: "検索語を残して「すべて」で探す",
+            "data-action": "search-all-assets",
+            on: { click: () => selectKeepFilter("kind:asset") },
+          })
+          : null;
+        list.replaceChildren(h("div", { class: "empty-state" },
+          note(emptyText),
+          searchAllButton
+            ? h("div", { class: "empty-actions" }, clearButton, searchAllButton)
+            : clearButton,
         ));
         return;
       }
@@ -453,7 +881,10 @@
     }
 
     function select(scope, byUser) {
-      if (byUser) onScope(scope);
+      if (byUser) {
+        onScope(scope);
+        state.autoFollowed = false;
+      }
       if (scope === state.scope) return;
       state.scope = scope;
       state.sections = null;
@@ -462,7 +893,23 @@
       if (byUser) {
         state.filter = "";
         filterInput.value = "";
+      } else {
+        state.autoFollowed = Boolean(scope.startsWith("avatar:") && fold(state.filter).trim() !== "");
       }
+      renderRail();
+      renderList();
+      if (state.reachable && state.avatars) loadItems();
+    }
+
+    function selectKeepFilter(scope) {
+      state.autoFollowed = false;
+      onScope(scope);
+      if (scope === state.scope) {
+        renderList();
+        return;
+      }
+      state.scope = scope;
+      state.sections = null;
       renderRail();
       renderList();
       if (state.reachable && state.avatars) loadItems();
@@ -471,6 +918,7 @@
     // アバターの並びと、今選んでいる範囲の一覧を読み直す。
     async function refresh() {
       if (!state.reachable) return;
+      state.lastRefreshAt = Date.now();
       thumbs.clearMissing();
       const mine = ++generation;
       const result = await send({ type: "library-avatars" });
@@ -484,11 +932,15 @@
         return;
       }
       state.avatars = result.avatars;
+      state.compatibleIds = Array.isArray(result.compatibleAssetIds) ? new Set(result.compatibleAssetIds) : null;
       state.counts = { assetCount: Number(result.assetCount) || 0, worldCount: Number(result.worldCount) || 0 };
       state.error = "";
-      state.scope = defaultScope(state.avatars, state.scope || getSavedScope?.());
+      state.scope = defaultScope(visibleAvatars(), state.scope || getSavedScope?.());
       renderRail();
       await loadItems();
+      if (state.reachable && state.selectedProduct) {
+        loadProductDetail(state.selectedProduct.boothId, { quiet: true });
+      }
     }
 
     function setReachable(reachable) {
@@ -497,11 +949,21 @@
       if (!reachable) {
         // 古い一覧を今の状態として残さない。
         generation += 1;
+        detailGeneration += 1;
         state.avatars = null;
+        state.compatibleIds = null;
         state.sections = null;
         state.error = "";
+        state.autoFollowed = false;
+        state.selectedProduct = null;
+        state.productDetail = null;
+        state.productLoading = false;
+        state.productError = "";
+        state.productMessage = "";
+        state.productTone = "";
         thumbs.clear();
         renderRail();
+        renderProductDrawer();
         renderList();
         return;
       }
@@ -516,7 +978,11 @@
       const sameIds = ids.length === state.pageIds.length && ids.every((id, index) => id === state.pageIds[index]);
       state.pageProduct = productId;
       state.pageIds = ids;
-      if (state.follow && changed && productId && ids.length) select(`avatar:${ids[0]}`, false);
+      if (state.follow && changed && productId && ids.length) {
+        const visible = new Set(visibleAvatars().map((avatar) => avatar.id));
+        const first = state.avatars ? ids.find((id) => visible.has(id)) : ids[0];
+        if (first) select(`avatar:${first}`, false);
+      }
       if (!sameIds) renderRail();
     }
 
@@ -526,9 +992,22 @@
       renderRail();
     }
 
+    function syncDownloadIntents(intents) {
+      const active = new Set((intents || []).map((row) => String(row.file?.downloadableId || "")));
+      for (const id of [...state.startedDownloads]) {
+        if (!active.has(id)) state.startedDownloads.delete(id);
+      }
+      if (state.selectedProduct) renderProductDrawer();
+    }
+
+    function syncRouteDownloads() {
+      if (state.selectedProduct) renderProductDrawer();
+    }
+
     renderRail();
+    renderProductDrawer();
     renderList();
-    return { node, refresh, setReachable, setPage, setFollow, state };
+    return { node, refresh, setReachable, setPage, setFollow, setFilters, syncDownloadIntents, syncRouteDownloads, state };
   }
 
   return { PAGE, KINDS, fold, orderAvatars, filterSections, defaultScope, create };

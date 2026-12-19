@@ -278,16 +278,16 @@ test('resumable interruptions retain correlation without an automatic redownload
 const checkout={type:'checkout',href:'https://checkout.booth.pm/orders/90000003',orderId:'90000003',products:[{boothId:'123456',title:'見本の衣装',shop:'見本の店'},{boothId:'abc',title:'壊れた商品'}]};
 const checkoutPage={id:EXT,url:'https://checkout.booth.pm/orders/90000003',tab:{id:2}};
 
-test('a checkout page is registered once, then its order detail is read without the page',async()=>{
+test('a checkout page sends only page-extracted data once without starting extra authenticated reads',async()=>{
   const w=worker({},[],{app:{'/purchases/checkout':()=>({recorded:true,registered:1,needsDetail:true})}});
   await w.chrome.offscreen.createDocument();
   await w.message(checkout,checkoutPage);
   const posted=w.sent.find(row=>row.path==='/purchases/checkout');
   assert.deepEqual(posted.body.products.map(row=>row.boothId),['123456']);
   assert.equal(posted.body.orderId,'90000003');
-  for(let i=0;i<20&&!w.sent.some(row=>row.path==='/purchases/detail');i++)await new Promise(r=>setTimeout(r,5));
-  assert.ok(w.offscreenMessages.some(m=>m.type==='order-detail'&&m.orderId==='90000003'));
-  assert.equal(w.sent.find(row=>row.path==='/purchases/detail').body.href,'https://accounts.booth.pm/orders/90000003');
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(w.offscreenMessages.some(m=>m.type==='order-detail'||m.type==='fetch-purchased-files'),false,'checkout must not trigger automatic authenticated reads');
+  assert.equal(w.sent.some(row=>row.path==='/purchases/detail'),false);
   assert.equal(w.data.pendingDeliveries.length,0);
   const count=w.sent.length;
   await w.message(checkout,checkoutPage);
@@ -816,4 +816,111 @@ test('a verified listener is trusted for a few seconds only, and a network error
   now+=1;assert.equal(await verifier.verify(KEY),'ok');assert.equal(calls,2);
   assert.equal(await verifier.verify('not-a-key'),shared.UNVERIFIED);
   assert.equal(calls,2,'a malformed key is never sent anywhere');
+});
+
+test('review #2: cancelling while waiting for /known-ids reports cancellation once and skips offscreen',async()=>{
+  let resolveKnown;
+  const w=worker({},[],{app:{
+    '/known-ids':()=>new Promise(resolve=>{resolveKnown=resolve;}),
+    '/extension/bridge/report':()=>({ok:true}),
+  }});
+  const run=w.context.handleBridgeCommand({id:'lib-cancel-1',kind:'import-library',mode:'new'});
+  for(let i=0;i<20&&!resolveKnown;i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(resolveKnown,'/known-ids request is in flight');
+  await w.context.handleBridgeCommand({id:'cancel-1',kind:'cancel-job',targetCommandId:'lib-cancel-1'});
+  resolveKnown({ids:['123456'],files:{}});
+  await run;
+  const reports=w.sent.filter(r=>r.path==='/extension/bridge/report'&&r.body.commandId==='lib-cancel-1'&&r.body.kind==='result');
+  assert.equal(reports.length,1,'exactly one final cancellation report is sent');
+  assert.equal(reports[0].body.cancelled,true);
+  assert.equal(w.offscreenMessages.some(m=>m.type==='walk-start'),false,'walk must not start after cancellation');
+});
+
+test('review #3 & placeholder name: duplicate downloadableId is blocked across popup/app/panel and numeric placeholder starts without /import',async()=>{
+  const w=worker({},[],{app:{'/extension/bridge/report':()=>({ok:true})}});
+  assert.equal((await w.message({type:'start-download',tabId:1,downloadableId:'555555'})).ok,true);
+  assert.equal(w.items.length,1);
+  // アプリ（ブリッジ）から同じ配布 ID を要求しても二重 DL にならない。
+  await w.context.handleBridgeCommand({
+    id:'dl-dup-1',kind:'download-file',boothId:'123456',downloadableId:'555555',variation:'見本A用',filename:'sample.zip',
+  });
+  assert.equal(w.items.length,1);
+  const dupReport=w.sent.find(r=>r.path==='/extension/bridge/report'&&r.body.commandId==='dl-dup-1'&&r.body.kind==='result');
+  assert.equal(dupReport.body.errorKind,'duplicate');
+  // サイドパネルから同じ配布 ID を要求しても二重 DL にならない。
+  const panelDup=await w.message({type:'start-recorded-download',boothId:'123456',downloadableId:'555555',variation:'見本A用',filename:'sample.zip'});
+  assert.equal(panelDup.ok,false);
+  assert.equal(w.items.length,1);
+
+  // 数字だけの仮ファイル名は開始を許可し、記録済み商品の再 /import は送らない。
+  const numRes=await w.message({type:'start-recorded-download',boothId:'123456',downloadableId:'777777',variation:'',filename:'777777'});
+  assert.equal(numRes.ok,true);
+  assert.equal(w.items.length,2);
+  w.items[1].filename='/Downloads/VRCLibMan/123456/real_asset.zip';
+  await w.finish(1);
+  assert.equal(w.sent.some(r=>r.path==='/import'),false,'recorded download must not overwrite product via /import');
+  assert.ok(w.sent.some(r=>r.path==='/download-finished'&&r.body.downloadableId==='777777'));
+});
+
+test('review #4: stale poll routeRev does not revert routeDownloads off and dirty route is never sent to another pairing',async()=>{
+  const w=worker({routeDownloads:true},[],{app:{
+    '/route-downloads':(body)=>({enabled:body.enabled,routeRev:5}),
+    '/route-downloads/state':()=>({enabled:false,routeRev:5}),
+  }});
+  await w.message({type:'set-route',enabled:false});
+  assert.equal(w.data.routeDownloads,false);
+  // 古い routeRev (4) で true を受け取ってもオフが戻らない。
+  await w.context.applyRemoteRoute(true,4,await w.chrome.storage.local.get({}));
+  assert.equal(w.data.routeDownloads,false);
+  // 新しい routeRev (6) なら反映される。
+  await w.context.applyRemoteRoute(true,6,await w.chrome.storage.local.get({}));
+  assert.equal(w.data.routeDownloads,true);
+
+  // 接続 A（CID）でオフライン中にオフへ変更し、別接続 B（OTHER_CID）へ切り替えても /route-downloads を送らない。
+  const other=worker({
+    ...PAIRED,
+    extensionKey:OTHER_KEY,
+    connectionId:OTHER_CID,
+    routeDownloads:false,
+    routeDownloadsDirty:true,
+    routeDownloadsDirtyToken:CID,
+  },[],{appKey:OTHER_KEY,app:{
+    '/route-downloads/state':()=>({enabled:true,routeRev:2}),
+  }});
+  await other.message({type:'connection'});
+  assert.equal(other.sent.some(r=>r.path==='/route-downloads'),false,'must not push dirty route to another pairing');
+  assert.equal(other.data.routeDownloads,true);
+  assert.equal(other.data.routeDownloadsDirty,false);
+});
+
+test('review #5 (2026-12-18 ex 3): normal link where onDeterminingFilename fires before rememberDownload logs unrouted status and location',async()=>{
+  const shown=[];
+  const w=worker({routeDownloads:true},[]);
+  w.chrome.downloads.show=(id)=>{shown.push(id);};
+  const item={
+    id:42,
+    url:'https://booth.pm/downloadables/555555',
+    finalUrl:'https://booth.pm/downloadables/555555',
+    referrer:'https://accounts.booth.pm/library',
+    filename:'sample.zip',
+    state:'in_progress',
+    mime:'application/zip',
+    fileSize:1234,
+  };
+  w.items.push(item);
+  // 1) rememberDownload より先に onDeterminingFilename が発火 → ID 特定できず提案なし
+  let suggested=null;
+  w.chrome.downloads.onDeterminingFilename.listeners[0](item,(value)=>{suggested=value;});
+  assert.equal(suggested,null);
+  // 2) 後から rememberDownload が到着し、そのままダウンロード完了
+  await w.message({type:'remember-download',downloadableId:'555555'},page('https://accounts.booth.pm/library'));
+  item.filename='/Downloads/sample.zip';
+  await w.finish(0);
+  const entry=w.data.downloadLog.find(row=>row.status==='unrouted'||row.state==='unrouted');
+  assert.ok(entry,'unrouted normal download must be recorded for user guidance');
+  assert.equal(entry.downloadId,42);
+  assert.match(entry.message,/自動整理の対象外/);
+  const showRes=await w.message({type:'show-browser-download',downloadId:42});
+  assert.equal(showRes.ok,true);
+  assert.deepEqual(shown,[42]);
 });

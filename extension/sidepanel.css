@@ -21,11 +21,22 @@ main.body { flex: 1; }
 .actions { gap: var(--space-2); }
 .actions .btn { padding-left: var(--space-2); padding-right: var(--space-2); }
 .files { max-height: 240px; overflow-y: auto; }
-.booth-bar { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--space-2) var(--space-3); display: flex; align-items: center; gap: var(--space-2); }
+.booth-bar { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.booth-bar-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.booth-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 
 /* ライブラリ */
 .lib { display: flex; flex-direction: column; gap: var(--space-3); }
+.lib-filter { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1); }
+.lib-filter label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 28px; cursor: pointer; }
+.lib-filter .num { margin-left: auto; white-space: nowrap; }
 .empty-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) 0; }
+.empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.product-drawer { gap: var(--space-2); }
+.product-drawer-head { display: flex; align-items: flex-start; gap: var(--space-2); }
+.product-drawer-title { flex: 1; min-width: 0; }
+.product-drawer-files { max-height: 240px; overflow-y: auto; }
+.log-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); flex: none; }
 
 /* アバターの並び。顔を横に並べて流し、「すべて」「ワールド」は右端に固定する。 */
 .rail { display: flex; align-items: flex-start; }
@@ -83,4 +94,13 @@ main.body { flex: 1; }
 .tile-shop { margin-top: 2px; font-size: 11px; line-height: 1.4; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tags { position: absolute; left: var(--space-1); right: var(--space-1); bottom: var(--space-1); display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .tag { font-size: 11px; line-height: 1.5; padding: 0 var(--space-1); border-radius: 4px; background: var(--surface); color: var(--text-note); }
+.tile-app, .tile-files { position: absolute; top: var(--space-1); z-index: 1; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-pill); display: inline-grid; place-items: center; background: var(--surface); color: var(--text-secondary); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); cursor: pointer; opacity: 0.78; transition: opacity var(--motion) ease, background-color var(--motion) ease, color var(--motion) ease; }
+.tile-app { right: var(--space-1); }
+.tile-files { left: var(--space-1); }
+.tile-app svg, .tile-files svg { width: 13px; height: 13px; }
+.tile:hover .tile-app, .tile:focus-within .tile-app, .tile-app:hover, .tile-app:focus-visible,
+.tile:hover .tile-files, .tile:focus-within .tile-files, .tile-files:hover, .tile-files:focus-visible,
+.tile-files[aria-expanded="true"] { opacity: 1; }
+.tile-app:hover, .tile-files:hover { background: var(--hover); color: var(--text); }
+.tile-files[aria-expanded="true"] { background: var(--button); color: var(--button-text); box-shadow: var(--shadow); }
 .more { align-self: center; }

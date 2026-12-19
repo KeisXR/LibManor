@@ -282,6 +282,12 @@ export interface ExtensionPackage {
   upToDate: boolean;
 }
 
+/** 拡張のサイドパネルから「Unityで開く」を頼まれたファイル。 */
+export interface ExtensionUnityOpen {
+  path: string;
+  boothId: string;
+}
+
 export type BoothImportMode = "extension" | "browser" | "both";
 
 export interface ImportReceipt {
@@ -296,6 +302,7 @@ export interface ImportReceipt {
 export interface IntegrationStatus {
   mode: BoothImportMode;
   paired: boolean;
+  extensionBridgeConnected?: boolean;
   libraryComplete?: boolean;
   expectedExtensionVersion: string;
   extensionVersion: string | null;

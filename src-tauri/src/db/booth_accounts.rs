@@ -1448,6 +1448,189 @@ pub(crate) fn extension_known_booth_ids(connection: &Connection) -> Result<Vec<S
     Ok(ids)
 }
 
+/// 拡張の `/known-ids` 向け：既知商品 ID ごとの既知ファイル識別子集合（`id:<downloadable_id>` または
+/// `name:<filename>`）。`library_walk::download_identity_key_parts` と同じ規則で組み立て、
+/// 拡張の新着確認が既知商品の追加ファイルを取りこぼさないようにする。
+pub(crate) fn extension_known_files_map(
+    connection: &Connection,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let mut map: std::collections::HashMap<String, HashSet<String>> =
+        ids.iter().map(|id| (id.clone(), HashSet::new())).collect();
+    if map.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let mut insert_key = |booth_id: &str, dl_id: Option<&str>, filename: &str| {
+        let Some(entry) = map.get_mut(booth_id) else {
+            return;
+        };
+        if let Some(key) = crate::library_walk::download_identity_key_parts(dl_id, filename) {
+            entry.insert(key);
+        }
+        // ファイル名だけでも一致できるよう、配布 ID がある場合も name キーは持たない（内蔵と同じ）。
+    };
+    {
+        let mut stmt = connection
+            .prepare("SELECT booth_id, downloadable_id, filename FROM extension_current_files")
+            .sql()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .sql()?;
+        for row in rows {
+            let (booth_id, dl_id, filename) = row.sql()?;
+            insert_key(&booth_id, dl_id.as_deref(), &filename);
+        }
+    }
+    // まだ完全読込をしていない拡張由来商品（部分読込・1件登録など）は `product_files` のうち
+    // 内蔵専用枠にのみ属する行を除いた記録も補完する。
+    {
+        let mut stmt = connection
+            .prepare(
+                "SELECT pf.booth_id, pf.downloadable_id, pf.filename
+                 FROM product_files pf
+                 JOIN extension_known_products e ON e.booth_id = pf.booth_id
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM extension_current_files ef WHERE ef.booth_id = pf.booth_id
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM booth_account_files af
+                     WHERE af.booth_id = pf.booth_id
+                       AND af.variation = pf.variation
+                       AND af.filename = pf.filename
+                 )",
+            )
+            .sql()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .sql()?;
+        for row in rows {
+            let (booth_id, dl_id, filename) = row.sql()?;
+            insert_key(&booth_id, dl_id.as_deref(), &filename);
+        }
+    }
+    Ok(map
+        .into_iter()
+        .map(|(id, keys)| {
+            let mut list: Vec<String> = keys.into_iter().collect();
+            list.sort();
+            (id, list)
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExtensionDownloadId {
+    /// 拡張の現行記録または衝突のない商品ファイル記録から一意に特定できた。
+    Resolved(String),
+    /// 内蔵ブラウザ枠の記録しか無いか、内蔵と拡張で異なる配布 ID が混在しているため特定できない。
+    Ambiguous,
+    /// 該当のファイル行に配布 ID が記録されていない。
+    Missing,
+}
+
+/// 拡張機能での 1 件ダウンロード用に配布 ID を照合する。
+/// 内蔵ブラウザ枠（`booth_account_files`）の配布 ID を先取りせず、`extension_current_files` を最優先で照合する。
+pub(crate) fn resolve_extension_download_id(
+    connection: &Connection,
+    booth_id: &str,
+    variation: &str,
+    filename: &str,
+) -> Result<ExtensionDownloadId, String> {
+    let ext_id: Option<Option<String>> = connection
+        .query_row(
+            "SELECT downloadable_id FROM extension_current_files
+             WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3",
+            params![booth_id, variation, filename],
+            |row| row.get(0),
+        )
+        .optional()
+        .sql()?;
+    if let Some(Some(id)) = ext_id
+        && crate::library_files::valid_booth_id(id.trim())
+    {
+        return Ok(ExtensionDownloadId::Resolved(id.trim().to_string()));
+    }
+
+    let known_in_ext: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM extension_known_products WHERE booth_id = ?1)",
+            [booth_id],
+            |row| row.get(0),
+        )
+        .sql()?;
+    let ext_has_any_current: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM extension_current_files WHERE booth_id = ?1)",
+            [booth_id],
+            |row| row.get(0),
+        )
+        .sql()?;
+    let mut acct_stmt = connection
+        .prepare(
+            "SELECT DISTINCT downloadable_id FROM booth_account_files
+             WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3
+               AND downloadable_id IS NOT NULL AND downloadable_id != ''",
+        )
+        .sql()?;
+    let acct_ids: Vec<String> = acct_stmt
+        .query_map(params![booth_id, variation, filename], |row| row.get(0))
+        .sql()?
+        .collect::<Result<Vec<_>, _>>()
+        .sql()?;
+
+    // 拡張側でこの商品の現行ファイル一覧を持っているのに該当行が無い場合、内蔵枠の別行である可能性が高い。
+    if ext_has_any_current && !acct_ids.is_empty() {
+        return Ok(ExtensionDownloadId::Ambiguous);
+    }
+    // 拡張由来の記録が全くなく、内蔵枠の記録だけが存在する場合も拡張側で権利を断定しない。
+    if !known_in_ext && !acct_ids.is_empty() {
+        return Ok(ExtensionDownloadId::Ambiguous);
+    }
+    // 内蔵枠に複数の異なる配布 ID が混在し拡張現行記録が無い場合も特定できない。
+    if acct_ids.len() > 1 {
+        return Ok(ExtensionDownloadId::Ambiguous);
+    }
+
+    let stored: Option<Option<String>> = connection
+        .query_row(
+            "SELECT downloadable_id FROM product_files
+             WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3",
+            params![booth_id, variation, filename],
+            |row| row.get(0),
+        )
+        .optional()
+        .sql()?;
+    let Some(stored) = stored else {
+        return Ok(ExtensionDownloadId::Missing);
+    };
+    if let Some(id) = stored
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| crate::library_files::valid_booth_id(id))
+    {
+        if !acct_ids.is_empty() && acct_ids.iter().any(|aid| aid.trim() != id) {
+            return Ok(ExtensionDownloadId::Ambiguous);
+        }
+        return Ok(ExtensionDownloadId::Resolved(id.to_string()));
+    }
+    if crate::library_files::filename_is_number(filename) {
+        return Ok(ExtensionDownloadId::Resolved(filename.to_string()));
+    }
+    Ok(ExtensionDownloadId::Missing)
+}
+
 /// Union of current files for `booth_id` across all built-in account slots and `extension_current_files`.
 /// Excludes stale legacy unassigned rows in `product_files`.
 pub(crate) fn union_current_files_for_product(

@@ -259,6 +259,9 @@ test("staged LibManor runtime shows LibManor strings and logo while keeping prot
   const markSvg = barRoot.querySelector("svg.mark");
   assert.equal(markSvg.getAttribute("viewBox"), "0 0 120 120");
   assert.ok(markSvg.querySelector('path[fill="#536fef"]'), "renders LibManor brand mark");
+  const appIcon = parseHTML(readFileSync(join(REPO_ROOT, "public/libmanor.svg"), "utf8")).document;
+  const sideColors = (root) => Array.from(root.querySelectorAll("stop"), (stop) => stop.getAttribute("stop-color"));
+  assert.deepEqual(sideColors(markSvg), sideColors(appIcon), "matches the app icon's side colors");
 
   // download-route.js は従来どおり VRCLibMan/<id>/ へ保存する。
   const routeCtx = createContext({ URL });

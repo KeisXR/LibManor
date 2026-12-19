@@ -26,6 +26,7 @@ mod commands;
 mod compat;
 mod db;
 mod existing_import;
+mod extension_bridge;
 mod extension_delivery;
 mod extension_library;
 mod extension_package;
@@ -106,6 +107,10 @@ pub struct AppState {
     pub staged_left: Mutex<Vec<model::StagedLeftover>>,
     /// 拡張の「アプリで開く」で頼まれた行き先。メイン画面が 1 回だけ受け取る。
     pub extension_route: Mutex<Option<String>>,
+    /// 拡張のサイドパネルから「Unityで開く」を頼まれたファイル。メイン画面が 1 回だけ受け取る。
+    pub extension_unity_open: Mutex<Option<extension_bridge::ExtensionUnityOpen>>,
+    /// アプリ ⇄ 拡張の双方向リアルタイムブリッジ（コマンド配送・変更通知）。
+    pub extension_bridge: extension_bridge::ExtensionBridge,
 }
 
 fn context() -> tauri::Context<tauri::Wry> {
@@ -236,6 +241,8 @@ pub fn run() {
                 background_mode: AtomicBool::new(false),
                 staged_left: Mutex::new(Vec::new()),
                 extension_route: Mutex::new(None),
+                extension_unity_open: Mutex::new(None),
+                extension_bridge: extension_bridge::ExtensionBridge::new(),
             });
             let _ = browser::refresh_account_cache(app.handle());
             arrival_notice::init(app.handle());
@@ -370,6 +377,7 @@ pub fn run() {
             commands::import_export,
             commands::extension_link,
             commands::take_extension_route,
+            commands::take_extension_unity_open,
             commands::extension_package_status,
             commands::install_extension_package,
             commands::integration_status,

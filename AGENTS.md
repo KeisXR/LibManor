@@ -8,7 +8,7 @@ VRCLibMan を変更するときは、このファイルを先に読む。ここ�
 
 - 開発・テスト・計測: [開発ガイド](docs/development.md) / [検証記録](docs/verification.md)
 - デザイン・トークン・動き: [デザインガイド](docs/design/README.md)（`src/styles.css` 変更時は `docs/design/tokens.css` も揃える）
-- ブラウザ・右パネル・拡張: [内蔵ブラウザ](docs/builtin-browser.md) / [右パネル](docs/right-panel.md) / [拡張の仕様](docs/browser-extension.md) / [通信の復旧](docs/communication-recovery.md)
+- ブラウザ・右パネル・拡張: [内蔵ブラウザ](docs/builtin-browser.md) / [右パネル](docs/right-panel.md) / [拡張の仕様](docs/browser-extension.md) / [通信の復旧](docs/communication-recovery.md)。拡張連携の設計・レビューでは [UX の確認項目](docs/extension-ux-review.md) を参照し、関連する取りこぼしや操作の行き止まりを先に指摘する。
 - 購入・分類・更新: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md)
 - Unity・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md) / [Linux でのビルド](docs/linux.md)
 - 既定オフの試験的機能: [プロジェクト同期](docs/project-sync.md)（同期エンジン vcc-git-sync を使う）

@@ -126,7 +126,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           "no method is preselected",
         );
         assert.ok(button("次へ", wizard()).disabled, "the wizard waits for a choice");
-        assert.ok(wizard().querySelector(".badge.recommend"), "the built-in browser is marked as recommended");
+        assert.equal(wizard().querySelector(".badge.recommend"), null, "no import method is recommended");
+        assert.match(wizard().textContent, /保存時に確認が出る場合あり/);
         assert.ok(wizard().querySelector(".import-mark.yes") && wizard().querySelector(".import-mark.no"), "the table shows what each method can and cannot do");
         assert.equal(wizard().querySelector(".import-mark.no").getAttribute("aria-label"), "できない", "the marks are announced, not only drawn");
         assert.match(wizard().querySelector("tr.is-emphasis").textContent, /ログイン状態をアプリに保存しない/, "the login row is emphasized");
@@ -1343,8 +1344,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           await delay();
         });
         await wait(() => document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
-        assert.ok(!button("新しい商品を取り込む", document.querySelector("main")));
-        assert.ok(!button("すべて再取得", document.querySelector("main")));
+        assert.ok(button("新しい商品を取り込む", document.querySelector("main"))?.disabled);
+        assert.ok(button("すべて再取得", document.querySelector("main"))?.disabled);
       },
     );
     await t.test("genre move menu pins a product and can be undone from the notice", async () => {

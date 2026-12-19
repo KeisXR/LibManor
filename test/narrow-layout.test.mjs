@@ -335,19 +335,33 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
           return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
         };
         return {
-          shields: [...section.querySelectorAll(".confirmation-shield")].map(center),
-          thumb: center(section.querySelector(".confirmation-thumb")),
+          shields: [...section.querySelectorAll(".confirmation-shield path:first-of-type")].map(center),
+          labels: [...section.querySelectorAll(".confirmation-label")].map(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label.firstChild);
+            return center(range);
+          }),
+          rings: [...section.querySelectorAll(".confirmation-thumb")]
+            .filter(el => getComputedStyle(el).visibility === "visible").map(center),
+          disc: center(section.querySelector('button[aria-pressed="true"] .confirmation-disc')),
           clipped: section.scrollWidth > section.clientWidth,
         };
       })()`);
       const aligned = async (index, level) => {
         await waitFor(`${control}.dataset.level === "${level}"`, level);
         await pause(240);
-        const { shields, thumb, clipped } = await geometry();
+        const { shields, labels, rings, disc, clipped } = await geometry();
         assert.equal(clipped, false);
         assert.equal(shields.length, 3);
-        assert.ok(Math.abs(shields[index].x - thumb.x) < 1 && Math.abs(shields[index].y - thumb.y) < 1);
+        shields.forEach((shield, i) => assert.ok(Math.abs(shield.x - labels[i].x) < 1, "label centered under shield"));
+        assert.equal(rings.length, 1);
+        for (const circle of [rings[0], disc]) {
+          assert.ok(Math.hypot(shields[index].x - circle.x, shields[index].y - circle.y) < 0.01,
+            JSON.stringify({ shield: shields[index], circle }));
+        }
       };
+      await aligned(1, "standard");
+      await resize(919, 640);
       await aligned(1, "standard");
       const { shields } = await geometry();
       for (const [type, index] of [["mousePressed", 1], ["mouseMoved", 0], ["mouseReleased", 0]]) {
@@ -397,6 +411,65 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
         radius: "8px", opaque: true, interactive: "none", coveredWidth: 1100,
       };
       assert.deepEqual(await frame(), expected);
+      // Freeze the opening rail at intermediate widths, including the first
+      // frame where the update button is already mounted in a 60px column.
+      const opening = await evaluate(`(() => {
+        const shell = document.querySelector('.app-shell');
+        const rail = shell.querySelector('.rail');
+        const nav = rail.querySelector('nav');
+        const foot = rail.querySelector('.rail-foot');
+        const check = document.createElement('div');
+        check.className = 'sidebar-asset-check';
+        check.innerHTML = '<button class="sidebar-asset-update"><svg width="16" height="16"></svg><span class="sidebar-asset-update-label">アセットの更新を確認</span></button>';
+        foot.prepend(check);
+        const measure = () => [foot.offsetHeight, nav.clientHeight, nav.scrollHeight, nav.clientWidth, check.offsetHeight];
+        const before = measure();
+        const originalWidth = rail.style.width;
+        try {
+          shell.dataset.railMotion = 'slide';
+          shell.dataset.railFlip = '';
+          const frames = [60, 80, 120, 160, 200].map(width => {
+            rail.style.width = width + 'px';
+            return measure();
+          });
+          return { before, frames };
+        } finally {
+          rail.style.width = originalWidth;
+          delete shell.dataset.railMotion;
+          delete shell.dataset.railFlip;
+          check.remove();
+        }
+      })()`);
+      for (const sample of opening.frames) assert.deepEqual(sample, opening.before, "no footer rewrap or transient nav overflow");
+      if (process.env.MEASURE_RAIL) {
+        await waitFor("!!document.querySelector('.genre-list > article.item')", "asset card");
+        const samples = await evaluate(`(async () => {
+          const list = document.querySelector('.genre-list');
+          const card = list.querySelector('article.item');
+          const rail = document.querySelector('.rail');
+          const toggle = document.querySelector('.desktop-titlebar .rail-toggle');
+          const paint = () => new Promise(resolve => requestAnimationFrame(resolve));
+          const copies = Array.from({length: 750}, () => card.cloneNode(true));
+          list.append(...copies);
+          const results = [];
+          for (const visibility of ['visible', 'auto']) {
+            for (const copy of copies) copy.style.contentVisibility = visibility === 'auto' ? '' : visibility;
+            if (getComputedStyle(copies[0]).contentVisibility !== visibility) throw Error('visibility mismatch');
+            await paint();
+            await paint();
+            for (let i = 0; i < 4; ++i) {
+              const widths = new Set();
+              const start = await paint();
+              toggle.click();
+              while (await paint() - start < 320) widths.add(rail.getBoundingClientRect().width);
+              results.push({visibility, widths: widths.size});
+            }
+          }
+          copies.forEach(copy => copy.remove());
+          return results;
+        })()`);
+        t.diagnostic(JSON.stringify(samples));
+      }
       await resize(740);
       await waitFor("document.querySelector('.rail').dataset.collapsed === 'true'", "compact frame");
       assert.deepEqual(await frame(), { ...expected, collapsed: "true", coveredWidth: 740 });

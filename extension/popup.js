@@ -287,7 +287,7 @@ function render() {
     if (!running() && state.connection !== undefined && !status.reachable) {
       parts.push(jsonButton());
     }
-    if (state.kind === "item" || state.kind === "order-detail") parts.push(cards.filesCard(state, act, ROUTE_HINT));
+    if (state.kind === "item" || state.kind === "library" || state.kind === "order-detail") parts.push(cards.filesCard(state, act, ROUTE_HINT));
   }
   main.replaceChildren(...parts.filter(Boolean));
   const nextFiles = main.querySelector(".files");
