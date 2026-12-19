@@ -436,6 +436,8 @@ fn linux_browser_panel_native() {
                 background_mode: AtomicBool::new(false),
                 staged_left: Mutex::new(Vec::new()),
                 extension_route: Mutex::new(None),
+                extension_unity_open: Mutex::new(None),
+                extension_bridge: crate::extension_bridge::ExtensionBridge::new(),
             });
             let _ = crate::browser::refresh_account_cache(app.handle());
             tauri::WebviewWindowBuilder::new(
