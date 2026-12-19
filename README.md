@@ -6,7 +6,7 @@ BOOTH で購入したアバターや衣装、ワールドを、手元の ZIP や
 
 アバターを選ぶと、手持ちの対応衣装や髪が一覧で見られます。Unity プロジェクトへの導入状況を確認して、必要なファイルを Import 画面に渡せます。改変に使った商品は、アバターの Prefab から[マイセットにまとめて保存](docs/asset-sets-guide.md#プロジェクトで見比べてから保存する)できます。
 
-**[LibManor でできること](docs/introduction.md) · [ダウンロード（GitHub Releases）](https://github.com/KeisXR/VRCLibMan/releases) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
+**[LibManor でできること](docs/introduction.md) · [ダウンロード（GitHub Releases）](https://github.com/KeisXR/LibManor/releases) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
 
 ## 対応環境
 
@@ -23,7 +23,7 @@ BOOTH で購入したアバターや衣装、ワールドを、手元の ZIP や
 
 ## 使い始める流れ
 
-1. [GitHub Releases](https://github.com/KeisXR/VRCLibMan/releases) からインストーラーを入れて起動します（Mac は「アプリケーション」へ移動）。
+1. [GitHub Releases](https://github.com/KeisXR/LibManor/releases) からインストーラーを入れて起動します（Mac は「アプリケーション」へ移動）。
 2. 初回セットアップで、**BOOTH の読み込み方**・**ファイルの保存先**・**Unity に渡す前の確認レベル**・**終了と起動の設定**を選びます。
 3. 内蔵ブラウザか、拡張機能を接続した Chrome / Edge で BOOTH にログインします。アプリのインポート画面で **「すべて取り込んで分類する」** を押します。
 4. 取り込みが終わると、自動分類と保存先フォルダ内のファイル照合まで完了します。別フォルダ（Downloads 等）にあるファイルも同じ画面から結び付けられます。
