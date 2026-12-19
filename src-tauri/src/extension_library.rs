@@ -348,8 +348,8 @@ fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Valu
         if !seen_paths.insert(key_path) {
             continue;
         }
-        let exists = std::fs::symlink_metadata(&path)
-            .is_ok_and(|meta| !meta.file_type().is_symlink());
+        let exists =
+            std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink());
         result.push(json!({
             "fileId": format!("pf:{rowid}"),
             "filename": filename,
@@ -389,8 +389,8 @@ fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Valu
         if !seen_paths.insert(key_path) {
             continue;
         }
-        let exists = std::fs::symlink_metadata(&path)
-            .is_ok_and(|meta| !meta.file_type().is_symlink());
+        let exists =
+            std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink());
         result.push(json!({
             "fileId": format!("lf:{rowid}"),
             "filename": filename,
@@ -463,8 +463,8 @@ fn download_files_for_product(connection: &Connection, id: &str) -> Result<Vec<V
                 && std::fs::symlink_metadata(p).is_ok_and(|meta| !meta.file_type().is_symlink())
         });
         let placeholder_name = crate::library_files::filename_is_number(&filename);
-        let supported = !has_explicit_ext(&filename)
-            || crate::library_files::is_packaged_asset(&filename);
+        let supported =
+            !has_explicit_ext(&filename) || crate::library_files::is_packaged_asset(&filename);
         let resolution = db::resolve_extension_download_id(connection, id, &variation, &filename)?;
         let (downloadable_id, ambiguous) = match resolution {
             db::ExtensionDownloadId::Resolved(dl_id) => (Some(dl_id), false),
@@ -509,7 +509,8 @@ fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
     if excluded {
         return Ok(Reply::error(404, "この商品は除外されています"));
     }
-    let resolved: Option<(String, String, bool)> = if let Some(raw) = req.file_id.strip_prefix("pf:")
+    let resolved: Option<(String, String, bool)> = if let Some(raw) =
+        req.file_id.strip_prefix("pf:")
     {
         let Ok(rowid) = raw.parse::<i64>() else {
             return Ok(Reply::error(400, "ファイルの指定が不正です"));
@@ -1097,7 +1098,11 @@ mod tests {
         let files = body["localFiles"].as_array().unwrap();
         assert_eq!(files.len(), 2);
         // ローカルパスを一切返さない。
-        assert!(!body.to_string().contains(&pkg.to_string_lossy().to_string()));
+        assert!(
+            !body
+                .to_string()
+                .contains(&pkg.to_string_lossy().to_string())
+        );
         let pkg_id = files[0]["fileId"].as_str().unwrap().to_string();
         let txt_id = files[1]["fileId"].as_str().unwrap().to_string();
         assert_eq!(files[0]["canUnityOpen"], true);
@@ -1198,11 +1203,18 @@ mod tests {
         let (status, body) =
             json_of(handle(&connection, Route::Product, r#"{"id":"2000"}"#).unwrap());
         assert_eq!(status, 200);
-        assert!(!body.to_string().contains(&existing_file.to_string_lossy().to_string()));
+        assert!(
+            !body
+                .to_string()
+                .contains(&existing_file.to_string_lossy().to_string())
+        );
         let rows = body["downloadFiles"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
 
-        let present = rows.iter().find(|r| r["filename"] == "present.zip").unwrap();
+        let present = rows
+            .iter()
+            .find(|r| r["filename"] == "present.zip")
+            .unwrap();
         assert_eq!(present["downloadableId"], "111111");
         assert_eq!(present["saved"], true);
         assert_eq!(present["exists"], true);

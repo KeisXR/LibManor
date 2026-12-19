@@ -53,10 +53,8 @@ const MISSING_ACTIVE_GRACE: Duration = Duration::from_millis(20);
 
 pub(crate) const EXTENSION_DISCONNECTED_MESSAGE: &str =
     "Chrome / Edge の拡張機能と接続できません。ブラウザを起動した状態で、もう一度お試しください";
-pub(crate) const EXTENSION_RELOADED_MESSAGE: &str =
-    "拡張機能が再起動または更新されたため待機を終了しました。結果を確認してから、必要ならもう一度お試しください";
-pub(crate) const EXTENSION_LOST_REPORT_MESSAGE: &str =
-    "拡張機能側の処理が終わりましたが、完了の報告が届きませんでした。結果を確認してから、必要ならもう一度お試しください";
+pub(crate) const EXTENSION_RELOADED_MESSAGE: &str = "拡張機能が再起動または更新されたため待機を終了しました。結果を確認してから、必要ならもう一度お試しください";
+pub(crate) const EXTENSION_LOST_REPORT_MESSAGE: &str = "拡張機能側の処理が終わりましたが、完了の報告が届きませんでした。結果を確認してから、必要ならもう一度お試しください";
 pub(crate) const EXTENSION_STALLED_MESSAGE: &str =
     "拡張機能からの応答が途絶えたため待機を終了しました。ブラウザ側の状況を確認してください";
 pub(crate) const EXTENSION_LOGIN_MESSAGE: &str =
@@ -422,10 +420,7 @@ impl ExtensionBridge {
     }
 
     pub fn route_rev(&self) -> u64 {
-        self.inner
-            .lock()
-            .map(|guard| guard.route_rev)
-            .unwrap_or(1)
+        self.inner.lock().map(|guard| guard.route_rev).unwrap_or(1)
     }
 
     fn schedule_disconnect_watch(&self, app: AppHandle) {
@@ -576,9 +571,7 @@ impl ExtensionBridge {
                 ..Default::default()
             }));
         }
-        if should_emit_connected
-            && let Some(app) = app
-        {
+        if should_emit_connected && let Some(app) = app {
             let _ = app.emit("extension-bridge-changed", true);
         }
 
@@ -668,9 +661,7 @@ impl ExtensionBridge {
         let route_rev = guard.route_rev;
         drop(guard);
 
-        if need_disconnect_watch
-            && let Some(app) = app
-        {
+        if need_disconnect_watch && let Some(app) = app {
             self.schedule_disconnect_watch(app.clone());
         }
 
@@ -1797,7 +1788,9 @@ mod tests {
         };
         let (assigned, _rx) = bridge.enqueue_command(cmd).unwrap();
         assert_eq!(assigned, "chrome");
-        bridge.claim_walk("lib-9", &assigned, WalkKind::Library).unwrap();
+        bridge
+            .claim_walk("lib-9", &assigned, WalkKind::Library)
+            .unwrap();
 
         // Chrome がコマンドを受け取る
         let chrome_take = bridge.poll(
@@ -1906,7 +1899,9 @@ mod tests {
         );
         assert!(after_reload["commands"].as_array().unwrap().is_empty());
         let ev1 = rx1.recv().unwrap();
-        assert!(matches!(ev1, BridgeEvent::Result(r) if !r.ok && r.error.as_deref() == Some(EXTENSION_RELOADED_MESSAGE)));
+        assert!(
+            matches!(ev1, BridgeEvent::Result(r) if !r.ok && r.error.as_deref() == Some(EXTENSION_RELOADED_MESSAGE))
+        );
 
         // 2) 同じ session_id で active_command_ids に含まれない（最終報告消失）→ 猶予後に待機解除
         let (_, rx2) = bridge
@@ -1946,7 +1941,9 @@ mod tests {
             || true,
         );
         let ev2 = rx2.recv().unwrap();
-        assert!(matches!(ev2, BridgeEvent::Result(r) if !r.ok && r.error.as_deref() == Some(EXTENSION_LOST_REPORT_MESSAGE)));
+        assert!(
+            matches!(ev2, BridgeEvent::Result(r) if !r.ok && r.error.as_deref() == Some(EXTENSION_LOST_REPORT_MESSAGE))
+        );
     }
 
     #[test]
@@ -2046,7 +2043,9 @@ mod tests {
             }
         ));
         let second = rx.recv().unwrap();
-        assert!(matches!(second, BridgeEvent::DownloadPlaced(Ok(p)) if p == "/lib/123456/test.zip"));
+        assert!(
+            matches!(second, BridgeEvent::DownloadPlaced(Ok(p)) if p == "/lib/123456/test.zip")
+        );
     }
 
     #[test]

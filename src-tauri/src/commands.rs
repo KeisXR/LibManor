@@ -3809,7 +3809,8 @@ pub fn move_product_genre(
     avatarIds: Option<Vec<String>>,
 ) -> Result<ClassificationSnapshot, String> {
     let mut connection = db(&state)?;
-    let snapshot = db::move_product_genre_with_avatars(&mut connection, &boothId, &kind, &genre, avatarIds)?;
+    let snapshot =
+        db::move_product_genre_with_avatars(&mut connection, &boothId, &kind, &genre, avatarIds)?;
     state.extension_bridge.notify_library_changed();
     Ok(snapshot)
 }

@@ -611,7 +611,10 @@ impl Batch {
                         | AvScan::NoTargets
                 )
         }) {
-            return Err("パッケージに確認が必要です。アプリの「Unityで開く」で検査結果を確認してください".into());
+            return Err(
+                "パッケージに確認が必要です。アプリの「Unityで開く」で検査結果を確認してください"
+                    .into(),
+            );
         }
         let indices = (0..self.items.len()).collect::<Vec<_>>();
         self.check_selection(&indices, false)?;

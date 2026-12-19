@@ -1278,7 +1278,10 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
             let c = state.db.lock().map_err(|_| "設定を読めません")?;
             let meta = load_meta(&c)?;
             let has_targets = target_rows(&c, &meta)?.iter().any(|r| r.enabled);
-            (db::settings(&c)?.builtin_browser && has_targets, has_targets)
+            (
+                db::settings(&c)?.builtin_browser && has_targets,
+                has_targets,
+            )
         };
         if use_browser {
             let walk = crate::browser::import_library(app.clone()).await?;

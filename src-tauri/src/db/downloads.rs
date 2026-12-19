@@ -678,11 +678,17 @@ pub(crate) fn plan_browser_download_for_account(
     filename: &str,
     explicit_account_id: Option<&str>,
 ) -> Result<BrowserFilePlan, String> {
-    plan_download_for_account(connection, booth_id, variation, filename, explicit_account_id, true)
+    plan_download_for_account(
+        connection,
+        booth_id,
+        variation,
+        filename,
+        explicit_account_id,
+        true,
+    )
 }
 
-pub(crate) const EXTENSION_AMBIGUOUS_ID_MESSAGE: &str =
-    "このファイルの配布情報を拡張機能側で特定できません。拡張機能からライブラリを読み直してから、もう一度お試しください";
+pub(crate) const EXTENSION_AMBIGUOUS_ID_MESSAGE: &str = "このファイルの配布情報を拡張機能側で特定できません。拡張機能からライブラリを読み直してから、もう一度お試しください";
 
 pub(crate) fn plan_extension_download(
     connection: &Connection,
@@ -710,7 +716,9 @@ pub(crate) fn plan_extension_download(
     if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename) {
         return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
     }
-    let downloadable_id = match resolve_extension_download_id(connection, booth_id, &variation, &filename)? {
+    let downloadable_id = match resolve_extension_download_id(
+        connection, booth_id, &variation, &filename,
+    )? {
         ExtensionDownloadId::Resolved(id) => id,
         ExtensionDownloadId::Ambiguous => return Err(EXTENSION_AMBIGUOUS_ID_MESSAGE.into()),
         ExtensionDownloadId::Missing => {
