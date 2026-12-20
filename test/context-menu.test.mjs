@@ -350,3 +350,95 @@ test("extension manifest and background.js register contextMenus without adding 
   assert.ok(sessionWrites.some((w) => w.panelView === "library" && w.panelSearch === "マヌカ"));
   assert.ok(sidePanelOpens.some((o) => o.windowId === 7));
 });
+
+test("context-menu CSS subtracts --titlebar-height from max-height", () => {
+  const css = readFileSync("src/styles.css", "utf8");
+  const start = css.lastIndexOf(".context-menu {");
+  assert.ok(start >= 0);
+  const block = css.slice(start, css.indexOf("}", start));
+  assert.match(block, /max-height:\s*calc\(100vh - var\(--titlebar-height,\s*0px\) - 16px\)/);
+});
+
+test("extension library applySearch finds assets, worlds, and avatar bodies across scopes", async () => {
+  const { window } = parseHTML('<!doctype html><html><body><div id="host"></div></body></html>');
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+  window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  const sandbox = {
+    window,
+    document: window.document,
+    Node: window.Node,
+    Element: window.Element,
+    HTMLElement: window.HTMLElement,
+    ResizeObserver: window.ResizeObserver,
+    IntersectionObserver: window.IntersectionObserver,
+    URL,
+    chrome: { runtime: { getManifest: () => ({ version: "2.0.0" }) } },
+    console,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync("extension/shared.js", "utf8"), sandbox);
+  vm.runInContext(readFileSync("extension/ui.js", "utf8"), sandbox);
+  vm.runInContext(readFileSync("extension/library.js", "utf8"), sandbox);
+
+  const mockSections = {
+    "kind:asset": [{ key: "outfit", label: "衣装", items: [{ boothId: "10001", title: "テスト衣装", shop: "ShopA" }] }],
+    "kind:world": [{ key: "world", label: "ワールド", items: [{ boothId: "20002", title: "テストワールド", shop: "ShopW" }] }],
+    "avatar:manuka": [{ key: "avatar", label: "アバター本体", items: [{ boothId: "30003", title: "マヌカ本体", shop: "ShopM" }] }],
+  };
+  const send = async (msg) => {
+    if (msg.type === "library-avatars") {
+      return {
+        avatars: [{ id: "manuka", displayName: "マヌカ", owned: true, thumbnailId: "30003" }],
+        compatibleAssetIds: ["10001"],
+        assetCount: 1,
+        worldCount: 1,
+      };
+    }
+    if (msg.type === "library-items") {
+      const key = msg.avatar ? `avatar:${msg.avatar}` : `kind:${msg.kind}`;
+      return { sections: mockSections[key] || [] };
+    }
+    if (msg.type === "product-status") {
+      if (msg.ids?.includes("30003")) {
+        return { products: [{ boothId: "30003", registered: true, owned: true, avatars: [{ id: "manuka", name: "マヌカ", viaBaseBody: false }] }] };
+      }
+      return { products: [] };
+    }
+    return {};
+  };
+
+  const lib = sandbox.VrcLibManLibrary.create({
+    send,
+    getToken: async () => "",
+    onThumbFailed: () => {},
+    openItem: () => {},
+    onScope: () => {},
+    getSavedScope: () => "kind:asset",
+    openLibrary: () => {},
+    onFilters: () => {},
+    getRouteDownloads: () => false,
+    getDownloadIntents: () => [],
+  });
+  window.document.getElementById("host").appendChild(lib.node);
+  lib.setReachable(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // ワールド ID で検索すると自動で kind:world に切り替わりヒットする
+  await lib.applySearch("20002");
+  assert.equal(lib.state.scope, "kind:world");
+  assert.ok(lib.node.textContent.includes("テストワールド"));
+
+  // アバター本体 ID で検索すると product-status 経由で avatar:manuka に切り替わりヒットする
+  await lib.applySearch("30003");
+  assert.equal(lib.state.scope, "avatar:manuka");
+  assert.ok(lib.node.textContent.includes("マヌカ本体"));
+
+  // 通常アセット ID で検索すると kind:asset に切り替わりヒットする
+  await lib.applySearch("10001");
+  assert.equal(lib.state.scope, "kind:asset");
+  assert.ok(lib.node.textContent.includes("テスト衣装"));
+});

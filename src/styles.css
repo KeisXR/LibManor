@@ -5239,7 +5239,7 @@ a.chip:hover { color: var(--text); }
   z-index: 70;
   min-width: 188px;
   max-width: min(320px, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
+  max-height: calc(100vh - var(--titlebar-height, 0px) - 16px);
   overflow-y: auto;
   padding: 4px;
   border-radius: var(--radius-control);

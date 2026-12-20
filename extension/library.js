@@ -185,6 +185,7 @@
       filter: "",
       autoFollowed: false,
       suppressAutoFollow: false,
+      pendingSearch: "",
       open: new Map(),
       shown: new Map(),
       follow: true,
@@ -1151,26 +1152,147 @@
       if (state.reachable && state.avatars) loadItems();
     }
 
-    function applySearch(query) {
+    async function fetchScopeSections(scope) {
+      const result = await send(scope.startsWith("avatar:")
+        ? { type: "library-items", avatar: scope.slice("avatar:".length) }
+        : { type: "library-items", kind: scope.slice("kind:".length) });
+      if (result?.error || !Array.isArray(result?.sections)) {
+        return { error: result?.error || "ライブラリを読み込めませんでした", sections: null };
+      }
+      return { error: "", sections: result.sections };
+    }
+
+    async function applySearch(query) {
       const term = String(query || "").trim();
       if (!term) return;
       state.filter = term;
       filterInput.value = term;
       state.autoFollowed = false;
       state.suppressAutoFollow = true;
-      // 狭い範囲で 0 件にならないよう、必要に応じ「すべて」へ切り替えて絞り込む。
-      if (state.scope !== "kind:asset") {
-        state.scope = "kind:asset";
-        state.sections = null;
+      if (!state.reachable || !state.avatars) {
+        state.pendingSearch = term;
         renderRail();
         renderList();
-        if (state.reachable && state.avatars) loadItems();
-      } else {
+        if (typeof filterInput.focus === "function") {
+          try { filterInput.focus(); } catch {}
+        }
+        return;
+      }
+      state.pendingSearch = "";
+
+      const mine = ++generation;
+      const isBoothId = /^\d{4,12}$/.test(term);
+      const previousScope = state.scope;
+      const previousSections = state.sections;
+
+      const commit = (scope, sections, error = "") => {
+        if (mine !== generation) return;
+        state.loading = false;
+        state.scope = scope;
+        state.sections = sections;
+        state.error = error;
+        // 直接 ID 確認で見つかった商品が「所持アバター対応のみ」で隠れるのを防ぐ。
+        if (
+          isBoothId &&
+          state.compatibleOnly &&
+          sections &&
+          filterSections(sections, term, null).length > 0 &&
+          filterSections(sections, term, state.compatibleIds).length === 0
+        ) {
+          state.compatibleOnly = false;
+          compatibleInput.checked = false;
+        }
+        renderRail();
         renderList();
+        if (typeof filterInput.focus === "function") {
+          try { filterInput.focus(); } catch {}
+        }
+      };
+
+      // すでに表示中の範囲に該当商品があれば、そのまま表示を維持する。
+      if (previousSections && filterSections(previousSections, term, null).length > 0) {
+        commit(previousScope, previousSections);
+        return;
       }
-      if (typeof filterInput.focus === "function") {
-        try { filterInput.focus(); } catch {}
+
+      state.loading = true;
+      renderList();
+
+      const tryScope = async (scope) => {
+        const res = await fetchScopeSections(scope);
+        if (mine !== generation) return { cancelled: true, hit: false, res };
+        const hit = Boolean(res.sections && filterSections(res.sections, term, null).length > 0);
+        return { cancelled: false, hit, res };
+      };
+
+      // 1. アセット一覧（すべて）とワールド一覧を順に探す。
+      const assetTry = await tryScope("kind:asset");
+      if (assetTry.cancelled) return;
+      if (assetTry.hit) {
+        commit("kind:asset", assetTry.res.sections);
+        return;
       }
+
+      const worldTry = await tryScope("kind:world");
+      if (worldTry.cancelled) return;
+      if (worldTry.hit) {
+        commit("kind:world", worldTry.res.sections);
+        return;
+      }
+
+      // 2. アバター本体など（kind:asset / kind:world に含まれない商品）をアバター別一覧から探す。
+      if (isBoothId) {
+        const candidateIds = [];
+        const pushCandidate = (id) => {
+          if (id && !candidateIds.includes(id)) candidateIds.push(id);
+        };
+        const statusRes = await send({ type: "product-status", ids: [term] }).catch(() => null);
+        if (mine !== generation) return;
+        const row = Array.isArray(statusRes?.products)
+          ? statusRes.products.find((entry) => String(entry?.boothId || "") === term) || statusRes.products[0]
+          : null;
+        if (Array.isArray(row?.avatars)) {
+          const direct = row.avatars.filter((a) => !a.viaBaseBody);
+          const indirect = row.avatars.filter((a) => a.viaBaseBody);
+          for (const avatar of [...direct, ...indirect]) pushCandidate(avatar?.id);
+        }
+        for (const avatar of state.avatars || []) {
+          if (String(avatar.thumbnailId || "") === term) pushCandidate(avatar.id);
+        }
+        if (previousScope.startsWith("avatar:")) {
+          pushCandidate(previousScope.slice("avatar:".length));
+        }
+
+        for (const avatarId of candidateIds) {
+          const scope = `avatar:${avatarId}`;
+          const avatarTry = await tryScope(scope);
+          if (avatarTry.cancelled) return;
+          if (avatarTry.hit) {
+            // 所持アバターのみ表示中で隠れていたアバターに一致した場合は表示を広げる。
+            if (state.ownedOnly && !visibleAvatars().some((avatar) => avatar.id === avatarId)) {
+              state.ownedOnly = false;
+              ownedInput.checked = false;
+            }
+            commit(scope, avatarTry.res.sections);
+            return;
+          }
+        }
+      } else {
+        const folded = fold(term);
+        const matchingAvatar = (state.avatars || []).find((avatar) => fold(avatar.displayName).includes(folded));
+        if (matchingAvatar) {
+          const scope = `avatar:${matchingAvatar.id}`;
+          const avatarTry = await tryScope(scope);
+          if (avatarTry.cancelled) return;
+          if (avatarTry.hit) {
+            commit(scope, avatarTry.res.sections);
+            return;
+          }
+        }
+      }
+
+      // どの範囲でも見つからない場合は「すべて」の一覧（エラーがあればそれを表示）に落ち着かせる。
+      commit("kind:asset", assetTry.res.sections, assetTry.res.error);
     }
 
     // アバターの並びと、今選んでいる範囲の一覧を読み直す。
@@ -1195,7 +1317,13 @@
       state.error = "";
       state.scope = defaultScope(visibleAvatars(), state.scope || getSavedScope?.());
       renderRail();
-      await loadItems();
+      if (state.pendingSearch) {
+        const queued = state.pendingSearch;
+        state.pendingSearch = "";
+        await applySearch(queued);
+      } else {
+        await loadItems();
+      }
       if (state.reachable && state.selectedProduct) {
         loadProductDetail(state.selectedProduct.boothId, { quiet: true });
       }
