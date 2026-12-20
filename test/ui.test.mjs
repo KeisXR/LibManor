@@ -254,7 +254,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => text().includes("最後の受信:"));
         assert.deepEqual(
           [...document.querySelectorAll("main .import-card h2")].map((h) => h.textContent),
-          ["BOOTH の更新", "PC のファイルを結び付ける"],
+          ["BOOTH からの取得", "PC のファイルを結び付ける"],
         );
         assert.deepEqual(
           [

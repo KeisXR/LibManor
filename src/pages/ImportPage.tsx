@@ -1160,11 +1160,11 @@ export function ImportPage({
           </div>
         )}
 
-        {/* 枠 1：BOOTH の更新（新着取り込み ＋ アセットの更新確認） */}
+        {/* 枠 1：BOOTH からの取得（新着取り込み ＋ アセットの更新確認） */}
         <section className="import-card" aria-labelledby="import-booth">
           <div className="import-card-head">
             <div>
-              <h2 id="import-booth">BOOTH の更新</h2>
+              <h2 id="import-booth">BOOTH からの取得</h2>
               <p className="import-card-sub">
                 {mode !== "extension"
                   ? canIncrementalWalk
