@@ -1,0 +1,667 @@
+diff --git a/package.json b/package.json
+index 6c8f5f4..ed4b225 100644
+--- a/package.json
++++ b/package.json
+@@ -7,6 +7,7 @@
+   "scripts": {
+     "dev": "vite",
+     "build": "tsc && vite build",
++    "build:demo": "tsc && node scripts/build-web-demo.mjs",
+     "build:preview": "node scripts/build-libmanor-preview.mjs",
+     "preview": "vite preview",
+     "tauri": "tauri",
+diff --git a/scripts/build-web-demo.mjs b/scripts/build-web-demo.mjs
+new file mode 100644
+index 0000000..ff28af8
+--- /dev/null
++++ b/scripts/build-web-demo.mjs
+@@ -0,0 +1,54 @@
++// A portable static page. Keep the desktop dist/ and its Vite configuration untouched.
++import { createHash } from "node:crypto";
++import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { build } from "vite";
++import react from "@vitejs/plugin-react";
++
++const svg = path => "data:image/svg+xml;base64," + readFileSync("public/" + path).toString("base64");
++const [{ output }] = await build({
++  configFile: false,
++  publicDir: false,
++  plugins: [
++    react(),
++    {
++      name: "inline-demo-thumbnails",
++      transform(code, id) {
++        if (!id.includes("/src/preview/")) return;
++        return code.replace(/"\/(samples\/[\w-]+\.svg)"/g, (_, path) => JSON.stringify(svg(path)));
++      },
++    },
++  ],
++  define: { __WEB_DEMO__: "true", "process.env.NODE_ENV": '"production"' },
++  build: {
++    write: false,
++    lib: { entry: "src/demo/main.tsx", name: "LibManorDemo", formats: ["iife"] },
++  },
++});
++
++const js = output.find(file => file.type === "chunk");
++const css = output.find(file => file.fileName.endsWith(".css"));
++if (!js || !css || output.length !== 2 || /<\/style/i.test(css.source)) {
++  throw new Error("Web デモを単一の HTML にまとめられませんでした");
++}
++const script = js.code.replaceAll(/<\/script/gi, "<\\/script").replaceAll("\r\n", "\n");
++const hash = createHash("sha256").update(script).digest("base64");
++const html = `<!doctype html>
++<html lang="ja">
++<head>
++  <meta charset="UTF-8">
++  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>LibManor | Web デモ</title>
++  <meta name="description" content="LibManor の操作をブラウザで体験。見本のアバターから衣装や髪を探して、マイセットを編集できます。">
++  <link rel="icon" href="${svg("libmanor.svg")}">
++  <style>${css.source}</style>
++</head>
++<body>
++  <div id="root"></div>
++  <noscript>デモを試すには JavaScript を有効にしてください。</noscript>
++  <script>${script}</script>
++</body>
++</html>`;
++mkdirSync("dist-artifacts/web-demo", { recursive: true });
++writeFileSync("dist-artifacts/web-demo/index.html", html);
++console.log("Web デモを作成しました  dist-artifacts/web-demo/index.html");
+diff --git a/src/api.ts b/src/api.ts
+index 71af498..57f8431 100644
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1,5 +1,6 @@
+ import type { AssetSet, AvatarPortrait, AvatarSetDraft, AvatarSetSelection, SavedAvatarList, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
+ import { invoke } from "@tauri-apps/api/core";
++import { isWebDemo } from "./demo/mode";
+ import { readWithTimeout } from "./ipcRecovery";
+ import { createPanelReporter } from "./panelReporter";
+ import type {
+@@ -139,7 +140,7 @@ export async function appVersion(): Promise<string> {
+ }
+ 
+ export function isTauri(): boolean {
+-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
++  return !isWebDemo && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+ }
+ 
+ const assetUpdateBus = new EventTarget();
+@@ -974,6 +975,11 @@ export async function chooseProjectThumbnail(): Promise<string | null> {
+ }
+ 
+ export async function openExternal(url: string): Promise<void> {
++  // 見本の商品番号で実在する別の商品やログイン画面に誘導しない。
++  if (isWebDemo && !url.startsWith("https://github.com/")) {
++    window.dispatchEvent(new Event("demo-external-link"));
++    return;
++  }
+   if (!isTauri()) {
+     window.open(url, "_blank", "noopener,noreferrer");
+     return;
+diff --git a/src/components/DesktopTitleBar.tsx b/src/components/DesktopTitleBar.tsx
+index a9655c2..669257d 100644
+--- a/src/components/DesktopTitleBar.tsx
++++ b/src/components/DesktopTitleBar.tsx
+@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
+ import { WindowControls } from "./BrowserTitleBar";
+ import { NavIcon } from "./navIcons";
+ 
+-type Frame = "windows" | "macos";
++type Frame = "windows" | "macos" | "web";
+ 
+ declare global {
+   interface Window {
+diff --git a/src/demo/demo.css b/src/demo/demo.css
+new file mode 100644
+index 0000000..0893b4a
+--- /dev/null
++++ b/src/demo/demo.css
+@@ -0,0 +1,49 @@
++#root {
++  display: grid;
++  grid-template-rows: auto minmax(0, 1fr);
++}
++.demo-app { min-width: 0; min-height: 0; }
++.demo-app .rail-preview-chip { display: none; }
++.demo-header, .demo-brand, .demo-actions, .demo-guide footer {
++  display: flex;
++  align-items: center;
++  gap: var(--space-2);
++}
++.demo-header {
++  padding: var(--space-2) var(--space-4);
++  background: var(--surface);
++  border-bottom: 1px solid var(--divider);
++}
++.demo-brand { font-weight: 600; margin-right: auto; white-space: nowrap; }
++.demo-brand span {
++  padding: 2px var(--space-2);
++  border-radius: var(--radius-sm);
++  background: var(--surface-secondary);
++  font-size: 12px;
++}
++.demo-hint { margin-right: auto; font-size: 13px; color: var(--text-secondary); }
++.demo-guide {
++  width: min(480px, 94vw);
++  padding: var(--space-5);
++  border: 1px solid var(--line);
++  border-radius: var(--radius-lg);
++  background: var(--surface);
++  color: var(--text);
++  box-shadow: var(--shadow);
++}
++.demo-guide::backdrop { background: color-mix(in srgb, var(--bg) 78%, transparent); }
++.demo-guide h2 { margin: 0; font-size: 18px; }
++.demo-guide ul { padding-left: 1.4em; line-height: 2; }
++.demo-guide a { text-decoration: underline; text-underline-offset: 3px; }
++.demo-actions { justify-content: space-between; margin-block: var(--space-4); }
++.demo-guide footer { flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); }
++@media (max-width: 900px) {
++  .demo-hint { display: none; }
++}
++@media (max-width: 480px) {
++  .demo-header { padding: var(--space-2); flex-wrap: wrap; }
++  .demo-header > .button { font-size: 12px; padding-inline: var(--space-2); }
++  .demo-brand { font-size: 12px; gap: var(--space-1); }
++  .titlebar-navigation, .titlebar-actions { padding-inline: var(--space-1); }
++  .desktop-titlebar { grid-template-columns: auto minmax(0, 1fr) auto; }
++}
+diff --git a/src/demo/main.tsx b/src/demo/main.tsx
+new file mode 100644
+index 0000000..ca4406b
+--- /dev/null
++++ b/src/demo/main.tsx
+@@ -0,0 +1,73 @@
++import { useEffect, useRef, useState } from "react";
++import { createRoot } from "react-dom/client";
++import "../styles.css";
++import "../libmanorShell.css";
++import "../assetSets.css";
++import "./demo.css";
++import App from "../App";
++import { AppErrorBoundary } from "../components/AppErrorBoundary";
++import { productName, repositoryUrl } from "../desktopProduct";
++import { version } from "../../package.json";
++import { clearViewState } from "../viewState";
++import license from "../../LICENSE?raw";
++import notices from "../../THIRD_PARTY_NOTICES.md?raw";
++
++function resetDemo() {
++  clearViewState();
++  history.replaceState(null, "", "#/");
++  location.reload();
++}
++
++function DemoHeader() {
++  const guide = useRef<HTMLDialogElement>(null);
++  const [external, setExternal] = useState(false);
++  useEffect(() => {
++    function explainLink() {
++      setExternal(true);
++      guide.current?.showModal();
++    }
++    window.addEventListener("demo-external-link", explainLink);
++    return () => window.removeEventListener("demo-external-link", explainLink);
++  }, []);
++
++  return (
++    <header className="demo-header">
++      <a className="demo-brand" href="#/">
++        <img src={document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href} width="24" height="24" alt="" />
++        {productName} <span>Web デモ</span>
++      </a>
++      <span className="demo-hint">見本データで操作を試せます。ライブラリは再読み込みで元に戻ります。</span>
++      <button className="button secondary" type="button" onClick={() => guide.current?.showModal()}>試し方</button>
++      <a className="button" href={repositoryUrl() + "/releases"} target="_blank" rel="noreferrer">デスクトップ版 ↗</a>
++      <dialog className="demo-guide" ref={guide} onClose={() => setExternal(false)} aria-labelledby="demo-title">
++        <h2 id="demo-title">{external ? "デモでは BOOTH を開きません" : "見本のライブラリで試す"}</h2>
++        <p>{productName} v{version} の画面を見本データで試せます。BOOTH へのログイン、ファイルの取得、Unity の起動は行いません。</p>
++        <ul onClick={event => { if (event.target instanceof HTMLAnchorElement) guide.current?.close(); }}>
++          <li><a href="#/avatar/manuka">マヌカ</a>を開いて、対応するワンピースや髪を確認する</li>
++          <li><a href="#/sets">マイセット</a>で「マヌカの春コーデ」に商品を追加する</li>
++          <li><a href="#/purchases/summary">購入履歴</a>でアバター別の金額を見比べる</li>
++        </ul>
++        <p>「最初から試す」を押すと、ライブラリの変更と絞り込みをリセットします。</p>
++        <div className="demo-actions">
++          <button className="button secondary" type="button" onClick={resetDemo}>最初から試す</button>
++          <button className="button" type="button" onClick={() => guide.current?.close()}>閉じる</button>
++        </div>
++        <footer>
++          <a href={repositoryUrl() + "/tree/gh-pages"} target="_blank" rel="noreferrer">デモのソースコード ↗</a>
++          <a download="LICENSE" href={"data:text/plain;charset=utf-8," + encodeURIComponent(license)}>MPL-2.0</a>
++          <a download="THIRD_PARTY_NOTICES.md" href={"data:text/plain;charset=utf-8," + encodeURIComponent(notices)}>第三者のライセンス</a>
++        </footer>
++      </dialog>
++    </header>
++  );
++}
++
++document.documentElement.dataset.product = "libmanor";
++document.documentElement.dataset.frame = "web";
++window.__LIBMANOR_FRAME__ = "web";
++createRoot(document.getElementById("root")!).render(
++  <>
++    <DemoHeader />
++    <div className="demo-app"><AppErrorBoundary><App /></AppErrorBoundary></div>
++  </>,
++);
+diff --git a/src/demo/mode.ts b/src/demo/mode.ts
+new file mode 100644
+index 0000000..1456615
+--- /dev/null
++++ b/src/demo/mode.ts
+@@ -0,0 +1,3 @@
++// Defined only by scripts/build-web-demo.mjs. Desktop and development keep their usual startup.
++declare const __WEB_DEMO__: boolean;
++export const isWebDemo = typeof __WEB_DEMO__ !== "undefined" && __WEB_DEMO__;
+diff --git a/src/desktopProduct.ts b/src/desktopProduct.ts
+index 3e01b4e..3d133e8 100644
+--- a/src/desktopProduct.ts
++++ b/src/desktopProduct.ts
+@@ -1,9 +1,9 @@
+ import { getName } from "@tauri-apps/api/app";
+ import { isTauri } from "./api";
++import { isWebDemo } from "./demo/mode";
+ 
+-// Read the bundled product once, before the application shell mounts. The preview
+-// and older desktop builds keep the legacy product name.
+-export let productName = "VRCLibMan";
++// The public demo has no native product metadata. Keep the development preview unchanged.
++export let productName = isWebDemo ? "LibManor" : "VRCLibMan";
+ export const isLibManor = () => productName === "LibManor" || productName === "LibManor Preview";
+ export const unityProductName = () => (isLibManor() ? "LibManor" : "VRCLibMan");
+ export const repositoryUrl = () => `https://github.com/KeisXR/${isLibManor() ? "LibManor" : "VRCLibMan"}`;
+diff --git a/src/pages/ImportPage.tsx b/src/pages/ImportPage.tsx
+index 10f6d73..7c491da 100644
+--- a/src/pages/ImportPage.tsx
++++ b/src/pages/ImportPage.tsx
+@@ -11,6 +11,7 @@ import {
+   saveLibraryAndScan,
+ } from "../api";
+ import { useShell } from "../App";
++import { isWebDemo } from "../demo/mode";
+ import { activeJob } from "../progress";
+ import type {
+   AssetUpdateStatus,
+@@ -1652,40 +1653,46 @@ export function ImportPage({
+             onToggle={(event) => setJsonOpen(event.currentTarget.open)}
+           >
+             <summary>JSON ファイルから読み込む</summary>
+-            <div
+-              className={over ? "drop over" : "drop"}
+-              onDragOver={(event) => {
+-                event.preventDefault();
+-                setOver(true);
+-              }}
+-              onDragLeave={() => setOver(false)}
+-              onDrop={(event) => {
+-                event.preventDefault();
+-                setOver(false);
+-                if (!busy) void onFile(event.dataTransfer.files[0]);
+-              }}
+-            >
+-              <p>書き出した JSON をここにドロップ</p>
+-              <label className="button secondary">
+-                ファイルを選ぶ
+-                <input
+-                  type="file"
+-                  disabled={busy}
+-                  accept="application/json,.json"
+-                  hidden
+-                  onChange={(event) => void onFile(event.target.files?.[0])}
+-                />
+-              </label>
+-            </div>
+-            <label className="check-row" style={{ marginTop: 12 }}>
+-              <input
+-                type="checkbox"
+-                checked={extractAfter}
+-                disabled={busy}
+-                onChange={(event) => setExtractAfter(event.target.checked)}
+-              />
+-              <span>読み込み後に未分類の商品を分類する</span>
+-            </label>
++            {isWebDemo ? (
++              <p className="meta">Web デモでは見本データを使います。ご自身の JSON はデスクトップ版で読み込めます。</p>
++            ) : (
++              <>
++                <div
++                  className={over ? "drop over" : "drop"}
++                  onDragOver={(event) => {
++                    event.preventDefault();
++                    setOver(true);
++                  }}
++                  onDragLeave={() => setOver(false)}
++                  onDrop={(event) => {
++                    event.preventDefault();
++                    setOver(false);
++                    if (!busy) void onFile(event.dataTransfer.files[0]);
++                  }}
++                >
++                  <p>書き出した JSON をここにドロップ</p>
++                  <label className="button secondary">
++                    ファイルを選ぶ
++                    <input
++                      type="file"
++                      disabled={busy}
++                      accept="application/json,.json"
++                      hidden
++                      onChange={(event) => void onFile(event.target.files?.[0])}
++                    />
++                  </label>
++                </div>
++                <label className="check-row" style={{ marginTop: 12 }}>
++                  <input
++                    type="checkbox"
++                    checked={extractAfter}
++                    disabled={busy}
++                    onChange={(event) => setExtractAfter(event.target.checked)}
++                  />
++                  <span>読み込み後に未分類の商品を分類する</span>
++                </label>
++              </>
++            )}
+             {report && (
+               <div className="section-body">
+                 <strong>直前の JSON インポート結果</strong>
+diff --git a/src/preview/api.ts b/src/preview/api.ts
+index 32ab419..dfe6036 100644
+--- a/src/preview/api.ts
++++ b/src/preview/api.ts
+@@ -7,6 +7,7 @@ import { previewPurchaseDispatch, previewPurchasedIds, previewUnverifiedPurchase
+ import { previewUnityProjectDispatch } from "./unityProjects";
+ import { previewProjectSyncDispatch } from "./projectSync";
+ import { filePresence } from "../media";
++import { isWebDemo } from "../demo/mode";
+ import { FILE_GONE_MESSAGE } from "../downloads";
+ import { isInsideRoot, isUnityPackageName } from "../unityOpen";
+ import { BOOTH_ACCOUNT_COLORS, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
+@@ -180,8 +181,9 @@ const extensionLink: ExtensionLink = {
+   error: "見本では受信しません",
+ };
+ 
++const appId = isWebDemo ? "app.libmanor.desktop" : "app.vrclibman.desktop";
+ const extensionPackage: ExtensionPackage = {
+-  path: "C:\\Users\\example\\AppData\\Local\\app.vrclibman.desktop\\browser-extension",
++  path: `C:\\Users\\example\\AppData\\Local\\${appId}\\browser-extension`,
+   bundledVersion: extensionManifest.version,
+   installedVersion: null,
+   upToDate: false,
+@@ -386,7 +388,7 @@ const store: Store = {
+       categoryLocked: false,
+       genreLocked: false,
+       needsReview: false,
+-      descriptionSnippet: `用途の説明がありません。${"あ".repeat(450)}末尾マーカー`,
++      descriptionSnippet: isWebDemo ? "用途の説明がありません。" : `用途の説明がありません。${"あ".repeat(450)}末尾マーカー`,
+     }),
+     product({
+       boothId: "8800202",
+@@ -526,19 +528,17 @@ const store: Store = {
+   remoteChecked: false,
+ };
+ 
+-const stressPreview =
+-  typeof location !== "undefined" && new URLSearchParams(location.search).has("stress");
++const previewParams = new URLSearchParams(!isWebDemo && typeof location !== "undefined" ? location.search : "");
++const stressPreview = previewParams.has("stress");
+ 
+-if (typeof location !== "undefined" && new URLSearchParams(location.search).get("remote") === "down") {
++if (previewParams.get("remote") === "down") {
+   store.remoteReachable = false;
+ }
+ 
+ type PreviewRemoteProbeOutcome = "ok" | "fail" | "timeout";
+-let previewRemoteProbeOutcome: PreviewRemoteProbeOutcome = "ok";
+-if (typeof location !== "undefined") {
+-  const mode = new URLSearchParams(location.search).get("remoteProbe");
+-  if (mode === "fail" || mode === "timeout") previewRemoteProbeOutcome = mode;
+-}
++const probeMode = previewParams.get("remoteProbe");
++const previewRemoteProbeOutcome: PreviewRemoteProbeOutcome =
++  probeMode === "fail" || probeMode === "timeout" ? probeMode : "ok";
+ 
+ /** テスト用。Rust の一覧と同じく、リモートを確認していない状態に戻す。 */
+ export function resetPreviewRemoteCheck(): void {
+@@ -609,7 +609,7 @@ store.products.push(
+     descriptionSnippet: "抽出では北の見本と出た見本です。",
+   }),
+ );
+-for (let index = 1; index <= 12; index += 1) {
++for (let index = 1; !isWebDemo && index <= 12; index += 1) {
+   const name = `サンプル候補${String(index).padStart(2, "0")}`;
+   store.products.push(
+     product({
+@@ -645,34 +645,28 @@ store.avatars.push(
+   },
+ );
+ 
+-if (typeof location !== "undefined") {
+-  const params = new URLSearchParams(location.search);
+-  if (params.get("browser") === "1") {
+-    store.settings.builtinBrowser = true;
+-    store.settings.routeDownloads = true;
+-    store.setupComplete = true;
+-  }
+-  if (params.get("empty") === "1") {
+-    store.products = [];
+-    store.downloads = [];
+-    store.files = [];
+-    store.links = [];
+-  }
++if (isWebDemo || previewParams.get("browser") === "1") {
++  store.settings.builtinBrowser = true;
++  store.settings.routeDownloads = true;
++  store.setupComplete = true;
++}
++if (previewParams.get("empty") === "1") {
++  store.products = [];
++  store.downloads = [];
++  store.files = [];
++  store.links = [];
+ }
+ 
+-const assetUpdatesCount = typeof location !== "undefined"
+-  ? Number(new URLSearchParams(location.search).get("assetUpdates") ?? "0")
+-  : 0;
++const assetUpdatesCount = Number(previewParams.get("assetUpdates") ?? "0");
+ 
+-const previewAccountQuery =
+-  typeof location !== "undefined" ? (new URLSearchParams(location.search).get("account") ?? "") : "";
++const previewAccountQuery = previewParams.get("account") ?? "";
+ let previewAccountUnknown = previewAccountQuery === "unknown";
+ /** 見本で、最初の1回だけ成功し、その後の確認は失敗させる。 */
+ let previewAccountFailAfter = previewAccountQuery === "keep" ? 1 : Number.POSITIVE_INFINITY;
+ let previewAccountChecks = 0;
+ let previewBoothLoggedIn = previewAccountQuery !== "out" && previewAccountQuery !== "unknown";
+ // The profile stays on the device after the built-in browser is turned off (?session=stored).
+-let previewSessionStored = typeof location !== "undefined" && new URLSearchParams(location.search).get("session") === "stored";
++let previewSessionStored = previewParams.get("session") === "stored";
+ if (previewSessionStored) store.setupComplete = true;
+ 
+ let previewDefaultAccountId = "default";
+@@ -827,6 +821,18 @@ function browseGenre(item: Product, known: readonly string[]): string {
+ }
+ 
+ const manualEditions = new Map<string, import("../types").PurchasedEditions>();
++
++/** 公開用の見本だけを整える。通常の開発用プレビューは初回設定から始める。 */
++if (isWebDemo) {
++  store.settings.windowsAvScanSupported = false;
++  store.settings.sidebarAvatars = ["lime", "manuka"];
++  manualEditions.set("8800101", { mode: "all", avatarIds: [] });
++  const { id } = changeSet({ type: "create", name: "マヌカの春コーデ", avatarIds: ["manuka"] });
++  for (const boothId of ["8800101", "8800102"]) {
++    changeSet({ type: "put", setId: id, entry: { boothId, files: [] } });
++  }
++}
++
+ function previewEdition(item: Product): import("../types").PurchasedEditions {
+  const manual = manualEditions.get(item.boothId);
+  if (manual && manual.mode !== "auto") return manual.mode === "all" ? { mode: "all", avatarIds: linksOf(item.boothId) } : manual;
+@@ -2068,14 +2074,14 @@ async function previewLibraryWalk(incremental = false): Promise<LibraryWalkRepor
+   return report;
+ }
+ 
+-let previewLibraryComplete = !(typeof location !== "undefined" && new URLSearchParams(location.search).get("empty") === "1");
++let previewLibraryComplete = previewParams.get("empty") !== "1";
+ let boothPageIntervalMs = 1000;
+-let importMode: BoothImportMode | null = null;
++let importMode: BoothImportMode | null = isWebDemo ? "browser" : null;
+ const previewIntegration = {
+   paired: true,
+   extensionBridgeConnected: false,
+   expectedExtensionVersion: extensionManifest.version,
+-  extensionVersion: "0.1.10",
++  extensionVersion: isWebDemo ? extensionManifest.version : "0.1.10",
+   extensionLastSeenAt: "2026-10-24T01:00:00Z",
+   extensionImport: { at: "2026-10-24T01:00:00Z", products: 3, inserted: 1, updated: 1, unchanged: 1, skipped: 0 },
+   browserImport: null,
+@@ -2123,7 +2129,7 @@ const previewMcp = {
+     allowUnityImport: false,
+     includeAdult: false,
+   },
+-  command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe",
++  command: isWebDemo ? "C:\\Program Files\\LibManor\\LibManor.exe" : "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe",
+ };
+ const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: extensionManifest.version };
+ 
+@@ -2136,6 +2142,10 @@ const previewAgents: AgentClient[] = [
+   { id: "cherry-studio", label: "Cherry Studio", installed: false, verified: false, automatic: false, config: "manual", skill: "unsupported", configPath: "", manual: "{ \"mcpServers\": {} }", note: "Cherry Studio の設定から追加してください。" },
+ ];
+ 
++if (isWebDemo) {
++  for (const agent of previewAgents) agent.manual = agent.manual.replace(/VRCLibMan/g, "LibManor");
++}
++
+ function previewUnityStatus(): UnityStatus {
+   return {
+     editors: previewUnityEditors.map((editor) => ({ ...editor })),
+@@ -2773,7 +2783,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
+       return { ...previewUnityBridge } as T;
+     case "set_unity_bridge":
+       previewUnityBridge.enabled = Boolean(args.enabled);
+-      previewUnityBridge.folder = previewUnityBridge.enabled ? "C:\\Users\\you\\AppData\\Local\\app.vrclibman.desktop\\unity-package\\app.vrclibman.unity" : "";
++      previewUnityBridge.folder = previewUnityBridge.enabled ? `C:\\Users\\you\\AppData\\Local\\${appId}\\unity-package\\app.vrclibman.unity` : "";
+       return { ...previewUnityBridge } as T;
+     case "set_unity_bridge_auto_thumb":
+       previewUnityBridge.autoThumb = Boolean(args.enabled);
+diff --git a/src/preview/assetSets.ts b/src/preview/assetSets.ts
+index 8a89330..c83c4a1 100644
+--- a/src/preview/assetSets.ts
++++ b/src/preview/assetSets.ts
+@@ -1,4 +1,5 @@
+ // Browser-only fixtures. Desktop persistence and reconciliation live in db/asset_sets.rs.
++import { isWebDemo } from "../demo/mode";
+ import type { AssetSet, AvatarSetDraft, AvatarSetSelection, SetAction, SetDiff, SetEntry, SetFolder, SetMutation } from "../assetSetTypes";
+ 
+ type Folder = SetFolder & { base: SetEntry[] };
+@@ -10,7 +11,7 @@ export const listSets = () => structuredClone([...sets.values()].sort((a,b) => b
+ export const getSet = (key: string): AssetSet => structuredClone(get(key));
+ 
+ /** Opt-in example for the desktop review. No Unity connection or saved startup state. */
+-let showReview = typeof location !== "undefined" && new URLSearchParams(location.search).get("avatarSet") === "1";
++let showReview = !isWebDemo && typeof location !== "undefined" && new URLSearchParams(location.search).get("avatarSet") === "1";
+ const reviewId = "preview-spring";
+ const savedDrafts = new Map<string, AvatarSetDraft>();
+ 
+diff --git a/src/preview/browser.ts b/src/preview/browser.ts
+index b4bb978..2b69e31 100644
+--- a/src/preview/browser.ts
++++ b/src/preview/browser.ts
+@@ -1,3 +1,4 @@
++import { isWebDemo } from "../demo/mode";
+ import type {
+   BrowserAction,
+   BrowserBookmark,
+@@ -52,7 +53,7 @@ let panelArea: { area: BrowserPanelRect | null; visible: boolean } = { area: nul
+ 
+ /** `?browserPanel=0` previews an OS without the docked browser (unsupported platforms). */
+ function panelSupported() {
+-  return !(
++  return isWebDemo || !(
+     typeof location !== "undefined" &&
+     new URLSearchParams(location.search).get("browserPanel") === "0"
+   );
+@@ -125,6 +126,7 @@ const defaults = [
+   { title: "購入ライブラリ", url: HOME },
+ ];
+ let bookmarks: BrowserBookmark[] = (() => {
++  if (isWebDemo) return defaults;
+   try {
+     const saved = localStorage.getItem("vrclibman.preview.bookmarks");
+     if (saved) return JSON.parse(saved) as BrowserBookmark[];
+@@ -134,6 +136,7 @@ let bookmarks: BrowserBookmark[] = (() => {
+   return defaults;
+ })();
+ function persist() {
++  if (isWebDemo) return;
+   try {
+     localStorage.setItem("vrclibman.preview.bookmarks", JSON.stringify(bookmarks));
+   } catch {
+@@ -395,7 +398,7 @@ export function resetPreviewBrowser() {
+   previewCloseBrowser();
+   preferWindow = false;
+ }
+-if (typeof location !== "undefined" && new URLSearchParams(location.search).get("browserToolbar") === "1") {
++if (!isWebDemo && typeof location !== "undefined" && new URLSearchParams(location.search).get("browserToolbar") === "1") {
+   const requested = new URLSearchParams(location.search).get("browserHost");
+   add(HOME, requested && requested.startsWith("window-") ? requested : undefined);
+   const host = focusedHost();
+diff --git a/test/web-demo.test.mjs b/test/web-demo.test.mjs
+new file mode 100644
+index 0000000..dd17139
+--- /dev/null
++++ b/test/web-demo.test.mjs
+@@ -0,0 +1,48 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { createServer } from "vite";
++
++async function loadApi(t, demo) {
++  const server = await createServer({
++    define: demo ? { __WEB_DEMO__: "true" } : {},
++    server: { middlewareMode: true, hmr: false },
++    appType: "custom",
++  });
++  t.after(() => server.close());
++  return { ...await server.ssrLoadModule("/src/api.ts"), ...await server.ssrLoadModule("/src/desktopProduct.ts") };
++}
++
++test("Web demo opens with a usable outfit and hair set and keeps BOOTH links local", async t => {
++  const { api, isTauri, openBoothLink, productName, repositoryUrl } = await loadApi(t, true);
++  assert.equal(productName, "LibManor");
++  assert.equal(repositoryUrl(), "https://github.com/KeisXR/LibManor");
++  const window = new EventTarget();
++  window.__TAURI_INTERNALS__ = {};
++  globalThis.window = window;
++  globalThis.location = new URL("https://example.test/demo/?empty=1");
++  t.after(() => {
++    delete globalThis.window;
++    delete globalThis.location;
++  });
++  assert.equal(isTauri(), false);
++  assert.equal((await api.setupStatus()).complete, true);
++  const [set] = await api.assetSets();
++  const avatar = await api.avatar(set.avatarIds[0]);
++  assert.equal(avatar.owned, true);
++  const compatible = avatar.sections.flatMap(section => section.items);
++  const items = set.entries.map(entry => compatible.find(item => item.boothId === entry.boothId));
++  assert.deepEqual(items.map(item => item.category), ["outfit", "hair"]);
++  let explained = false;
++  window.addEventListener("demo-external-link", () => { explained = true; });
++  await openBoothLink(items[0].url);
++  assert.equal(explained, true);
++  await api.changeAssetSet({ type: "remove", setId: set.id, boothId: items[0].boothId });
++  assert.equal((await api.assetSets())[0].entries.length, 1);
++});
++
++test("the ordinary development preview still starts at setup without demo sets", async t => {
++  const { api, productName } = await loadApi(t, false);
++  assert.equal(productName, "VRCLibMan");
++  assert.equal((await api.setupStatus()).complete, false);
++  assert.deepEqual(await api.assetSets(), []);
++});
