@@ -1966,8 +1966,13 @@ process.stdout.write(JSON.stringify({ products, lastPage }));
 
     #[test]
     fn library_walk_uses_1000ms_or_750ms_and_normalizes_legacy_delays() {
-        for (configured, expected_ms) in [(1000, 1000), (750, 750), (500, 1000), (250, 1000), (0, 1000)]
-        {
+        for (configured, expected_ms) in [
+            (1000, 1000),
+            (750, 750),
+            (500, 1000),
+            (250, 1000),
+            (0, 1000),
+        ] {
             let cancel = AtomicBool::new(false);
             let mut sleeps = Vec::new();
             let collected = drive_library_walk_with_delay(

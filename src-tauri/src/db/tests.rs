@@ -5055,15 +5055,24 @@ fn booth_interval_migrates_legacy_values_on_reopen_and_preserves_750ms() {
             match legacy {
                 Some(value) => set_setting(&db, "booth_page_interval_ms", value).unwrap(),
                 None => {
-                    db.execute("DELETE FROM settings WHERE key = 'booth_page_interval_ms'", [])
-                        .unwrap();
+                    db.execute(
+                        "DELETE FROM settings WHERE key = 'booth_page_interval_ms'",
+                        [],
+                    )
+                    .unwrap();
                 }
             }
         }
         let reopened = open(&path).unwrap();
-        assert_eq!(booth_page_interval_ms(&reopened).unwrap(), 1000, "{legacy:?}");
         assert_eq!(
-            setting(&reopened, "booth_page_interval_ms").unwrap().as_deref(),
+            booth_page_interval_ms(&reopened).unwrap(),
+            1000,
+            "{legacy:?}"
+        );
+        assert_eq!(
+            setting(&reopened, "booth_page_interval_ms")
+                .unwrap()
+                .as_deref(),
             Some("1000"),
             "{legacy:?}"
         );
@@ -5076,7 +5085,9 @@ fn booth_interval_migrates_legacy_values_on_reopen_and_preserves_750ms() {
     let reopened = open(&path).unwrap();
     assert_eq!(booth_page_interval_ms(&reopened).unwrap(), 750);
     assert_eq!(
-        setting(&reopened, "booth_page_interval_ms").unwrap().as_deref(),
+        setting(&reopened, "booth_page_interval_ms")
+            .unwrap()
+            .as_deref(),
         Some("750")
     );
 }
