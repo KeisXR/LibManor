@@ -3,7 +3,6 @@ import { api } from "../api";
 import { useShell } from "../App";
 import { errorText } from "../ui";
 import { SettingRow } from "./SettingRow";
-import { confirmAction } from "../confirm";
 
 /** Settings for the built-in browser's library walk: access interval and diagnostics. */
 export function BuiltinBrowserAccessSettings() {
@@ -43,14 +42,11 @@ export function BuiltinBrowserAccessSettings() {
 
   async function changeInterval(value: number) {
     if (!intervalReady || value === intervalMs) return;
-    if (value === 250 && intervalMs !== 250 &&
-        !await confirmAction("0.25秒間隔はBOOTHのアクセス制限やアカウントへの影響が発生し得る高リスク設定です。規約上の安全性は保証されません。変更しますか？")) {
-      return;
-    }
     try {
       await api.setBoothPageInterval(value);
       setIntervalMs(value);
-      notify(`内蔵ブラウザのアクセス間隔を ${value / 1000} 秒に変更しました`);
+      const label = value === 750 ? "高速" : "通常";
+      notify(`BOOTH へのアクセス速度を「${label}」に変更しました`);
     } catch (err) {
       fail(errorText(err));
     }
@@ -60,24 +56,23 @@ export function BuiltinBrowserAccessSettings() {
     <>
       <SettingRow
         id="settings-booth-interval"
-        label="BOOTHへのアクセス間隔"
-        help="ライブラリの取り込み・購入履歴の読み込み間隔です。短い間隔はアクセス制限やアカウントへの影響の可能性があります。"
+        label="BOOTH へのアクセス速度"
+        help="高速にすると、BOOTHへのアクセス頻度が増加します。"
       >
         <select
-          aria-label="BOOTHへのアクセス間隔（ライブラリの取り込み・購入履歴）"
+          aria-label="BOOTH へのアクセス速度（ライブラリの取り込み・購入履歴）"
           value={intervalMs}
           disabled={!intervalReady}
           onChange={(event) => void changeInterval(Number(event.target.value))}
         >
-          <option value={1000}>1.0秒（推奨）</option>
-          <option value={500}>0.5秒（やや速い）</option>
-          <option value={250}>0.25秒（高リスク）</option>
+          <option value={1000}>通常（推奨）</option>
+          <option value={750}>高速</option>
         </select>
       </SettingRow>
       <details className="settings-details" id="settings-booth-interval-about">
         <summary>読み込みの仕組みについて</summary>
         <p>高速設定でもアクセス制限を回避するものではありません。ログインと年齢確認は開いたブラウザで行います。</p>
-        <p>インポート画面からの取り込みは商品情報だけを読み込み、ファイルはダウンロードしません。公開の商品情報は1件ずつ3秒以上あけて確認します。年齢制限の商品は確認しません。</p>
+        <p>インポート画面からの取り込みは商品情報だけを読み込み、ファイルはダウンロードしません。公開の商品情報は1件ずつ十分な間隔をあけて確認します。年齢制限の商品は確認しません。</p>
       </details>
       <details className="settings-details" id="settings-browser-troubleshooting" onToggle={(event) => { if (event.currentTarget.open) void refreshLog(); }}>
         <summary>内蔵ブラウザのトラブルシューティング</summary>

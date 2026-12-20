@@ -2568,7 +2568,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return boothPageIntervalMs as T;
     case "set_booth_page_interval": {
       const next = Number(args.intervalMs);
-      if (![1000, 500, 250].includes(next)) throw new Error("BOOTH のアクセス間隔が不正です");
+      if (![1000, 750].includes(next)) throw new Error("BOOTH へのアクセス速度が不正です");
       boothPageIntervalMs = next;
       return undefined as T;
     }

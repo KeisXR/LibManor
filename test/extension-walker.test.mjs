@@ -17,7 +17,7 @@ const FREE = "https://accounts.booth.pm/library/free_downloads";
 const product = (boothId, description = "説明".repeat(150)) => ({ boothId, title: `架空の服 ${boothId}`, url: `https://booth.pm/ja/items/${boothId}`, shop: "架空の工房", descriptionSnippet: description });
 
 // BOOTH の応答の見本。pages[url] = { products, lastPage, status, landed, retryAfter }
-function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = Infinity, extractOverrides = {} } = {}) {
+function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = Infinity, extractOverrides = {}, intervalMs = 1000 } = {}) {
   const requests = [];
   const appCalls = [];
   const progress = [];
@@ -56,7 +56,7 @@ function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = 
     purchases,
     policy,
     shared,
-    intervalMs: 1000,
+    intervalMs,
     sleep: async (ms) => { sleeps.push(ms); clock += ms; },
     now: () => clock,
     isCancelled: () => reads >= cancelAfter,
@@ -733,4 +733,39 @@ test("review #1: sharedBoothGate serializes concurrent walkers and propagates 42
   assert.match(r1.error, /アクセス制限/);
   assert.match(r2.error, /アクセス制限/, "second walker respects the shared 429/503 stop without bypassing");
   assert.equal(hits, 2, "w2 does not fire another BOOTH request while stopped");
+});
+
+test("walker enforces 1000ms (normal) and 750ms (fast), normalizing legacy 500ms/250ms to 1000ms", async () => {
+  for (const [configured, expected] of [[1000, 1000], [750, 750], [500, 1000], [250, 1000], ["invalid", 1000]]) {
+    const h = harness({
+      intervalMs: configured,
+      pages: {
+        [`${LIBRARY}?page=1`]: { products: [product("9101")], lastPage: 2 },
+        [`${LIBRARY}?page=2`]: { products: [product("9102")] },
+        [`${GIFTS}?page=1`]: { products: [] },
+        [`${FREE}?page=1`]: { products: [] },
+      },
+    });
+    const walked = await h.walker.walkLibrary();
+    assert.equal(walked.complete, true);
+    assert.deepEqual(h.sleeps, [expected, expected, expected], `library walk interval for ${configured}`);
+
+    const hp = harness({
+      intervalMs: configured,
+      orders: {
+        [shared.ORDERS_URL]: { orders: [{ orderId: "100001", state: "confirmed" }], lastPage: 2 },
+        [`${shared.ORDERS_URL}?page=2`]: { orders: [], lastPage: 2 },
+        [`${shared.ORDERS_URL}/100001`]: { orderId: "100001", state: "confirmed", items: [] },
+      },
+      app: {
+        "/purchases/list": { added: 1, removed: 0, news: true },
+        "/purchases/pending": { ids: ["100001"] },
+        "/purchases/detail": { removed: false },
+        "/purchases/finish": { ok: true },
+      },
+    });
+    const purchased = await hp.walker.walkPurchases();
+    assert.equal(purchased.details, 1);
+    assert.deepEqual(hp.sleeps, [expected, expected], `purchase walk interval for ${configured}`);
+  }
 });

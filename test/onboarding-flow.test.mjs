@@ -76,3 +76,17 @@ test("links into settings go to their section, not the top of the page", () => {
     assert.doesNotMatch(source, /hash = "#\/settings"/, `${file} uses openSettingsSection`);
   }
 });
+
+test("purchase guide stays concise, avoids concrete seconds, and matches the active import mode", () => {
+  const source = readFileSync("src/pages/PurchasesPage.tsx", "utf8");
+  const start = source.indexOf("function PurchaseGuide(");
+  const end = source.indexOf("function LabelPicker(", start);
+  const guide = source.slice(start, end);
+  assert.match(guide, /購入履歴の読み込みは任意です。.*読み込まなくても、ほかの機能は使えます。/);
+  assert.match(guide, /購入履歴と、未取得の注文詳細を順番に読み込み/);
+  assert.match(guide, /途中で中止しても、次回は続きから再開できます。/);
+  assert.match(guide, /注文番号・日時・金額・商品名・ショップ名・ギフトかどうかを端末内に保存します。支払方法・住所・ギフト用URLは保存しません。/);
+  assert.match(guide, /内蔵ブラウザ/);
+  assert.match(guide, /拡張機能/);
+  assert.doesNotMatch(guide, /\d+(?:\.\d+)?\s*(?:秒|ms)/, "purchase guide omits concrete seconds");
+});

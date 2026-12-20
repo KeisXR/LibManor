@@ -337,7 +337,7 @@ export function SetupWizard({
         </>}
         {step === "extension" && (
           <>
-            <p>購入リストの読み込みには、アプリの内蔵ブラウザや普段の Chrome / Edge を使えます。</p>
+            <p>購入リストの読み込みには、普段の Chrome / Edge を使う拡張機能（推奨）のほか、アプリの内蔵ブラウザ（代替手段）も選べます。拡張機能ではアプリ本体に BOOTH のログイン状態を保存しません。</p>
             <BoothImportSettings
               requireChoice
               onChange={() => {

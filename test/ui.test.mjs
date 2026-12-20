@@ -118,15 +118,16 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => !button("読み込み方を選ぶ", setup()).disabled);
         assert.match(setup().textContent, /まだ選んでいません/);
         assert.ok(button("次へ", setup()).disabled, "next waits for a choice");
-        // 選ぶ画面は ✓ / × の表で比べる。どの列も選んでいない状態から始め、選ぶまで次へ進めない。
+        // 選ぶ画面は ✓ / × の表で比べる。初回は「拡張機能（推奨）」を先頭かつ初期選択にして開き、確定は利用者が行う。
         await click(button("読み込み方を選ぶ", setup()));
         await wait(() => wizard());
-        assert.ok(
-          [...wizard().querySelectorAll('input[type="radio"]')].every((input) => !input.checked),
-          "no method is preselected",
+        assert.deepEqual(
+          [...wizard().querySelectorAll(".import-compare-choice strong")].map((el) => el.textContent),
+          ["拡張機能（推奨）", "内蔵ブラウザ（代替手段）", "両方（上級者向け）"],
         );
-        assert.ok(button("次へ", wizard()).disabled, "the wizard waits for a choice");
-        assert.equal(wizard().querySelector(".badge.recommend"), null, "no import method is recommended");
+        assert.equal(radio("拡張機能", wizard()).checked, true, "extension is preselected on initial setup");
+        assert.equal(button("次へ", wizard()).disabled, false, "user can proceed to confirm the preselected extension");
+        assert.match(setup().textContent, /アプリ本体に BOOTH のログイン状態を保存しません/);
         assert.match(wizard().textContent, /保存時に確認が出る場合あり/);
         assert.ok(wizard().querySelector(".import-mark.yes") && wizard().querySelector(".import-mark.no"), "the table shows what each method can and cannot do");
         assert.equal(wizard().querySelector(".import-mark.no").getAttribute("aria-label"), "できない", "the marks are announced, not only drawn");
@@ -159,7 +160,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.ok((await api.settings()).builtinBrowser);
         assert.equal(document.querySelector('.setup-screen a[href="#/import"]'), null, "no duplicate import link next to 次へ in setup");
         assert.match(setup().textContent, /セットアップが終わるとインポート画面が開き/);
-        assert.equal(setup().querySelector(".import-current strong").textContent, "内蔵ブラウザ");
+        assert.equal(setup().querySelector(".import-current strong").textContent, "内蔵ブラウザ（代替手段）");
         // 今の読み込み方は選び直しても次へ進めない。内蔵ブラウザが有効なら、両方へは確認なしで拡張の手順だけを出す。
         await click(button("変更", setup()));
         await wait(() => wizard());
@@ -1326,9 +1327,28 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.ok(!document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
         assert.ok(!document.querySelector('.rail a[href="#/browser"]'));
         await route("#/settings");
-        await wait(() => document.querySelector("main").textContent.includes("3秒以上あけて確認します"));
+        await wait(() => document.querySelector("main").textContent.includes("十分な間隔をあけて確認します"));
         assert.ok(document.querySelector("main").textContent.includes("年齢制限の商品は確認しません"));
-        assert.ok(document.querySelector("main").textContent.includes("BOOTHへのアクセス間隔"));
+        assert.ok(document.querySelector("main").textContent.includes("BOOTH へのアクセス速度"));
+        const speedRow = document.querySelector("#settings-booth-interval");
+        assert.ok(speedRow);
+        assert.match(speedRow.textContent, /高速にすると、BOOTHへのアクセス頻度が増加します。/);
+        assert.doesNotMatch(speedRow.textContent, /\d+(?:\.\d+)?\s*(?:秒|ms)/);
+        assert.deepEqual(
+          [...speedRow.querySelectorAll("option")].map((opt) => ({ value: opt.value, text: opt.textContent })),
+          [
+            { value: "1000", text: "通常（推奨）" },
+            { value: "750", text: "高速" },
+          ],
+        );
+        // 設定画面の「変更」ウィザードは先頭に「拡張機能（推奨）」を出し、既存の「内蔵ブラウザ（代替手段）」選択を維持する。
+        await click(button("変更", document.querySelector("#settings-booth")));
+        await wait(() => document.querySelector(".import-wizard"));
+        const wizardHeaders = [...document.querySelectorAll(".import-compare-choice strong")].map((el) => el.textContent);
+        assert.deepEqual(wizardHeaders, ["拡張機能（推奨）", "内蔵ブラウザ（代替手段）", "両方（上級者向け）"]);
+        assert.equal(document.querySelector('.import-compare-choice input[value="browser"]').checked, true);
+        await click(button("キャンセル", document.querySelector(".import-wizard")));
+        await wait(() => !document.querySelector(".import-wizard"));
         await route("#/browser");
         await wait(() => button("新しい商品を取り込む", document.querySelector("main")));
         await route("#/import");

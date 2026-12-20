@@ -135,7 +135,11 @@ async function load() {
   // 接続鍵を受け取ったあとはコードを持たない。入力し直すと、そのコードで接続し直す。
   tokenInput.value = stored.pairingToken ? shared.displayToken(stored.pairingToken) : "";
   tokenInput.placeholder = stored.extensionKey ? "接続済み" : "XXXX-XXXX";
-  intervalInput.value = String(policy.normalizeIntervalMs(stored.boothIntervalMs));
+  const normalizedInterval = policy.normalizeIntervalMs(stored.boothIntervalMs);
+  intervalInput.value = String(normalizedInterval);
+  if (stored.boothIntervalMs !== normalizedInterval) {
+    chrome.storage.local.set({ boothIntervalMs: normalizedInterval }).catch(() => {});
+  }
   $("#auto-purchase").checked = stored.autoPurchase !== false;
   $("#route-downloads").checked = stored.routeDownloads === true;
   $("#show-badges").checked = stored.showBadges !== false;
@@ -165,16 +169,10 @@ tokenInput.addEventListener("keydown", (event) => {
 intervalInput.addEventListener("change", async (event) => {
   const source = event.currentTarget;
   const next = policy.normalizeIntervalMs(intervalInput.value);
-  const stored = await chrome.storage.local.get({ boothIntervalMs: policy.DEFAULT_INTERVAL_MS });
-  const old = policy.normalizeIntervalMs(stored.boothIntervalMs);
-  if (next === 250 && old !== 250 &&
-      !window.confirm("0.25秒間隔はBOOTHへのアクセス制限やアカウントへの影響が起きる可能性のある高リスク設定です。規約上の安全性は保証されません。この設定を使用しますか？")) {
-    intervalInput.value = String(old);
-    return;
-  }
   await chrome.storage.local.set({ boothIntervalMs: next });
   intervalInput.value = String(next);
-  say(`BOOTH へのアクセス間隔を ${next / 1000} 秒にしました`, "good", source);
+  const label = next === policy.FAST_INTERVAL_MS ? "高速" : "通常";
+  say(`BOOTH へのアクセス速度を「${label}」にしました`, "good", source);
 });
 
 $("#auto-purchase").addEventListener("change", async (event) => {

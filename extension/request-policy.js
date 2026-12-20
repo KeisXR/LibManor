@@ -4,7 +4,8 @@
   root.VrcLibManRequestPolicy = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const DEFAULT_INTERVAL_MS = 1000;
-  const ALLOWED_INTERVALS_MS = [1000, 500, 250];
+  const FAST_INTERVAL_MS = 750;
+  const ALLOWED_INTERVALS_MS = [DEFAULT_INTERVAL_MS, FAST_INTERVAL_MS];
 
   function normalizeIntervalMs(value) {
     const number = Number(value);
@@ -59,7 +60,7 @@
   }
 
   return {
-    DEFAULT_INTERVAL_MS, ALLOWED_INTERVALS_MS, normalizeIntervalMs,
+    DEFAULT_INTERVAL_MS, FAST_INTERVAL_MS, ALLOWED_INTERVALS_MS, normalizeIntervalMs,
     DEFAULT_RETRY_MS, MAX_RETRY_MS,
     retryAfterMs, createPacer, isThrottled, canUseJsonFallback,
   };

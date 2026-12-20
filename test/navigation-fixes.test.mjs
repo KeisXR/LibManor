@@ -52,12 +52,17 @@ test("settings use the words people look for, and the old names still find them"
   for (const old of ["更新設定", "バージョン情報", "アプリ情報とデータ", "ヒーロー"]) assert.match(index, new RegExp(`"${old}"`), `old name kept as a keyword: ${old}`);
 });
 
-test("the built-in browser comes first and is confirmed in the app, not with an OS dialog", async () => {
+test("the extension comes first as recommended and is confirmed in the app, not with an OS dialog", async () => {
   await withModules(["/src/importMethods.ts"], ({ BUILTIN_BROWSER_CONFIRM, IMPORT_METHODS, IMPORT_COMPARISON, switchNotes }) => {
     assert.deepEqual(BUILTIN_BROWSER_CONFIRM.map((group) => group.title), ["保存するもの", "使う場面", "しないこと", "注意"]);
-    assert.deepEqual(IMPORT_METHODS.map((method) => method.mode), ["browser", "extension", "both"], "keep the comparison column order");
+    assert.deepEqual(IMPORT_METHODS.map((method) => method.mode), ["extension", "browser", "both"], "keep the comparison column order with extension first");
+    assert.deepEqual(
+      IMPORT_METHODS.map((method) => method.name),
+      ["拡張機能（推奨）", "内蔵ブラウザ（代替手段）", "両方（上級者向け）"],
+    );
+    assert.match(IMPORT_METHODS[0].summary, /アプリ本体に BOOTH のログイン状態を保存しません/);
     for (const row of IMPORT_COMPARISON.flatMap((group) => group.rows)) {
-      for (const mode of ["browser", "extension", "both"]) assert.equal(typeof row[mode].can, "boolean", row.label);
+      for (const mode of ["extension", "browser", "both"]) assert.equal(typeof row[mode].can, "boolean", row.label);
     }
     const titles = (from, to) => switchNotes(from, to).map((group) => group.title);
     // 内蔵ブラウザを使い始めるときだけ確認を出す。初回セットアップ（null）も、保存値の拡張機能からと同じ。
@@ -72,7 +77,7 @@ test("the built-in browser comes first and is confirmed in the app, not with an 
     assert.deepEqual(titles("both", "browser"), ["拡張機能について"]);
   });
   const source = readFileSync("src/components/ImportMethodWizard.tsx", "utf8");
-  assert.doesNotMatch(source, /おすすめ|推奨/);
+  assert.match(source, /useState<BoothImportMode>\(current \?\? "extension"\)/, "initial setup selects extension by default");
   assert.doesNotMatch(source, /window\.confirm/);
 });
 

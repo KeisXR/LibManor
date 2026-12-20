@@ -15,7 +15,7 @@ import { errorText } from "../ui";
 /**
  * 読み込み方を選ぶ画面。1 段目で ✓ / × の表を見比べて列の見出しで選び、2 段目でその切り替えで
  * 起きることを確かめてから保存する（`onConfirm`）。保存するのは最後のボタンだけで、キャンセルと Esc は何も変えない。
- * `current` が null なら、まだ選んでいない（初回セットアップ）。どの列も選ばない状態から始める。
+ * `current` が null なら、まだ選んでいない（初回セットアップ）。「拡張機能（推奨）」を初期選択にして開き、確定は利用者が行う。
  */
 export function ImportMethodWizard({
   current,
@@ -30,7 +30,7 @@ export function ImportMethodWizard({
   const titleId = useId();
   const box = useRef<HTMLElement>(null);
   const compareScrollRef = useRef<HTMLDivElement>(null);
-  const [picked, setPicked] = useState<BoothImportMode | null>(current);
+  const [picked, setPicked] = useState<BoothImportMode>(current ?? "extension");
   const [step, setStep] = useState<1 | 2>(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -79,11 +79,11 @@ export function ImportMethodWizard({
     return () => document.removeEventListener("keydown", onKey);
   }, [busy, onCancel]);
 
-  const method = picked ? importMethod(picked) : null;
-  const unchanged = picked !== null && picked === current;
+  const method = importMethod(picked);
+  const unchanged = picked === current;
 
   async function confirm() {
-    if (!picked || busy) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -104,7 +104,7 @@ export function ImportMethodWizard({
         aria-labelledby={titleId}
         tabIndex={-1}
       >
-        {step === 1 || !method ? (
+        {step === 1 ? (
           <>
             <p className="meta import-wizard-step">1 / 2 · 比べて選ぶ</p>
             <h2 id={titleId}>読み込み方を選ぶ</h2>
@@ -172,17 +172,11 @@ export function ImportMethodWizard({
             {/* 選んだものの説明は、表が長くても見えるよう、下端に残る操作の行に入れる。 */}
             <div className="import-wizard-actions">
               <p className="import-wizard-summary" role="status">
-                {method ? (
-                  <>
-                    <strong>{method.name}</strong>：{method.summary}
-                    {unchanged && "（今の読み込み方です）"}
-                  </>
-                ) : (
-                  "表の上の名前を選ぶと、次へ進めます。"
-                )}
+                <strong>{method.name}</strong>：{method.summary}
+                {unchanged && "（今の読み込み方です）"}
               </p>
               <div className="row-actions">
-                <button className="button primary" type="button" disabled={!picked || unchanged} onClick={() => setStep(2)}>
+                <button className="button primary" type="button" disabled={unchanged} onClick={() => setStep(2)}>
                   次へ
                 </button>
                 <button className="button secondary" type="button" onClick={onCancel}>

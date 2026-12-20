@@ -944,3 +944,21 @@ test('review #5 (2026-12-18 ex 3): normal link where onDeterminingFilename fires
   assert.equal(showRes.ok,true);
   assert.deepEqual(shown,[42]);
 });
+
+test('onInstalled migrates legacy 500ms/250ms/unknown boothIntervalMs to 1000ms and preserves 750ms',async()=>{
+  for (const legacy of [500, 250, 'invalid', undefined]) {
+    const initial = legacy === undefined ? {} : { boothIntervalMs: legacy };
+    const w = worker(initial);
+    w.chrome.runtime.onInstalled.listeners[0]({ reason: 'update' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(w.data.boothIntervalMs, 1000, `legacy ${legacy} should migrate to 1000`);
+  }
+  const wFast = worker({ boothIntervalMs: 750 });
+  wFast.chrome.runtime.onInstalled.listeners[0]({ reason: 'update' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(wFast.data.boothIntervalMs, 750, '750ms must stay preserved across updates');
+  // Starting a job passes the normalized interval (750 or 1000) to offscreen.
+  await wFast.message({ type: 'job-start', kind: 'library' });
+  const walkMsg = wFast.offscreenMessages.find((m) => m.type === 'walk');
+  assert.equal(walkMsg?.job?.intervalMs, 750);
+});

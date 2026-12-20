@@ -720,7 +720,7 @@ pub fn get_booth_page_interval(state: State<'_, AppState>) -> Result<u64, String
 #[tauri::command]
 pub fn set_booth_page_interval(state: State<'_, AppState>, interval_ms: u64) -> Result<(), String> {
     if crate::browser::library_walk_running() {
-        return Err("インポート中はアクセス間隔を変更できません".into());
+        return Err("インポート中はアクセス速度を変更できません".into());
     }
     let connection = db(&state)?;
     db::set_booth_page_interval_ms(&connection, interval_ms)
