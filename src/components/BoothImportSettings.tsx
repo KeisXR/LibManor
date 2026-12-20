@@ -370,7 +370,7 @@ export function BoothImportSettings({
           <p>
             {requireChoice
               ? "セットアップが終わるとインポート画面が開き、そのまま BOOTH にログインして商品を取り込めます。"
-              : "インポート画面の「BOOTH の更新」から BOOTH を開き、ログインして商品を取り込めます。"}
+              : "インポート画面の「BOOTH からの取得」から BOOTH を開き、ログインして商品を取り込めます。"}
           </p>
           {!requireChoice && (
             <a
