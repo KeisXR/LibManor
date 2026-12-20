@@ -7,7 +7,9 @@ import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { SetDialogFrame } from "../components/SetDialogFrame";
 import { toolRelation } from "../components/AvatarSetReview";
 import { useUnityOpen } from "../components/UnityOpenDialog";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { jumpToAppLocation } from "../appSearchJump";
+import { copyToClipboard } from "../clipboard";
 import { confirmAction } from "../confirm";
 import { productName, unityProductName } from "../desktopProduct";
 import { popoverOpensUp } from "../popoverPlacement";
@@ -238,6 +240,145 @@ function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
   }
 }
 
+async function chooseSetCover(
+  controller: SetController,
+  set: AssetSet,
+  onError: (message: string | null) => void,
+): Promise<void> {
+  let path: string | null;
+  try {
+    path = await chooseCoverImagePath();
+  } catch {
+    onError("表紙画像の選択はデスクトップアプリで使えます");
+    return;
+  }
+  if (!path) return;
+  await controller.dispatch({ type: "cover", setId: set.id, path });
+}
+
+async function resetSetCover(controller: SetController, set: AssetSet): Promise<void> {
+  await controller.dispatch({ type: "cover", setId: set.id, path: null });
+}
+
+async function duplicateSet(controller: SetController, set: AssetSet): Promise<void> {
+  const createdId = await controller.dispatch({ type: "duplicate", setId: set.id });
+  if (createdId) {
+    window.location.hash = setHref(createdId);
+  }
+}
+
+async function deleteSetWithConfirm(
+  controller: SetController,
+  set: AssetSet,
+  onDeleted?: () => void,
+): Promise<void> {
+  const ok = await confirmAction(
+    `セット「${set.name}」を削除しますか？\nセットに入っている商品やファイルはライブラリに残ります。`,
+  );
+  if (!ok) return;
+  const deletedId = await controller.dispatch({ type: "delete", setId: set.id });
+  if (deletedId && onDeleted) onDeleted();
+}
+
+function buildSetContextMenuEntries(
+  set: AssetSet,
+  controller: SetController,
+  onError: (message: string | null) => void,
+  onDeleted?: () => void,
+): ContextMenuEntry[] {
+  const totalUnique = uniqueItemCount(set);
+  const run = (work: () => Promise<void>) => {
+    onError(null);
+    void work().catch((err) => onError(errorText(err)));
+  };
+  return [
+    {
+      label: "開く",
+      restoreFocus: false,
+      onSelect: () => {
+        window.location.hash = setHref(set.id);
+      },
+    },
+    {
+      label: "商品を追加",
+      restoreFocus: false,
+      onSelect: () => startAddingForSet(controller, set),
+    },
+    totalUnique > 0 && controller.openUnityImport
+      ? {
+          label: "Unity に渡す",
+          restoreFocus: false,
+          onSelect: () => controller.openUnityImport?.(set),
+        }
+      : null,
+    { kind: "separator" },
+    {
+      label: "名前・対象を変更…",
+      restoreFocus: false,
+      onSelect: () => controller.form({ setId: set.id }),
+    },
+    {
+      label: "複製",
+      onSelect: () => run(() => duplicateSet(controller, set)),
+    },
+    {
+      label: set.pinned ? "ピン留めを外す" : "ピン留め",
+      onSelect: () =>
+        run(async () => {
+          await controller.dispatch({ type: "pin", setId: set.id });
+        }),
+    },
+    {
+      label: "表紙画像を選ぶ…",
+      restoreFocus: false,
+      onSelect: () => run(() => chooseSetCover(controller, set, onError)),
+    },
+    set.coverPath !== null
+      ? {
+          label: "商品画像を表紙に戻す",
+          onSelect: () => run(() => resetSetCover(controller, set)),
+        }
+      : null,
+    {
+      label: "セット名をコピー",
+      onSelect: () => {
+        void copyToClipboard(set.name).catch((err) => onError(errorText(err)));
+      },
+    },
+    { kind: "separator" },
+    {
+      label: "セットを削除",
+      danger: true,
+      restoreFocus: false,
+      onSelect: () => run(() => deleteSetWithConfirm(controller, set, onDeleted)),
+    },
+  ];
+}
+
+async function detachFolderWithConfirm(
+  controller: SetController,
+  setId: string,
+  folder: SetFolder,
+): Promise<void> {
+  const ok = await confirmAction(
+    `フォルダ「${folder.name}」と派生元セットのつながりを解除しますか？\nフォルダ内の商品はそのまま残ります。`,
+  );
+  if (!ok) return;
+  await controller.dispatch({ type: "detach", setId, folderId: folder.id });
+}
+
+async function removeFolderWithConfirm(
+  controller: SetController,
+  setId: string,
+  folder: SetFolder,
+): Promise<void> {
+  const ok = await confirmAction(
+    `フォルダ「${folder.name}」を削除しますか？\nライブラリ内の商品やファイル、派生元のセットは残ります。`,
+  );
+  if (!ok) return;
+  await controller.dispatch({ type: "removeFolder", setId, folderId: folder.id });
+}
+
 function SetActionsMenu({
   set,
   controller,
@@ -306,41 +447,13 @@ function SetActionsMenu({
     }
   };
 
-  const handleChooseCover = () =>
-    runAction(async () => {
-      let path: string | null;
-      try {
-        path = await chooseCoverImagePath();
-      } catch {
-        onError("表紙画像の選択はデスクトップアプリで使えます");
-        return;
-      }
-      if (!path) return;
-      await controller.dispatch({ type: "cover", setId: set.id, path });
-    });
+  const handleChooseCover = () => runAction(() => chooseSetCover(controller, set, onError));
 
-  const handleResetCover = () =>
-    runAction(async () => {
-      await controller.dispatch({ type: "cover", setId: set.id, path: null });
-    });
+  const handleResetCover = () => runAction(() => resetSetCover(controller, set));
 
-  const handleDuplicate = () =>
-    runAction(async () => {
-      const createdId = await controller.dispatch({ type: "duplicate", setId: set.id });
-      if (createdId) {
-        window.location.hash = setHref(createdId);
-      }
-    });
+  const handleDuplicate = () => runAction(() => duplicateSet(controller, set));
 
-  const handleDelete = () =>
-    runAction(async () => {
-      const ok = await confirmAction(
-        `セット「${set.name}」を削除しますか？\nセットに入っている商品やファイルはライブラリに残ります。`,
-      );
-      if (!ok) return;
-      const deletedId = await controller.dispatch({ type: "delete", setId: set.id });
-      if (deletedId && onDeleted) onDeleted();
-    });
+  const handleDelete = () => runAction(() => deleteSetWithConfirm(controller, set, onDeleted));
 
   return (
     <div
@@ -463,12 +576,18 @@ function SetListCard({
   controller: SetController;
   onError: (message: string | null) => void;
 }) {
+  const contextMenu = useContextMenu();
   const [dragOver, setDragOver] = useState(false);
   const summary = formatSetSummary(set, avatarMap);
   const pending = setPendingCount(set);
   const targetTitle = set.avatarIds.length > 0
     ? set.avatarIds.map((id) => avatarMap.get(id)?.displayName ?? id).join("・")
     : "汎用";
+  const setMenuProps = contextMenuProps(
+    contextMenu,
+    () => buildSetContextMenuEntries(set, controller, onError),
+    { label: `${set.name}の操作` },
+  );
 
   const handleDragOver = (event: ReactDragEvent<HTMLElement>) => {
     if (!hasProductDrag(event.dataTransfer)) return;
@@ -497,6 +616,7 @@ function SetListCard({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        {...setMenuProps}
       >
         <a className="as-list-link" href={setHref(set.id)} title={`${set.name}（${targetTitle}）`}>
           <SetCover set={set} size={44} className="as-row-cover" />
@@ -540,6 +660,7 @@ function SetListCard({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
+      {...setMenuProps}
     >
       <a className="as-tile-link" href={setHref(set.id)} title={`${set.name}（${targetTitle}）`}>
         <div className="as-tile-cover-wrap">
@@ -890,11 +1011,16 @@ function SetEntryRow({
   isPreviewSelected?: boolean;
   onSelectPreview?: (boothId: string) => void;
 }) {
+  const contextMenu = useContextMenu();
   const [filesOpen, setFilesOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const fileOptions = useMemo(() => collectEntryFileOptions(entry, item), [entry, item]);
   const displayTitle = item ? item.title : `見つからない商品（${entry.boothId}）`;
+  const otherSets = useMemo(
+    () => controller.sets.filter((candidate) => candidate.id !== setId),
+    [controller.sets, setId],
+  );
 
   const updateFiles = async (nextFiles: string[]) => {
     setBusy(true);
@@ -939,6 +1065,79 @@ function SetEntryRow({
     <div
       className={`as-entry-card${item ? "" : " is-missing"}${isPreviewSelected ? " is-selected" : ""}`}
       data-booth-id={entry.boothId}
+      {...contextMenuProps(
+        contextMenu,
+        (): ContextMenuEntry[] => [
+          item && previewActive && onSelectPreview
+            ? {
+                label: "プレビューで見る",
+                onSelect: () => onSelectPreview(entry.boothId),
+              }
+            : null,
+          item
+            ? {
+                label: "商品ページを開く",
+                restoreFocus: false,
+                onSelect: () => {
+                  void openProductByBoothId(entry.boothId, (msg) => onError(msg));
+                },
+              }
+            : null,
+          {
+            label: "使用ファイルを指定",
+            checked: filesOpen,
+            disabled: busy,
+            onSelect: () => setFilesOpen((prev) => !prev),
+          },
+          item && otherSets.length > 0
+            ? {
+                label: "別セットへコピー",
+                disabled: busy,
+                children: otherSets.map((targetSet) => {
+                  const alreadyIncluded = targetSet.entries.some((existing) => existing.boothId === entry.boothId);
+                  return {
+                    label: targetSet.name,
+                    checked: alreadyIncluded,
+                    disabled: alreadyIncluded,
+                    hint: alreadyIncluded ? "追加済み" : undefined,
+                    onSelect: () => {
+                      onError(null);
+                      void controller
+                        .dispatch({
+                          type: "put",
+                          setId: targetSet.id,
+                          entry: { boothId: entry.boothId, files: [...entry.files] },
+                          onlyIfMissing: true,
+                        })
+                        .catch((err) => onError(errorText(err)));
+                    },
+                  };
+                }),
+              }
+            : null,
+          item
+            ? {
+                label: "商品名をコピー",
+                onSelect: () => {
+                  void copyToClipboard(item.title).catch((err) => onError(errorText(err)));
+                },
+              }
+            : {
+                label: "商品ID をコピー",
+                onSelect: () => {
+                  void copyToClipboard(entry.boothId).catch((err) => onError(errorText(err)));
+                },
+              },
+          { kind: "separator" },
+          {
+            label: "セットから外す",
+            danger: true,
+            disabled: busy,
+            onSelect: handleRemove,
+          },
+        ],
+        { label: `${displayTitle}の操作` },
+      )}
     >
       <div className="as-entry-row">
         {item ? (
@@ -1144,23 +1343,9 @@ function FolderActionsMenu({
     }
   };
 
-  const handleDetach = () =>
-    runAction(async () => {
-      const ok = await confirmAction(
-        `フォルダ「${folder.name}」と派生元セットのつながりを解除しますか？\nフォルダ内の商品はそのまま残ります。`,
-      );
-      if (!ok) return;
-      await controller.dispatch({ type: "detach", setId, folderId: folder.id });
-    });
+  const handleDetach = () => runAction(() => detachFolderWithConfirm(controller, setId, folder));
 
-  const handleRemoveFolder = () =>
-    runAction(async () => {
-      const ok = await confirmAction(
-        `フォルダ「${folder.name}」を削除しますか？\nライブラリ内の商品やファイル、派生元のセットは残ります。`,
-      );
-      if (!ok) return;
-      await controller.dispatch({ type: "removeFolder", setId, folderId: folder.id });
-    });
+  const handleRemoveFolder = () => runAction(() => removeFolderWithConfirm(controller, setId, folder));
 
   return (
     <div
@@ -1244,6 +1429,7 @@ function DerivedFolderCard({
   previewBoothId: string | null;
   onSelectPreview: (boothId: string) => void;
 }) {
+  const contextMenu = useContextMenu();
   const [expanded, setExpanded] = useState(true);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1290,7 +1476,66 @@ function DerivedFolderCard({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <div className="as-section-head">
+      <div
+        className="as-section-head"
+        {...contextMenuProps(
+          contextMenu,
+          (): ContextMenuEntry[] => {
+            const runFolderAction = (work: () => Promise<void>) => {
+              setBusy(true);
+              onError(null);
+              void work()
+                .catch((err) => onError(errorText(err)))
+                .finally(() => setBusy(false));
+            };
+            return [
+              isEditingFolder
+                ? {
+                    label: "編集を完了",
+                    onSelect: () => controller.finish(),
+                  }
+                : {
+                    label: "商品を追加",
+                    restoreFocus: false,
+                    disabled: busy,
+                    onSelect: () => startAddingForSet(controller, set, folder.id),
+                  },
+              isLinked
+                ? {
+                    label: "差分・同期",
+                    restoreFocus: false,
+                    disabled: busy || !parentSet,
+                    onSelect: () => controller.sync(set.id, folder.id),
+                  }
+                : null,
+              { kind: "separator" },
+              {
+                label: "フォルダ名を変更…",
+                restoreFocus: false,
+                disabled: busy,
+                onSelect: () => controller.renameFolder(set.id, folder.id),
+              },
+              isLinked
+                ? {
+                    label: "切り離す",
+                    restoreFocus: false,
+                    disabled: busy,
+                    onSelect: () => runFolderAction(() => detachFolderWithConfirm(controller, set.id, folder)),
+                  }
+                : null,
+              { kind: "separator" },
+              {
+                label: "フォルダを削除",
+                danger: true,
+                restoreFocus: false,
+                disabled: busy,
+                onSelect: () => runFolderAction(() => removeFolderWithConfirm(controller, set.id, folder)),
+              },
+            ];
+          },
+          { label: `${folder.name}の操作` },
+        )}
+      >
         <div className="as-section-title-group">
           <h3 className="as-folder-heading">
             <button
@@ -1894,6 +2139,7 @@ function StripLane({
   createLabel,
   onCreate,
   controller,
+  onError,
 }: {
   title: string;
   sets: AssetSet[];
@@ -1901,7 +2147,9 @@ function StripLane({
   createLabel: string;
   onCreate: () => void;
   controller: SetController;
+  onError: (message: string | null) => void;
 }) {
+  const contextMenu = useContextMenu();
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const preview = sets.slice(0, 3);
 
@@ -1959,8 +2207,13 @@ function StripLane({
                   setDragOverId(null);
                   if (!readDroppedBoothId(event.dataTransfer)) return;
                   event.preventDefault();
-                  dropProductToTarget(controller, { setId: set.id }, event.dataTransfer);
+                  dropProductToTarget(controller, { setId: set.id }, event.dataTransfer, onError);
                 }}
+                {...contextMenuProps(
+                  contextMenu,
+                  () => buildSetContextMenuEntries(set, controller, onError),
+                  { label: `${set.name}の操作` },
+                )}
               >
                 <SetCover set={set} size={40} className="as-strip-card-cover" />
                 <span className="as-strip-card-text">
@@ -1982,6 +2235,7 @@ function StripLane({
 
 export function AvatarSetStrip({ avatarId }: { avatarId: string }) {
   const controller: SetController | null = useAssetSets();
+  const [error, setError] = useState<string | null>(null);
   const avatar = useMemo(
     () => controller?.avatars.find((candidate) => candidate.id === avatarId) ?? null,
     [controller, avatarId],
@@ -2038,6 +2292,19 @@ export function AvatarSetStrip({ avatarId }: { avatarId: string }) {
 
   return (
     <section className="as-strip" aria-label="マイセット">
+      {error && (
+        <div className="banner error as-inline-error" role="alert">
+          <span className="banner-message">{error}</span>
+          <button
+            type="button"
+            className="banner-close"
+            aria-label="閉じる"
+            onClick={() => setError(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <StripLane
         title={dedicatedTitle}
         sets={dedicated}
@@ -2045,6 +2312,7 @@ export function AvatarSetStrip({ avatarId }: { avatarId: string }) {
         createLabel={`${dedicatedTitle}を新規作成`}
         onCreate={() => controller.form({ avatarId })}
         controller={controller}
+        onError={setError}
       />
       <StripLane
         title="汎用セット"
@@ -2053,6 +2321,7 @@ export function AvatarSetStrip({ avatarId }: { avatarId: string }) {
         createLabel="汎用セットを新規作成"
         onCreate={() => controller.form()}
         controller={controller}
+        onError={setError}
       />
     </section>
   );

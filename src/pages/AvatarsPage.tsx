@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { openPageSection } from "../anchorScroll";
-import { api } from "../api";
+import { api, chooseHeroImage } from "../api";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
+import { confirmAction } from "../confirm";
+import { openKnowledgeEditor } from "../knowledgeJump";
 import { matchesSearch } from "../searchUtils";
 import { CATEGORY_LABEL } from "../types";
 import type { AvatarCard, LibraryStats } from "../types";
@@ -157,8 +161,74 @@ export function AvatarsPage() {
 
 /** One avatar card linking to its detail page. Shared with the library search results. */
 export function AvatarCardLink({ card }: { card: AvatarCard }) {
+  const { refresh, notify, fail } = useShell();
+  const contextMenu = useContextMenu();
+  const href = `#/avatar/${encodeURIComponent(card.id)}`;
+
+  const changeHeroImage = async () => {
+    try {
+      const path = await chooseHeroImage();
+      if (!path) return;
+      await api.setAvatarHeroImage(card.id, path);
+      notify("ヒーロー画像を変更しました");
+      refresh();
+    } catch (err) {
+      fail(errorText(err));
+    }
+  };
+
+  const deleteAvatar = async () => {
+    if (card.isBuiltin) return;
+    const confirmed = await confirmAction(
+      `「${card.displayName}」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？`,
+    );
+    if (!confirmed) return;
+    try {
+      await api.deleteAvatar(card.id);
+      notify("アバターを削除し、紐づけを再計算しました");
+      refresh();
+    } catch (err) {
+      fail(errorText(err));
+    }
+  };
+
+  const buildMenuEntries = (): ContextMenuEntry[] => [
+    {
+      label: "詳細を開く",
+      restoreFocus: false,
+      onSelect: () => {
+        window.location.hash = href;
+      },
+    },
+    {
+      label: "対応表でこのアバターを編集",
+      restoreFocus: false,
+      onSelect: () => openKnowledgeEditor({ avatarId: card.id }),
+    },
+    {
+      label: "ヒーロー画像を変更…",
+      restoreFocus: false,
+      onSelect: () => void changeHeroImage(),
+    },
+    {
+      label: "アバター名をコピー",
+      onSelect: () => copyWithFeedback(card.displayName, "アバター名をコピーしました", notify, fail),
+    },
+    !card.isBuiltin && { kind: "separator" },
+    !card.isBuiltin && {
+      label: "このアバターを削除",
+      danger: true,
+      restoreFocus: false,
+      onSelect: () => void deleteAvatar(),
+    },
+  ];
+
   return (
-    <a className="card avatar-card" href={`#/avatar/${encodeURIComponent(card.id)}`}>
+    <a
+      className="card avatar-card"
+      href={href}
+      {...contextMenuProps(contextMenu, buildMenuEntries, { label: `${card.displayName} の操作` })}
+    >
       <Thumb path={card.thumbnailPath} url={card.thumbnailUrl} name={card.displayName} />
       <div>
         <h2 className="card-title">{card.displayName}</h2>

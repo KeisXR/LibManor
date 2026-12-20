@@ -13,6 +13,7 @@ export const BROWSER_PANEL_COVER_SELECTORS = [
   '[aria-modal="true"]',
   "dialog[open]",
   ".account-popover",
+  ".context-menu",
   ".product-actions-panel",
   ".avatar-add-panel",
   ".nav-pin-popover",

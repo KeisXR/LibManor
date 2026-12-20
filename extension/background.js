@@ -2606,8 +2606,154 @@ async function migrateBoothInterval() {
     await chrome.storage.local.set({ boothIntervalMs: normalized });
   }
 }
+// ---- 右クリックメニュー（選択テキストの検索、BOOTH 商品の確認・取り込み） ----
+// Cookie は読まない・送らない。選択テキストは storage.session 経由でサイドパネルの検索欄に渡すだけで外部へ送らない。
+
+const CONTEXT_MENU_IDS = {
+  SEARCH_SELECTION: "libmanor-search-selection",
+  OPEN_BOOTH_LINK: "libmanor-open-booth-link",
+  OPEN_BOOTH_ITEM: "libmanor-open-booth-item",
+  CHECK_BOOTH_LINK: "libmanor-check-booth-link",
+  CHECK_BOOTH_ITEM: "libmanor-check-booth-item",
+  IMPORT_BOOTH_PAGE: "libmanor-import-booth-page",
+};
+const BOOTH_ITEM_PATTERNS = [
+  "https://booth.pm/*/items/*",
+  "https://*.booth.pm/items/*",
+];
+
+function extractBoothItemId(rawUrl) {
+  const url = companion.boothUrl(rawUrl);
+  if (!url) return "";
+  const match = /\/items\/(\d{4,12})(?:\/|$)/.exec(url.pathname);
+  return match ? match[1] : "";
+}
+
+function openSidePanelFromContextMenu(tab, panelSearch) {
+  const search = String(panelSearch || "").trim();
+  if (!search) return;
+  try {
+    chrome.storage?.session?.set?.({ panelView: "library", panelSearch: search })?.catch?.(() => {});
+  } catch {}
+  // サイドパネルは利用者操作の直後にしか開けないため、storage 書き込みを待たずに開く。
+  const fallback = () => {
+    try {
+      chrome.tabs?.create?.({ url: chrome.runtime.getURL("sidepanel.html") })?.catch?.(() => {});
+    } catch {}
+  };
+  if (chrome.sidePanel?.open && tab?.windowId != null) {
+    Promise.resolve(chrome.sidePanel.open({ windowId: tab.windowId })).catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+function registerContextMenus() {
+  if (!chrome.contextMenus?.create) return;
+  const createSafe = (spec) => {
+    try {
+      chrome.contextMenus.create(spec, () => {
+        void chrome.runtime?.lastError;
+      });
+    } catch {
+      // テスト環境などで contextMenus の一部が未実装のときは無視する。
+    }
+  };
+  createSafe({
+    id: CONTEXT_MENU_IDS.SEARCH_SELECTION,
+    title: "LibManor で「%s」を検索",
+    contexts: ["selection"],
+  });
+  createSafe({
+    id: CONTEXT_MENU_IDS.OPEN_BOOTH_LINK,
+    title: "LibManor で開く",
+    contexts: ["link"],
+    targetUrlPatterns: BOOTH_ITEM_PATTERNS,
+  });
+  createSafe({
+    id: CONTEXT_MENU_IDS.OPEN_BOOTH_ITEM,
+    title: "LibManor で開く",
+    contexts: ["page"],
+    documentUrlPatterns: BOOTH_ITEM_PATTERNS,
+  });
+  createSafe({
+    id: CONTEXT_MENU_IDS.CHECK_BOOTH_LINK,
+    title: "LibManor で所持・対応状況を確認",
+    contexts: ["link"],
+    targetUrlPatterns: BOOTH_ITEM_PATTERNS,
+  });
+  createSafe({
+    id: CONTEXT_MENU_IDS.CHECK_BOOTH_ITEM,
+    title: "LibManor で所持・対応状況を確認",
+    contexts: ["page"],
+    documentUrlPatterns: BOOTH_ITEM_PATTERNS,
+  });
+  createSafe({
+    id: CONTEXT_MENU_IDS.IMPORT_BOOTH_PAGE,
+    title: "このページを LibManor に取り込む",
+    contexts: ["page"],
+    documentUrlPatterns: BOOTH_ITEM_PATTERNS,
+  });
+}
+
+function setupContextMenus() {
+  if (!chrome.contextMenus?.create) return;
+  try {
+    if (typeof chrome.contextMenus.removeAll === "function") {
+      let registered = false;
+      const done = () => {
+        if (registered) return;
+        registered = true;
+        void chrome.runtime?.lastError;
+        registerContextMenus();
+      };
+      const maybePromise = chrome.contextMenus.removeAll(done);
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(done, done);
+      }
+      return;
+    }
+  } catch {
+    // removeAll に失敗した場合も登録を試みる。
+  }
+  registerContextMenus();
+}
+
+function handleContextMenuClick(info, tab) {
+  switch (info?.menuItemId) {
+    case CONTEXT_MENU_IDS.SEARCH_SELECTION: {
+      const text = String(info.selectionText || "").trim();
+      if (text) openSidePanelFromContextMenu(tab, text);
+      return;
+    }
+    case CONTEXT_MENU_IDS.OPEN_BOOTH_LINK:
+    case CONTEXT_MENU_IDS.OPEN_BOOTH_ITEM: {
+      const boothId = extractBoothItemId(info.linkUrl || info.pageUrl);
+      if (boothId) openInApp(boothId).catch(() => {});
+      return;
+    }
+    case CONTEXT_MENU_IDS.CHECK_BOOTH_LINK:
+    case CONTEXT_MENU_IDS.CHECK_BOOTH_ITEM: {
+      const boothId = extractBoothItemId(info.linkUrl || info.pageUrl);
+      if (boothId) openSidePanelFromContextMenu(tab, boothId);
+      return;
+    }
+    case CONTEXT_MENU_IDS.IMPORT_BOOTH_PAGE: {
+      if (tab?.id != null) {
+        startJob({ kind: "page", tabId: tab.id }).catch(() => {});
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+chrome.contextMenus?.onClicked?.addListener(handleContextMenuClick);
+
 function initialize() {
   migrateBoothInterval().catch(() => {});
+  setupContextMenus();
   chrome.alarms.create("retry-deliveries", { periodInMinutes: 1 });
   chrome.alarms.create("bridge-keepalive", { periodInMinutes: 0.5 });
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate({ force: true }).catch(() => {}));

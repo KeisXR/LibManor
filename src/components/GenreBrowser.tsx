@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ItemCard } from "../pages/AvatarDetailPage";
 import { GENRE_FREE, GENRE_LABEL, GENRE_UNSET } from "../types";
-import type { ItemView } from "../types";
+import type { GenreKind, ItemView } from "../types";
 import { useGenreBrowse } from "../genreBrowseContext";
 import { filterItems, selectedGenre } from "../genreBrowseUtils";
 import { useRemoteProductProbe } from "../remoteProductProbe";
@@ -9,7 +9,7 @@ import type { RemoteProbeStatus } from "../remoteProductProbe";
 import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
 import { isPreviewMoveKey, nextPreviewId, previewKeysBlocked } from "../previewPane";
 import { GenreChipBar } from "./GenreChipBar";
-import { useRightPanelPreview } from "./RightPanel";
+import { RIGHT_PANEL_OPEN_EVENT, type RightPanelOpenDetail, useRightPanelPreview } from "./RightPanel";
 import { useReplayRise } from "../useReplayRise";
 
 const NOUN: Record<string, string> = { asset: "アセット", world: "ワールド" };
@@ -18,6 +18,7 @@ export { filterItems, genreHref, selectedGenre } from "../genreBrowseUtils";
 
 /** What every card of the list shares. One object, so a group of cards redraws only when it changes. */
 interface CardContext {
+  genreKind: GenreKind;
   probed: Map<string, ItemView>;
   statusFor: (boothId: string) => RemoteProbeStatus;
   retryProbe: (boothIds: string[]) => void;
@@ -26,6 +27,7 @@ interface CardContext {
   focusId: string | null;
   tabStopId: string | null;
   select: (boothId: string) => void;
+  previewItem: (boothId: string) => void;
   setDraggingId: (boothId: string | null) => void;
 }
 
@@ -34,13 +36,14 @@ interface CardContext {
  * while the next ones are added. Renders no element of its own, so the list stays flat.
  */
 const CardGroup = memo(function CardGroup({ items, context }: { items: ItemView[]; context: CardContext }) {
-  const { probed, statusFor, retryProbe, previewOpen, selectedId, focusId, tabStopId, select, setDraggingId } = context;
+  const { genreKind, probed, statusFor, retryProbe, previewOpen, selectedId, focusId, tabStopId, select, previewItem, setDraggingId } = context;
   return (
     <>
       {items.map((item) => (
         <ItemCard
           key={item.boothId}
           item={probed.get(item.boothId) ?? item}
+          genreKind={genreKind}
           movable
           onDragChange={setDraggingId}
           remoteProbeStatus={statusFor(item.boothId)}
@@ -50,6 +53,7 @@ const CardGroup = memo(function CardGroup({ items, context }: { items: ItemView[
           focused={item.boothId === focusId}
           tabStop={previewOpen && item.boothId === tabStopId}
           onSelect={previewOpen ? () => select(item.boothId) : undefined}
+          onPreviewItem={() => previewItem(item.boothId)}
           showAvatars
         />
       ))}
@@ -105,6 +109,10 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
   // 表示中の一覧で数える。押した瞬間に前の一覧を最初の数件へ縮めない。
   const { count: drawnCount, reveal } = useProgressiveCount(`${dataKey ?? ""}\u0000${filter}`, shown.length);
   const clearSelection = useCallback(() => setSelectedId(null), []);
+  const previewItem = useCallback((boothId: string) => {
+    setSelectedId(boothId);
+    window.dispatchEvent(new CustomEvent<RightPanelOpenDetail>(RIGHT_PANEL_OPEN_EVENT, { detail: { kind: "preview" } }));
+  }, []);
   const publishedItem = previewOpen ? selectedItem : null;
 
   useEffect(() => {
@@ -181,6 +189,7 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
   const groups = useMemo(() => chunked(shown), [shown]);
   const cardContext = useMemo<CardContext>(
     () => ({
+      genreKind: kind,
       probed: probedMap,
       statusFor,
       retryProbe,
@@ -189,9 +198,10 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
       focusId,
       tabStopId,
       select: setSelectedId,
+      previewItem,
       setDraggingId,
     }),
-    [probedMap, statusFor, retryProbe, previewOpen, selectedId, focusId, tabStopId, setDraggingId],
+    [kind, probedMap, statusFor, retryProbe, previewOpen, selectedId, focusId, tabStopId, previewItem, setDraggingId],
   );
   const list = (
     <div className="stack genre-list" ref={listRef} aria-busy={loading || undefined}>

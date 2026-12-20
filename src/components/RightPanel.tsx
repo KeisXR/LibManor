@@ -1,8 +1,9 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { api, listenBrowserPanelRequested } from "../api";
+import { api, listenBrowserPanelRequested, openExternal } from "../api";
 import { applyBrowserState, getBrowserSnapshot, subscribeBrowserState } from "../browserStore";
+import { copyToClipboard } from "../clipboard";
 import {
   FLOAT_PANEL_EDGES,
   FLOAT_PANEL_MOVED_EVENT,
@@ -52,6 +53,7 @@ import { ownValue } from "../lookup";
 import { errorText } from "../ui";
 import { ResizeSeparator } from "./ResizeSeparator";
 import { CloseGlyph, FolderGlyph, GlobeGlyph, PictureGlyph, PlusGlyph } from "./glyphs";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { RIGHT_PANEL_RENDERERS } from "./rightPanelRegistry";
 import { useAssetSets } from "../assetSets";
 import type { SetTarget } from "../assetSetTypes";
@@ -984,6 +986,7 @@ function PanelHeader({
   /** Controls before the tab strip (the floating panel's move grip). */
   start?: ReactNode;
 }) {
+  const contextMenu = useContextMenu();
   const shown = visibleTabs(panel.tabs, panel.gates);
   const assetSets = useAssetSets();
   const [setsTabHot, setSetsTabHot] = useState(false);
@@ -1209,8 +1212,100 @@ function PanelHeader({
     }
   }
 
+  const buildHeaderMenu = (): ContextMenuEntry[] => {
+    const canToggleFloat = floating ? dockable : !panel.maximized || dockable;
+    return [
+      canToggleFloat && {
+        label: floating ? "右側に戻す" : "ウィンドウとして浮かせる",
+        onSelect: () => panel.setFloating(!floating),
+      },
+      {
+        label: panel.maximized ? "全面表示をやめる" : "全面表示",
+        onSelect: () => panel.setMaximized(!panel.maximized),
+      },
+      !floating && !panel.maximized
+        ? {
+            label: "幅をリセット",
+            onSelect: () => panel.resetWidth(),
+          }
+        : null,
+      { kind: "separator" },
+      {
+        label: "右パネルを閉じる",
+        onSelect: onDismiss,
+      },
+    ];
+  };
+
+  const buildTabMenu = (tab: RightPanelTab, index: number, name: string): ContextMenuEntry[] => {
+    const isWeb = tab.kind === "web";
+    const webUrl = isWeb && tab.tabId
+      ? getBrowserSnapshot().state?.tabs.find((item) => item.id === tab.tabId)?.url?.trim() ?? ""
+      : "";
+    return [
+      {
+        label: "タブを閉じる",
+        title: `${name}のタブを閉じる`,
+        onSelect: () => panel.closeTabById(tab.id),
+      },
+      shown.length > 1
+        ? {
+            label: "他のタブを閉じる",
+            onSelect: () => {
+              for (const other of shown) {
+                if (other.id !== tab.id) panel.closeTabById(other.id);
+              }
+              panel.select(tab.id);
+            },
+          }
+        : null,
+      { kind: "separator" },
+      {
+        label: "左へ移動",
+        disabled: index === 0,
+        onSelect: () => panel.move(tab.id, -1),
+      },
+      {
+        label: "右へ移動",
+        disabled: index === shown.length - 1,
+        onSelect: () => panel.move(tab.id, 1),
+      },
+      isWeb ? { kind: "separator" } : null,
+      isWeb
+        ? {
+            label: "URL をコピー",
+            disabled: !webUrl,
+            onSelect: () => {
+              if (!webUrl) return;
+              void copyToClipboard(webUrl).catch((err) => panel.fail(errorText(err)));
+            },
+          }
+        : null,
+      isWeb
+        ? {
+            label: "外部ブラウザで開く",
+            disabled: !webUrl,
+            restoreFocus: false,
+            onSelect: () => {
+              if (!webUrl) return;
+              void openExternal(webUrl).catch((err) => panel.fail(errorText(err)));
+            },
+          }
+        : null,
+    ];
+  };
+
   return (
-    <div className="right-panel-head">
+    <div
+      className="right-panel-head"
+      onContextMenu={(event) => {
+        if (event.target instanceof Element && event.target.closest(FLOAT_HEAD_CONTROLS)) return;
+        contextMenu.open(event, buildHeaderMenu(), {
+          label: "右パネルの操作",
+          trigger: event.currentTarget,
+        });
+      }}
+    >
       {start}
       <div
         className={dragFeedback?.mode === "detach" ? "right-panel-tabs detaching" : "right-panel-tabs"}
@@ -1300,6 +1395,9 @@ function PanelHeader({
                   event.stopPropagation();
                   panel.closeTabById(tab.id);
                 }}
+                {...contextMenuProps(contextMenu, () => buildTabMenu(tab, index, name), {
+                  label: `${name}タブの操作`,
+                })}
               >
                 <button
                   type="button"

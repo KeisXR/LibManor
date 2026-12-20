@@ -1,12 +1,12 @@
 import { ownString } from "../lookup";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
+import { api, chooseHeroImage, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { downloadDetail, downloadKey, isDownloadActive, type DownloadEntry } from "../downloads";
 import { useDownloads } from "../useDownloads";
 import { filePresence, formatBytes } from "../media";
 import { GENRE_LABEL } from "../types";
-import type { AvatarDetail, BoothFileStatus, DownloadView, ItemView, Knowledge, ProductOption } from "../types";
+import type { AvatarDetail, BoothFileStatus, DownloadView, GenreKind, ItemView, Knowledge, ProductOption } from "../types";
 import { avatarGenreSections, countAvatarGenres } from "../avatarGenre";
 import { useAvatarGenre } from "../avatarGenreContext";
 import { AvatarGenreChipBar } from "../components/GenreChipBar";
@@ -25,7 +25,10 @@ import {
 } from "../avatarHero";
 import { ExcludeProductButton } from "../components/ProductExclusions";
 import { ProductSetQuickAction, useProductSetDrag } from "../components/AssetSetActions";
-import { useRightPanelPreviewOptional } from "../components/RightPanel";
+import { RIGHT_PANEL_OPEN_EVENT, type RightPanelOpenDetail, useRightPanelPreviewOptional } from "../components/RightPanel";
+import { contextMenuProps, useContextMenu } from "../components/ContextMenu";
+import { useProductContextMenu } from "../components/ProductContextMenu";
+import { copyWithFeedback } from "../clipboard";
 import { UnityOpenButton, useOpenLocalFile } from "../components/UnityOpenDialog";
 import { AvatarUnityProjects } from "../components/UnityProjects";
 import { AvatarSetStrip } from "./AssetSetsPage";
@@ -85,6 +88,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   const rightPanel = useRightPanelPreviewOptional();
   const previewOpen = rightPanel?.previewActive ?? false;
   const publishPreview = rightPanel?.publishPreview;
+  const contextMenu = useContextMenu();
   const downloads = useDownloads();
 
   useEffect(() => {
@@ -276,6 +280,11 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   }, [publishPreview, publishedItem, clearSelection]);
   useEffect(() => () => publishPreview?.(null), [publishPreview]);
 
+  const handlePreviewItem = useCallback((boothId: string) => {
+    setSelectedId(boothId);
+    window.dispatchEvent(new CustomEvent<RightPanelOpenDetail>(RIGHT_PANEL_OPEN_EVENT, { detail: { kind: "preview" } }));
+  }, []);
+
   const itemCardProps = useCallback(
     (item: ItemView) => {
       const verdict = marks?.verdicts.get(item.boothId);
@@ -287,10 +296,11 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         selectable: previewOpen,
         selected: previewOpen && item.boothId === selectedId,
         onSelect: previewOpen ? () => setSelectedId(item.boothId) : undefined,
+        onPreviewItem: () => handlePreviewItem(item.boothId),
         setAvatarId: detail?.id ?? id,
       };
     },
-    [probedMap, statusFor, retryProbe, marks, previewOpen, selectedId, detail?.id, id],
+    [probedMap, statusFor, retryProbe, marks, previewOpen, selectedId, handlePreviewItem, detail?.id, id],
   );
 
   async function merge() {
@@ -356,23 +366,79 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         </>
       ) : (
         <>
-          <AvatarHero
-            size={heroSize}
-            path={heroImage.path}
-            url={heroImage.url}
-            version={heroImage.version}
-            name={detail.displayName}
-            kicker="アバター"
-            subtitle={subtitle}
-            nav={backLink}
-            menu={
-              <AvatarHeroMenu
-                avatarId={detail.id}
-                avatarName={detail.displayName}
-                hasCustomImage={detail.heroImagePath != null}
-              />
-            }
-          />
+          <div
+            {...contextMenuProps(
+              contextMenu,
+              () => [
+                {
+                  id: "hero-change",
+                  label: "ヒーロー画像を変更…",
+                  restoreFocus: false,
+                  onSelect: () => {
+                    void (async () => {
+                      try {
+                        const path = await chooseHeroImage();
+                        if (!path) return;
+                        await api.setAvatarHeroImage(detail.id, path);
+                        notify("ヒーロー画像を変更しました");
+                        refresh();
+                      } catch (err) {
+                        fail(errorText(err));
+                      }
+                    })();
+                  },
+                },
+                {
+                  id: "hero-reset",
+                  label: "ヒーロー画像をサムネに戻す",
+                  disabled: detail.heroImagePath == null,
+                  onSelect: () => {
+                    void api
+                      .clearAvatarHeroImage(detail.id)
+                      .then(
+                        () => {
+                          notify("ヒーロー画像をサムネイルに戻しました");
+                          refresh();
+                        },
+                        (err: unknown) => fail(errorText(err)),
+                      );
+                  },
+                },
+                { kind: "separator", id: "hero-sep-1" },
+                {
+                  id: "hero-edit-knowledge",
+                  label: "対応表でこのアバターを編集",
+                  restoreFocus: false,
+                  onSelect: () => openKnowledgeEditor({ avatarId: detail.id }),
+                },
+                { kind: "separator", id: "hero-sep-2" },
+                {
+                  id: "hero-copy-name",
+                  label: "アバター名をコピー",
+                  onSelect: () => copyWithFeedback(detail.displayName, "アバター名をコピーしました", notify, fail),
+                },
+              ],
+              { label: `${detail.displayName}の操作` },
+            )}
+          >
+            <AvatarHero
+              size={heroSize}
+              path={heroImage.path}
+              url={heroImage.url}
+              version={heroImage.version}
+              name={detail.displayName}
+              kicker="アバター"
+              subtitle={subtitle}
+              nav={backLink}
+              menu={
+                <AvatarHeroMenu
+                  avatarId={detail.id}
+                  avatarName={detail.displayName}
+                  hasCustomImage={detail.heroImagePath != null}
+                />
+              }
+            />
+          </div>
           <div className="avatar-hero-toolbar">{jumpToItems}{addAction}</div>
           {primaryOwned ? <AvatarAssetsPanel item={primaryOwned} itemCardProps={itemCardProps} /> : null}
         </>
@@ -972,6 +1038,8 @@ export function ItemCard({
   unityInstall,
   showAvatars = false,
   setAvatarId,
+  genreKind,
+  onPreviewItem,
 }: {
   item: ItemView;
   movable?: boolean;
@@ -992,11 +1060,24 @@ export function ItemCard({
   showAvatars?: boolean;
   /** アバター詳細で表示中のアバター ID。ドラッグ先の優先順位に使う。 */
   setAvatarId?: string;
+  /** 一覧の種類（アセット / ワールド）。右クリックメニューのジャンル一覧に使う。 */
+  genreKind?: GenreKind;
+  /** 右クリックメニューの「プレビューで見る」からプレビューを開いて選択する。 */
+  onPreviewItem?: () => void;
 }) {
   const { refresh, notify, fail, openInUnity } = useShell();
   const localOpener = useOpenLocalFile({ notify, fail, openInUnity });
   const rightPanel = useRightPanelPreviewOptional();
   const setDrag = useProductSetDrag(item, setAvatarId);
+  const productMenu = useProductContextMenu({
+    item,
+    genreKind,
+    setAvatarId,
+    onPreview: onPreviewItem ?? onSelect,
+  });
+  const menuHandlers = contextMenuProps(productMenu.contextMenu, productMenu.buildEntries, {
+    label: `${item.title}の操作`,
+  });
   const canDrag = movable || setDrag.canDragForSet;
   const [busy, setBusy] = useState("");
   const [checkingFiles, setCheckingFiles] = useState(false);
@@ -1055,7 +1136,10 @@ export function ItemCard({
         if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
         onSelect();
       }}
+      onContextMenu={menuHandlers.onContextMenu}
       onKeyDown={(event) => {
+        menuHandlers.onKeyDown(event);
+        if (event.defaultPrevented) return;
         if (!onSelect) return;
         if (event.key !== " " && event.key !== "Spacebar") return;
         const target = event.target;
@@ -1219,6 +1303,7 @@ export function ItemCard({
       </div>
       {localOpener.dialog}
       {setDrag.tray}
+      {productMenu.dialog}
     </article>
   );
 }

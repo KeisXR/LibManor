@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { UnityBridgePrompt, repairUnityBridge, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
 import { productName, unityProductName } from "../desktopProduct";
@@ -197,6 +199,12 @@ export function ProjectsPage() {
       notify(`${project.name} を一覧から消しました`);
     });
   };
+
+  const rescanProject = (project: UnityProject) =>
+    run(project.id, async () => {
+      await api.scanUnityProject(project.id, true);
+      notify(`${project.name} の導入済みアセットを調べ直しました`);
+    });
 
   const linkAvatar = async (project: UnityProject, avatarId: string, linked: boolean) => {
     const avatarName =
@@ -440,6 +448,10 @@ export function ProjectsPage() {
                   onCloseMenu={() => setOpenMenuId(null)}
                   onOpen={() => void open(project)}
                   onInspect={() => (window.location.hash = projectDetailHref(project.id))}
+                  onOpenAssets={() => (window.location.hash = projectDetailHref(project.id, "assets"))}
+                  onRescan={() => void rescanProject(project)}
+                  onCopyPath={() => copyWithFeedback(project.path, "プロジェクトのパスをコピーしました", notify, fail)}
+                  onCopyName={() => copyWithFeedback(project.name, "プロジェクト名をコピーしました", notify, fail)}
                   onReveal={() => void revealInFolder(project.path).catch((err: unknown) => fail(errorText(err)))}
                   onHide={(hidden) => void run(project.id, async () => apply(await api.setUnityProjectHidden(project.id, hidden)))}
                   onRemove={() => void removeProject(project)}
@@ -470,6 +482,10 @@ function ProjectEntry({
   onCloseMenu,
   onOpen,
   onInspect,
+  onOpenAssets,
+  onRescan,
+  onCopyPath,
+  onCopyName,
   onReveal,
   onHide,
   onRemove,
@@ -489,6 +505,10 @@ function ProjectEntry({
   onCloseMenu: () => void;
   onOpen: () => void;
   onInspect: () => void;
+  onOpenAssets: () => void;
+  onRescan: () => void;
+  onCopyPath: () => void;
+  onCopyName: () => void;
   onReveal: () => void;
   onHide: (hidden: boolean) => void;
   onRemove: () => void;
@@ -497,6 +517,7 @@ function ProjectEntry({
   onClearThumbnail: () => void;
   onInstallBridge: () => void;
 }) {
+  const contextMenu = useContextMenu();
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [menuUp, setMenuUp] = useState(false);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
@@ -511,9 +532,94 @@ function ProjectEntry({
   const thumb = resolveProjectThumb(project, avatarsById);
   const hasCustomThumb = Boolean(project.thumbnailPath);
   const canInspect = project.state === "ok";
+  const canOpen = canOpenProject(project) && project.running !== "open";
+  const canManageBridge = canInspect && (project.bridgeNeedsRepair || !hasUnityBridgePackage(project));
   const repairBadge = canInspect && project.bridgeNeedsRepair && (
     <span className="badge attention">Unity 拡張の参照切れ</span>
   );
+
+  const buildContextMenu = (): ContextMenuEntry[] => [
+    canInspect && {
+      label: "詳細を開く（中身を見る）",
+      restoreFocus: false,
+      onSelect: onInspect,
+    },
+    canInspect && {
+      label: "導入済みアセットを見る",
+      restoreFocus: false,
+      onSelect: onOpenAssets,
+    },
+    canOpen && {
+      label: "Unityで開く",
+      disabled: opening,
+      onSelect: onOpen,
+    },
+    project.state !== "missing" && {
+      label: "フォルダを表示",
+      onSelect: onReveal,
+    },
+    { kind: "separator" },
+    canInspect && {
+      label: "導入済みアセットを調べ直す",
+      disabled: busy,
+      onSelect: onRescan,
+    },
+    {
+      label: "サムネイルを設定…",
+      disabled: busy,
+      restoreFocus: false,
+      onSelect: onPickThumbnail,
+    },
+    hasCustomThumb && {
+      label: "サムネイルを外す",
+      disabled: busy,
+      onSelect: onClearThumbnail,
+    },
+    canManageBridge && {
+      label: project.bridgeNeedsRepair ? "Unity 拡張の参照を修復" : "Unity エディタ拡張を追加",
+      disabled: busy,
+      restoreFocus: false,
+      onSelect: onInstallBridge,
+    },
+    {
+      label: "パスをコピー",
+      onSelect: onCopyPath,
+    },
+    {
+      label: "プロジェクト名をコピー",
+      onSelect: onCopyName,
+    },
+    { kind: "separator" },
+    project.source === "alcom"
+      ? {
+          label: project.hidden ? "一覧に戻す" : "一覧から隠す",
+          disabled: busy,
+          onSelect: () => onHide(!project.hidden),
+        }
+      : {
+          label: "一覧から消す",
+          danger: true,
+          disabled: busy,
+          restoreFocus: false,
+          onSelect: onRemove,
+        },
+  ];
+
+  const baseMenuProps = contextMenuProps(contextMenu, buildContextMenu, {
+    label: `${project.name} の操作`,
+  });
+  const entryMenuProps = {
+    onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
+      if (menuOpen) onCloseMenu();
+      baseMenuProps.onContextMenu(event);
+    },
+    onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (menuOpen && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) {
+        onCloseMenu();
+      }
+      baseMenuProps.onKeyDown(event);
+    },
+  };
 
   useEffect(() => {
     if (!menuOpen) setLinkPickerOpen(false);
@@ -737,6 +843,7 @@ function ProjectEntry({
           .filter(Boolean)
           .join(" ")}
         onClick={canInspect ? onInspect : undefined}
+        {...entryMenuProps}
       >
         <div className="project-card-media">
           {thumbContent}
@@ -788,6 +895,7 @@ function ProjectEntry({
         .filter(Boolean)
         .join(" ")}
       onClick={canInspect ? onInspect : undefined}
+      {...entryMenuProps}
     >
       <div className="project-row-thumb" title={thumb.label}>
         {thumbContent}

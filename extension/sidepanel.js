@@ -631,10 +631,18 @@ for (const [name, button] of Object.entries(viewButtons)) {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session") {
     if (changes.job) state.job = changes.job.newValue || null;
-    // ポップアップの「未送信 N 件」から開いたときは「記録」を出す。
-    if (changes.panelView?.newValue === "log") {
+    // コンテキストメニューからの検索・確認要求を受け取る。
+    if (changes.panelSearch?.newValue) {
+      state.view = "library";
+      library.applySearch(changes.panelSearch.newValue);
+      chrome.storage.session?.remove?.(["panelView", "panelSearch"])?.catch?.(() => {});
+    } else if (changes.panelView?.newValue === "log") {
+      // ポップアップの「未送信 N 件」から開いたときは「記録」を出す。
       state.view = "log";
-      chrome.storage.session.remove("panelView").catch(() => {});
+      chrome.storage.session?.remove?.("panelView")?.catch?.(() => {});
+    } else if (changes.panelView?.newValue === "library") {
+      state.view = "library";
+      chrome.storage.session?.remove?.("panelView")?.catch?.(() => {});
     }
   }
   if (area === "local") {
@@ -682,11 +690,18 @@ window.addEventListener("focus", () => {
 
 async function init() {
   state.stored = await chrome.storage.local.get(state.stored);
-  const session = await chrome.storage.session.get({ job: null, panelView: "" });
-  state.job = session.job;
-  if (session.panelView === "log") {
+  const session = (await chrome.storage.session?.get?.({ job: null, panelView: "", panelSearch: "" })) || { job: null, panelView: "", panelSearch: "" };
+  state.job = session.job || null;
+  if (session.panelSearch) {
+    state.view = "library";
+    library.applySearch(session.panelSearch);
+    chrome.storage.session?.remove?.(["panelView", "panelSearch"])?.catch?.(() => {});
+  } else if (session.panelView === "log") {
     state.view = "log";
-    chrome.storage.session.remove("panelView").catch(() => {});
+    chrome.storage.session?.remove?.("panelView")?.catch?.(() => {});
+  } else if (session.panelView === "library") {
+    state.view = "library";
+    chrome.storage.session?.remove?.("panelView")?.catch?.(() => {});
   }
   library.setFollow(state.stored.followPageAvatar !== false);
   library.setFilters(state.stored.panelOwnedOnly === true, state.stored.panelCompatibleOnly === true);

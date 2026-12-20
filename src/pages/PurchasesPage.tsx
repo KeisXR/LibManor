@@ -4,6 +4,8 @@ import { api, listenExtensionBridgeChanged, listenProgress, listenPurchasesChang
 import { useShell } from "../App";
 import { activeJob } from "../progress";
 import { SettingsLink } from "../components/SettingsLink";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
+import { copyWithFeedback } from "../clipboard";
 import {
   GIFT_LABEL,
   PURCHASE_PAGE_SIZE,
@@ -203,14 +205,73 @@ function PurchaseItemRow({
   showPrices: boolean;
   onChanged: () => void;
 }) {
-  const { fail } = useShell();
+  const { fail, notify } = useShell();
+  const menu = useContextMenu();
   const names = new Map(labels.map((label) => [label.id, label.name]));
-  const open = () => void openBoothLink(`https://booth.pm/ja/items/${item.boothId}`).catch((err) => fail(errorText(err)));
+  const itemUrl = `https://booth.pm/ja/items/${item.boothId}`;
+  const open = () => void openBoothLink(itemUrl).catch((err) => fail(errorText(err)));
   const libraryTarget = item.libraryLink ? libraryHref(item.libraryLink, item.boothId) : null;
+  const appHref =
+    libraryTarget ??
+    (item.inLibrary && (item.excluded || item.uncategorized)
+      ? `#/import/item/${encodeURIComponent(item.boothId)}`
+      : null);
   const group = item.groups[0];
   const editionLabel = group?.body ? "アバター本体" : group?.label;
   return (
-    <li className="purchase-item">
+    <li
+      className="purchase-item"
+      {...contextMenuProps(
+        menu,
+        () => {
+          const entries: ContextMenuEntry[] = [];
+          if (appHref !== null) {
+            const href = appHref;
+            entries.push({
+              label: "アプリ内で商品を開く",
+              restoreFocus: false,
+              onSelect: () => {
+                window.location.hash = href;
+              },
+            });
+          }
+          entries.push(
+            {
+              label: "BOOTH の商品ページを開く",
+              onSelect: open,
+            },
+            { kind: "separator" },
+            {
+              label: "商品名をコピー",
+              onSelect: () => copyWithFeedback(item.name, "商品名をコピーしました", notify, fail),
+            },
+            {
+              label: "BOOTH URL をコピー",
+              onSelect: () => copyWithFeedback(itemUrl, "BOOTH URL をコピーしました", notify, fail),
+            },
+            {
+              label: "商品ID をコピー",
+              onSelect: () => copyWithFeedback(item.boothId, "商品ID をコピーしました", notify, fail),
+            },
+          );
+          if (group) {
+            const groupKey = group.key;
+            entries.push(
+              { kind: "separator" },
+              {
+                label: `「${group.label}」で絞り込む`,
+                restoreFocus: false,
+                onSelect: () => {
+                  window.location.hash = purchasesHref("history", groupKey, null);
+                },
+              },
+            );
+          }
+          return entries;
+        },
+        { label: `${item.name} の操作` },
+      )}
+    >
       <Thumb path={item.thumbnailPath} url={item.thumbnailUrl} name={item.name} small />
       <div className="purchase-item-main">
         <button className="purchase-item-name" type="button" title="BOOTH の商品ページを開く" onClick={open}>
@@ -279,11 +340,14 @@ function OrderCard({
   showPrices: boolean;
   onChanged: () => void;
 }) {
-  const { fail } = useShell();
+  const { fail, notify } = useShell();
+  const menu = useContextMenu();
   const time = formatPurchaseTime(order.orderedAt);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuUp, setMenuUp] = useState(false);
   const menuRef = useRef<HTMLDetailsElement>(null);
+  const orderUrl = `https://accounts.booth.pm/orders/${order.orderId}`;
+  const currentGift = giftChoice(order);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -321,7 +385,49 @@ function OrderCard({
   }
 
   return (
-    <article className="purchase-order">
+    <article
+      className="purchase-order"
+      {...contextMenuProps(
+        menu,
+        () => [
+          {
+            label: "BOOTH の注文詳細ページを開く",
+            onSelect: () => void openBoothLink(orderUrl).catch((err) => fail(errorText(err))),
+          },
+          {
+            label: "注文番号をコピー",
+            onSelect: () => copyWithFeedback(order.orderId, "注文番号をコピーしました", notify, fail),
+          },
+          {
+            label: "注文詳細 URL をコピー",
+            onSelect: () => copyWithFeedback(orderUrl, "注文詳細 URL をコピーしました", notify, fail),
+          },
+          { kind: "separator" },
+          {
+            label: "ギフトの扱い",
+            children: [
+              {
+                label: "自動判定",
+                hint: order.giftDetected ? "ギフト" : "自分用",
+                checked: currentGift === "auto",
+                onSelect: () => void changeGift("auto"),
+              },
+              {
+                label: "贈ったギフト",
+                checked: currentGift === "gift",
+                onSelect: () => void changeGift("gift"),
+              },
+              {
+                label: "自分用",
+                checked: currentGift === "self",
+                onSelect: () => void changeGift("self"),
+              },
+            ],
+          },
+        ],
+        { label: `注文 ${order.orderId} の操作` },
+      )}
+    >
       <header className="purchase-order-head">
         <div className="purchase-order-when">
           {time ? (
@@ -655,6 +761,7 @@ function PurchaseHistoryView({
 
 function PurchaseSummaryView({ changes }: { changes: number }) {
   const { fail, notify, progressBoard } = useShell();
+  const menu = useContextMenu();
   const saved = useRef(readViewState("purchases.summary", { year: null as number | null, includeUnowned: false })).current;
   const [year, setYear] = useState<number | null>(saved.year);
   const [summary, setSummary] = useState<PurchaseSummary | null>(null);
@@ -829,7 +936,34 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
             {visibleGroups.map((group) => {
               const value = prices ? group.amountYen : group.items;
               return (
-                <tr key={group.key}>
+                <tr
+                  key={group.key}
+                  {...contextMenuProps(
+                    menu,
+                    () => [
+                      group.items > 0 && {
+                        label: "この枠の購入履歴を見る",
+                        restoreFocus: false,
+                        onSelect: () => {
+                          window.location.hash = purchasesHref("history", group.key, year);
+                        },
+                      },
+                      group.kind === "avatar" && Boolean(group.avatarId) && {
+                        label: "アバター詳細を開く",
+                        restoreFocus: false,
+                        onSelect: () => {
+                          window.location.hash = `#/avatar/${encodeURIComponent(group.avatarId!)}`;
+                        },
+                      },
+                      (group.items > 0 || (group.kind === "avatar" && Boolean(group.avatarId))) && { kind: "separator" },
+                      {
+                        label: "枠名をコピー",
+                        onSelect: () => copyWithFeedback(group.label, "枠名をコピーしました", notify, fail),
+                      },
+                    ],
+                    { label: `${group.label} の操作` },
+                  )}
+                >
                   <th scope="row">
                     {group.items > 0 ? (
                       <a href={purchasesHref("history", group.key, year)} title="この枠の購入を履歴で見る">

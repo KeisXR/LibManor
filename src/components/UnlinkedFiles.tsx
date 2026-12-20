@@ -1,11 +1,13 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { api, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
 import { formatBytes } from "../media";
 import { matchesSearch } from "../searchUtils";
 import type { ProductOption, UnlinkedFile } from "../types";
 import { Pager, errorText } from "../ui";
 import { boothIdFromPath } from "../unityOpen";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { useOpenLocalFile } from "./UnityOpenDialog";
 
 type OptionHit = ProductOption & { haystack: string };
@@ -16,15 +18,18 @@ const FileEditor = memo(function FileEditor({
   file,
   options,
   onDone,
+  onNotify,
   onError,
   onOpenFile,
 }: {
   file: UnlinkedFile;
   options: readonly OptionHit[];
   onDone: (message: string) => void;
+  onNotify: (message: string) => void;
   onError: (message: string) => void;
   onOpenFile: (file: UnlinkedFile) => void;
 }) {
+  const contextMenu = useContextMenu();
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
   const [productId, setProductId] = useState(file.candidateProductId ?? "");
@@ -54,8 +59,36 @@ const FileEditor = memo(function FileEditor({
   );
 
   const candidateTitle = file.candidateTitle ?? file.candidateProductId ?? "";
+  const buildMenu = (): ContextMenuEntry[] => [
+    Boolean(file.candidateProductId) && {
+      label: `「${candidateTitle}」に結び付ける`,
+      onSelect: () => void link(file.candidateProductId),
+    },
+    {
+      label: file.candidateProductId ? "別の商品を選ぶ" : "商品を選ぶ",
+      onSelect: () => setPicking((open) => !open),
+    },
+    {
+      label: "開く",
+      restoreFocus: false,
+      onSelect: () => onOpenFile(file),
+    },
+    {
+      label: "保存先フォルダを開く",
+      onSelect: () => void revealInFolder(file.path).catch((err: unknown) => onError(errorText(err))),
+    },
+    { kind: "separator" },
+    {
+      label: "ファイル名をコピー",
+      onSelect: () => copyWithFeedback(file.filename, "ファイル名をコピーしました", onNotify, onError),
+    },
+    {
+      label: "フルパスをコピー",
+      onSelect: () => copyWithFeedback(file.path, "フルパスをコピーしました", onNotify, onError),
+    },
+  ];
   return (
-    <li className="unlinked-row">
+    <li className="unlinked-row" {...contextMenuProps(contextMenu, buildMenu, { label: file.filename })}>
       <div className="unlinked-row-head">
         <span className="unlinked-row-main" title={file.path}>
           <strong>{file.filename}</strong>
@@ -177,7 +210,7 @@ export function UnlinkedFiles() {
         <div className="stack">
           <ul className="unlinked-rows">
             {files.map((file) => (
-              <FileEditor key={file.path} file={file} options={options} onDone={onDone} onError={fail} onOpenFile={onOpenFile} />
+              <FileEditor key={file.path} file={file} options={options} onDone={onDone} onNotify={notify} onError={fail} onOpenFile={onOpenFile} />
             ))}
           </ul>
           <Pager offset={offset} pageSize={PAGE} total={total} onChange={setOffset} />

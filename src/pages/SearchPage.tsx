@@ -1,11 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { api, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu } from "../components/ContextMenu";
 import { readWithTimeout } from "../ipcRecovery";
 import { RIGHT_PANEL_OPEN_EVENT, type RightPanelOpenDetail, useRightPanelPreviewOptional } from "../components/RightPanel";
+import { useOpenUnityProject } from "../components/UnityProjects";
 import { useRemoteProductProbe, type RemoteProbeStatus } from "../remoteProductProbe";
-import { PROJECT_KIND_LABEL, filterProjects, projectDetailHref } from "../unityProjects";
-import type { AvatarCard, GenreProducts, ItemView, UnityProjectList } from "../types";
+import { PROJECT_KIND_LABEL, canOpenProject, filterProjects, projectDetailHref } from "../unityProjects";
+import type { AvatarCard, GenreKind, GenreProducts, ItemView, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import { AvatarCardLink } from "./AvatarsPage";
@@ -31,15 +34,48 @@ const AvatarSearchChunk = memo(function AvatarSearchChunk({ items }: { items: Av
 const AssetSetSearchChunk = memo(function AssetSetSearchChunk({
   items,
   editingSetId,
+  onStartEditing,
 }: {
   items: AssetSetSearchMatch[];
   editingSetId: string | null;
+  onStartEditing?: (setId: string) => void;
 }) {
+  const { notify, fail } = useShell();
+  const contextMenu = useContextMenu();
   return (
     <>
       {items.map((match) => (
         <li key={match.set.id}>
-          <a className="search-set-link" href={assetSetDetailHref(match.set.id)}>
+          <a
+            className="search-set-link"
+            href={assetSetDetailHref(match.set.id)}
+            {...contextMenuProps(
+              contextMenu,
+              () => [
+                {
+                  id: "set-open-detail",
+                  label: "詳細を開く",
+                  onSelect: () => {
+                    window.location.hash = assetSetDetailHref(match.set.id);
+                  },
+                },
+                onStartEditing
+                  ? {
+                      id: "set-start-editing",
+                      label: "商品を追加（編集開始）",
+                      onSelect: () => onStartEditing(match.set.id),
+                    }
+                  : null,
+                { kind: "separator", id: "set-sep-copy" },
+                {
+                  id: "set-copy-name",
+                  label: "セット名をコピー",
+                  onSelect: () => copyWithFeedback(match.set.name, "セット名をコピーしました", notify, fail),
+                },
+              ],
+              { label: `${match.set.name}の操作` },
+            )}
+          >
             <SetCover set={match.set} size={44} className="search-set-cover" />
             <span className="search-set-body">
               <span className="search-set-head">
@@ -59,19 +95,23 @@ const AssetSetSearchChunk = memo(function AssetSetSearchChunk({
 
 const ProductSearchChunk = memo(function ProductSearchChunk({
   items,
+  genreKind,
   probed,
   selectable,
   selectedId,
   onSelect,
+  onPreviewItem,
   statusFor,
   onRetry,
 }: {
   items: ItemView[];
+  genreKind: GenreKind;
   /** リモートを確かめたあとの商品。無い商品は一覧のままの内容で出す。 */
   probed: ReadonlyMap<string, ItemView>;
   selectable: boolean;
   selectedId: string | null;
   onSelect: (boothId: string) => void;
+  onPreviewItem: (boothId: string) => void;
   statusFor: (boothId: string) => RemoteProbeStatus;
   onRetry: (boothId: string) => void;
 }) {
@@ -81,10 +121,12 @@ const ProductSearchChunk = memo(function ProductSearchChunk({
         <ItemCard
           key={item.boothId}
           item={probed.get(item.boothId) ?? item}
+          genreKind={genreKind}
           showAvatars
           selectable={selectable}
           selected={selectable && selectedId === item.boothId}
           onSelect={selectable ? () => onSelect(item.boothId) : undefined}
+          onPreviewItem={() => onPreviewItem(item.boothId)}
           remoteProbeStatus={statusFor(item.boothId)}
           onRetryRemoteProbe={() => onRetry(item.boothId)}
         />
@@ -119,7 +161,9 @@ export const SEARCH_PROBE_DELAY_MS = 400;
  * (cards carry only its first 500 characters).
  */
 export function SearchPage() {
-  const { revision, searchQuery, setSearchQuery, builtinBrowser, sidebarSearchVisible } = useShell();
+  const { revision, searchQuery, setSearchQuery, builtinBrowser, sidebarSearchVisible, notify, fail } = useShell();
+  const contextMenu = useContextMenu();
+  const { open: openUnityProject } = useOpenUnityProject();
   // 拡張機能や Unity / MCP 連携の欄が出るか。分からなければ注記を出さない。
   const [extension, setExtension] = useState<boolean | null>(null);
   const [unityBridge, setUnityBridge] = useState<boolean | null>(null);
@@ -270,6 +314,16 @@ export function SearchPage() {
     [selectedId, probedMap, combinedProducts],
   );
   const clearSelection = useCallback(() => setSelectedId(null), []);
+  const handlePreviewItem = useCallback((boothId: string) => {
+    setSelectedId(boothId);
+    window.dispatchEvent(new CustomEvent<RightPanelOpenDetail>(RIGHT_PANEL_OPEN_EVENT, { detail: { kind: "preview" } }));
+  }, []);
+  const handleStartSetEditing = useCallback(
+    (setId: string) => {
+      assetSets?.start({ setId });
+    },
+    [assetSets],
+  );
   const publishedItem = previewOpen ? selectedProduct : null;
 
   useEffect(() => {
@@ -410,6 +464,7 @@ export function SearchPage() {
                     key={index}
                     items={items}
                     editingSetId={assetSets?.editing?.setId ?? null}
+                    onStartEditing={assetSets ? handleStartSetEditing : undefined}
                   />
                 ))}
               </ul>
@@ -429,6 +484,43 @@ export function SearchPage() {
                     <a
                       className="search-project-link"
                       href={projectDetailHref(project.id)}
+                      {...contextMenuProps(
+                        contextMenu,
+                        () => [
+                          {
+                            id: "project-open-detail",
+                            label: "詳細を開く",
+                            onSelect: () => {
+                              window.location.hash = projectDetailHref(project.id);
+                            },
+                          },
+                          canOpenProject(project)
+                            ? {
+                                id: "project-open-unity",
+                                label: "Unityで開く",
+                                onSelect: () => void openUnityProject(project),
+                              }
+                            : null,
+                          project.state !== "missing"
+                            ? {
+                                id: "project-reveal",
+                                label: "フォルダを表示",
+                                onSelect: () => {
+                                  void revealInFolder(project.path).catch((err: unknown) =>
+                                    fail(`フォルダを開けませんでした: ${errorText(err)}`),
+                                  );
+                                },
+                              }
+                            : null,
+                          { kind: "separator", id: "project-sep-copy" },
+                          {
+                            id: "project-copy-path",
+                            label: "パスをコピー",
+                            onSelect: () => copyWithFeedback(project.path, "パスをコピーしました", notify, fail),
+                          },
+                        ],
+                        { label: `${project.name}の操作` },
+                      )}
                     >
                       <span className="search-project-head">
                         <strong>{project.name}</strong>
@@ -455,10 +547,12 @@ export function SearchPage() {
                   <ProductSearchChunk
                     key={index}
                     items={items}
+                    genreKind="asset"
                     probed={probedMap}
                     selectable={previewOpen}
                     selectedId={selectedId}
                     onSelect={setSelectedId}
+                    onPreviewItem={handlePreviewItem}
                     statusFor={statusFor}
                     onRetry={retryOne}
                   />
@@ -474,10 +568,12 @@ export function SearchPage() {
                   <ProductSearchChunk
                     key={index}
                     items={items}
+                    genreKind="world"
                     probed={probedMap}
                     selectable={previewOpen}
                     selectedId={selectedId}
                     onSelect={setSelectedId}
+                    onPreviewItem={handlePreviewItem}
                     statusFor={statusFor}
                     onRetry={retryOne}
                   />

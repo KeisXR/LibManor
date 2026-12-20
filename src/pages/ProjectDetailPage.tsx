@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, chooseProjectThumbnail, onUnityIndexChanged, revealInFolder } from "../api";
+import { api, chooseProjectThumbnail, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { useAssetSets } from "../assetSets";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { ProjectAvatars } from "../components/ProjectAvatars";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
@@ -637,6 +639,8 @@ function ProductSection({
 }
 
 function ProductList({ products }: { products: ProjectProduct[] }) {
+  const { notify, fail } = useShell();
+  const contextMenu = useContextMenu();
   return (
     <ul className="project-products">
       {products.map((product) => {
@@ -644,8 +648,52 @@ function ProductList({ products }: { products: ProjectProduct[] }) {
         const src = mediaSrc(product.thumbnailPath, product.thumbnailUrl);
         const shown = product.packages.filter((item) => item.verdict !== "missing" || product.verdict === "missing");
         const version = versionLines(product);
+        const firstSourcePath = product.packages[0]?.sourcePath || null;
+        const buildMenuEntries = (): ContextMenuEntry[] => [
+          href
+            ? {
+                label: "詳細を開く",
+                restoreFocus: false,
+                onSelect: () => {
+                  window.location.hash = href;
+                },
+              }
+            : null,
+          product.boothId
+            ? {
+                label: "BOOTH ページを開く",
+                restoreFocus: false,
+                onSelect: () => {
+                  void openBoothLink(`https://booth.pm/ja/items/${product.boothId}`).catch((err: unknown) => fail(errorText(err)));
+                },
+              }
+            : null,
+          firstSourcePath
+            ? {
+                label: "保存先フォルダを開く",
+                onSelect: () => {
+                  void revealInFolder(firstSourcePath).catch((err: unknown) => fail(errorText(err)));
+                },
+              }
+            : null,
+          { kind: "separator" },
+          {
+            label: "商品名をコピー",
+            onSelect: () => copyWithFeedback(product.title, "商品名をコピーしました", notify, fail),
+          },
+          product.boothId
+            ? {
+                label: "商品ID をコピー",
+                onSelect: () => copyWithFeedback(product.boothId, "商品IDをコピーしました", notify, fail),
+              }
+            : null,
+        ];
         return (
-          <li key={product.boothId} className="project-product">
+          <li
+            key={product.boothId}
+            className="project-product"
+            {...contextMenuProps(contextMenu, buildMenuEntries, { label: `${product.title} の操作` })}
+          >
             {src ? <img className="project-product-thumb" src={src} alt="" loading="lazy" /> : <span className="project-product-thumb" aria-hidden="true" />}
             <div className="project-product-main">
               {href ? <a href={href}>{product.title}</a> : <span>{product.title}</span>}

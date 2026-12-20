@@ -20,6 +20,39 @@ export function tabKeyTarget(key: string, index: number, count: number): number 
   }
 }
 
+/**
+ * 縦に並んだメニュー項目の矢印キー・Home・End の移り先。端では反対側へ回る。対象外のキーは null。
+ */
+export function menuKeyTarget(key: string, index: number, count: number): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case "ArrowDown":
+      return index < 0 ? 0 : (index + 1) % count;
+    case "ArrowUp":
+      return index < 0 ? count - 1 : (index - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/**
+ * メニュー内のタイプアヘッド検索。現在の次の位置から循環して先頭一致を探す。
+ */
+export function findTypeaheadIndex(labels: readonly string[], query: string, startIndex: number): number {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle || labels.length === 0) return -1;
+  const start = startIndex >= 0 ? (startIndex + 1) % labels.length : 0;
+  for (let offset = 0; offset < labels.length; offset += 1) {
+    const idx = (start + offset) % labels.length;
+    if (labels[idx]!.trim().toLocaleLowerCase().startsWith(needle)) return idx;
+  }
+  return -1;
+}
+
 const FOCUSABLE = [
   "a[href]",
   "button:not([disabled])",

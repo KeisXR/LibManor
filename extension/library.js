@@ -29,7 +29,7 @@
     ];
   }
 
-  // 空白で区切った語をすべて含む商品だけを残す（名前とショップ）。空になった見出しは落とす。
+  // 空白で区切った語をすべて含む商品だけを残す（名前・ショップ・商品 ID）。空になった見出しは落とす。
   function filterSections(sections, text, compatibleIds = null) {
     const terms = fold(text).split(/\s+/).filter(Boolean);
     if (!compatibleIds && terms.length === 0) return sections || [];
@@ -39,7 +39,7 @@
         items: section.items.filter((item) => {
           if (compatibleIds && !compatibleIds.has(item.boothId)) return false;
           if (!terms.length) return true;
-          const hay = fold(`${item.title} ${item.shop}`);
+          const hay = fold(`${item.title} ${item.shop} ${item.boothId || ""}`);
           return terms.every((term) => hay.includes(term));
         }),
       }))
@@ -184,6 +184,7 @@
       error: "",
       filter: "",
       autoFollowed: false,
+      suppressAutoFollow: false,
       open: new Map(),
       shown: new Map(),
       follow: true,
@@ -260,6 +261,7 @@
         input: (event) => {
           state.filter = event.target.value;
           state.autoFollowed = false;
+          if (!state.filter.trim()) state.suppressAutoFollow = false;
           renderList();
         },
       },
@@ -361,6 +363,207 @@
       return (state.avatars || []).find((avatar) => avatar.id === id)?.displayName || "";
     }
 
+    // ---- 右クリックメニュー（商品タイル・配布ファイル行） ----
+
+    let activeMenu = null;
+
+    async function copyText(text) {
+      const value = String(text || "");
+      if (!value) return false;
+      const nav = root.navigator || (typeof navigator !== "undefined" ? navigator : null);
+      try {
+        if (nav?.clipboard?.writeText) {
+          await nav.clipboard.writeText(value);
+          return true;
+        }
+      } catch {
+        // execCommand フォールバックへ進む。
+      }
+      try {
+        const doc = node.ownerDocument || (typeof document !== "undefined" ? document : null);
+        if (doc?.body && typeof doc.createElement === "function" && typeof doc.execCommand === "function") {
+          const area = doc.createElement("textarea");
+          area.value = value;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          doc.body.append(area);
+          area.select();
+          const ok = doc.execCommand("copy");
+          area.remove();
+          return ok;
+        }
+      } catch {
+        // コピーできない環境では静かに失敗する。
+      }
+      return false;
+    }
+
+    function closeContextMenu({ restoreFocus = false } = {}) {
+      if (!activeMenu) return;
+      const current = activeMenu;
+      activeMenu = null;
+      current.cleanup();
+      current.el.remove();
+      if (restoreFocus && current.trigger && current.trigger.isConnected && typeof current.trigger.focus === "function") {
+        try { current.trigger.focus(); } catch {}
+      }
+    }
+
+    function openContextMenu(event, entries, triggerNode) {
+      const doc = node.ownerDocument || (typeof document !== "undefined" ? document : null);
+      if (!doc?.body) return;
+      const items = (entries || []).filter(Boolean);
+      const hasAction = items.some((entry) => !entry.separator);
+      if (!hasAction) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+
+      const view = doc.defaultView || root;
+      const menu = h("div", { class: "sp-context-menu", role: "menu" });
+      const buttons = [];
+      for (const entry of items) {
+        if (entry.separator) {
+          if (buttons.length > 0 && menu.lastChild?.getAttribute?.("role") !== "separator") {
+            menu.append(h("div", { class: "sp-context-menu-sep", role: "separator" }));
+          }
+          continue;
+        }
+        const button = h("button", {
+          class: "sp-context-menu-item",
+          type: "button",
+          role: "menuitem",
+          text: entry.label,
+          disabled: Boolean(entry.disabled),
+          on: {
+            click: (clickEvent) => {
+              clickEvent.preventDefault();
+              clickEvent.stopPropagation();
+              closeContextMenu({ restoreFocus: false });
+              entry.onSelect?.(clickEvent);
+            },
+          },
+        });
+        buttons.push(button);
+        menu.append(button);
+      }
+
+      menu.style.left = "0px";
+      menu.style.top = "0px";
+      menu.style.visibility = "hidden";
+      doc.body.append(menu);
+
+      const pad = 6;
+      const rect = typeof menu.getBoundingClientRect === "function"
+        ? menu.getBoundingClientRect()
+        : { width: 180, height: 120 };
+      const width = rect?.width > 0 ? rect.width : 180;
+      const height = rect?.height > 0 ? rect.height : Math.max(40, buttons.length * 32 + 8);
+      const vw = view?.innerWidth || 320;
+      const vh = view?.innerHeight || 600;
+      const rawX = Number.isFinite(event.clientX) ? event.clientX : pad;
+      const rawY = Number.isFinite(event.clientY) ? event.clientY : pad;
+      const x = Math.min(Math.max(pad, rawX), Math.max(pad, vw - width - pad));
+      const y = Math.min(Math.max(pad, rawY), Math.max(pad, vh - height - pad));
+      menu.style.left = `${x}px`;
+      menu.style.top = `${y}px`;
+      menu.style.visibility = "";
+
+      const onOutsidePointer = (e) => {
+        if (!menu.contains(e.target)) closeContextMenu();
+      };
+      const onOutsideContext = (e) => {
+        if (e === event) return;
+        if (!menu.contains(e.target)) closeContextMenu();
+      };
+      const onScroll = () => closeContextMenu();
+      const onBlur = () => closeContextMenu();
+      const onKeyDown = (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeContextMenu({ restoreFocus: true });
+          return;
+        }
+        if (e.key === "Tab") {
+          closeContextMenu();
+          return;
+        }
+        const enabled = buttons.filter((button) => !button.disabled);
+        if (!enabled.length) return;
+        const currentIndex = enabled.indexOf(doc.activeElement);
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          const next = currentIndex < 0 ? 0 : (currentIndex + 1) % enabled.length;
+          enabled[next].focus?.();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          const prev = currentIndex <= 0 ? enabled.length - 1 : currentIndex - 1;
+          enabled[prev].focus?.();
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          enabled[0].focus?.();
+        } else if (e.key === "End") {
+          e.preventDefault();
+          enabled[enabled.length - 1].focus?.();
+        }
+      };
+
+      doc.addEventListener?.("pointerdown", onOutsidePointer, true);
+      doc.addEventListener?.("mousedown", onOutsidePointer, true);
+      doc.addEventListener?.("contextmenu", onOutsideContext, true);
+      doc.addEventListener?.("keydown", onKeyDown, true);
+      doc.addEventListener?.("scroll", onScroll, true);
+      view?.addEventListener?.("resize", onScroll);
+      view?.addEventListener?.("blur", onBlur);
+
+      const cleanup = () => {
+        doc.removeEventListener?.("pointerdown", onOutsidePointer, true);
+        doc.removeEventListener?.("mousedown", onOutsidePointer, true);
+        doc.removeEventListener?.("contextmenu", onOutsideContext, true);
+        doc.removeEventListener?.("keydown", onKeyDown, true);
+        doc.removeEventListener?.("scroll", onScroll, true);
+        view?.removeEventListener?.("resize", onScroll);
+        view?.removeEventListener?.("blur", onBlur);
+      };
+
+      activeMenu = { el: menu, trigger: triggerNode, cleanup };
+      const firstEnabled = buttons.find((button) => !button.disabled);
+      if (firstEnabled && typeof firstEnabled.focus === "function") {
+        try { firstEnabled.focus(); } catch {}
+      }
+    }
+
+    function fileRowMenuItems(boothId, file, hasLocal) {
+      const items = [];
+      if (hasLocal && file.fileId) {
+        items.push({
+          label: "保存先を開く",
+          onSelect: () => openDrawerFile(boothId, file.fileId, "reveal"),
+        });
+        if (file.canUnityOpen === true) {
+          items.push({
+            label: "Unity で開く",
+            onSelect: () => openDrawerFile(boothId, file.fileId, "unity"),
+          });
+        }
+      }
+      if (file.filename) {
+        if (items.length) items.push({ separator: true });
+        items.push({
+          label: "ファイル名をコピー",
+          onSelect: async () => {
+            const ok = await copyText(file.filename);
+            if (!state.selectedProduct || state.selectedProduct.boothId !== String(boothId)) return;
+            state.productMessage = ok ? "ファイル名をコピーしました。" : "コピーできませんでした。";
+            state.productTone = ok ? "good" : "warn";
+            renderProductDrawer();
+          },
+        });
+      }
+      return items;
+    }
+
     function syncTileButtons() {
       const selectedId = state.selectedProduct?.boothId || "";
       for (const button of list.querySelectorAll('[data-action="product-files"]')) {
@@ -369,6 +572,7 @@
     }
 
     function closeProductDrawer() {
+      closeContextMenu();
       detailGeneration += 1;
       state.selectedProduct = null;
       state.productDetail = null;
@@ -580,14 +784,22 @@
           }
         }
         const sub = subParts.filter(Boolean).join("・");
-        rows.push(h("div", { class: "item local-file-row", "data-downloadable-id": file.downloadableId || undefined },
+        const hasLocal = file.exists === true && Boolean(file.fileId);
+        const row = h("div", {
+          class: "item local-file-row",
+          "data-downloadable-id": file.downloadableId || undefined,
+          on: {
+            contextmenu: (event) => openContextMenu(event, fileRowMenuItems(selected.boothId, file, hasLocal), row),
+          },
+        },
           h("div", { class: "file" },
             h("b", { text: file.filename, title: file.filename }),
             sub ? h("span", { text: sub }) : null,
             ...notes,
           ),
           actions.length ? h("div", { class: "file-actions" }, actions) : null,
-        ));
+        );
+        rows.push(row);
       }
 
       for (const file of extraLocals) {
@@ -598,14 +810,22 @@
           missing ? "保存記録あり（実体なし）" : "保存済み",
         ].filter(Boolean).join("・");
         const actions = missing ? [] : drawerLocalActionButtons(selected.boothId, file.fileId, file.canUnityOpen === true);
-        rows.push(h("div", { class: "item local-file-row", "data-local-file": file.fileId },
+        const hasLocal = !missing && Boolean(file.fileId);
+        const row = h("div", {
+          class: "item local-file-row",
+          "data-local-file": file.fileId,
+          on: {
+            contextmenu: (event) => openContextMenu(event, fileRowMenuItems(selected.boothId, file, hasLocal), row),
+          },
+        },
           h("div", { class: "file" },
             h("b", { text: file.filename, title: file.filename }),
             sub ? h("span", { text: sub }) : null,
             missing ? h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }) : null,
           ),
           actions.length ? h("div", { class: "file-actions" }, actions) : null,
-        ));
+        );
+        rows.push(row);
       }
 
       const body = rows.length
@@ -692,7 +912,7 @@
           },
         }, ui.icon("app"))
         : null;
-      return h("a", {
+      const tileNode = h("a", {
         class: "tile",
         href: url,
         title: [item.title, item.shop].filter(Boolean).join("\n"),
@@ -701,12 +921,24 @@
           auxclick: (event) => {
             if (event.button === 1) open(event);
           },
+          contextmenu: (event) => {
+            const entries = [
+              url ? { label: "BOOTH で開く", onSelect: (clickEvent) => openItem(url, clickEvent) } : null,
+              validId ? { label: "LibManor で開く", onSelect: () => send({ type: "open-in-app", id: String(item.boothId) }) } : null,
+              validId ? { label: "配布ファイル・保存済みを開く", onSelect: () => toggleProductFiles(item) } : null,
+              url || item.title ? { separator: true } : null,
+              url ? { label: "URL をコピー", onSelect: () => copyText(url) } : null,
+              item.title ? { label: "商品名をコピー", onSelect: () => copyText(item.title) } : null,
+            ];
+            openContextMenu(event, entries, tileNode);
+          },
         },
       },
         h("span", { class: "tile-picture" }, picture, filesButton, appButton, tags.length ? h("span", { class: "tags" }, tags.map((text) => h("span", { class: "tag", text }))) : null),
         h("b", { text: item.title }),
         item.shop ? h("span", { class: "tile-shop", text: item.shop }) : null,
       );
+      return tileNode;
     }
 
     function fill(body, section, key) {
@@ -772,6 +1004,7 @@
                     state.filter = "";
                     filterInput.value = "";
                     state.autoFollowed = false;
+                    state.suppressAutoFollow = false;
                     renderList();
                   },
                 },
@@ -816,6 +1049,7 @@
               state.filter = "";
               filterInput.value = "";
               state.autoFollowed = false;
+              state.suppressAutoFollow = false;
               if (compatibleIds) {
                 setFilters(state.ownedOnly, false);
                 onFilters?.({ panelCompatibleOnly: false });
@@ -884,6 +1118,7 @@
       if (byUser) {
         onScope(scope);
         state.autoFollowed = false;
+        state.suppressAutoFollow = false;
       }
       if (scope === state.scope) return;
       state.scope = scope;
@@ -903,6 +1138,7 @@
 
     function selectKeepFilter(scope) {
       state.autoFollowed = false;
+      state.suppressAutoFollow = false;
       onScope(scope);
       if (scope === state.scope) {
         renderList();
@@ -913,6 +1149,28 @@
       renderRail();
       renderList();
       if (state.reachable && state.avatars) loadItems();
+    }
+
+    function applySearch(query) {
+      const term = String(query || "").trim();
+      if (!term) return;
+      state.filter = term;
+      filterInput.value = term;
+      state.autoFollowed = false;
+      state.suppressAutoFollow = true;
+      // 狭い範囲で 0 件にならないよう、必要に応じ「すべて」へ切り替えて絞り込む。
+      if (state.scope !== "kind:asset") {
+        state.scope = "kind:asset";
+        state.sections = null;
+        renderRail();
+        renderList();
+        if (state.reachable && state.avatars) loadItems();
+      } else {
+        renderList();
+      }
+      if (typeof filterInput.focus === "function") {
+        try { filterInput.focus(); } catch {}
+      }
     }
 
     // アバターの並びと、今選んでいる範囲の一覧を読み直す。
@@ -948,6 +1206,7 @@
       state.reachable = reachable;
       if (!reachable) {
         // 古い一覧を今の状態として残さない。
+        closeContextMenu();
         generation += 1;
         detailGeneration += 1;
         state.avatars = null;
@@ -978,7 +1237,7 @@
       const sameIds = ids.length === state.pageIds.length && ids.every((id, index) => id === state.pageIds[index]);
       state.pageProduct = productId;
       state.pageIds = ids;
-      if (state.follow && changed && productId && ids.length) {
+      if (state.follow && !state.suppressAutoFollow && changed && productId && ids.length) {
         const visible = new Set(visibleAvatars().map((avatar) => avatar.id));
         const first = state.avatars ? ids.find((id) => visible.has(id)) : ids[0];
         if (first) select(`avatar:${first}`, false);
@@ -1007,7 +1266,7 @@
     renderRail();
     renderProductDrawer();
     renderList();
-    return { node, refresh, setReachable, setPage, setFollow, setFilters, syncDownloadIntents, syncRouteDownloads, state };
+    return { node, refresh, setReachable, setPage, setFollow, setFilters, syncDownloadIntents, syncRouteDownloads, applySearch, state };
   }
 
   return { PAGE, KINDS, fold, orderAvatars, filterSections, defaultScope, create };
