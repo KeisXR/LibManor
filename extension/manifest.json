@@ -18,7 +18,8 @@
     "storage",
     "alarms",
     "offscreen",
-    "sidePanel"
+    "sidePanel",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://booth.pm/*",

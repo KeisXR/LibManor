@@ -104,3 +104,57 @@ main.body { flex: 1; }
 .tile-app:hover, .tile-files:hover { background: var(--hover); color: var(--text); }
 .tile-files[aria-expanded="true"] { background: var(--button); color: var(--button-text); box-shadow: var(--shadow); }
 .more { align-self: center; }
+
+/* 右クリックメニュー。狭いサイドパネル（320px）でもビューポート内に収まるように配置する。 */
+.sp-context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 176px;
+  max-width: min(260px, calc(100vw - 12px));
+  padding: var(--space-1);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sp-context-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 6px var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color var(--motion) ease, color var(--motion) ease;
+}
+.sp-context-menu-item:hover,
+.sp-context-menu-item:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+  outline: none;
+}
+.sp-context-menu-item:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+.sp-context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sp-context-menu-sep {
+  height: 1px;
+  margin: var(--space-1) var(--space-2);
+  background: var(--line);
+}

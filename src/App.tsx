@@ -71,6 +71,7 @@ import { RailIndicator } from "./components/RailIndicator";
 import { DesktopTitleBar } from "./components/DesktopTitleBar";
 import { NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
 import { RightPanelColumn, RightPanelLauncher, RightPanelProvider, useRightPanelState } from "./components/RightPanel";
+import { ContextMenuProvider, contextMenuProps, useContextMenu, type ContextMenuEntry } from "./components/ContextMenu";
 import { errorText } from "./ui";
 import { AssetSetsPage } from "./pages/AssetSetsPage";
 import { AssetSetsProvider, AssetSetIndicator } from "./assetSets";
@@ -899,6 +900,7 @@ export default function App() {
     <DownloadsProvider value={downloads}>
     <AssetSetsProvider>
     <RightPanelProvider value={rightPanel}>
+    <ContextMenuProvider>
       <BrowserAutoClassification railInset={railInset} />
       <AssetUpdatePrompt />
       <ProjectSyncCloseNotice enabled={projectSyncEnabled === true} />
@@ -954,18 +956,13 @@ export default function App() {
                   {isNewGroup && groupLabel && (
                     <div className="nav-group-label" aria-hidden="true">{groupLabel}</div>
                   )}
-                  <a
-                    className={item.active ? "nav-link active" : "nav-link"}
-                    href={item.href}
-                    aria-current={item.active ? "page" : undefined}
-                    aria-label={label}
-                    title={label ?? (collapsed ? (item.count == null ? item.label : `${item.label}（${item.count}）`) : undefined)}
-                  >
-                    <NavIcon name={item.icon} />
-                    <span className="nav-label">{item.label}</span>
-                    {item.count != null && <span className="count">{item.count}</span>}
-                    {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
-                  </a>
+                  <SidebarNavLink
+                    item={item}
+                    label={label}
+                    collapsed={collapsed}
+                    pendingAssetUpdates={pendingAssetUpdates}
+                    updateLabel={updateLabel}
+                  />
                 </div>
                 {item.icon === "sets" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId} />}
                 </Fragment>
@@ -1088,11 +1085,99 @@ export default function App() {
           topbar={layout.panelMaximized ? topbarAlerts : undefined}
         />
       </div>
+    </ContextMenuProvider>
     </RightPanelProvider>
     </AssetSetsProvider>
     </DownloadsProvider>
     </ShellContext.Provider>
     </AppUpdaterProvider>
+  );
+}
+
+function SidebarNavLink({
+  item,
+  label,
+  collapsed,
+  pendingAssetUpdates,
+  updateLabel,
+}: {
+  item: { href: string; label: string; icon: NavIconName; active: boolean; count?: number };
+  label?: string;
+  collapsed: boolean;
+  pendingAssetUpdates: number;
+  updateLabel?: string;
+}) {
+  const contextMenu = useContextMenu();
+  const buildEntries = (): ContextMenuEntry[] => {
+    switch (item.icon) {
+      case "log":
+        return [
+          {
+            label: "分類記録を開く",
+            onSelect: () => { window.location.hash = "#/classification-log"; },
+          },
+          {
+            label: pendingAssetUpdates > 0 ? `アセット更新を開く（未確認 ${pendingAssetUpdates} 件）` : "アセット更新を開く",
+            onSelect: () => { window.location.hash = "#/asset-update-log"; },
+          },
+        ];
+      case "purchases":
+        return [
+          {
+            label: "購入履歴を開く",
+            onSelect: () => { window.location.hash = "#/purchases"; },
+          },
+          {
+            label: "アバター別集計を開く",
+            onSelect: () => { window.location.hash = "#/purchases/summary"; },
+          },
+        ];
+      case "assets":
+        return [
+          {
+            label: "すべてのアセット",
+            onSelect: () => { window.location.hash = "#/assets"; },
+          },
+          {
+            label: "未分類のアセットを開く",
+            onSelect: () => { window.location.hash = "#/assets/unset"; },
+          },
+          {
+            label: "無料配布のアセットを開く",
+            onSelect: () => { window.location.hash = "#/assets/free"; },
+          },
+        ];
+      case "settings":
+        return [
+          { label: "ライブラリの設定", onSelect: () => openSettingsSection("settings-library") },
+          { label: "BOOTH 連携設定", onSelect: () => openSettingsSection("settings-booth") },
+          { label: "Unity 連携設定", onSelect: () => openSettingsSection("settings-unity") },
+          { label: "アセットの更新設定", onSelect: () => openSettingsSection("settings-asset-updates") },
+          { label: "アプリ更新設定", onSelect: () => openSettingsSection("settings-app-update") },
+        ];
+      default:
+        return [];
+    }
+  };
+  const menuBindings =
+    item.icon === "log" || item.icon === "purchases" || item.icon === "assets" || item.icon === "settings"
+      ? contextMenuProps(contextMenu, buildEntries, { label: `${item.label}のメニュー` })
+      : {};
+
+  return (
+    <a
+      className={item.active ? "nav-link active" : "nav-link"}
+      href={item.href}
+      aria-current={item.active ? "page" : undefined}
+      aria-label={label}
+      title={label ?? (collapsed ? (item.count == null ? item.label : `${item.label}（${item.count}）`) : undefined)}
+      {...menuBindings}
+    >
+      <NavIcon name={item.icon} />
+      <span className="nav-label">{item.label}</span>
+      {item.count != null && <span className="count">{item.count}</span>}
+      {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
+    </a>
   );
 }
 

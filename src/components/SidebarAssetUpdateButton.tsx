@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { openSettingsSection } from "../anchorScroll";
 import { assetUpdates, isTauri, onAssetUpdatesConfigured } from "../api";
 import { assetUpdateListSummary } from "../assetUpdatesUi";
 import type { AssetUpdateStatus } from "../types";
 import { errorText, ProgressTrack } from "../ui";
 import type { NoticeAction, NotifyOptions } from "../notice";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { ReclassifyIcon } from "./navIcons";
 
 /**
@@ -88,12 +90,39 @@ export function SidebarAssetUpdateButton({ compact, status, running, run }: {
   running: boolean;
   run: () => Promise<void>;
 }) {
+  const contextMenu = useContextMenu();
   if (!running && !status?.rows.some((row) => row.enabled)) return null;
   const label = running ? "アセットの更新を確認中…" : "アセットの更新を確認";
   const progress = status?.progress;
   const progressText = progress ? `${progress.done} / ${progress.total} 件` : "確認の準備中…";
+  const buildMenu = (): ContextMenuEntry[] => [
+    {
+      label: "今すぐ確認",
+      disabled: running,
+      onSelect: () => {
+        void run();
+      },
+    },
+    {
+      label: "アセット更新ログを開く",
+      restoreFocus: false,
+      onSelect: () => {
+        window.location.hash = "#/asset-update-log";
+      },
+    },
+    {
+      label: "アセットの更新設定を開く",
+      restoreFocus: false,
+      onSelect: () => {
+        openSettingsSection("settings-asset-updates");
+      },
+    },
+  ];
   return (
-    <div className="sidebar-asset-check">
+    <div
+      className="sidebar-asset-check"
+      {...contextMenuProps(contextMenu, buildMenu, { label: "アセットの更新" })}
+    >
       <button
         type="button"
         className={compact ? "rail-icon-button" : "sidebar-asset-update"}

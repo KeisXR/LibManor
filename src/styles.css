@@ -3968,6 +3968,8 @@ html.has-setup-guide .browser-auto-resume { bottom: calc(var(--setup-guide-heigh
 .browser-auto-dialog[open] { animation: switch-pop var(--motion) ease-out; }
 /* 商品カード・ヒーローの操作メニュー（下に開く）と「分類を編集」は、ほかのメニュー・ダイアログと揃え、速さは左サイドバーの開閉に合わせる */
 .product-actions-panel { animation: switch-pop-down var(--motion-fast) var(--ease-out); }
+.context-menu { animation: switch-pop-down var(--motion-fast) var(--ease-out); }
+.context-menu.up { animation-name: switch-pop; }
 .nav-pin-popover { animation: switch-pop-down var(--motion-fast) var(--ease-out); }
 .nav-pin-popover.up { animation-name: switch-pop; }
 .product-actions-panel.up { animation: switch-pop var(--motion-fast) var(--ease-out); }
@@ -5230,3 +5232,99 @@ a.chip:hover { color: var(--text); }
 .project-sync-take input,
 .project-sync-restore-changes input { flex: 0 0 auto; margin: 3px 0 0; accent-color: var(--button); }
 .project-sync-restore-changes { list-style: none; padding-left: 0; max-height: 320px; overflow-y: auto; }
+
+/* 共通コンテキストメニュー（右クリック・Shift+F10） */
+.context-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 188px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - var(--titlebar-height, 0px) - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  outline: none;
+}
+.context-submenu {
+  z-index: 71;
+}
+.context-menu-heading {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+}
+.context-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+  flex: 0 0 auto;
+}
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.context-menu-item:hover:not(:disabled),
+.context-menu-item:focus-visible:not(:disabled),
+.context-menu-item.submenu-open:not(:disabled) {
+  background: var(--hover);
+}
+.context-menu-item:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+.context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.context-menu-item.danger {
+  color: var(--danger);
+}
+.context-menu-check {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.context-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.context-menu-meta {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: var(--space-3);
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.context-menu-chevron {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  margin-left: 4px;
+}

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useOptionalShell } from "../App";
 import { api } from "../api";
+import { copyWithFeedback } from "../clipboard";
+import { confirmAction } from "../confirm";
 import { mediaSrc } from "../media";
 import { avatarHaystack, matchesSearch } from "../searchUtils";
 import {
@@ -12,6 +15,7 @@ import {
 } from "../sidebarAvatars";
 import type { AvatarCard } from "../types";
 import { errorText } from "../ui";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 const SECTION_LABEL = "よく使うアバター";
 const AVATAR_REREAD_DELAY_MS = 250;
@@ -30,6 +34,8 @@ export interface SidebarAvatarsState {
   pickerOpen: boolean;
   setPickerOpen: (open: boolean) => void;
   toggle: (id: string) => void;
+  move: (id: string, targetId: string) => void;
+  removeMany: (idsToRemove: readonly string[]) => void;
 }
 
 /**
@@ -101,9 +107,8 @@ export function useSidebarAvatars(revision: number, fail: (message: string) => v
     };
   }, [wanted, revision]);
 
-  const toggle = useCallback(
-    (id: string) => {
-      const next = toggleSidebarAvatar(idsRef.current, id);
+  const saveIds = useCallback(
+    (next: string[]) => {
       idsRef.current = next;
       setIds(next);
       const token = ++latest.current;
@@ -121,10 +126,42 @@ export function useSidebarAvatars(revision: number, fail: (message: string) => v
     [apply, fail, reload],
   );
 
+  const toggle = useCallback(
+    (id: string) => {
+      saveIds(toggleSidebarAvatar(idsRef.current, id));
+    },
+    [saveIds],
+  );
+
+  const move = useCallback(
+    (id: string, targetId: string) => {
+      const current = idsRef.current;
+      const from = current.indexOf(id);
+      const to = current.indexOf(targetId);
+      if (from < 0 || to < 0 || from === to) return;
+      const next = [...current];
+      next[from] = current[to]!;
+      next[to] = current[from]!;
+      saveIds(next);
+    },
+    [saveIds],
+  );
+
+  const removeMany = useCallback(
+    (idsToRemove: readonly string[]) => {
+      if (idsToRemove.length === 0) return;
+      const drop = new Set(idsToRemove);
+      const next = idsRef.current.filter((id) => !drop.has(id));
+      if (sameIds(idsRef.current, next)) return;
+      saveIds(next);
+    },
+    [saveIds],
+  );
+
   const rows = useMemo(() => (cards ? sidebarAvatarRows(ids, cards) : []), [ids, cards]);
   return useMemo(
-    () => ({ ids, cards, cardsFailed, ready, rows, pickerOpen, setPickerOpen, toggle }),
-    [ids, cards, cardsFailed, ready, rows, pickerOpen, toggle],
+    () => ({ ids, cards, cardsFailed, ready, rows, pickerOpen, setPickerOpen, toggle, move, removeMany }),
+    [ids, cards, cardsFailed, ready, rows, pickerOpen, setPickerOpen, toggle, move, removeMany],
   );
 }
 
@@ -173,8 +210,20 @@ export function SidebarAvatars({
   /** The avatar whose row marks the current place. */
   currentId: string | null;
 }) {
-  const { ids, cards, cardsFailed, ready, rows, pickerOpen, setPickerOpen, toggle } = state;
+  const { ids, cards, cardsFailed, ready, rows, pickerOpen, setPickerOpen, toggle, move, removeMany } = state;
+  const shell = useOptionalShell();
+  const contextMenu = useContextMenu();
+  const sectionRef = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
+  const prevCollapsedRef = useRef(collapsed);
+  const activeAnchor = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return addRef.current ?? sectionRef.current;
+      },
+    }),
+    [],
+  );
   const closePicker = useCallback(
     (refocus: boolean) => {
       setPickerOpen(false);
@@ -183,20 +232,102 @@ export function SidebarAvatars({
     [setPickerOpen],
   );
 
-  // The icon-only sidebar has no + button, so the list it opened closes with it.
+  // Close an open picker when collapsing from expanded mode, while still allowing
+  // right-click -> 「アバターを追加…」 to open it while collapsed.
   useEffect(() => {
-    if (collapsed) setPickerOpen(false);
+    if (!prevCollapsedRef.current && collapsed) setPickerOpen(false);
+    prevCollapsedRef.current = collapsed;
   }, [collapsed, setPickerOpen]);
+
+  const notify = shell?.notify ?? (() => {});
+  const fail = shell?.fail ?? (() => {});
+
+  const buildSectionMenu = (): ContextMenuEntry[] => [
+    {
+      label: "アバターを追加…",
+      restoreFocus: false,
+      onSelect: () => setPickerOpen(true),
+    },
+    rows.length > 0 && { kind: "separator" },
+    rows.length > 0 && {
+      label: "すべて外す",
+      danger: true,
+      restoreFocus: false,
+      onSelect: async () => {
+        const ok = await confirmAction(`よく使うアバター（${rows.length}件）をすべて外しますか？`);
+        if (!ok) return;
+        removeMany(rows.map((row) => row.id));
+      },
+    },
+  ];
+
+  const buildRowMenu = (card: AvatarCard, index: number): ContextMenuEntry[] => {
+    const prev = index > 0 ? rows[index - 1] : null;
+    const next = index < rows.length - 1 ? rows[index + 1] : null;
+    return [
+      {
+        label: "詳細を開く",
+        restoreFocus: false,
+        onSelect: () => {
+          window.location.hash = `#/avatar/${encodeURIComponent(card.id)}`;
+        },
+      },
+      {
+        label: "このアバターでマイセットを見る",
+        restoreFocus: false,
+        onSelect: () => {
+          window.location.hash = `#/sets?avatar=${encodeURIComponent(card.id)}`;
+        },
+      },
+      { kind: "separator" },
+      {
+        label: "上へ移動",
+        disabled: !prev,
+        onSelect: () => {
+          if (prev) move(card.id, prev.id);
+        },
+      },
+      {
+        label: "下へ移動",
+        disabled: !next,
+        onSelect: () => {
+          if (next) move(card.id, next.id);
+        },
+      },
+      {
+        label: "アバターを追加…",
+        restoreFocus: false,
+        onSelect: () => setPickerOpen(true),
+      },
+      {
+        label: "アバター名をコピー",
+        onSelect: () => copyWithFeedback(card.displayName, "アバター名をコピーしました", notify, fail),
+      },
+      { kind: "separator" },
+      {
+        label: "よく使うアバターから外す",
+        danger: true,
+        restoreFocus: false,
+        onSelect: () => {
+          toggle(card.id);
+          if (!collapsed) addRef.current?.focus();
+        },
+      },
+    ];
+  };
 
   // Until the avatar list arrives, hold a place for each saved row so the items below do not move.
   const pending = cards === null ? ids.length : 0;
   if (collapsed && rows.length === 0 && pending === 0) return null;
 
   return (
-    <div className="nav-item-slot nav-pins" role="group" aria-label={SECTION_LABEL}>
+    <div ref={sectionRef} className="nav-item-slot nav-pins" role="group" aria-label={SECTION_LABEL}>
       <div className="nav-sep" role="separator" aria-hidden="true" />
       {!collapsed && (
-        <div className="nav-group-head">
+        <div
+          className="nav-group-head"
+          {...contextMenuProps(contextMenu, buildSectionMenu, { label: SECTION_LABEL })}
+        >
           <div className="nav-group-label" aria-hidden="true">{SECTION_LABEL}</div>
           <button
             ref={addRef}
@@ -213,10 +344,14 @@ export function SidebarAvatars({
         </div>
       )}
       <div className="nav-sub">
-        {rows.map((card) => {
+        {rows.map((card, index) => {
           const active = card.id === currentId;
           return (
-            <div key={card.id} className="nav-sub-row">
+            <div
+              key={card.id}
+              className="nav-sub-row"
+              {...contextMenuProps(contextMenu, () => buildRowMenu(card, index), { label: card.displayName })}
+            >
               <a
                 className={active ? "nav-sub-link active" : "nav-sub-link"}
                 href={`#/avatar/${encodeURIComponent(card.id)}`}
@@ -251,7 +386,12 @@ export function SidebarAvatars({
           </div>
         ))}
         {!collapsed && ready && pending === 0 && rows.length === 0 && (
-          <button type="button" className="nav-sub-link nav-empty-add" onClick={() => setPickerOpen(true)}>
+          <button
+            type="button"
+            className="nav-sub-link nav-empty-add"
+            onClick={() => setPickerOpen(true)}
+            {...contextMenuProps(contextMenu, buildSectionMenu, { label: SECTION_LABEL })}
+          >
             <span className="nav-sub-thumb" aria-hidden="true">
               <SmallIcon path={PLUS} />
             </span>
@@ -259,8 +399,16 @@ export function SidebarAvatars({
           </button>
         )}
       </div>
-      {pickerOpen && !collapsed && (
-        <AvatarPicker anchor={addRef} cards={cards} failed={cardsFailed} ids={ids} onToggle={toggle} onClose={closePicker} />
+      {pickerOpen && (
+        <AvatarPicker
+          anchor={activeAnchor}
+          toggleAnchor={addRef}
+          cards={cards}
+          failed={cardsFailed}
+          ids={ids}
+          onToggle={toggle}
+          onClose={closePicker}
+        />
       )}
     </div>
   );
@@ -272,13 +420,15 @@ export function SidebarAvatars({
  */
 function AvatarPicker({
   anchor,
+  toggleAnchor,
   cards,
   failed,
   ids,
   onToggle,
   onClose,
 }: {
-  anchor: RefObject<HTMLButtonElement | null>;
+  anchor: RefObject<HTMLElement | null>;
+  toggleAnchor: RefObject<HTMLButtonElement | null>;
   cards: AvatarCard[] | null;
   failed: boolean;
   ids: string[];
@@ -312,7 +462,7 @@ function AvatarPicker({
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node;
       // The + button closes the list with its own click.
-      if (panelRef.current?.contains(target) || anchor.current?.contains(target)) return;
+      if (panelRef.current?.contains(target) || toggleAnchor.current?.contains(target)) return;
       onClose(false);
     };
     const onKey = (event: KeyboardEvent) => {
@@ -349,7 +499,7 @@ function AvatarPicker({
       window.removeEventListener("hashchange", leave);
       nav?.removeEventListener("scroll", leave);
     };
-  }, [anchor, onClose]);
+  }, [anchor, toggleAnchor, onClose]);
 
   const choices = useMemo(() => (cards ? sidebarAvatarChoices(cards) : null), [cards]);
   const matched = useMemo(

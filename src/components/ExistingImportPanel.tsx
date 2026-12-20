@@ -1,7 +1,11 @@
 import { useMemo, useState } from "react";
-import type { ExistingImportChoice, ExistingImportEntry, ExistingImportMode, ExistingImportPreview } from "../api";
+import { openBoothLink, revealInFolder, type ExistingImportChoice, type ExistingImportEntry, type ExistingImportMode, type ExistingImportPreview } from "../api";
+import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
 import { formatBytes } from "../media";
 import { selectMatchedExisting } from "../existingImport";
+import { errorText } from "../ui";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 const PAGE = 50;
 
@@ -87,6 +91,8 @@ export function ExistingImportPanel({
   onRegister: () => void;
   onClose: () => void;
 }) {
+  const contextMenu = useContextMenu();
+  const { notify, fail } = useShell();
   const [matchedLimit, setMatchedLimit] = useState(PAGE);
   const [reviewLimit, setReviewLimit] = useState(PAGE);
   const [otherLimit, setOtherLimit] = useState(PAGE);
@@ -143,6 +149,34 @@ export function ExistingImportPanel({
       for (const entry of groups.matched) delete next[entry.path];
       return next;
     });
+  }
+
+  function clearMatchedByBoothId(boothId: string) {
+    setSelectedExisting((prev) => {
+      const next = { ...prev };
+      for (const entry of groups.matched) {
+        if (entry.choices[0]?.boothId === boothId) delete next[entry.path];
+      }
+      return next;
+    });
+  }
+
+  function clearMatchedFrom(startIndex: number) {
+    setSelectedExisting((prev) => {
+      const next = { ...prev };
+      for (let i = startIndex; i < groups.matched.length; i++) {
+        delete next[groups.matched[i]!.path];
+      }
+      return next;
+    });
+  }
+
+  function openBooth(boothId: string) {
+    void openBoothLink(`https://booth.pm/ja/items/${boothId}`).catch((err: unknown) => fail(errorText(err)));
+  }
+
+  function reveal(path: string) {
+    void revealInFolder(path).catch((err: unknown) => fail(errorText(err)));
   }
 
   return (
@@ -203,17 +237,60 @@ export function ExistingImportPanel({
             )}
           </div>
           <ul className="existing-rows">
-            {groups.matched.slice(0, matchedLimit).map((entry) => {
+            {groups.matched.slice(0, matchedLimit).map((entry, rowIndex) => {
               const choice = entry.choices[0]!;
               const owner = takenBy.get(choiceKey(choice));
               const blocked = owner != null && owner !== entry.path;
+              const isSelected = selectedExisting[entry.path] != null;
               const folder = subfolder(existingRoot, entry.path);
+              const hasSameProductSelected = groups.matched.some(
+                (item) => item.choices[0]?.boothId === choice.boothId && selectedExisting[item.path] != null,
+              );
+              const hasRemainingSelected = groups.matched
+                .slice(rowIndex)
+                .some((item) => selectedExisting[item.path] != null);
+              const buildMatchedMenu = (): ContextMenuEntry[] => [
+                {
+                  label: isSelected ? "選択を外す" : "選択する",
+                  disabled: busy || blocked,
+                  onSelect: () => choose(entry.path, isSelected ? null : 0),
+                },
+                {
+                  label: "同じ商品の候補をすべて外す",
+                  disabled: busy || !hasSameProductSelected,
+                  onSelect: () => clearMatchedByBoothId(choice.boothId),
+                },
+                {
+                  label: "残りの候補をすべて外す",
+                  disabled: busy || !hasRemainingSelected,
+                  onSelect: () => clearMatchedFrom(rowIndex),
+                },
+                { kind: "separator" },
+                Boolean(choice.boothId) && {
+                  label: "BOOTH の商品ページを開く",
+                  restoreFocus: false,
+                  onSelect: () => openBooth(choice.boothId),
+                },
+                {
+                  label: "保存先フォルダを開く",
+                  onSelect: () => reveal(entry.path),
+                },
+                { kind: "separator" },
+                {
+                  label: "ファイル名をコピー",
+                  onSelect: () => copyWithFeedback(entry.filename, "ファイル名をコピーしました", notify, fail),
+                },
+                {
+                  label: "フルパスをコピー",
+                  onSelect: () => copyWithFeedback(entry.path, "フルパスをコピーしました", notify, fail),
+                },
+              ];
               return (
-                <li key={entry.path}>
+                <li key={entry.path} {...contextMenuProps(contextMenu, buildMatchedMenu, { label: entry.filename })}>
                   <label className={blocked ? "existing-row is-blocked" : "existing-row"} title={entry.path}>
                     <input
                       type="checkbox"
-                      checked={selectedExisting[entry.path] != null}
+                      checked={isSelected}
                       disabled={busy || blocked}
                       onChange={(event) => choose(entry.path, event.target.checked ? 0 : null)}
                     />
@@ -245,8 +322,66 @@ export function ExistingImportPanel({
           <ul className="existing-rows">
             {groups.review.slice(0, reviewLimit).map((entry) => {
               const folder = subfolder(existingRoot, entry.path);
+              const currentIndex = selectedExisting[entry.path];
+              const boothId =
+                (currentIndex != null ? entry.choices[currentIndex]?.boothId : undefined) ??
+                entry.choices[0]?.boothId;
+              const buildReviewMenu = (): ContextMenuEntry[] => [
+                {
+                  label: "選ばない（スキップ）",
+                  checked: currentIndex == null,
+                  disabled: busy,
+                  onSelect: () => choose(entry.path, null),
+                },
+                {
+                  label: "紐付け先を選ぶ",
+                  disabled: busy || entry.choices.length === 0,
+                  children: entry.choices.map((choice, index) => {
+                    const sizeDiffers = choice.sizeBytes != null && choice.sizeBytes !== entry.size;
+                    const owner = takenBy.get(choiceKey(choice));
+                    const taken = owner != null && owner !== entry.path;
+                    const suffix = choice.registered
+                      ? "（登録済み）"
+                      : sizeDiffers
+                        ? "（大きさが違う）"
+                        : taken
+                          ? "（ほかの行で選択中）"
+                          : "";
+                    return {
+                      label: `${choice.title}${choice.variation ? ` / ${choice.variation}` : ""}${suffix}`,
+                      checked: currentIndex === index,
+                      disabled: busy || choice.registered || sizeDiffers || taken,
+                      onSelect: () => choose(entry.path, index),
+                    };
+                  }),
+                },
+                { kind: "separator" },
+                Boolean(boothId) && {
+                  label: "BOOTH の商品ページを開く",
+                  restoreFocus: false,
+                  onSelect: () => openBooth(boothId!),
+                },
+                {
+                  label: "保存先フォルダを開く",
+                  onSelect: () => reveal(entry.path),
+                },
+                { kind: "separator" },
+                {
+                  label: "ファイル名をコピー",
+                  onSelect: () => copyWithFeedback(entry.filename, "ファイル名をコピーしました", notify, fail),
+                },
+                {
+                  label: "フルパスをコピー",
+                  onSelect: () => copyWithFeedback(entry.path, "フルパスをコピーしました", notify, fail),
+                },
+              ];
               return (
-                <li key={entry.path} className="existing-row is-choice" title={entry.path}>
+                <li
+                  key={entry.path}
+                  className="existing-row is-choice"
+                  title={entry.path}
+                  {...contextMenuProps(contextMenu, buildReviewMenu, { label: entry.filename })}
+                >
                   <span className="existing-row-main">
                     <strong>{entry.filename}</strong>
                     <span className="meta">
@@ -308,17 +443,39 @@ export function ExistingImportPanel({
             どの商品か分からないファイルは、BOOTH の配布ファイル名と一致しなかったものです。商品をまだ取り込んでいないときは、先に BOOTH から読み込んでください。
           </p>
           <ul className="existing-rows is-quiet">
-            {groups.others.slice(0, otherLimit).map((entry) => (
-              <li key={entry.path} className="existing-row" title={entry.path}>
-                <span className="existing-row-main">
-                  <strong>{entry.filename}</strong>
-                  <span className="meta">
-                    {entry.status === "registered" ? "もう登録してあります" : "どの商品か分かりません"} ・
-                    {formatBytes(entry.size)}
+            {groups.others.slice(0, otherLimit).map((entry) => {
+              const buildOtherMenu = (): ContextMenuEntry[] => [
+                {
+                  label: "保存先フォルダを開く",
+                  onSelect: () => reveal(entry.path),
+                },
+                { kind: "separator" },
+                {
+                  label: "ファイル名をコピー",
+                  onSelect: () => copyWithFeedback(entry.filename, "ファイル名をコピーしました", notify, fail),
+                },
+                {
+                  label: "フルパスをコピー",
+                  onSelect: () => copyWithFeedback(entry.path, "フルパスをコピーしました", notify, fail),
+                },
+              ];
+              return (
+                <li
+                  key={entry.path}
+                  className="existing-row"
+                  title={entry.path}
+                  {...contextMenuProps(contextMenu, buildOtherMenu, { label: entry.filename })}
+                >
+                  <span className="existing-row-main">
+                    <strong>{entry.filename}</strong>
+                    <span className="meta">
+                      {entry.status === "registered" ? "もう登録してあります" : "どの商品か分かりません"} ・
+                      {formatBytes(entry.size)}
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
           <MoreButton shown={otherLimit} total={groups.others.length} onMore={() => setOtherLimit((n) => n + PAGE)} />
         </details>

@@ -21,12 +21,16 @@ import {
   setPendingCount,
   setTotalCount,
 } from "../assetSetPanel";
-import type { AssetSet, SetController, SetEntry, SetTarget } from "../assetSetTypes";
+import type { AssetSet, SetController, SetEntry, SetFolder, SetTarget } from "../assetSetTypes";
+import { copyToClipboard } from "../clipboard";
+import { confirmAction } from "../confirm";
 import { FLOAT_PANEL_MOVED_EVENT } from "../floatingPanel";
 import { ownValue } from "../lookup";
 import { mediaSrc } from "../media";
+import { openProductByBoothId } from "../productNavigation";
 import type { ItemView } from "../types";
 import { errorText } from "../ui";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { FolderGlyph } from "./glyphs";
 import type { RightPanelValue } from "./RightPanel";
 
@@ -139,6 +143,7 @@ function EntryRow({
   showGenre,
   onPreview,
   onRemove,
+  onFail,
 }: {
   entry: SetEntry;
   item: ItemView | undefined;
@@ -146,7 +151,9 @@ function EntryRow({
   showGenre: boolean;
   onPreview: (item: ItemView) => void;
   onRemove: (target: SetTarget, entry: SetEntry) => void;
+  onFail: (message: string) => void;
 }) {
+  const contextMenu = useContextMenu();
   const title = item?.title || `商品 #${entry.boothId}`;
   const fileNote = entry.files.length > 0 ? `ファイル${entry.files.length}件` : "";
   const baseSub = item
@@ -156,7 +163,57 @@ function EntryRow({
     : "ライブラリに見つかりません";
   const sub = fileNote ? `${baseSub}・${fileNote}` : baseSub;
   return (
-    <li className="asset-set-row" data-booth-id={entry.boothId}>
+    <li
+      className="asset-set-row"
+      data-booth-id={entry.boothId}
+      {...contextMenuProps(
+        contextMenu,
+        (): ContextMenuEntry[] => [
+          item
+            ? {
+                label: "プレビューで見る",
+                onSelect: () => onPreview(item),
+              }
+            : null,
+          item
+            ? {
+                label: "商品ページを開く",
+                restoreFocus: false,
+                onSelect: () => {
+                  void openProductByBoothId(entry.boothId, onFail);
+                },
+              }
+            : null,
+          {
+            label: "詳細ページでファイル指定",
+            restoreFocus: false,
+            onSelect: () => {
+              window.location.hash = `#/sets/${encodeURIComponent(target.setId)}`;
+            },
+          },
+          item
+            ? {
+                label: "商品名をコピー",
+                onSelect: () => {
+                  void copyToClipboard(item.title).catch((err) => onFail(errorText(err)));
+                },
+              }
+            : {
+                label: "商品ID をコピー",
+                onSelect: () => {
+                  void copyToClipboard(entry.boothId).catch((err) => onFail(errorText(err)));
+                },
+              },
+          { kind: "separator" },
+          {
+            label: "セットから外す",
+            danger: true,
+            onSelect: () => onRemove(target, entry),
+          },
+        ],
+        { label: `${title}の操作` },
+      )}
+    >
       <button
         type="button"
         className="asset-set-row-pick"
@@ -315,23 +372,96 @@ function SetSwitcherMenu({
 function SetBrowseRow({
   set,
   controller,
+  panel,
   isEditing,
   onSelect,
+  onStartEdit,
   onFail,
 }: {
   set: AssetSet;
   controller: SetController;
+  panel: RightPanelValue;
   isEditing: boolean;
   onSelect: (setId: string) => void;
+  onStartEdit: (target: SetTarget) => void;
   onFail: (message: string) => void;
 }) {
+  const contextMenu = useContextMenu();
   const target = useMemo<SetTarget>(() => ({ setId: set.id }), [set.id]);
   const { hot, dragProps } = useProductDropTarget(controller, target, onFail);
   const summary = setAvatarSummary(set, controller.avatars);
   const total = setTotalCount(set);
   const pending = setPendingCount(set);
   return (
-    <li className={hot ? "asset-set-browse-item drop-hot" : "asset-set-browse-item"} {...dragProps}>
+    <li
+      className={hot ? "asset-set-browse-item drop-hot" : "asset-set-browse-item"}
+      {...dragProps}
+      {...contextMenuProps(
+        contextMenu,
+        (): ContextMenuEntry[] => [
+          {
+            label: "開く",
+            onSelect: () => onSelect(set.id),
+          },
+          {
+            label: "セット詳細ページを開く",
+            restoreFocus: false,
+            onSelect: () => {
+              window.location.hash = `#/sets/${encodeURIComponent(set.id)}`;
+            },
+          },
+          {
+            label: "商品を追加",
+            onSelect: () => onStartEdit(target),
+          },
+          {
+            label: "下に固定",
+            disabled: isEditing && panel.setPinned,
+            onSelect: () => {
+              if (isEditing) panel.pinEditingSet();
+              else onStartEdit(target);
+            },
+          },
+          {
+            label: set.pinned ? "ピン留めを外す" : "ピン留め",
+            onSelect: () => {
+              void controller.dispatch({ type: "pin", setId: set.id }).catch((err) => onFail(errorText(err)));
+            },
+          },
+          {
+            label: "複製",
+            onSelect: () => {
+              void controller
+                .dispatch({ type: "duplicate", setId: set.id })
+                .then((createdId) => {
+                  if (createdId) onSelect(createdId);
+                })
+                .catch((err) => onFail(errorText(err)));
+            },
+          },
+          { kind: "separator" },
+          {
+            label: "削除",
+            danger: true,
+            restoreFocus: false,
+            onSelect: () => {
+              void (async () => {
+                try {
+                  const ok = await confirmAction(
+                    `セット「${set.name}」を削除しますか？\nセットに入っている商品やファイルはライブラリに残ります。`,
+                  );
+                  if (!ok) return;
+                  await controller.dispatch({ type: "delete", setId: set.id });
+                } catch (err) {
+                  onFail(errorText(err));
+                }
+              })();
+            },
+          },
+        ],
+        { label: `${set.name}の操作` },
+      )}
+    >
       <button
         type="button"
         className="asset-set-browse-btn"
@@ -366,6 +496,7 @@ function SetBrowseRow({
 function SetTargetSection({
   title,
   isFolder,
+  folder,
   pending = 0,
   entries,
   target,
@@ -377,6 +508,7 @@ function SetTargetSection({
 }: {
   title: string;
   isFolder: boolean;
+  folder?: SetFolder;
   pending?: number;
   entries: readonly SetEntry[];
   target: SetTarget;
@@ -386,9 +518,82 @@ function SetTargetSection({
   onRemove: (target: SetTarget, entry: SetEntry) => void;
   emptyText: string;
 }) {
+  const contextMenu = useContextMenu();
   const { hot, dragProps } = useProductDropTarget(controller, target, panel.fail);
   const isEditingTarget = sameSetTarget(controller.editing, target);
   const groups = useMemo(() => groupEntriesByGenre(entries, controller.items), [entries, controller.items]);
+  const isLinked = Boolean(folder && folder.parentId !== null && !folder.parentDeleted);
+  const parentSet = isLinked && folder?.parentId ? findSet(controller.sets, folder.parentId) : null;
+  const folderMenuProps =
+    isFolder && folder
+      ? contextMenuProps(
+          contextMenu,
+          (): ContextMenuEntry[] => [
+            isEditingTarget
+              ? {
+                  label: "完了",
+                  onSelect: () => controller.finish(),
+                }
+              : {
+                  label: "商品を追加",
+                  onSelect: () => onStartEdit(target),
+                },
+            isLinked
+              ? {
+                  label: "差分・同期",
+                  disabled: !parentSet,
+                  restoreFocus: false,
+                  onSelect: () => controller.sync(target.setId, folder.id),
+                }
+              : null,
+            { kind: "separator" },
+            {
+              label: "フォルダ名を変更…",
+              restoreFocus: false,
+              onSelect: () => controller.renameFolder(target.setId, folder.id),
+            },
+            isLinked
+              ? {
+                  label: "切り離す",
+                  restoreFocus: false,
+                  onSelect: () => {
+                    void (async () => {
+                      try {
+                        const ok = await confirmAction(
+                          `フォルダ「${folder.name}」と派生元セットのつながりを解除しますか？\nフォルダ内の商品はそのまま残ります。`,
+                        );
+                        if (!ok) return;
+                        await controller.dispatch({ type: "detach", setId: target.setId, folderId: folder.id });
+                      } catch (err) {
+                        panel.fail(errorText(err));
+                      }
+                    })();
+                  },
+                }
+              : null,
+            { kind: "separator" },
+            {
+              label: "フォルダを削除",
+              danger: true,
+              restoreFocus: false,
+              onSelect: () => {
+                void (async () => {
+                  try {
+                    const ok = await confirmAction(
+                      `フォルダ「${folder.name}」を削除しますか？\nライブラリ内の商品やファイル、派生元のセットは残ります。`,
+                    );
+                    if (!ok) return;
+                    await controller.dispatch({ type: "removeFolder", setId: target.setId, folderId: folder.id });
+                  } catch (err) {
+                    panel.fail(errorText(err));
+                  }
+                })();
+              },
+            },
+          ],
+          { label: `${folder.name}の操作` },
+        )
+      : undefined;
 
   return (
     <section
@@ -396,7 +601,7 @@ function SetTargetSection({
       data-set-target={target.folderId ? `${target.setId}:${target.folderId}` : target.setId}
       {...dragProps}
     >
-      <div className="asset-set-section-head">
+      <div className="asset-set-section-head" {...folderMenuProps}>
         <div className="asset-set-section-title">
           {isFolder && <FolderGlyph />}
           <span className="asset-set-section-title-text" title={title}>{title}</span>
@@ -457,6 +662,7 @@ function SetTargetSection({
                   showGenre={false}
                   onPreview={panel.previewItem}
                   onRemove={onRemove}
+                  onFail={panel.fail}
                 />
               ))}
             </ul>
@@ -601,6 +807,7 @@ export function SetsTab({ panel }: { panel: RightPanelValue; floating: boolean }
               key={folder.id}
               title={folder.name}
               isFolder
+              folder={folder}
               pending={folderPendingCount(folder)}
               entries={folder.entries}
               target={{ setId: viewedSet.id, folderId: folder.id }}
@@ -640,8 +847,10 @@ export function SetsTab({ panel }: { panel: RightPanelValue; floating: boolean }
                   key={set.id}
                   set={set}
                   controller={controller}
+                  panel={panel}
                   isEditing={controller.editing?.setId === set.id}
                   onSelect={(id) => panel.setBrowsedSetId(id)}
+                  onStartEdit={handleStartEdit}
                   onFail={panel.fail}
                 />
               ))}
@@ -931,6 +1140,7 @@ export function PinnedAssetSetPane({ panel }: { panel: RightPanelValue }) {
                     showGenre
                     onPreview={panel.previewItem}
                     onRemove={handleRemove}
+                    onFail={panel.fail}
                   />
                 ))}
               </ul>

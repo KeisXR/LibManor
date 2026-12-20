@@ -1,6 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useState } from "react";
-import { api } from "../api";
+import { api, openBoothLink } from "../api";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu } from "../components/ContextMenu";
+import { ProductEditDialog } from "../components/ProductEditDialog";
 import {
   categoryName,
   classificationLogHref,
@@ -21,9 +24,19 @@ const ENTRY_PAGE = 100;
 
 function EntryRow({ entry, showRun }: { entry: ClassificationEntry; showRun: boolean }) {
   const { refresh, notify, fail } = useShell();
+  const menu = useContextMenu();
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const closeEditor = useCallback(() => setEditing(false), []);
   const categoryChanged = entry.beforeCategory !== entry.afterCategory;
   const undoable = entry.kind !== "undo" && !entry.undone;
+  const itemUrl = `https://booth.pm/ja/items/${entry.boothId}`;
+  const diagnosticText = [
+    `boothId: ${entry.boothId}`,
+    `category: ${entry.beforeCategory ?? "null"} -> ${entry.afterCategory ?? "null"}`,
+    `confidence: ${entry.confidence ?? "null"}`,
+    `unresolvedNames: ${entry.unresolvedNames.join(", ")}`,
+  ].join("\n");
 
   async function undo() {
     setBusy(true);
@@ -38,8 +51,83 @@ function EntryRow({ entry, showRun }: { entry: ClassificationEntry; showRun: boo
     }
   }
 
+  async function exclude() {
+    setBusy(true);
+    try {
+      await api.setProductExcluded(entry.boothId, true);
+      notify(`「${entry.title ?? entry.boothId}」を管理対象から除外しました`, () => {
+        void api.setProductExcluded(entry.boothId, false).then(
+          () => {
+            notify("除外を元に戻しました");
+            refresh();
+          },
+          (err: unknown) => fail(errorText(err)),
+        );
+      });
+      refresh();
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <li className="log-entry">
+    <li
+      className="log-entry"
+      {...contextMenuProps(
+        menu,
+        () => [
+          {
+            label: "分類を編集…",
+            restoreFocus: false,
+            onSelect: () => setEditing(true),
+          },
+          {
+            label: "元に戻す",
+            disabled: busy || !undoable || Boolean(entry.undoBlocked),
+            title: entry.undoBlocked ?? undefined,
+            onSelect: () => void undo(),
+          },
+          {
+            label: "この商品で絞り込む",
+            restoreFocus: false,
+            onSelect: () => {
+              window.location.hash = classificationLogHref(entry.boothId);
+            },
+          },
+          {
+            label: "BOOTH で開く",
+            onSelect: () => void openBoothLink(itemUrl).catch((err) => fail(errorText(err))),
+          },
+          entry.unresolvedNames.length > 0 && {
+            label: "未収録名を対応表で探す",
+            children: entry.unresolvedNames.map((name) => ({
+              label: name,
+              restoreFocus: false,
+              onSelect: () => openKnowledgeEditor({ query: name }),
+            })),
+          },
+          { kind: "separator" },
+          {
+            label: "商品ID をコピー",
+            onSelect: () => copyWithFeedback(entry.boothId, "商品ID をコピーしました", notify, fail),
+          },
+          {
+            label: "診断情報をコピー",
+            onSelect: () => copyWithFeedback(diagnosticText, "診断情報をコピーしました", notify, fail),
+          },
+          { kind: "separator" },
+          {
+            label: "管理対象から除外",
+            danger: true,
+            disabled: busy,
+            onSelect: () => void exclude(),
+          },
+        ],
+        { label: `${entry.title ?? entry.boothId} の操作` },
+      )}
+    >
       <div className="log-entry-head">
         <strong>{entry.title ?? "商品情報なし"}</strong>
         <a className="meta" href={classificationLogHref(entry.boothId)}>
@@ -90,6 +178,7 @@ function EntryRow({ entry, showRun }: { entry: ClassificationEntry; showRun: boo
           {entry.undoBlocked && <span className="meta">{entry.undoBlocked}</span>}
         </div>
       )}
+      {editing && <ProductEditDialog boothId={entry.boothId} onClose={closeEditor} />}
     </li>
   );
 }
@@ -213,6 +302,7 @@ function SearchResults({ query }: { query: string }) {
 
 function UnresolvedNames() {
   const { revision, notify, fail } = useShell();
+  const menu = useContextMenu();
   const [names, setNames] = useState<UnresolvedNameCount[]>([]);
 
   useEffect(() => {
@@ -244,7 +334,24 @@ function UnresolvedNames() {
       <p className="meta">対応表に無かった名前です。対応表に追加するか、対応表の欠けとして GitHub の Issue に報告できます。</p>
       <ul className="log-unresolved-list">
         {names.map((item) => (
-          <li key={item.name}>
+          <li
+            key={item.name}
+            {...contextMenuProps(
+              menu,
+              () => [
+                {
+                  label: "対応表で探す",
+                  restoreFocus: false,
+                  onSelect: () => openKnowledgeEditor({ query: item.name }),
+                },
+                {
+                  label: "名前をコピー",
+                  onSelect: () => copyWithFeedback(item.name, "名前をコピーしました", notify, fail),
+                },
+              ],
+              { label: `${item.name} の操作` },
+            )}
+          >
             <span>{item.name}</span>
             <span className="row-actions">
               <span className="meta">{item.productCount} 件</span>

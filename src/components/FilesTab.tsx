@@ -16,9 +16,11 @@ import {
   zipUnityPackages,
 } from "../fileBrowser";
 import { useShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
 import { openProductByBoothId } from "../productNavigation";
 import { matchesSearch } from "../searchUtils";
-import { UnityOpenButton } from "./UnityOpenDialog";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { UnityOpenButton, useUnityOpen, type UnityOpenTarget } from "./UnityOpenDialog";
 import { BulkInspection, InspectButton, useFileInspection, type InspectionControl } from "./FileInspection";
 import { boothIdFromPath, displayEntry, isInsideRoot, isUnityLooseName } from "../unityOpen";
 import type { FileKind } from "../fileBrowser";
@@ -32,6 +34,7 @@ type Location = { kind: "dir"; path: string } | { kind: "zip"; path: string; inn
 interface UnityHooks {
   inspection: InspectionControl;
   canUnity: (path: string) => boolean;
+  openInUnity: (target: UnityOpenTarget) => Promise<void>;
   notify: (message: string) => void;
   fail: (message: string) => void;
 }
@@ -324,12 +327,14 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
   const canGoUp = location?.kind === "zip" || Boolean(dir?.parent);
   const inZip = location?.kind === "zip" && zip != null;
   const insideLibrary = dir?.insideLibrary ?? false;
-  const { notify } = useShell();
+  const { notify, openInUnity: shellOpenInUnity } = useShell();
   const unityFail = useCallback((message: string) => setError(message), []);
+  const localUnity = useUnityOpen({ notify, fail: unityFail });
+  const openInUnity = shellOpenInUnity ?? localUnity.open;
   /** Rust refuses files outside the library and the remote library, so the button is not offered there. */
   const canUnity = (path: string) =>
     UNITY_OPEN_AVAILABLE && (isInsideRoot(path, roots.library) || isInsideRoot(path, roots.remote));
-  const unity = { canUnity, notify, fail: unityFail, inspection: inspection.control };
+  const unity = { canUnity, openInUnity, notify, fail: unityFail, inspection: inspection.control };
 
   const dirCrumbs = useMemo(() => (dir ? pathBreadcrumbs(dir.path) : []), [dir]);
   const zipParentCrumbs = useMemo(() => {
@@ -534,6 +539,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
       ) : !error && busy ? (
         <p className="meta">読み込み中…</p>
       ) : null}
+      {!shellOpenInUnity && localUnity.dialog}
     </div>
   );
 }
@@ -555,6 +561,7 @@ function DirView({
   onOpenProduct: (boothId: string) => void;
   unity: UnityHooks;
 }) {
+  const contextMenu = useContextMenu();
   const entries = useMemo(() => {
     if (!filter.trim()) return listing.entries;
     return listing.entries.filter((entry) =>
@@ -575,8 +582,69 @@ function DirView({
           const path = joinPath(listing.path, entry.name);
           const detail = kind === "link" ? "リンク（たどりません）" : sizeText(kind, entry.size, entry.name);
           const opens = kind === "dir" || kind === "zip";
+          const canInspectRow = (kind === "unitypackage" || kind === "zip") && unity.canUnity(path);
+          const canUnityRow =
+            (kind === "unitypackage" || kind === "zip" || (kind === "file" && isUnityLooseName(entry.name))) &&
+            unity.canUnity(path);
+          const buildRowMenu = (): ContextMenuEntry[] => {
+            if (kind === "link") {
+              return [
+                { label: "保存先フォルダを開く", onSelect: () => onReveal(path) },
+                { kind: "separator" },
+                {
+                  label: "ファイル名をコピー",
+                  onSelect: () => copyWithFeedback(entry.name, "ファイル名をコピーしました", unity.notify, unity.fail),
+                },
+                {
+                  label: "フルパスをコピー",
+                  onSelect: () => copyWithFeedback(path, "フルパスをコピーしました", unity.notify, unity.fail),
+                },
+              ];
+            }
+            return [
+              kind === "dir" && {
+                label: "開く",
+                disabled: busy,
+                onSelect: () => onOpen({ kind: "dir", path }),
+              },
+              kind === "zip" && {
+                label: "中身を見る",
+                disabled: busy,
+                onSelect: () => onOpen({ kind: "zip", path, inner: "" }),
+              },
+              canUnityRow && {
+                label: "Unityで開く",
+                restoreFocus: false,
+                onSelect: () => void unity.openInUnity({ path, boothId: boothIdFromPath(path) }),
+              },
+              canInspectRow && {
+                label: "静的検査の詳細を見る",
+                restoreFocus: false,
+                onSelect: () => unity.inspection.open(path),
+              },
+              Boolean(entry.label?.boothId) && {
+                label: "商品を開く",
+                restoreFocus: false,
+                onSelect: () => onOpenProduct(entry.label!.boothId!),
+              },
+              { label: "保存先フォルダを開く", onSelect: () => onReveal(path) },
+              { kind: "separator" },
+              {
+                label: "ファイル名をコピー",
+                onSelect: () => copyWithFeedback(entry.name, "ファイル名をコピーしました", unity.notify, unity.fail),
+              },
+              {
+                label: "フルパスをコピー",
+                onSelect: () => copyWithFeedback(path, "フルパスをコピーしました", unity.notify, unity.fail),
+              },
+            ];
+          };
           return (
-            <li className={`files-row files-row-${kind}`} key={entry.name}>
+            <li
+              className={`files-row files-row-${kind}`}
+              key={entry.name}
+              {...contextMenuProps(contextMenu, buildRowMenu, { label: entry.name })}
+            >
               {opens ? (
                 <button
                   className="files-entry"
@@ -599,11 +667,10 @@ function DirView({
                       商品を開く
                     </button>
                   )}
-                  {(kind === "unitypackage" || kind === "zip") && unity.canUnity(path) && (
+                  {canInspectRow && (
                     <InspectButton control={unity.inspection} path={path} />
                   )}
-                  {(kind === "unitypackage" || kind === "zip" || (kind === "file" && isUnityLooseName(entry.name))) &&
-                    unity.canUnity(path) && (
+                  {canUnityRow && (
                     <UnityOpenButton
                       target={{ path, boothId: boothIdFromPath(path) }}
                       notify={unity.notify}
@@ -639,6 +706,7 @@ function ZipView({
   onReveal: () => void;
   unity: UnityHooks;
 }) {
+  const contextMenu = useContextMenu();
   const allChildren = useMemo(() => zipChildren(zip.entries, inner), [zip.entries, inner]);
   const children = useMemo(() => {
     if (!filter.trim()) return allChildren;
@@ -673,18 +741,44 @@ function ZipView({
           {children.map((child) => {
             const kind = fileKind(child.name, child.dir ? "dir" : "file");
             const detail = sizeText(kind, child.size, child.name);
+            const canUnityChild = !child.dir && canUnity && targets.has(child.path);
+            const childLabel = displayEntry(child.name);
+            const buildZipMenu = (): ContextMenuEntry[] => [
+              child.dir && {
+                label: "フォルダを開く",
+                onSelect: () => onOpen(child.path),
+              },
+              canUnityChild && {
+                label: "Unityで開く",
+                restoreFocus: false,
+                onSelect: () => void unity.openInUnity({ path: zip.path, boothId, entry: child.path }),
+              },
+              { kind: "separator" },
+              {
+                label: "名前をコピー",
+                onSelect: () => copyWithFeedback(child.name, "名前をコピーしました", unity.notify, unity.fail),
+              },
+              {
+                label: "書庫内パスをコピー",
+                onSelect: () => copyWithFeedback(child.path, "書庫内パスをコピーしました", unity.notify, unity.fail),
+              },
+            ];
             return (
-              <li className={`files-row files-row-${kind}`} key={child.path}>
+              <li
+                className={`files-row files-row-${kind}`}
+                key={child.path}
+                {...contextMenuProps(contextMenu, buildZipMenu, { label: childLabel })}
+              >
                 {child.dir ? (
                   <button className="files-entry" type="button" title="開く" onClick={() => onOpen(child.path)}>
-                    <EntryLabel kind={kind} name={displayEntry(child.name)} detail={detail} />
+                    <EntryLabel kind={kind} name={childLabel} detail={detail} />
                   </button>
                 ) : (
                   <div className="files-entry">
-                    <EntryLabel kind={kind} name={displayEntry(child.name)} detail={detail} />
+                    <EntryLabel kind={kind} name={childLabel} detail={detail} />
                   </div>
                 )}
-                {!child.dir && canUnity && targets.has(child.path) && (
+                {canUnityChild && (
                   <div className="row-actions">
                     <UnityOpenButton
                       target={{ path: zip.path, boothId, entry: child.path }}

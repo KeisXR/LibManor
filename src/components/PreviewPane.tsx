@@ -1,12 +1,15 @@
 import { ownString } from "../lookup";
 import { useEffect, useState } from "react";
 import { api, isTauri, onUnityIndexChanged, openBoothLink } from "../api";
+import { copyToClipboard, copyWithFeedback } from "../clipboard";
+import { useOptionalShell } from "../App";
 import { isZipPath, parentOf } from "../fileBrowser";
 import { filePresence, mediaSrc } from "../media";
 import { PREVIEW_SETTLE_MS, shouldRequestLargePreview } from "../previewPane";
 import { GENRE_LABEL } from "../types";
 import type { ItemView, ProductInstallPlace } from "../types";
 import { FileMark } from "../ui";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 type Phase = "idle" | "adult" | "settling" | "loading" | "ready" | "fallback";
 
@@ -15,6 +18,7 @@ type Phase = "idle" | "adult" | "settling" | "loading" | "ready" | "fallback";
  * 1 つも無ければ行ごと出さない（「入っていない」とは言わない）。
  */
 function UnityInstalls({ boothId }: { boothId: string }) {
+  const contextMenu = useContextMenu();
   const [places, setPlaces] = useState<ProductInstallPlace[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -39,13 +43,39 @@ function UnityInstalls({ boothId }: { boothId: string }) {
     <div>
       <dt>プロジェクト</dt>
       <dd className="preview-projects">
-        {places.map((place, index) => (
-          <span key={place.projectId}>
-            {index > 0 && "、"}
-            <a href={`#/projects/${encodeURIComponent(place.projectId)}`}>{place.name}</a>
-            {place.verdict === "partial" && <span className="meta">（一部）</span>}
-          </span>
-        ))}
+        {places.map((place, index) => {
+          const href = `#/projects/${encodeURIComponent(place.projectId)}`;
+          return (
+            <span key={place.projectId}>
+              {index > 0 && "、"}
+              <a
+                href={href}
+                {...contextMenuProps(
+                  contextMenu,
+                  (): ContextMenuEntry[] => [
+                    {
+                      label: "プロジェクトを開く",
+                      restoreFocus: false,
+                      onSelect: () => {
+                        window.location.hash = href;
+                      },
+                    },
+                    {
+                      label: "プロジェクト名をコピー",
+                      onSelect: () => {
+                        void copyToClipboard(place.name).catch(() => {});
+                      },
+                    },
+                  ],
+                  { label: `${place.name}の操作` },
+                )}
+              >
+                {place.name}
+              </a>
+              {place.verdict === "partial" && <span className="meta">（一部）</span>}
+            </span>
+          );
+        })}
       </dd>
     </div>
   );
@@ -201,9 +231,64 @@ export function PreviewPane({
   onOpenFiles?: (path: string) => void;
   emptyText?: string;
 }) {
+  const contextMenu = useContextMenu();
+  const shell = useOptionalShell();
+  const copy = (text: string, label: string) => {
+    if (shell) copyWithFeedback(text, label, shell.notify, shell.fail);
+    else void copyToClipboard(text).catch(() => {});
+  };
   const filesTarget = item ? preferredFilesTabPath(item) : null;
+  const paneMenuProps = item
+    ? contextMenuProps(
+        contextMenu,
+        (): ContextMenuEntry[] => [
+          phase === "adult" && {
+            label: "大きい画像を表示する",
+            onSelect: onReveal,
+          },
+          item.url
+            ? {
+                label: "BOOTH で開く",
+                restoreFocus: false,
+                onSelect: () => {
+                  void openBoothLink(item.url);
+                },
+              }
+            : null,
+          onOpenFiles && filesTarget
+            ? {
+                label: "ファイルタブで見る",
+                restoreFocus: false,
+                onSelect: () => onOpenFiles(filesTarget.path),
+              }
+            : null,
+          { kind: "separator" },
+          {
+            label: "商品名をコピー",
+            onSelect: () => copy(item.title, "商品名をコピーしました"),
+          },
+          item.url
+            ? {
+                label: "BOOTH URL をコピー",
+                onSelect: () => copy(item.url, "URL をコピーしました"),
+              }
+            : null,
+          item.shop
+            ? {
+                label: "ショップ名をコピー",
+                onSelect: () => copy(item.shop, "ショップ名をコピーしました"),
+              }
+            : null,
+          {
+            label: "商品ID をコピー",
+            onSelect: () => copy(item.boothId, "商品ID をコピーしました"),
+          },
+        ],
+        { label: `${item.title}の操作` },
+      )
+    : undefined;
   return (
-    <section className="panel preview-pane" id="asset-preview" aria-label="プレビュー">
+    <section className="panel preview-pane" id="asset-preview" aria-label="プレビュー" {...paneMenuProps}>
       {item == null ? (
         <p className="meta">{emptyText}</p>
       ) : (

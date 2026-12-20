@@ -6,6 +6,8 @@ import { matchesSearch } from "../searchUtils";
 import type { AvatarInput, AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu } from "./ContextMenu";
 import { tabKeyTarget } from "../keyboard";
 
 /** 一覧に一度に並べる件数。同梱の対応表は 900 件を超えるので、段階的に追加表示する。 */
@@ -100,6 +102,7 @@ interface Props {
 
 /** 設定の「対応表を編集」。アバターと素体を切り替えて、一覧から選んだ 1 件を右で編集する。 */
 export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyChange, discardRef }: Props) {
+  const menu = useContextMenu();
   const [mode, setMode] = useState<Mode>("avatars");
   const [filter, setFilter] = useState("");
   const [avatarFilter, setAvatarFilter] = useState<AvatarFilter>("all");
@@ -326,6 +329,21 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
     });
   }
 
+  async function removeAvatarRecord(record: { id: string; displayName: string; isBuiltin: boolean }) {
+    if (!record.id || record.isBuiltin) return;
+    if (!await confirmAction("「" + record.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
+    void run(async () => {
+      await api.deleteAvatar(record.id);
+      if (avatar.id === record.id) {
+        setAvatar(NEW_AVATAR);
+        setAvatarBase(NEW_AVATAR);
+        setAliasInput("");
+      }
+      notify("アバターを削除し、紐づけを再計算しました");
+      onChanged();
+    });
+  }
+
   async function removeAvatar() {
     if (!avatar.id || avatar.builtin) return;
     if (!await confirmAction("「" + avatarBase.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
@@ -333,6 +351,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
       await api.deleteAvatar(avatar.id);
       setAvatar(NEW_AVATAR);
       setAvatarBase(NEW_AVATAR);
+      setAliasInput("");
       notify("アバターを削除し、紐づけを再計算しました");
       onChanged();
     });
@@ -345,6 +364,20 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
       setBody(saved);
       setBodyBase(saved);
       notify(body.id ? "素体を保存しました" : "素体を追加しました。続けてアバターを入れられます");
+      onChanged();
+    });
+  }
+
+  async function removeBodyRecord(record: { id: string; displayName: string }) {
+    if (!record.id) return;
+    if (!await confirmAction("素体「" + record.displayName + "」を削除します。この素体に入っているアバターは素体なしになり、共通素体を通した衣装の表示が無くなります。初期データの素体は「設定 → アプリ情報 → デバッグ・メンテナンス」の「初期データを追加」で戻せます。続けますか？")) return;
+    void run(async () => {
+      await api.deleteBaseBody(record.id);
+      if (body.id === record.id) {
+        setBody(NEW_BODY);
+        setBodyBase(NEW_BODY);
+      }
+      notify("素体を削除しました");
       onChanged();
     });
   }
@@ -511,7 +544,53 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
         </div>
         <div className="list knowledge-list" aria-label={mode === "avatars" ? "アバター" : "素体"}>
           {mode === "avatars" && shownAvatars.map((record) => (
-            <button key={record.id} type="button" aria-current={record.id === avatar.id || undefined} className={record.id === avatar.id ? "selected" : ""} onClick={() => openAvatar(avatarDraft(record))}>
+            <button
+              key={record.id}
+              type="button"
+              aria-current={record.id === avatar.id || undefined}
+              className={record.id === avatar.id ? "selected" : ""}
+              onClick={() => openAvatar(avatarDraft(record))}
+              {...contextMenuProps(
+                menu,
+                () => [
+                  {
+                    label: "編集を開く",
+                    restoreFocus: false,
+                    onSelect: () => void openAvatar(avatarDraft(record)),
+                  },
+                  record.owned && {
+                    label: "アバター詳細へ移動",
+                    restoreFocus: false,
+                    onSelect: () => {
+                      window.location.hash = `#/avatar/${encodeURIComponent(record.id)}`;
+                    },
+                  },
+                  Boolean(record.baseBody) && {
+                    label: "素体から外す",
+                    disabled: busy,
+                    onSelect: () => void setMembership(record, null),
+                  },
+                  { kind: "separator" },
+                  {
+                    label: "表示名をコピー",
+                    onSelect: () => copyWithFeedback(record.displayName, "表示名をコピーしました", notify, fail),
+                  },
+                  {
+                    label: "ID をコピー",
+                    onSelect: () => copyWithFeedback(record.id, "ID をコピーしました", notify, fail),
+                  },
+                  !record.isBuiltin && { kind: "separator" },
+                  !record.isBuiltin && {
+                    label: "削除",
+                    danger: true,
+                    disabled: busy,
+                    restoreFocus: false,
+                    onSelect: () => void removeAvatarRecord(record),
+                  },
+                ],
+                { label: `${record.displayName} の操作` },
+              )}
+            >
               <span className="knowledge-item-name">
                 {record.displayName}
                 {record.owned && <span className="badge recommend">所持</span>}
@@ -521,7 +600,41 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
             </button>
           ))}
           {mode === "bodies" && shownBodies.map((record) => (
-            <button key={record.id} type="button" aria-current={record.id === body.id || undefined} className={record.id === body.id ? "selected" : ""} onClick={() => openBody(bodyDraft(record))}>
+            <button
+              key={record.id}
+              type="button"
+              aria-current={record.id === body.id || undefined}
+              className={record.id === body.id ? "selected" : ""}
+              onClick={() => openBody(bodyDraft(record))}
+              {...contextMenuProps(
+                menu,
+                () => [
+                  {
+                    label: "編集を開く",
+                    restoreFocus: false,
+                    onSelect: () => void openBody(bodyDraft(record)),
+                  },
+                  { kind: "separator" },
+                  {
+                    label: "表示名をコピー",
+                    onSelect: () => copyWithFeedback(record.displayName, "表示名をコピーしました", notify, fail),
+                  },
+                  {
+                    label: "ID をコピー",
+                    onSelect: () => copyWithFeedback(record.id, "ID をコピーしました", notify, fail),
+                  },
+                  { kind: "separator" },
+                  {
+                    label: "削除",
+                    danger: true,
+                    disabled: busy,
+                    restoreFocus: false,
+                    onSelect: () => void removeBodyRecord(record),
+                  },
+                ],
+                { label: `${record.displayName} の操作` },
+              )}
+            >
               <span className="knowledge-item-name">{record.displayName}</span>
               <span className="knowledge-item-sub">{(membersOf.get(record.id) ?? []).length} 体：{(membersOf.get(record.id) ?? []).slice(0, 4).map((item) => item.displayName).join("、") || "まだ入っていません"}</span>
             </button>

@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useShell } from "../App";
-import { downloadDetail, downloadPercent, downloadsLabel, isDownloadActive, overallDownload } from "../downloads";
+import { openBoothLink } from "../api";
+import { copyWithFeedback } from "../clipboard";
+import { downloadDetail, downloadPercent, downloadsLabel, isDownloadActive, overallDownload, type DownloadEntry } from "../downloads";
 import { openProductByBoothId } from "../productNavigation";
 import { useDownloads } from "../useDownloads";
 import { isUnityOpenableName } from "../unityOpen";
-import { ProgressTrack } from "../ui";
+import { errorText, ProgressTrack } from "../ui";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { DownloadIcon } from "./navIcons";
 
 /**
@@ -12,7 +15,8 @@ import { DownloadIcon } from "./navIcons";
  * 一覧はアプリを閉じるまで残り、「完了した項目を消す」「失敗した項目を消す」で片付ける。
  */
 export function SidebarDownloads({ compact }: { compact: boolean }) {
-  const { fail } = useShell();
+  const { fail, notify } = useShell();
+  const contextMenu = useContextMenu();
   const { board, active, start, clearFinished, clearFailed, removeEntry, reveal, openInUnity } = useDownloads();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -20,10 +24,12 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.(".context-menu, [role='menu']")) return;
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !event.defaultPrevented) setOpen(false);
     };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -44,6 +50,107 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
   const failed = failedCount > 0;
   const overall = overallDownload(board);
 
+  const retryEntry = (entry: DownloadEntry) =>
+    start({
+      boothId: entry.boothId,
+      variation: entry.variation,
+      filename: entry.filename,
+      title: entry.title,
+      ...(entry.accountId ? { accountId: entry.accountId } : {}),
+      ...(entry.generation !== undefined && entry.generation !== null
+        ? { generation: entry.generation }
+        : {}),
+      ...(entry.downloadableId ? { downloadableId: entry.downloadableId } : {}),
+    });
+
+  const buildButtonMenu = (): ContextMenuEntry[] => [
+    {
+      label: open ? "ダウンロード一覧を閉じる" : "ダウンロード一覧を開く",
+      restoreFocus: false,
+      onSelect: () => setOpen((value) => !value),
+    },
+    { kind: "separator" },
+    {
+      label: "完了した項目を消す",
+      disabled: doneCount === 0,
+      onSelect: clearFinished,
+    },
+    {
+      label: "失敗した項目を消す",
+      disabled: failedCount === 0,
+      onSelect: clearFailed,
+    },
+  ];
+
+  const buildEntryMenu = (entry: DownloadEntry): ContextMenuEntry[] => {
+    const canRemove = entry.phase === "done" || entry.phase === "error";
+    const donePath = entry.phase === "done" && entry.path ? entry.path : null;
+    const boothId = entry.boothId.trim();
+    return [
+      donePath && openInUnity && isUnityOpenableName(donePath)
+        ? {
+            label: "Unityで開く",
+            restoreFocus: false,
+            onSelect: () => {
+              setOpen(false);
+              void openInUnity({ path: donePath, boothId: entry.boothId });
+            },
+          }
+        : null,
+      donePath
+        ? {
+            label: "保存先フォルダを開く",
+            onSelect: () => reveal(donePath),
+          }
+        : null,
+      boothId
+        ? {
+            label: "アプリ内で商品を開く",
+            restoreFocus: false,
+            onSelect: () => {
+              setOpen(false);
+              void openProductByBoothId(entry.boothId, fail);
+            },
+          }
+        : null,
+      boothId
+        ? {
+            label: "BOOTH の商品ページを開く",
+            onSelect: () => {
+              void openBoothLink(`https://booth.pm/ja/items/${encodeURIComponent(boothId)}`).catch(
+                (err: unknown) => fail(errorText(err)),
+              );
+            },
+          }
+        : null,
+      entry.phase === "error"
+        ? {
+            label: "再試行",
+            onSelect: () => retryEntry(entry),
+          }
+        : null,
+      { kind: "separator" },
+      {
+        label: "ファイル名をコピー",
+        onSelect: () => copyWithFeedback(entry.filename, "ファイル名をコピーしました", notify, fail),
+      },
+      entry.phase === "error" && entry.message.trim().length > 0
+        ? {
+            label: "エラー内容をコピー",
+            onSelect: () => copyWithFeedback(entry.message, "エラー内容をコピーしました", notify, fail),
+          }
+        : null,
+      canRemove ? { kind: "separator" } : null,
+      canRemove
+        ? {
+            label: "一覧から消す",
+            restoreFocus: false,
+            onSelect: () => removeEntry(entry.key),
+          }
+        : null,
+    ];
+  };
+
   return (
     <div className="sidebar-downloads account-menu" ref={rootRef}>
       <button
@@ -54,6 +161,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
         aria-label={compact ? label : undefined}
         title={compact ? label : "ダウンロードの一覧を開く"}
         onClick={() => setOpen((value) => !value)}
+        {...contextMenuProps(contextMenu, buildButtonMenu, { label: "ダウンロード" })}
       >
         <DownloadIcon />
         {!compact && <span className="sidebar-asset-update-label">{label}</span>}
@@ -81,7 +189,11 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
           </div>
           <ul className="download-popover-list">
             {board.entries.map((entry) => (
-              <li key={entry.key} className={`download-popover-item ${entry.phase}`}>
+              <li
+                key={entry.key}
+                className={`download-popover-item ${entry.phase}`}
+                {...contextMenuProps(contextMenu, () => buildEntryMenu(entry), { label: entry.filename })}
+              >
                 <span className="download-popover-name" title={entry.filename}>{entry.filename}</span>
                 {entry.variation && <span className="meta download-popover-variation">{entry.variation}</span>}
                 <span className={entry.phase === "error" ? "meta error-text" : "meta"}>{downloadDetail(entry)}</span>
@@ -115,19 +227,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
                       <button
                         type="button"
                         className="download-popover-retry"
-                        onClick={() =>
-                          start({
-                            boothId: entry.boothId,
-                            variation: entry.variation,
-                            filename: entry.filename,
-                            title: entry.title,
-                            ...(entry.accountId ? { accountId: entry.accountId } : {}),
-                            ...(entry.generation !== undefined && entry.generation !== null
-                              ? { generation: entry.generation }
-                              : {}),
-                            ...(entry.downloadableId ? { downloadableId: entry.downloadableId } : {}),
-                          })
-                        }
+                        onClick={() => retryEntry(entry)}
                       >
                         再試行
                       </button>

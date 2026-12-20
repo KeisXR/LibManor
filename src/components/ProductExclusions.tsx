@@ -1,9 +1,11 @@
 import { ownString } from "../lookup";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openSettingsSection } from "../anchorScroll";
-import { api, assetUpdates, notifyAssetUpdatesConfigured } from "../api";
+import { api, assetUpdates, notifyAssetUpdatesConfigured, openBoothLink } from "../api";
 import { useShell } from "../App";
 import { classificationLogHref } from "../classificationLog";
+import { copyWithFeedback } from "../clipboard";
+import { contextMenuProps, useContextMenu } from "./ContextMenu";
 import { matchesSearch } from "../searchUtils";
 import { popoverOpensUp } from "../popoverPlacement";
 import { CATEGORY_LABEL, GENRE_LABEL, genresForKind } from "../types";
@@ -422,6 +424,7 @@ export function ProductExclusions({
   active?: boolean;
 } = {}) {
   const { revision, refresh, notify, fail } = useShell();
+  const menu = useContextMenu();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
@@ -563,7 +566,47 @@ export function ProductExclusions({
           )}
           <ul className="exclusion-list">
             {shown.map((product) => (
-              <li key={product.boothId}>
+              <li
+                key={product.boothId}
+                {...contextMenuProps(
+                  menu,
+                  () => [
+                    !product.excluded && {
+                      label: "分類を編集…",
+                      restoreFocus: false,
+                      onSelect: () => setEditing(product.boothId),
+                    },
+                    {
+                      label: product.excluded ? "除外を解除" : "管理対象から除外",
+                      danger: !product.excluded,
+                      disabled: pending.has(product.boothId),
+                      onSelect: () => void toggle(product),
+                    },
+                    {
+                      label: "分類記録を見る",
+                      restoreFocus: false,
+                      onSelect: () => {
+                        window.location.hash = classificationLogHref(product.boothId);
+                      },
+                    },
+                    {
+                      label: "BOOTH で開く",
+                      onSelect: () =>
+                        void openBoothLink(`https://booth.pm/ja/items/${product.boothId}`).catch((err) => fail(errorText(err))),
+                    },
+                    { kind: "separator" },
+                    {
+                      label: "商品名をコピー",
+                      onSelect: () => copyWithFeedback(product.title, "商品名をコピーしました", notify, fail),
+                    },
+                    {
+                      label: "商品ID をコピー",
+                      onSelect: () => copyWithFeedback(product.boothId, "商品ID をコピーしました", notify, fail),
+                    },
+                  ],
+                  { label: `${product.title} の操作` },
+                )}
+              >
                 <div>
                   <strong>{product.title}</strong>
                   <span className="meta">

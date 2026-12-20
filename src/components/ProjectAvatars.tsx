@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, chooseProjectThumbnail, onUnityIndexChanged, onAvatarPortraitChanged } from "../api";
+import { api, chooseProjectThumbnail, onUnityIndexChanged, onAvatarPortraitChanged, openBoothLink } from "../api";
 import { useShell } from "../App";
 import { useAssetSets } from "../assetSets";
+import { copyWithFeedback } from "../clipboard";
 import type { AvatarPortrait, AvatarSetDraft, SavedAvatar } from "../assetSetTypes";
 import { mediaSrc } from "../media";
 import {
@@ -26,6 +27,7 @@ import type { AvatarCard, ProjectContents, UnityProject } from "../types";
 import { errorText } from "../ui";
 import { hasUnityBridgePackage, projectDetailHref, projectProductHref } from "../unityProjects";
 import { toolRelation } from "./AvatarSetReview";
+import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 import "../projectAvatars.css";
 
@@ -126,6 +128,8 @@ function DraftProductList({
   limit: number;
   onShowMore: () => void;
 }) {
+  const { notify, fail } = useShell();
+  const contextMenu = useContextMenu();
   const shown = rows.slice(0, limit);
   return (
     <>
@@ -134,8 +138,37 @@ function DraftProductList({
           const meta = metaById.get(row.boothId);
           const src = meta ? mediaSrc(meta.thumbnailPath, meta.thumbnailUrl) : null;
           const href = meta?.href ?? `#/assets/item/${encodeURIComponent(row.boothId)}`;
+          const buildMenuEntries = (): ContextMenuEntry[] => [
+            {
+              label: "詳細を開く",
+              restoreFocus: false,
+              onSelect: () => {
+                window.location.hash = href;
+              },
+            },
+            Boolean(row.boothId) && {
+              label: "BOOTH ページを開く",
+              restoreFocus: false,
+              onSelect: () => {
+                void openBoothLink(`https://booth.pm/ja/items/${row.boothId}`).catch((err: unknown) => fail(errorText(err)));
+              },
+            },
+            { kind: "separator" },
+            {
+              label: "商品名をコピー",
+              onSelect: () => copyWithFeedback(row.title, "商品名をコピーしました", notify, fail),
+            },
+            Boolean(row.boothId) && {
+              label: "商品ID をコピー",
+              onSelect: () => copyWithFeedback(row.boothId, "商品IDをコピーしました", notify, fail),
+            },
+          ];
           return (
-            <li key={row.boothId} className="pa-product-row">
+            <li
+              key={row.boothId}
+              className="pa-product-row"
+              {...contextMenuProps(contextMenu, buildMenuEntries, { label: `${row.title} の操作` })}
+            >
               {src ? (
                 <img className="pa-product-thumb" src={src} alt="" loading="lazy" />
               ) : (
@@ -196,6 +229,7 @@ export function ProjectAvatars({
   pollIntervalMs = AVATAR_PORTRAIT_POLL_INTERVAL_MS,
 }: ProjectAvatarsProps) {
   const { notify, fail } = useShell();
+  const contextMenu = useContextMenu();
   const assetSets = useAssetSets();
   const projectId = project.id;
   const bridgeReady = hasUnityBridgePackage(project) && !project.bridgeNeedsRepair;
@@ -875,6 +909,48 @@ export function ProjectAvatars({
                           inspectedDraft: draftsByKey[avatar.key],
                           cacheVersion: avatar.portraitId ? portraitVersions[avatar.portraitId] ?? 0 : 0,
                         });
+                        const recapture = describeRecaptureState(avatar, bridgeReady);
+                        const canSetPortrait = Boolean(avatar.portraitId && typeof api.setAvatarPortrait === "function");
+                        const busyPortrait = Boolean(avatar.portraitId && portraitBusyId === avatar.portraitId);
+                        const buildAvatarMenu = (): ContextMenuEntry[] => [
+                          {
+                            label: "使用アセットを見る（詳細を開く）",
+                            restoreFocus: false,
+                            onSelect: () => onSelect(avatar.key),
+                          },
+                          {
+                            label: "マイセットに保存…",
+                            disabled: preparingKey !== null,
+                            restoreFocus: false,
+                            onSelect: () => void handleSaveAsSet(avatar),
+                          },
+                          { kind: "separator" },
+                          canSetPortrait && {
+                            label: avatar.portraitManual ? "手動画像を変更…" : "画像を設定…",
+                            disabled: busyPortrait,
+                            restoreFocus: false,
+                            onSelect: () => void handleSetManualPortrait(avatar, false),
+                          },
+                          canSetPortrait && avatar.portraitManual && {
+                            label: "手動画像を解除",
+                            disabled: busyPortrait,
+                            onSelect: () => void handleSetManualPortrait(avatar, true),
+                          },
+                          recapture.showButton && typeof api.requestAvatarPortrait === "function" && {
+                            label: "再撮影",
+                            disabled: busyPortrait || !recapture.canRecapture,
+                            title: recapture.hint,
+                            onSelect: () => void handleRequestRecapture(avatar),
+                          },
+                          {
+                            label: "ソースパスをコピー",
+                            onSelect: () => copyWithFeedback(avatar.source, "ソースパスをコピーしました", notify, fail),
+                          },
+                          {
+                            label: "アバター名をコピー",
+                            onSelect: () => copyWithFeedback(avatar.name, "アバター名をコピーしました", notify, fail),
+                          },
+                        ];
                         return (
                           <button
                             key={avatar.key}
@@ -883,6 +959,7 @@ export function ProjectAvatars({
                             className={`pa-card${!avatar.active ? " is-inactive" : ""}`}
                             title={`${avatar.source} · ${portrait.label}`}
                             onClick={() => onSelect(avatar.key)}
+                            {...contextMenuProps(contextMenu, buildAvatarMenu, { label: `${avatar.name} の操作` })}
                           >
                             <span className={`pa-thumb${portrait.source === "booth" ? " is-booth" : ""}`} title={portrait.label}>
                               {portrait.src ? <img src={portrait.src} alt="" loading="lazy" /> : <AvatarPlaceholderIcon />}
@@ -1177,21 +1254,60 @@ export function ProjectAvatars({
                       <p className="meta">この個体に関連する使用ツールは見つかりませんでした。</p>
                     ) : (
                       <ul className="pa-tool-list">
-                        {currentDraft.tools.map((tool) => (
-                          <li key={tool.kind} className="pa-tool-row">
-                            <ToolIcon />
-                            <div className="pa-tool-info">
-                              {tool.boothId ? (
-                                <a href={`#/assets/item/${encodeURIComponent(tool.boothId)}`}>
+                        {currentDraft.tools.map((tool) => {
+                          const toolBoothId = tool.boothId;
+                          const toolHref = toolBoothId ? `#/assets/item/${encodeURIComponent(toolBoothId)}` : null;
+                          const buildToolMenu = (): ContextMenuEntry[] => [
+                            toolHref
+                              ? {
+                                  label: "詳細を開く",
+                                  restoreFocus: false,
+                                  onSelect: () => {
+                                    window.location.hash = toolHref;
+                                  },
+                                }
+                              : null,
+                            toolBoothId
+                              ? {
+                                  label: "BOOTH ページを開く",
+                                  restoreFocus: false,
+                                  onSelect: () => {
+                                    void openBoothLink(`https://booth.pm/ja/items/${toolBoothId}`).catch((err: unknown) => fail(errorText(err)));
+                                  },
+                                }
+                              : null,
+                            { kind: "separator" },
+                            {
+                              label: "商品名をコピー",
+                              onSelect: () => copyWithFeedback(tool.name, "商品名をコピーしました", notify, fail),
+                            },
+                            toolBoothId
+                              ? {
+                                  label: "商品ID をコピー",
+                                  onSelect: () => copyWithFeedback(toolBoothId, "商品IDをコピーしました", notify, fail),
+                                }
+                              : null,
+                          ];
+                          return (
+                            <li
+                              key={tool.kind}
+                              className="pa-tool-row"
+                              {...contextMenuProps(contextMenu, buildToolMenu, { label: `${tool.name} の操作` })}
+                            >
+                              <ToolIcon />
+                              <div className="pa-tool-info">
+                                {toolHref ? (
+                                  <a href={toolHref}>
+                                    <strong>{tool.name}</strong>
+                                  </a>
+                                ) : (
                                   <strong>{tool.name}</strong>
-                                </a>
-                              ) : (
-                                <strong>{tool.name}</strong>
-                              )}
-                              <span className="meta">{toolRelation(tool)}</span>
-                            </div>
-                          </li>
-                        ))}
+                                )}
+                                <span className="meta">{toolRelation(tool)}</span>
+                              </div>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                     <p className="meta pa-tool-note">
