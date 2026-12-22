@@ -2495,7 +2495,7 @@ dependencies = [
 [[package]]
 name = "libmanor-history"
 version = "0.1.0"
-source = "git+https://github.com/KeisXR/libmanor-history?rev=ae3bc798d86ee8305b3f3bf410ecced364517dc3#ae3bc798d86ee8305b3f3bf410ecced364517dc3"
+source = "git+https://github.com/KeisXR/libmanor-history?rev=dda5bf8e80f53771466b0150b6c765811d748b22#dda5bf8e80f53771466b0150b6c765811d748b22"
 dependencies = [
  "fs2",
  "getrandom 0.3.4",

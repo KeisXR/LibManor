@@ -6644,6 +6644,33 @@ mod tests {
                 .is_err()
             );
 
+            // A replacement at the same path is not the folder the user approved.
+            let chosen = tmp.path().join("Chosen");
+            fs::create_dir(&chosen).unwrap();
+            let (_, approved) = plan_export_in_store(
+                &history_root,
+                git_exe.clone(),
+                &store_path,
+                &cap1.point_id,
+                &chosen,
+            )
+            .unwrap();
+            let moved = tmp.path().join("Moved");
+            fs::rename(&chosen, &moved).unwrap();
+            fs::create_dir(&chosen).unwrap();
+            let err = export_confirmed_plan_in_store(
+                &history_root,
+                git_exe.clone(),
+                approved,
+                None,
+                None,
+            )
+            .err()
+            .expect("replaced destination must require a new plan");
+            assert!(err.contains("復元先をもう一度指定"));
+            assert!(fs::read_dir(&chosen).unwrap().next().is_none());
+            assert!(fs::read_dir(&moved).unwrap().next().is_none());
+
             // Plan + confirmed export to brand-new separate folder.
             let export_dest = tmp.path().join("RestoredV1");
             let (plan_view, confirmed) = plan_export_in_store(
