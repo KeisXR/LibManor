@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -27,7 +26,7 @@ namespace VRCLibMan.Editor
         const string Main = Header + "2100000\nMaterial:\n";
         const string Clone = Header + "1\nMaterial:\n";
 
-        static string Digest(byte[] bytes)
+        internal static string Digest(byte[] bytes)
         {
             using (var sha = SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
@@ -40,12 +39,12 @@ namespace VRCLibMan.Editor
                 yaml.Contains("\n  m_Shader: ");
         }
 
-        static MaterialSnapshot Read(Material mat, string path)
+        static MaterialSnapshot Read(Material mat, string path, int budget)
         {
             if (!path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase) ||
                 !AssetDatabase.IsMainAsset(mat) || !mat.shader ||
                 !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mat, out string guid, out long id) ||
-                id != 2100000 || new FileInfo(path).Length > Limit) return null;
+                id != 2100000 || new FileInfo(path).Length > budget) return null;
             var disk = File.ReadAllBytes(path);
             var source = Encoding.UTF8.GetString(disk).TrimStart('\ufeff').Replace("\r\n", "\n");
             var meta = File.ReadAllBytes(path + ".meta");
@@ -71,7 +70,7 @@ namespace VRCLibMan.Editor
                 copy.name = mat.name;
                 EditorUtility.CopySerialized(mat, copy);
                 UnityEditorInternal.InternalEditorUtility.SaveToSerializedFileAndForget(new Object[] { copy }, tmp, true);
-                if (new FileInfo(tmp).Length > Limit) return null;
+                if (new FileInfo(tmp).Length > budget) return null;
                 var yaml = File.ReadAllText(tmp).Replace("\r\n", "\n");
                 if (!SingleMaterial(yaml, Clone) || !EditorUtility.IsDirty(mat)) return null;
                 // Unity assigns ID 1 to the clone. Scene and prefab references use the original ID.
@@ -87,11 +86,12 @@ namespace VRCLibMan.Editor
             }
         }
 
-        internal static bool TryRead(out MaterialSnapshot[] result)
+        internal static bool TryRead(out MaterialSnapshot[] result, bool includeEditing = false, bool allowEmpty = false)
         {
             result = null;
             var items = new List<MaterialSnapshot>();
             var total = 0;
+            var limit = includeEditing ? EditingSnapshots.Limit : Limit;
             try
             {
                 foreach (var mat in Resources.FindObjectsOfTypeAll<Material>())
@@ -99,23 +99,24 @@ namespace VRCLibMan.Editor
                     if (!mat || !EditorUtility.IsDirty(mat) || !EditorUtility.IsPersistent(mat)) continue;
                     var path = AssetDatabase.GetAssetPath(mat);
                     if (!HistoryCoordinator.IsHistoryAsset(path)) continue;
-                    var item = Read(mat, path);
+                    var item = Read(mat, path, limit - total);
                     if (item == null || items.Count >= 64) return false;
                     total += Encoding.UTF8.GetByteCount(item.yaml);
-                    if (total > Limit) return false;
+                    if (total > limit) return false;
                     items.Add(item);
                 }
+                if (includeEditing && !EditingSnapshots.Append(items, total)) return false;
             }
             catch (Exception) { return false; }
-            if (items.Count == 0) return false;
+            if (items.Count == 0 && !allowEmpty) return false;
             items.Sort((x, y) => string.CompareOrdinal(x.path, y.path));
             result = items.ToArray();
             return true;
         }
 
-        internal static bool Matches(MaterialSnapshot[] expected)
+        internal static bool Matches(MaterialSnapshot[] expected, bool includeEditing = false)
         {
-            if (expected == null || !TryRead(out var now) || now.Length != expected.Length) return false;
+            if (expected == null || !TryRead(out var now, includeEditing, expected.Length == 0) || now.Length != expected.Length) return false;
             for (var i = 0; i < expected.Length; i++)
             {
                 var x = expected[i];
@@ -126,81 +127,5 @@ namespace VRCLibMan.Editor
             return true;
         }
 
-        // Sample only materials while idle. Do the file work only after tracking is confirmed.
-        internal static string Fingerprint()
-        {
-            var items = new List<string>();
-            foreach (var mat in Resources.FindObjectsOfTypeAll<Material>())
-            {
-                if (!mat || !EditorUtility.IsDirty(mat) || !EditorUtility.IsPersistent(mat)) continue;
-                var path = AssetDatabase.GetAssetPath(mat);
-                if (!HistoryCoordinator.IsHistoryAsset(path)) continue;
-                // Bound the temporary list even if the editor has many dirty assets.
-                if (items.Count == 64) return "over-limit";
-                items.Add(path + "\n" + Digest(Encoding.UTF8.GetBytes(EditorJsonUtility.ToJson(mat))));
-            }
-            if (items.Count == 0) return null;
-            items.Sort(StringComparer.Ordinal);
-            return Digest(Encoding.UTF8.GetBytes(string.Join("\n", items)));
-        }
-
-        static double nextSample, stableSince, retryAfter;
-        static string candidate, recorded, recordedTracking;
-        static bool warned;
-        static Task<HistoryStatusResult> pending;
-
-        internal static void Remember(string key, string tracking)
-        {
-            recorded = key;
-            recordedTracking = tracking;
-            warned = false;
-            retryAfter = EditorApplication.timeSinceStartup + 60;
-        }
-
-        internal static void Tick()
-        {
-            var now = EditorApplication.timeSinceStartup;
-            if (now < nextSample || EditorApplication.isPlayingOrWillChangePlaymode ||
-                EditorApplication.isCompiling || EditorApplication.isUpdating) return;
-            nextSample = now + 3;
-            if (ImportQueue.Active(out _, out _, out _) || !Bridge.HasToken()) return;
-            if (pending == null && now < retryAfter) return;
-            var key = Fingerprint();
-            if (key != candidate)
-            {
-                candidate = key;
-                stableSince = now;
-                pending = null;
-            }
-            if (key == null)
-            {
-                recorded = null;
-                warned = false;
-                return;
-            }
-            if (now - stableSince < 6) return;
-            if (pending == null)
-            {
-                pending = HistoryCoordinator.QueryStatusAsync();
-                return;
-            }
-            if (!pending.IsCompleted) return;
-            var task = pending;
-            pending = null;
-            retryAfter = now + 30;
-            if (task.IsCanceled || task.IsFaulted) return;
-            var status = task.Result;
-            if (status.Kind != HistoryStatusKind.Active || !status.SupportsMaterialSnapshots ||
-                (recorded == key && recordedTracking == status.TrackingId)) return;
-            HistoryCoordinator.TryStartCoordinatedCapture("unsaved_material", (ok, _, message) =>
-            {
-                if (ok) Debug.Log(Bridge.ProductName + ": " + message);
-                else if (!warned)
-                {
-                    warned = true;
-                    Debug.LogWarning(Bridge.ProductName + ": マテリアルの自動記録を確認できません。再試行します。" + message);
-                }
-            }, status);
-        }
     }
 }

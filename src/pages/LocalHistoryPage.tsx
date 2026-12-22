@@ -35,7 +35,7 @@ interface ProjectHistoryRow {
  * どのプロジェクトが自動記録中・一時停止中・再紐付け待ち・未開始かを一覧でき、
  * 詳細を開いて開始・一時停止・再開・再紐付け・別フォルダ復元を行える。
  */
-export function LocalHistoryPage() {
+export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
   const shell = useOptionalShell();
   const shellRef = useRef(shell);
   shellRef.current = shell;
@@ -46,7 +46,7 @@ export function LocalHistoryPage() {
   const [unresolvedImports, setUnresolvedImports] = useState<ImportLedgerEntry[]>([]);
   const [stores, setStores] = useState<LocalHistoryStoreSummary[]>([]);
   const [unreadableStores, setUnreadableStores] = useState<LocalHistoryUnreadableStore[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(focus ? "tracked:" + focus : null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [customFolderPath, setCustomFolderPath] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState("");
@@ -308,7 +308,10 @@ export function LocalHistoryPage() {
           <button
             className="button back-link"
             type="button"
-            onClick={() => setSelectedKey(null)}
+            onClick={() => {
+              if (focus) window.location.hash = "#/local-history";
+              setSelectedKey(null);
+            }}
           >
             プロジェクト一覧へ戻る
           </button>
@@ -454,6 +457,7 @@ export function LocalHistoryPage() {
                           <span className="badge">{PROJECT_KIND_LABEL[row.project.kind]}</span>
                         )}
                         {count > 0 && <span className="badge">履歴 {count} 件</span>}
+                        {row.store?.workingBackups ? <span className="badge">バックアップ {row.store.workingBackups} 件</span> : null}
                         {running && <span className="badge attention">Unity 起動中</span>}
                       </div>
                       <div className="row-actions">
@@ -530,6 +534,7 @@ export function LocalHistoryPage() {
                           </span>
                         )}
                         <span className="badge">履歴 {count} 件</span>
+                        {row.store?.workingBackups ? <span className="badge">バックアップ {row.store.workingBackups} 件</span> : null}
                       </div>
                       <div className="row-actions">
                         <button

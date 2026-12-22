@@ -341,6 +341,7 @@ pub struct LocalHistoryStoreSummary {
     pub store_path: String,
     pub source_path: Option<String>,
     pub live_points: usize,
+    pub working_backups: usize,
     pub generation: u64,
     pub catalog_oid: Option<String>,
 }
@@ -369,6 +370,7 @@ pub struct LocalHistoryCaptureResult {
     pub point_id: String,
     pub op_id: String,
     pub published: bool,
+    pub reused: bool,
     pub publish_status: &'static str,
     pub index_updated: bool,
     pub post_process_pending: bool,
@@ -899,7 +901,11 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                             {
                                 continue;
                             }
-                            m.unity_was_running = false;
+                            // A first pass also creates an on_resume point after a normal exit
+                            // while LibManor was closed. Only a stale lock indicates a crash.
+                            m.end_editor_session(
+                                lock_state == engine::UnityLockState::StaleAfterCrash,
+                            );
                             match cap_res {
                                 Ok(ref r) if r.published => {
                                     m.store_path = Some(r.store_path.clone());
@@ -1600,7 +1606,8 @@ mod engine {
                     display_name: info.display_name,
                     store_path: clean_path,
                     source_path: read_store_source_path(&path),
-                    live_points: info.live_points,
+                    live_points: info.live_points.saturating_sub(info.working_backups),
+                    working_backups: info.working_backups,
                     generation: info.generation.unwrap_or(0),
                     catalog_oid: info.catalog_oid,
                 }),
@@ -1956,6 +1963,7 @@ mod engine {
                 point_id: outcome.point_id,
                 op_id: outcome.op_id,
                 published: outcome.published,
+                reused: outcome.reused,
                 publish_status: publish_status_label(outcome.publish_status),
                 index_updated: outcome.index_updated,
                 post_process_pending: outcome.post_process_pending,
@@ -1976,6 +1984,7 @@ mod engine {
                     point_id: String::new(),
                     op_id: err.target_id.clone().unwrap_or_default(),
                     published: false,
+                    reused: false,
                     publish_status: "uncertain",
                     index_updated: false,
                     post_process_pending: true,
@@ -2110,6 +2119,23 @@ mod engine {
             point_id,
             protected,
         )
+    }
+
+    pub(super) fn promote_in_roots(
+        allowed_roots: &[PathBuf],
+        git_exe: PathBuf,
+        store_path: &Path,
+        point_id: &str,
+    ) -> Result<(), String> {
+        let validated = validate_store_path_in_roots(allowed_roots, store_path)?;
+        let mut store = Store::open(&validated, base_open_options(git_exe, None, None))
+            .map_err(format_engine_error)?;
+        store
+            .recover_pending_for_listing()
+            .map_err(format_engine_error)?;
+        store
+            .promote_working_backup(point_id)
+            .map_err(format_engine_error)
     }
 
     pub(super) fn protect_point_in_roots(
@@ -2801,6 +2827,9 @@ mod engine {
                     pending_relink: false,
                     needs_relink_reason: Some("履歴から見つかった候補です。元のプロジェクトを確認し、再紐付けしてください。".into()),
                     unity_was_running: false,
+                session_backup_id: None,
+                backup_recovery_pending: false,
+                backup_recovery_id: None,
                     last_captured_at: None,
                     last_reason: None,
                     last_error: None,
@@ -3168,6 +3197,9 @@ mod engine {
             pending_relink: mode == "relink",
             needs_relink_reason: None,
             unity_was_running: false,
+            session_backup_id: None,
+            backup_recovery_pending: false,
+            backup_recovery_id: None,
             last_captured_at: None,
             last_reason: None,
             last_error: None,
@@ -3359,7 +3391,7 @@ mod engine {
                 rec.pending_op_id = None;
                 rec.pending_relink = false;
                 rec.store_binding = Some(binding);
-                rec.unity_was_running = false;
+                rec.end_editor_session(false);
                 rec.project_path = clean.to_string_lossy().into_owned();
                 rec.fingerprint = fp;
                 rec.state = ProjectTrackingState::Active;
@@ -4466,6 +4498,109 @@ pub async fn local_history_cancel_export(
 }
 
 #[tauri::command(async)]
+pub async fn local_history_dismiss_backup_recovery(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    history: State<'_, LocalHistoryState>,
+    tracking_id: String,
+    backup_recovery_id: Option<String>,
+) -> Result<(), String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let data = resolve_app_data_dir(&app, &history)?;
+        let worker = app.clone();
+        blocking(move || {
+            let h = worker.state::<LocalHistoryState>();
+            let _g = unpoisoned(&h.registry_lock);
+            let mut reg = ProjectRegistry::load(&data)?;
+            let rec = reg
+                .find_by_id_mut(&tracking_id)
+                .ok_or("対象のプロジェクトが見つかりません。")?;
+            if backup_recovery_id.is_some() && rec.backup_recovery_id != backup_recovery_id {
+                return Err("復旧候補が更新されました。もう一度確認してください。".to_string());
+            }
+            rec.dismiss_backup_recovery();
+            reg.save(&data)
+        })
+        .await?;
+        let _ = app.emit(CHANGED_EVENT, ());
+        Ok(())
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (&app, &history, &tracking_id, &backup_recovery_id);
+        Err(UNSUPPORTED_MSG.to_string())
+    }
+}
+
+#[tauri::command(async)]
+pub async fn local_history_promote_backup(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    history: State<'_, LocalHistoryState>,
+    store_path: String,
+    point_id: String,
+) -> Result<(), String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let data = resolve_app_data_dir(&app, &history)?;
+        let roots = allowed_history_roots(&app, &history)?;
+        let git = engine::resolve_git_executable_strict(&app)?;
+        let store = PathBuf::from(&store_path);
+        let lock = history.lock_for(&store);
+        let worker = app.clone();
+        blocking(move || {
+            let _guard = unpoisoned(&lock);
+            let h = worker.state::<LocalHistoryState>();
+            let _toggle = unpoisoned(&h.toggle_lock);
+            ensure_enabled(&worker.state::<AppState>())?;
+            let _registry = unpoisoned(&h.registry_lock);
+            engine::check_registered_store(&data, &store)?;
+            let mut reg = ProjectRegistry::load(&data)?;
+            let key = path_norm_key(&store_path);
+            let rec = reg
+                .projects
+                .iter_mut()
+                .find(|r| {
+                    r.store_path.as_deref().map(path_norm_key).as_ref() == Some(&key)
+                        && matches!(
+                            r.state,
+                            ProjectTrackingState::Active | ProjectTrackingState::Paused
+                        )
+                })
+                .ok_or("バックアップの保存先を再確認してください。")?;
+            engine::promote_in_roots(&roots, git, &store, &point_id)?;
+            if rec.session_backup_id.as_deref() == Some(&point_id) {
+                rec.session_backup_id = None;
+                if rec.last_reason.as_deref() == Some("working_backup") {
+                    rec.last_reason = Some("saved_backup".into());
+                }
+            }
+            if rec.backup_recovery_id.as_deref() == Some(&point_id) {
+                rec.dismiss_backup_recovery();
+            }
+            reg.save(&data).map_err(|_| {
+                "履歴に残しましたが、プロジェクトの表示を更新できませんでした。".to_string()
+            })
+        })
+        .await?;
+        let _ = app.emit(CHANGED_EVENT, ());
+        Ok(())
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (&app, &history, &store_path, &point_id);
+        Err(UNSUPPORTED_MSG.to_string())
+    }
+}
+
+#[tauri::command(async)]
 pub async fn local_history_protect(
     view: tauri::Webview,
     app: AppHandle,
@@ -4702,23 +4837,70 @@ struct MaterialSnapshot {
     yaml: String,
 }
 
-// No writable location is supplied by Unity. The engine matches the path and
-// original digest against the real input walk before applying any replacement.
+// Transport remains compatible with the original material-only editor.
 #[cfg(all(windows, feature = "experimental-local-history"))]
-fn material_overlays(
+fn editor_yaml(path: &str, yaml: &str, working: bool) -> bool {
+    let Some(body) = yaml.strip_prefix("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!") else {
+        return false;
+    };
+    if body.contains('\0') || body.contains('\r') {
+        return false;
+    }
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".mat") {
+        return body.starts_with("21 &2100000\nMaterial:\n")
+            && !body.contains("\n---")
+            && body.contains("\n  m_Shader: ");
+    }
+    if !working {
+        return false;
+    }
+    if path.ends_with(".unity") {
+        return body.contains("\nOcclusionCullingSettings:\n")
+            && body.contains("\nRenderSettings:\n");
+    }
+    path.ends_with(".prefab")
+        && body.contains("\nGameObject:\n")
+        && (body.contains("\nTransform:\n") || body.contains("\nRectTransform:\n"))
+        && !body.contains("\nRenderSettings:\n")
+}
+
+// Never open a path supplied in this list. The engine matches each overlay to
+// an existing regular file in the validated project walk and checks its digest.
+#[cfg(all(windows, feature = "experimental-local-history"))]
+fn editor_overlays(
     items: Vec<MaterialSnapshot>,
+    reason: &str,
+    requested_tracking: Option<&str>,
+    active_tracking: &str,
 ) -> Result<Vec<libmanor_history::CaptureOverlay>, String> {
+    let working = matches!(reason, "working_backup" | "saved_backup");
+    let legacy = reason == "unsaved_material";
+    if working || legacy {
+        if requested_tracking != Some(active_tracking) {
+            return Err("編集中のプロジェクトと履歴の追跡先が一致しません。".into());
+        }
+        if items.is_empty() && reason != "working_backup" {
+            return Err("未保存の変更が見つかりません。".into());
+        }
+    } else if !items.is_empty() {
+        return Err("この記録では未保存の変更を受け付けられません。".into());
+    }
     let mut seen = std::collections::HashSet::new();
     let mut total = 0usize;
+    let limit = if working {
+        32 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
     let mut out = Vec::new();
     if items.len() > 64 {
-        return Err("未保存のマテリアルは一度に64件までです。".into());
+        return Err("未保存のファイルは一度に64件までです。".into());
     }
     for item in items {
         let path = &item.path;
         total += item.yaml.len();
         if !(path.starts_with("Assets/") || path.starts_with("Packages/"))
-            || !path.to_ascii_lowercase().ends_with(".mat")
             || path.contains(['\\', ':', '\0'])
             || path
                 .split('/')
@@ -4729,15 +4911,10 @@ fn material_overlays(
                 .original_sha256
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || total > 1024 * 1024
-            || !item.yaml.starts_with(
-                "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n",
-            )
-            || item.yaml.contains('\0')
-            || item.yaml.matches("\n---").count() != 1
-            || !item.yaml.contains("\n  m_Shader: ")
+            || total > limit
+            || !editor_yaml(path, &item.yaml, working)
         {
-            return Err("未保存のマテリアルの内容・形式・サイズを確認できません。".into());
+            return Err("未保存の変更の内容・形式・サイズを確認できません。".into());
         }
         out.push(libmanor_history::CaptureOverlay {
             rel: item.path,
@@ -4850,6 +5027,7 @@ pub(crate) fn handle_unity_route(
                     "supported": true,
                     "enabled": true,
                     "materialSnapshots": true,
+                    "workingBackups": true,
                     "projectState": rec.state.as_str(),
                     "trackingId": rec.tracking_id,
                     "storePath": rec.store_path,
@@ -4964,25 +5142,20 @@ pub(crate) fn handle_unity_route(
                     .clone()
                     .unwrap_or_else(|| hist_root.join(&tracked_rec.tracking_id));
                 let lock = history.lock_for(&lock_key);
-                let materials = material_overlays(req.material_snapshots.unwrap_or_default())
-                    .map_err(|msg| (400, msg))?;
+                let reason_str = req.reason.unwrap_or_else(|| "manual".to_string());
+                let materials = editor_overlays(
+                    req.material_snapshots.unwrap_or_default(),
+                    &reason_str,
+                    req.snapshot_tracking_id.as_deref(),
+                    &tracked_rec.tracking_id,
+                )
+                .map_err(|msg| (400, msg))?;
                 let snapshot_count = materials.len();
-                let has_materials = snapshot_count != 0;
-                if has_materials
-                    && (req.snapshot_tracking_id.as_deref()
-                        != Some(tracked_rec.tracking_id.as_str())
-                        || req.reason.as_deref() != Some("unsaved_material"))
-                {
-                    return Err((409, "未保存のマテリアルの追跡先が一致しません。".into()));
-                }
-                if !has_materials && req.reason.as_deref() == Some("unsaved_material") {
-                    return Err((400, "未保存のマテリアルがありません。".into()));
-                }
-                let reason_str = req.reason.clone().unwrap_or_else(|| "manual".to_string());
-                let parsed_reason = if reason_str == "unsaved_material" {
-                    libmanor_history::CaptureReason::UnsavedMaterial
-                } else {
-                    engine::parse_reason(req.reason.as_deref())
+                let parsed_reason = match reason_str.as_str() {
+                    "working_backup" => libmanor_history::CaptureReason::WorkingBackup,
+                    "saved_backup" => libmanor_history::CaptureReason::SavedBackup,
+                    "unsaved_material" => libmanor_history::CaptureReason::UnsavedMaterial,
+                    _ => engine::parse_reason(Some(&reason_str)),
                 };
 
                 let session_id = generate_hex_id(12).map_err(|e| (500, e))?;
@@ -5056,6 +5229,8 @@ pub(crate) fn handle_unity_route(
                                         "{}:{}",
                                         if reason_str == "before_import" {
                                             "local-history-import"
+                                        } else if reason_str == "working_backup" {
+                                            "local-history-backup"
                                         } else {
                                             "local-history-unity-manual"
                                         },
@@ -5063,7 +5238,11 @@ pub(crate) fn handle_unity_route(
                                     ),
                                     if reason_str == "before_import" {
                                         "導入前の自動保存"
-                                    } else if has_materials {
+                                    } else if reason_str == "working_backup" {
+                                        "作業中のバックアップ"
+                                    } else if reason_str == "saved_backup" {
+                                        "編集中の変更を履歴に記録"
+                                    } else if snapshot_count != 0 {
                                         "未保存のマテリアルを履歴に記録"
                                     } else {
                                         "Unity からの手動保存"
@@ -5092,10 +5271,20 @@ pub(crate) fn handle_unity_route(
                             let h = app_worker.state::<LocalHistoryState>();
                             let _g = unpoisoned(&h.registry_lock);
                             if let Ok(mut reg) = ProjectRegistry::load(&data_dir) {
-                                if let Some(m) = reg.find_by_id_mut(&tracking_id) {
+                                if let Some(m) = reg.find_by_id_mut(&tracking_id).filter(|m| {
+                                    m.state == ProjectTrackingState::Active
+                                        && m.store_path == tracked_rec.store_path
+                                        && m.project_path == tracked_rec.project_path
+                                }) {
                                     m.store_path = Some(res.store_path.clone());
-                                    m.last_captured_at = Some(utc_now_iso());
-                                    m.last_reason = Some(reason_str);
+                                    if reason_str == "working_backup" {
+                                        m.unity_was_running = true;
+                                        m.session_backup_id = Some(res.point_id.clone());
+                                    }
+                                    if !res.reused {
+                                        m.last_captured_at = Some(utc_now_iso());
+                                        m.last_reason = Some(reason_str);
+                                    }
                                     m.last_error = None;
                                     let _ = reg.save(&data_dir);
                                 }
@@ -5669,6 +5858,8 @@ mod tests {
 
         #[test]
         fn dirty_material_protocol_is_bounded_and_mat_only() {
+            let material_overlays =
+                |items| editor_overlays(items, "unsaved_material", Some("a"), "a");
             let item = |p: &str| MaterialSnapshot {
                 path: p.into(),
                 original_sha256: "a".repeat(64),
@@ -5699,6 +5890,86 @@ mod tests {
             let mut huge = item("Assets/a.mat");
             huge.yaml.push_str(&" ".repeat(1024 * 1024));
             assert!(material_overlays(vec![huge]).is_err());
+        }
+
+        #[test]
+        fn backup_requires_bound_project_and_matching_editor_document() {
+            let item = |name: &str, body: &str| MaterialSnapshot {
+                path: format!("Assets/{name}"),
+                original_sha256: "a".repeat(64),
+                yaml: format!("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!{body}"),
+            };
+            let scene = || {
+                item(
+                    "A.unity",
+                    "29 &1\nOcclusionCullingSettings:\n--- !u!104 &2\nRenderSettings:\n",
+                )
+            };
+            let prefab = || item("A.prefab", "1 &7\nGameObject:\n--- !u!4 &16\nTransform:\n");
+            let check =
+                |items, reason, tracking| editor_overlays(items, reason, Some(tracking), "id");
+            assert_eq!(
+                check(vec![scene(), prefab()], "working_backup", "id")
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(check(vec![scene()], "saved_backup", "id").is_ok());
+            assert!(check(vec![scene()], "working_backup", "old").is_err());
+            assert!(check(vec![prefab()], "before_import", "id").is_err());
+            assert!(check(vec![scene()], "unsaved_material", "id").is_err());
+            let mut mislabeled = scene();
+            mislabeled.path = "Assets/A.prefab".into();
+            assert!(check(vec![mislabeled], "working_backup", "id").is_err());
+            assert!(check(vec![], "working_backup", "id").is_ok());
+            assert!(check(vec![], "working_backup", "old").is_err());
+            assert!(check(vec![], "saved_backup", "id").is_err());
+        }
+
+        #[test]
+        fn backup_store_counts_and_promotes_existing_point() {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().join("unity");
+            let root = tmp.path().join("history");
+            let store = root.join("a");
+            let roots = std::slice::from_ref(&root);
+            make_unity_project(&project, "0123456789abcdef0123456789abcdef", "v1");
+            let save = |reason| {
+                capture_project_with_store(
+                    &root,
+                    Some(&store),
+                    None,
+                    test_git_exe(),
+                    &project,
+                    None,
+                    reason,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let normal = save(CaptureReason::Manual);
+            fs::write(project.join("Assets/avatar.mat"), "v2").unwrap();
+            let backup = save(CaptureReason::WorkingBackup);
+            assert!(!backup.reused);
+            let same = save(CaptureReason::WorkingBackup);
+            assert!(same.reused);
+            assert_eq!(same.point_id, backup.point_id);
+            let counts = || {
+                let reply = list_stores_in_roots(roots, test_git_exe()).unwrap();
+                let store = &reply.stores[0];
+                (store.live_points, store.working_backups)
+            };
+            assert_eq!(counts(), (1, 1));
+            assert!(promote_in_roots(roots, test_git_exe(), &store, &normal.point_id).is_err());
+            promote_in_roots(roots, test_git_exe(), &store, &backup.point_id).unwrap();
+            assert_eq!(counts(), (2, 0));
+            let pts = list_points_in_roots(roots, test_git_exe(), &store, true).unwrap();
+            assert!(pts.points.iter().any(|p| p.point_id == backup.point_id
+                && p.reason == "saved_backup"
+                && p.available));
         }
 
         #[test]
@@ -5790,6 +6061,47 @@ mod tests {
         }
 
         #[test]
+        fn backup_recovery_only_offers_a_crashed_sessions_backup() {
+            let mut record = TrackedProjectRecord {
+                store_binding: None,
+                tracking_id: "original".into(),
+                project_path: "C:/Avatar".into(),
+                display_name: "Avatar".into(),
+                fingerprint: Default::default(),
+                store_path: Some("original-store".into()),
+                custom_history_root: None,
+                state: ProjectTrackingState::Active,
+                pending_op_id: None,
+                pending_relink: false,
+                needs_relink_reason: None,
+                unity_was_running: false,
+                session_backup_id: None,
+                backup_recovery_pending: false,
+                backup_recovery_id: None,
+                last_captured_at: None,
+                last_reason: None,
+                last_error: None,
+            };
+            record.end_editor_session(true);
+            assert!(!record.backup_recovery_pending);
+            record.session_backup_id = Some("one".into());
+            record.end_editor_session(false);
+            assert!(!record.backup_recovery_pending);
+            record.end_editor_session(true);
+            assert!(!record.backup_recovery_pending);
+            record.session_backup_id = Some("two".into());
+            record.end_editor_session(true);
+            assert!(record.backup_recovery_pending);
+            assert_eq!(record.backup_recovery_id.as_deref(), Some("two"));
+            let encoded = serde_json::to_string(&record).unwrap();
+            let mut reopened: TrackedProjectRecord = serde_json::from_str(&encoded).unwrap();
+            assert!(reopened.backup_recovery_pending);
+            reopened.dismiss_backup_recovery();
+            assert!(!reopened.backup_recovery_pending);
+            assert!(reopened.backup_recovery_id.is_none());
+        }
+
+        #[test]
         fn close_matches_the_original_plan_after_untracking_and_retracking() {
             let tmp = tempfile::tempdir().unwrap();
             let data = tmp.path();
@@ -5807,6 +6119,9 @@ mod tests {
                 pending_relink: false,
                 needs_relink_reason: None,
                 unity_was_running: false,
+                session_backup_id: None,
+                backup_recovery_pending: false,
+                backup_recovery_id: None,
                 last_captured_at: None,
                 last_reason: None,
                 last_error: None,
@@ -6946,6 +7261,9 @@ mod tests {
                 pending_relink: false,
                 needs_relink_reason: None,
                 unity_was_running: false,
+                session_backup_id: None,
+                backup_recovery_pending: false,
+                backup_recovery_id: None,
                 last_captured_at: None,
                 last_reason: None,
                 last_error: None,
@@ -7129,6 +7447,9 @@ mod tests {
                     pending_relink: false,
                     needs_relink_reason: None,
                     unity_was_running: false,
+                    session_backup_id: None,
+                    backup_recovery_pending: false,
+                    backup_recovery_id: None,
                     last_captured_at: None,
                     last_reason: None,
                     last_error: None,

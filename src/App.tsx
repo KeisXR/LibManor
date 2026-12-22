@@ -22,6 +22,7 @@ import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectSyncPage } from "./pages/ProjectSyncPage";
+import { BackupRecoveryNotice } from "./components/BackupRecoveryNotice";
 import { LocalHistoryPage } from "./pages/LocalHistoryPage";
 import { ProjectSyncCloseNotice } from "./components/projectSync/ProjectSyncCloseNotice";
 import { useProjectSyncRoute } from "./projectSyncBackground";
@@ -231,6 +232,7 @@ function readRoute(hash: string): Route {
     return { page: "project-sync" };
   }
   if (parts[0] === "local-history") {
+    if (parts[1] === "item" && parts[2]) return { page: "local-history", focus: decodePart(parts[2]) };
     return { page: "local-history" };
   }
   if (parts[0] === "search" || parts[0] === "settings" || parts[0] === "projects") {
@@ -778,7 +780,7 @@ export default function App() {
             ? <ProjectDetailPage key={route.id} id={route.id} view={route.projectView} avatarKey={route.projectAvatarKey} />
             : <ProjectsPage />)}
           {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
-          {route.page === "local-history" && localHistoryEnabled === true && <LocalHistoryPage />}
+          {route.page === "local-history" && localHistoryEnabled === true && <LocalHistoryPage key={route.focus} focus={route.focus} />}
           {route.page === "search" && <SearchPage />}
           {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
           {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
@@ -816,6 +818,7 @@ export default function App() {
     <>
       {error && <ErrorBanner key={error.id} error={error} queuedCount={errorQueueCount} onDismiss={dismissError} onRemoved={removeError} />}
       {notice && <NoticeBanner key={notice.id} notice={notice} queuedCount={noticeQueueCount} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      {localHistoryEnabled && <BackupRecoveryNotice onError={fail} />}
       <ProgressStripBar strip={strip} onCancel={cancelProgressJob} />
     </>
   );

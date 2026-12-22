@@ -198,9 +198,29 @@ pub struct TrackedProjectRecord {
     pub pending_relink: bool,
     pub needs_relink_reason: Option<String>,
     pub unity_was_running: bool,
+    /// Only backups acknowledged during the current editor session qualify for crash recovery.
+    #[serde(default)]
+    pub session_backup_id: Option<String>,
+    #[serde(default)]
+    pub backup_recovery_pending: bool,
+    #[serde(default)]
+    pub backup_recovery_id: Option<String>,
     pub last_captured_at: Option<String>,
     pub last_reason: Option<String>,
     pub last_error: Option<String>,
+}
+
+impl TrackedProjectRecord {
+    pub(crate) fn end_editor_session(&mut self, stale_lock: bool) {
+        self.unity_was_running = false;
+        self.backup_recovery_id = self.session_backup_id.take().filter(|_| stale_lock);
+        self.backup_recovery_pending = self.backup_recovery_id.is_some();
+    }
+
+    pub(crate) fn dismiss_backup_recovery(&mut self) {
+        self.backup_recovery_id = None;
+        self.backup_recovery_pending = false;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

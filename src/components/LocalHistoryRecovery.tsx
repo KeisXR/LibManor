@@ -12,6 +12,7 @@ import type {
   LocalHistoryStoreSummary,
   LocalHistoryUnreadableStore,
 } from "../localHistory";
+import { historyReasonLabel } from "../localHistory";
 import type { JobProgress } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 
@@ -471,7 +472,7 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
                       setPlanned(null);
                     }}
                   >
-                    {s.displayName}（{s.livePoints} 件）
+                    {s.displayName}（履歴 {s.livePoints} 件{s.workingBackups ? "・バックアップ " + s.workingBackups + " 件" : ""}）
                   </button>
                 ))}
               </div>
@@ -613,6 +614,7 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
                     <div className="project-sync-row-head">
                       <div className="project-sync-row-title">
                         <strong>世代 {pt.generation}</strong>
+                        <span className="badge">{historyReasonLabel(pt.reason)}</span>
                         <code>{pt.pointId.slice(0, 8)}</code>
                         <span className="meta">{pt.capturedAt}</span>
                         <span className="badge">{pointStatusText(pt.status)}</span>

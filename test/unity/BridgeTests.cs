@@ -394,17 +394,58 @@ namespace VRCLibMan.Editor
         static void CheckPrefabHistory()
         {
             const string path = "Assets/HistoryStage.prefab";
-            var root = new GameObject("History Stage");
+            Check(!WorkingBackups.Ready(29, 0, -300) && WorkingBackups.Ready(30, 0, -300), "idle threshold");
+            Check(!WorkingBackups.Ready(599, 500, 300) && WorkingBackups.Ready(600, 500, 300), "backup interval");
+            const string source = "Assets/Working.unity";
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var edited = new GameObject("Before");
+            EditorSceneManager.MarkSceneDirty(scene);
+            Check(!MaterialSnapshots.TryRead(out _, true, true), "never prompt to save untitled scene for a backup");
+            Check(EditorSceneManager.SaveScene(scene, source), "create disposable scene");
+            const string matPath = "Assets/Working.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, matPath);
+            AssetDatabase.SaveAssets();
+            var materialBefore = Sha256File(matPath);
+            var sceneBefore = Sha256File(source);
+            edited.name = "After";
+            EditorSceneManager.MarkSceneDirty(scene);
+            var root = new GameObject("HistoryStage");
+            new GameObject("Arm").transform.SetParent(root.transform);
             PrefabUtility.SaveAsPrefabAsset(root, path);
             UnityEngine.Object.DestroyImmediate(root);
             var before = Sha256File(path);
             var stage = PrefabStageUtility.OpenPrefab(path);
             Check(stage != null, "open real Prefab Stage");
-            stage.prefabContentsRoot.transform.localPosition = Vector3.one;
+            stage.prefabContentsRoot.transform.GetChild(0).localScale = new Vector3(2, 3, 4);
             EditorSceneManager.MarkSceneDirty(stage.scene);
+            material.renderQueue = 3107;
+            EditorUtility.SetDirty(material);
             Check(HistoryCoordinator.DirtyPrefabStage(), "dirty prefab stage");
             Check(HistoryCoordinator.HasUnsavedChanges(out var scenes, out _) && scenes, "dirty prefab detected");
-            Check(Sha256File(path) == before, "unsaved prefab not written");
+            Check(MaterialSnapshots.TryRead(out var snapshots, true) &&
+                snapshots.Any(x => x.path == source && x.yaml.Contains("m_Name: After")) &&
+                snapshots.Any(x => x.path == path && x.yaml.Contains("m_LocalScale: {x: 2, y: 3, z: 4}")),
+                "mixed scene and prefab edits");
+            Check(snapshots.Any(x => x.path == matPath && x.yaml.Contains("m_CustomRenderQueue: 3107")),
+                "mixed material included in working copy");
+            var prefabCopy = snapshots.Single(x => x.path == path).yaml;
+            string[] IdentityLines(string yaml) => yaml.Replace("\r\n", "\n").Split('\n')
+                .Where(line => line.StartsWith("---") || line.Contains("fileID:")).ToArray();
+            Check(IdentityLines(prefabCopy).SequenceEqual(IdentityLines(File.ReadAllText(path))), "prefab file IDs and internal references preserved");
+            Check(MaterialSnapshots.Matches(snapshots, true), "repeat serialization matches");
+            Check(EditorUtility.IsDirty(material) && Sha256File(matPath) == materialBefore,
+                "scene copy must not flush material");
+            Check(scene.path == source && scene.isDirty && Sha256File(source) == sceneBefore,
+                "scene copy keeps original file, path and dirtiness");
+            Check(stage.scene.isDirty && Sha256File(path) == before, "unsaved prefab not written");
+            stage.prefabContentsRoot.transform.GetChild(0).localScale = Vector3.one;
+            Check(!MaterialSnapshots.Matches(snapshots, true), "re-edited prefab not approved");
+            new GameObject("Added").transform.SetParent(stage.prefabContentsRoot.transform);
+            Check(!MaterialSnapshots.TryRead(out _, true, true), "reject changed prefab identity set");
+            AssetDatabase.SaveAssets();
+            Check(!EditorUtility.IsDirty(material) && Sha256File(matPath) != materialBefore,
+                "ordinary asset saves still work after the copy");
         }
 
         static void RunUnitChecks()

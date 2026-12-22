@@ -126,6 +126,8 @@ export function previewLocalHistoryDispatch(
     case "local_history_capture":
     case "local_history_points":
     case "local_history_describe":
+    case "local_history_promote_backup":
+    case "local_history_dismiss_backup_recovery":
     case "local_history_protect":
     case "local_history_logical_delete":
     case "local_history_diff":

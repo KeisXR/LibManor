@@ -31,6 +31,8 @@ export interface TrackedProjectRecord {
   pendingOpId: string | null;
   needsRelinkReason: string | null;
   unityWasRunning: boolean;
+  backupRecoveryPending?: boolean;
+  backupRecoveryId?: string | null;
   lastCapturedAt: string | null;
   lastReason: string | null;
   lastError: string | null;
@@ -83,6 +85,7 @@ export interface LocalHistoryStoreSummary {
   storePath: string;
   sourcePath: string | null;
   livePoints: number;
+  workingBackups?: number;
   generation: number;
   catalogOid: string | null;
 }
@@ -115,6 +118,10 @@ export function historyReasonLabel(reason: string): string {
   switch (reason) {
     case "initial":
       return "初回保存";
+    case "working_backup":
+      return "作業中のバックアップ";
+    case "saved_backup":
+      return "作業内容を保存";
     case "unsaved_material":
       return "未保存のマテリアル";
     case "before_import":

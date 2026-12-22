@@ -632,6 +632,8 @@ pub fn run() {
             local_history::local_history_points,
             local_history::local_history_describe,
             local_history::local_history_protect,
+            local_history::local_history_promote_backup,
+            local_history::local_history_dismiss_backup_recovery,
             local_history::local_history_logical_delete,
             local_history::local_history_diff,
             local_history::local_history_folder_size,

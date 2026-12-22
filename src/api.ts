@@ -946,6 +946,10 @@ export const api = {
   }),
   localHistoryDescribe: (storePath: string, pointId: string) =>
     call<LocalHistoryPointView>("local_history_describe", { storePath, pointId }),
+  localHistoryPromoteBackup: (storePath: string, pointId: string) =>
+    call<void>("local_history_promote_backup", { storePath, pointId }),
+  localHistoryDismissBackupRecovery: (trackingId: string, backupRecoveryId?: string) =>
+    call<void>("local_history_dismiss_backup_recovery", { trackingId, backupRecoveryId }),
   localHistoryProtect: (storePath: string, pointId: string, isProtected: boolean) =>
     call<LocalHistoryPointView>("local_history_protect", { storePath, pointId, protected: isProtected }),
   localHistoryLogicalDelete: (storePath: string, pointId: string) =>

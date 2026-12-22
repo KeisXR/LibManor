@@ -27,6 +27,64 @@ import { ProgressTrack, errorText } from "../ui";
 import { contextMenuProps, useContextMenu } from "./ContextMenu";
 import { ProjectSyncDialog } from "./projectSync/ProjectSyncDialog";
 
+function WorkingBackups({ points, recoveryId, busy, restore, promote, verify }: {
+  recoveryId?: string | null;
+  points: LocalHistoryPointView[];
+  busy: boolean;
+  restore: (pt: LocalHistoryPointView) => void;
+  promote: (pt: LocalHistoryPointView) => void;
+  verify: (pt: LocalHistoryPointView) => void;
+}) {
+  const recent = points[0];
+  const recovery = points.find((pt) => pt.pointId === recoveryId && pt.status !== "missing");
+  const older = points.filter((pt) => pt !== recent && pt !== recovery);
+
+  function row(pt: LocalHistoryPointView) {
+    return (
+      <div className="project-sync-row-head" key={pt.pointId}>
+        <div className="project-sync-row-title">
+          {pt === recovery && <span className="badge attention">前回の作業</span>}
+          <time dateTime={pt.capturedAt}>{formatHistoryDate(pt.capturedAt)}</time>
+          <span className={pt.status === "missing" ? "badge attention" : "badge"}>
+            {historyStatusLabel(pt.status)}
+          </span>
+        </div>
+        <div className="row-actions">
+          <button type="button" className="button primary"
+            disabled={busy || pt.status === "missing"} onClick={() => restore(pt)}>
+            別フォルダへ復元…
+          </button>
+          <button type="button" className="button secondary"
+            disabled={busy || pt.status === "missing"} onClick={() => promote(pt)}>
+            履歴に残す
+          </button>
+          {pt.status !== "verified" && (
+            <button type="button" className="button secondary" disabled={busy} onClick={() => verify(pt)}>
+              検証
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <section className="project-sync-card" aria-label="作業中のバックアップ">
+      <h3>作業中のバックアップ</h3>
+      {row(recent)}
+      {recovery && recovery !== recent && row(recovery)}
+      {older.length > 0 && (
+        <details>
+          <summary>以前のバックアップ（{older.length} 件）</summary>
+          {older.map(row)}
+        </details>
+      )}
+      <p className="meta">
+        直近 5 件を残します。「履歴に残す」を選んだ時点は自動整理されません。
+      </p>
+    </section>
+  );
+}
+
 function diffChangeLabel(change: string): string {
   switch (change) {
     case "added":
@@ -55,7 +113,7 @@ function HistoryProgress({ label, current = 0, total = 0 }: {
   );
 }
 
-function HistoryCapacity({ store, count, onClose }: { store: string; count: number; onClose: () => void }) {
+function HistoryCapacity({ store, count, backups, onClose }: { store: string; count: number; backups: number; onClose: () => void }) {
   const [size, setSize] = useState<HistoryFolderSize | null>(null);
   const [projectBytes, setProjectBytes] = useState<number | null>();
   const [detail, setDetail] = useState<LocalHistoryCapacityView | null>(null);
@@ -115,11 +173,11 @@ function HistoryCapacity({ store, count, onClose }: { store: string; count: numb
               <dd>{projectBytes === undefined ? "集計中…" : projectBytes === null ? "確認できません" : formatHistoryBytes(projectBytes)}</dd>
             </div>
             <div className="capacity-history">
-              <dt>改変履歴（{count} 件）</dt>
+              <dt>改変履歴（{count} 件{backups ? "・バックアップ " + backups + " 件" : ""}）</dt>
               <dd>{formatHistoryBytes(total)}</dd>
             </div>
           </dl>
-          <p className="meta">改変履歴の容量には、初回の保存とその後の変更が含まれます。同じデータは 1 回だけ数えます。</p>
+          <p className="meta">改変履歴には作業中のバックアップも含みます。同じデータは 1 回だけ数えます。ほかの時点と共有するファイルや復旧用のデータが残るため、バックアップが入れ替わっても、すぐに空き容量が増えるとは限りません。</p>
           <details className="history-capacity-details">
             <summary>改変履歴の内訳</summary>
             <dl>
@@ -231,7 +289,7 @@ const lastLists = new Map<string, LocalHistoryPointView[]>();
 
 export function projectHistoryJobs(board: ProgressBoard | undefined, trackingId?: string) {
   if (!trackingId || !board) return [];
-  return ["local-history-auto", "local-history-import", "local-history-unity-manual"]
+  return ["local-history-auto", "local-history-import", "local-history-unity-manual", "local-history-backup"]
     .map((prefix) => board.jobs[prefix + ":" + trackingId])
     .filter((job) => job != null);
 }
@@ -278,6 +336,8 @@ export function LocalHistoryTimeline({
   );
 
   const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
+  const history = points.filter((pt) => pt.reason !== "working_backup");
+  const backups = points.filter((pt) => pt.reason === "working_backup");
   const [showingPrevious, setShowingPrevious] = useState(false);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
   const [showCapacity, setShowCapacity] = useState(false);
@@ -640,6 +700,31 @@ export function LocalHistoryTimeline({
     }
   }
 
+  async function promoteBackup(pt: LocalHistoryPointView) {
+    if (busy || !trackedRecord?.storePath || pt.reason !== "working_backup" ||
+        (trackingState !== "active" && trackingState !== "paused")) return;
+    const store = trackedRecord.storePath;
+    const request = ++pointsReqRef.current;
+    setBusy(true);
+    setTask("バックアップを確認して履歴に残しています…");
+    setLocalError(null);
+    setLocalNotice(null);
+    try {
+      await api.localHistoryPromoteBackup(store, pt.pointId);
+      if (request !== pointsReqRef.current) return;
+      reportNotice("バックアップを改変履歴に残しました。自動整理の対象から外れます。");
+      onStoresChanged?.();
+      await loadPoints(store, false);
+    } catch (err) {
+      if (request === pointsReqRef.current) reportError(errorText(err));
+    } finally {
+      if (request === pointsReqRef.current) {
+        setBusy(false);
+        setTask("");
+      }
+    }
+  }
+
   async function handleToggleProtect(pt: LocalHistoryPointView) {
     if (!effectiveStorePath) return;
     setBusy(true);
@@ -931,7 +1016,7 @@ export function LocalHistoryTimeline({
               {trackingStateLabel(trackingState)}
             </span>
             {unityRunning && <span className="badge attention">Unity 起動中</span>}
-            {points.length > 0 && <span className="badge">{points.length} 件の履歴</span>}
+            {history.length > 0 && <span className="badge">{history.length} 件の履歴</span>}
           </div>
           <div className="row-actions">
             {trackingState === "active" && trackedRecord && (
@@ -1015,7 +1100,7 @@ export function LocalHistoryTimeline({
         {projectPath && <p className="meta project-sync-path">{projectPath}</p>}
         {trackingState === "active" && (
           <p className="meta">
-            Unity 拡張からの導入前と Unity の終了後に自動で改変履歴を残します（元のプロジェクトフォルダへは一切書き込みません）。
+            Unity 拡張からの導入前と Unity の終了後に改変履歴を残します。作業中の変更は、対応する Unity 拡張で編集が止まってから約 30 秒後にバックアップします（最短 5 分間隔）。
             {trackedRecord?.lastCapturedAt && (
               <>
                 {" "}
@@ -1291,7 +1376,8 @@ export function LocalHistoryTimeline({
         <HistoryCapacity
           key={effectiveStorePath}
           store={effectiveStorePath}
-          count={points.length}
+          count={history.length}
+          backups={backups.length}
           onClose={() => setShowCapacity(false)}
         />
       )}
@@ -1319,6 +1405,17 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
+      {trackedRecord?.storePath && (trackingState === "active" || trackingState === "paused") &&
+        backups.length > 0 && (
+          <WorkingBackups
+            points={backups}
+            recoveryId={trackingState === "active" && trackedRecord.backupRecoveryPending ? trackedRecord.backupRecoveryId : null}
+            busy={busy || restoreBusy || showingPrevious}
+            restore={(pt) => openRestoreDialog(pt)}
+            promote={(pt) => void promoteBackup(pt)}
+            verify={(pt) => void handleVerifyPoint(pt.pointId)}
+          />
+        )}
       {showingPrevious && (
         <p className="meta" role="status">前回の一覧を表示中です。最新の一覧を取得してから復元や検証ができます。</p>
       )}
@@ -1326,10 +1423,10 @@ export function LocalHistoryTimeline({
         <div className="project-sync-card">
           <p className="meta">まだ保存された時点がありません。</p>
         </div>
-      ) : points.length > 0 ? (
+      ) : history.length > 0 ? (
         <ul className="project-sync-list">
-          {points.map((pt, idx) => {
-            const prevPoint = points[idx + 1] ?? null;
+          {history.map((pt, idx) => {
+            const prevPoint = history[idx + 1] ?? null;
             const expanded = diffId === null ? idx === 0 : diffId === pt.pointId;
             return (
               <li
@@ -1460,6 +1557,9 @@ export function LocalHistoryTimeline({
             <strong>{formatHistoryDate(restoreTarget.capturedAt)}</strong>
             {restoreTarget.generation > 0 ? `（世代 ${restoreTarget.generation}）` : ""}を取り出します。
           </p>
+          {restoreTarget.reason === "working_backup" && (
+            <p>作業中のバックアップから、記録時のプロジェクト全体を復元します。</p>
+          )}
           {restoreTarget.reason === "unsaved_material" && (
             <p>復元先には記録時のマテリアルの編集内容が入ります。未保存のシーンや Prefab の変更は含まれません。</p>
           )}

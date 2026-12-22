@@ -708,9 +708,10 @@ test("history renders a verified point before the last reply, updates same-store
       "local-history-auto:sample": { state: "running" },
       "local-history-import:sample": { state: "done" },
       "local-history-unity-manual:sample": { state: "error" },
+      "local-history-backup:sample": { state: "running" },
       "local-history-auto:other": { state: "running" },
     };
-    assert.deepEqual(projectHistoryJobs({ jobs }, "sample").map((p) => p.state), ["running", "done", "error"]);
+    assert.deepEqual(projectHistoryJobs({ jobs }, "sample").map((p) => p.state), ["running", "done", "error", "running"]);
     assert.deepEqual(projectHistoryJobs({ jobs }, null), []);
   } finally {
     if (root) await act(async () => root.unmount());
@@ -845,6 +846,111 @@ test("independent rescue streams stores and verified points, preserves the selec
     await act(async () => finishScan());
     assert.match(document.body.textContent, /B2/);
     assert.doesNotMatch(document.body.textContent, /A2|原本不足・破損/);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("working backups stay outside history counts and diffs and can be restored or kept explicitly", async () => {
+  const window = setupDom();
+  window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
+  window.getSelection = () => ({ toString: () => "" });
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  const { createElement, act } = await import("react");
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { ContextMenuProvider } = await server.ssrLoadModule("/src/components/ContextMenu.tsx");
+    const { LocalHistoryTimeline } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const point = (generation, reason = "working_backup") => ({
+      generation, reason, pointId: "id" + generation, status: "unverified", protected: false,
+      capturedAt: "2026-12-22T0" + generation + ":00:00Z",
+    });
+    const points = [point(7), point(6, "on_exit"), point(5), point(4), point(3), point(2), point(1, "initial")];
+    const comparisons = [];
+    let kept = null;
+    api.localHistoryPoints = async () => ({ points: [...points], incompleteExports: [] });
+    api.localHistoryDiff = async (store, from, to) => {
+      comparisons.push([from, to]);
+      return { highlights: [], products: [], entries: [] };
+    };
+    api.localHistoryPromoteBackup = async (store, id) => {
+      kept = [store, id];
+      points[0] = point(7, "saved_backup");
+    };
+    root = createRoot(document.getElementById("root"));
+    const render = (tracked = true) => act(async () => root.render(createElement(ContextMenuProvider, null,
+      createElement(LocalHistoryTimeline, {
+        projectName: "Sample", projectPath: "D:/Sample", storePath: "D:/Store",
+        trackedRecord: tracked ? { trackingId: "sample", state: "active", storePath: "D:/Store" } : null,
+      }))));
+    await render();
+    const card = () => document.querySelector('section[aria-label="作業中のバックアップ"]');
+    const button = (name) => [...card().querySelectorAll("button")].find((b) => b.textContent === name);
+    assert.match(document.body.textContent, /2 件の履歴/);
+    assert.deepEqual(comparisons, [["id1", "id6"]]);
+    assert.equal(card().querySelectorAll("time").length, 5);
+    const { formatHistoryDate } = await server.ssrLoadModule("/src/localHistory.ts");
+    assert.equal(card().querySelector("time").textContent, formatHistoryDate(points[0].capturedAt));
+    assert.equal(card().querySelector("details").hasAttribute("open"), false);
+    await act(async () => button("別フォルダへ復元…").click());
+    assert.match(document.body.textContent, /作業中のバックアップから/);
+    assert.equal(kept, null);
+    await act(async () => [...document.querySelectorAll("#local-history-restore-dialog button")]
+      .find((b) => b.textContent === "閉じる").click());
+    await act(async () => button("履歴に残す").click());
+    assert.deepEqual(kept, ["D:/Store", "id7"]);
+    assert.match(document.body.textContent, /3 件の履歴/);
+    assert.deepEqual(comparisons.at(-1), ["id6", "id7"]);
+    assert.equal(card().querySelectorAll("time").length, 4);
+    await render(false);
+    assert.equal(card(), null, "an untracked path must not be associated with old backups");
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("abnormal close prompts only for a verified working backup and links to that project", async () => {
+  setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  const { createElement, act } = await import("react");
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { BackupRecoveryNotice } = await server.ssrLoadModule("/src/components/BackupRecoveryNotice.tsx");
+    const { parseRoute } = await server.ssrLoadModule("/src/App.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const make = (id, state = "active", pending = true) => ({
+      trackingId: id, displayName: id, storePath: "D:/" + id, state, backupRecoveryPending: pending, backupRecoveryId: "work",
+    });
+    const tracked = [make("clean", "active", false), make("paused", "paused"), make("damaged"), make("ok")];
+    api.localHistoryTrackedProjects = async () => ({ projects: tracked });
+    const examined = [];
+    api.localHistoryDescribe = async (store, pointId) => {
+      examined.push([store, pointId]);
+      return {
+        pointId, reason: "working_backup", status: store === "D:/ok" ? "verified" : "missing",
+        available: store === "D:/ok", capturedAt: "2026-12-22T01:00:00Z",
+      };
+    };
+    let dismissed = null;
+    api.localHistoryDismissBackupRecovery = async (id, backup) => {
+      dismissed = [id, backup];
+      tracked.find((item) => item.trackingId === id).backupRecoveryPending = false;
+    };
+    root = createRoot(document.getElementById("root"));
+    await act(async () => root.render(createElement(BackupRecoveryNotice, { onError: assert.fail })));
+    assert.deepEqual(examined, [["D:/damaged", "work"], ["D:/ok", "work"]]);
+    assert.match(document.body.textContent, /「ok」の前回の作業を復元できます/);
+    const link = document.querySelector(".banner a").getAttribute("href");
+    assert.deepEqual(parseRoute(link), { page: "local-history", focus: "ok" });
+    assert.equal(dismissed, null);
+    await act(async () => document.querySelector(".banner button").click());
+    assert.deepEqual(dismissed, ["ok", "work"]);
+    assert.equal(document.querySelector(".banner"), null);
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();
