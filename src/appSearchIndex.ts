@@ -170,6 +170,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-about", "Unity の窓でできること", ["エディタ拡張", "サムネイルを撮影", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的"]),
+  setting("settings-unity", "settings-unity-local-history", "ローカル履歴（試験的）", ["改変履歴", "履歴", "バックアップ", "復元", "スナップショット", "試験的"]),
   setting("settings-security", "settings-security-inspection", "アセットの事前検査", ["Unity", "静的検査", "静的解析", "スクリプト", "DLL"]),
   ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")
     ? [setting("settings-security", "settings-unity-av-scan", WINDOWS_AV_SCAN_LABEL, ["Microsoft Defender", "マルウェア", "ウイルス", "スキャン"])]

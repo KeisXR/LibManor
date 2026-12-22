@@ -23,7 +23,7 @@ const AUTO_THUMB_KEY: &str = "unity_bridge_auto_thumb";
 const TOKEN_KEY: &str = "unity_bridge_token";
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
 const PACKAGE_BODY_LIMIT: usize = 256 * 1024;
-pub(crate) const IMPORT_PROTOCOL: u32 = 4;
+pub(crate) const IMPORT_PROTOCOL: u32 = 5;
 /// プロジェクトのサムネイル送信（Base64 JSON）の上限。1200×900 の PNG を余裕を持って受ける。
 pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
@@ -59,6 +59,18 @@ pub(crate) enum Route {
     ProjectThumb,
     /// アプリのメイン画面で該当商品またはプロジェクト詳細を前面に開く。
     Open,
+    /// ローカル履歴（試験的）の有効状態確認。
+    HistoryStatus,
+    /// Unity エディタ拡張からの協調保存開始（StartAssetEditing 済み）。
+    HistoryBegin,
+    /// 協調保存の進行・終了待ち状態の照会。
+    HistoryPoll,
+    /// Unity エディタ拡張からの協調保存終了応答（StopAssetEditing 完了＋Reload 世代照合）。
+    HistoryEnd,
+    /// R13: 導入前保存確定後にパッケージ投入予定を導入 ID 付きで永続記録する。
+    HistoryImportPlan,
+    /// R13: パッケージ導入の開始・完了・キャンセル・失敗を永続記録する。
+    HistoryImportMark,
 }
 
 /// 問い合わせの答え。サムネイルだけ画像、開く操作は画面ルートで返す。
@@ -85,6 +97,12 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
         "/unity/open" => Some(Route::Open),
+        "/unity/history-status" => Some(Route::HistoryStatus),
+        "/unity/history-begin" => Some(Route::HistoryBegin),
+        "/unity/history-poll" => Some(Route::HistoryPoll),
+        "/unity/history-end" => Some(Route::HistoryEnd),
+        "/unity/history-import-plan" => Some(Route::HistoryImportPlan),
+        "/unity/history-import-mark" => Some(Route::HistoryImportMark),
         _ => None,
     }
 }
@@ -107,12 +125,20 @@ impl Route {
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
             Route::Open => "open",
+            Route::HistoryStatus => "history-status",
+            Route::HistoryBegin => "history-begin",
+            Route::HistoryPoll => "history-poll",
+            Route::HistoryEnd => "history-end",
+            Route::HistoryImportPlan => "history-import-plan",
+            Route::HistoryImportMark => "history-import-mark",
         }
     }
 
     pub(crate) fn body_limit(self) -> usize {
         match self {
             Route::ProjectThumb | Route::AvatarPortrait => PROJECT_THUMB_BODY_LIMIT,
+            // UTF-8 editor YAML plus JSON escaping. The decoded sum is capped at 32 MiB.
+            Route::HistoryBegin => 64 * 1024 * 1024,
             Route::Check | Route::Inspect | Route::AvatarPortraits => PACKAGE_BODY_LIMIT,
             _ => BODY_LIMIT,
         }
@@ -742,7 +768,14 @@ struct CancelBody {
 
 fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
     if protocol != IMPORT_PROTOCOL {
-        return Err(bad_request("アプリ本体と Unity 拡張の版をそろえてください"));
+        let action = if protocol < IMPORT_PROTOCOL {
+            "本体の「設定 → Unity」で手順を確認して拡張を更新してください。ALCOM や VCC で追加した場合は、そちらで更新してください。"
+        } else {
+            "本体を更新してください。"
+        };
+        return Err(bad_request(&format!(
+            "取り込み手順の版が異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
+        )));
     }
     if !crate::mcp_api::token_ok(id) {
         return Err(bad_request("操作の識別子を読めません"));
@@ -1259,6 +1292,12 @@ pub(crate) fn handle(
 fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16, String)> {
     match route {
         Route::Thumb | Route::Open => Err(bad_request("この操作には対応していません")),
+        Route::HistoryStatus
+        | Route::HistoryBegin
+        | Route::HistoryPoll
+        | Route::HistoryEnd
+        | Route::HistoryImportPlan
+        | Route::HistoryImportMark => crate::local_history::handle_unity_route(app, route, body),
         Route::Project => {
             let body: ProjectBody = serde_json::from_str(body)
                 .map_err(|_| bad_request("プロジェクトのフォルダを読めません"))?;
@@ -1502,6 +1541,20 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 .map_err(|_| bad_request("Unity 拡張を更新してから、もう一度選んでください"))?;
             check_protocol(body.import_protocol, &body.operation_id)?;
             let project = find_project(app, &body.project)?;
+            let status = crate::local_history::handle_unity_route(
+                app,
+                Route::HistoryStatus,
+                &json!({"project": project.path}).to_string(),
+            )?;
+            let history_state = match status["projectState"].as_str() {
+                Some(state @ ("active" | "disabled" | "paused" | "untracked")) => state,
+                _ => {
+                    return Err((
+                        409,
+                        "履歴の追跡状態を確認してから、もう一度取り込んでください".into(),
+                    ));
+                }
+            };
             let owner = Owner::Extension(project.id.clone());
             let registry = app.state::<Registry>();
             let batch = registry
@@ -1516,6 +1569,8 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 "importProtocol": IMPORT_PROTOCOL,
                 "operationId": body.operation_id,
                 "expiresAtMs": expires_at_ms,
+                "historyState": history_state,
+                "historyTrackingId": status["trackingId"],
                 "packages": prepared,
             }))
         }
@@ -1619,8 +1674,22 @@ mod tests {
         assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
         assert_eq!(Route::Check.body_limit(), 256 * 1024);
         assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);
+        assert_eq!(Route::HistoryBegin.body_limit(), 64 * 1024 * 1024);
+        assert_eq!(Route::HistoryEnd.body_limit(), BODY_LIMIT);
         assert!(check_protocol(IMPORT_PROTOCOL, CODE).is_ok());
-        assert!(check_protocol(IMPORT_PROTOCOL - 1, CODE).is_err());
+        // v4 clients ignore the required history decision. Reject before registry.take.
+        assert!(
+            check_protocol(4, CODE)
+                .unwrap_err()
+                .1
+                .contains("拡張を更新")
+        );
+        let old = check_protocol(IMPORT_PROTOCOL - 1, CODE).unwrap_err();
+        assert_eq!(old.0, 400);
+        assert!(old.1.contains("ALCOM"));
+        let newer = check_protocol(IMPORT_PROTOCOL + 1, CODE).unwrap_err();
+        assert_eq!(newer.0, 400);
+        assert!(newer.1.contains("本体を更新"));
         assert!(check_protocol(IMPORT_PROTOCOL, "").is_err());
         assert_eq!(ok("/unity/prepare?x=1"), Ok(Route::Prepare));
         assert!(
@@ -2372,7 +2441,10 @@ mod tests {
         assert_eq!(excluded.0, 404);
         assert_eq!(
             excluded.1,
-            "この商品は VRCLibMan に登録されていないか、除外しているため開けません"
+            format!(
+                "この商品は {} に登録されていないか、除外しているため開けません",
+                crate::product_name()
+            )
         );
         // プロジェクトは一覧にあるものだけ。行き先はアプリが組み立てる。
         let id = crate::unity_projects::project_id(

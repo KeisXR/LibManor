@@ -72,6 +72,16 @@ impl Drop for ClearRunning {
     }
 }
 
+// Use the same profile as startup for every Unity and MCP token write.
+fn bridge_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    if let Some(directory) = crate::dev_isolated_data_dir() {
+        return Ok(directory);
+    }
+    app.path()
+        .app_data_dir()
+        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())
+}
+
 /// Commands that only read the database for a screen run off the UI thread
 /// (`#[tauri::command(async)]`). A sync command runs on the UI thread and waits there for this
 /// lock while another command, an extraction or the sync worker holds it, and the whole window
@@ -301,10 +311,7 @@ pub fn set_mcp_settings(
     if view.label() != "main" {
         return Err("この画面からは変更できません".into());
     }
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+    let directory = bridge_data_dir(&app)?;
     let mut connection = db(&state)?;
     let revoked_adult = !permissions.include_adult && crate::mcp_api::include_adult(&connection)?;
     crate::mcp_api::save(&mut connection, &directory, enabled, &permissions)?;
@@ -324,10 +331,7 @@ pub fn regenerate_mcp_token(
     if view.label() != "main" {
         return Err("この画面からは変更できません".into());
     }
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+    let directory = bridge_data_dir(&app)?;
     let connection = db(&state)?;
     app.state::<Registry>().cancel_mcp();
     crate::mcp_api::regenerate(&connection, &directory)
@@ -360,10 +364,7 @@ pub fn set_unity_bridge(
     if view.label() != "main" {
         return Err("この画面からは変更できません".into());
     }
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+    let directory = bridge_data_dir(&app)?;
     let auto_thumb = {
         let mut connection = db(&state)?;
         crate::unity_bridge::save(&mut connection, &directory, enabled)?;
@@ -401,10 +402,7 @@ pub fn regenerate_unity_bridge_token(
     if view.label() != "main" {
         return Err("この画面からは変更できません".into());
     }
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+    let directory = bridge_data_dir(&app)?;
     let connection = db(&state)?;
     crate::unity_bridge::regenerate(&connection, &directory)
 }
@@ -1697,10 +1695,7 @@ pub async fn install_unity_bridge_to_project(
         if repair != project.bridge_needs_repair || (!repair && project.bridge_installed) {
             return Err("Unity 拡張の状態が変わりました。一覧を更新して確認してください".into());
         }
-        let directory = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+        let directory = bridge_data_dir(app)?;
         let auto_thumb = {
             let state = app.state::<AppState>();
             let mut connection = db(&state)?;
@@ -1762,10 +1757,7 @@ pub async fn install_unity_bridge_to_all_projects(
                 failed: Vec::new(),
             });
         }
-        let directory = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+        let directory = bridge_data_dir(app)?;
         let auto_thumb = {
             let state = app.state::<AppState>();
             let mut connection = db(&state)?;

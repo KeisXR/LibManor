@@ -1,0 +1,55 @@
+name: Windows local history (manual)
+
+# Never run private dependencies on a PR runner. Restrict the environment
+# to the default branch and require approval in the repository settings.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    if: github.ref == 'refs/heads/main'
+    environment: local-history
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: lts/*
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - run: npm ci && npm run build
+      - name: read pinned engine revision
+        id: pin
+        shell: pwsh
+        run: |
+          $manifest = Get-Content scripts/local-history/history.toml -Raw
+          if ($manifest -notmatch '(?m)^rev = "([0-9a-f]{40})"\r?$') { throw 'Missing history revision' }
+          "revision=$($Matches[1])" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: KeisXR/libmanor-history
+          ref: ${{ steps.pin.outputs.revision }}
+          token: ${{ secrets.HISTORY_ENGINE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: private-engine
+      - name: test Windows history integration
+        shell: pwsh
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+        run: |
+          $engine = ([uri](Resolve-Path private-engine).Path).AbsoluteUri
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = "url.$engine.insteadOf"
+          $env:GIT_CONFIG_VALUE_0 = 'https://github.com/KeisXR/libmanor-history'
+          # Compiler diagnostics may quote private sources. Never upload logs or caches.
+          node scripts/local-history/cargo.mjs test --lib *> "$env:RUNNER_TEMP/history-test.log"
+          if ($LASTEXITCODE) { throw 'History tests failed. Reproduce locally with the pinned engine.' }

@@ -28,17 +28,23 @@ CORRUPT_STAMP = "f" * 32
 
 @contextlib.contextmanager
 def temporary_project():
-    temp = tempfile.TemporaryDirectory(prefix="vrclibman-bridge-")
+    # TemporaryDirectory.cleanup can retry a locked directory recursively on
+    # Windows until RecursionError. Retry the generated directory explicitly.
+    temp = Path(tempfile.mkdtemp(prefix="vrclibman-bridge-")).resolve()
+    if temp.parent != Path(tempfile.gettempdir()).resolve() or not temp.name.startswith("vrclibman-bridge-"):
+        raise RuntimeError("Unexpected Unity test directory")
     try:
-        yield Path(temp.name)
+        yield temp
     finally:
         # On Windows Unity's package manager can still hold its working directory after Editor exits.
         for attempt in range(21):
             try:
-                temp.cleanup()
+                shutil.rmtree(temp)
                 break
-            except PermissionError:
-                if attempt == 20:
+            except OSError as exc:
+                if not temp.exists():
+                    break
+                if attempt == 20 or getattr(exc, "winerror", None) not in (5, 32, 145):
                     raise
                 time.sleep(0.25)
 

@@ -81,9 +81,11 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         )}
         {status.folder && (
           <details className="settings-details" id="settings-unity-bridge-alcom">
-            <summary>ALCOM での追加のしかた</summary>
-            <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「{unityProductName()}」を追加してください。</p>
-            <p>{productName} を更新すると、このフォルダも新しい版になります。</p>
+            <summary>ALCOM での追加と、取り込み手順の版が異なるとき</summary>
+            <p>ALCOM の「パッケージ&テンプレート」→「ユーザーパッケージ」→「パッケージを登録」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「{unityProductName()}」を追加してください。</p>
+            <p>{productName} を更新すると、このフォルダも新しい版になります。プロジェクト画面から直接追加した場合は、Unity を閉じてこの設定を開き、プロジェクトを開き直してください。</p>
+            <p>ALCOM や VCC で導入した拡張は自動で置き換わりません。Unity を閉じ、パッケージ管理画面で対象プロジェクトの「{unityProductName()}」を更新してください。版番号が同じでも通信手順が異なる場合は、ALCOM で上のフォルダを登録し、プロジェクトの「管理」で「{unityProductName()}」のメニューから「パッケージを入れ直す」を選び、適用してください。</p>
+            <p>更新後は Unity の「Tools &gt; {unityProductName()}」で「読み直す」を押し、一覧が表示されることを確認してください。</p>
           </details>
         )}
         <SettingRow

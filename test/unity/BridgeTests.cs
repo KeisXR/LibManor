@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace VRCLibMan.Editor
@@ -40,10 +41,24 @@ namespace VRCLibMan.Editor
 
         static BridgeTests()
         {
+            // The disposable project has no live endpoint. Simulate an explicit disabled response.
+            ImportQueue.HistoryConnected = () => true;
+            ImportQueue.QueryHistory = () => System.Threading.Tasks.Task.FromResult(
+                new HistoryStatusResult { Kind = HistoryStatusKind.Inactive, ProjectState = "disabled" });
             var phase = SessionState.GetString(PhaseKey, "");
             if (string.IsNullOrEmpty(phase)) return;
             if (!Application.isBatchMode || Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") != "app.vrclibman.bridge.test")
                 return;
+            if (phase == "Phase6PreOpenReload")
+            {
+                ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+                {
+                    Check(tracking == "test-project" && id == "old-id" && point == "old-point", "retire exact pre-reload plan");
+                    Check(names.SequenceEqual(new[] { "TamperedAfterReload.unitypackage" }), "only current package retired");
+                    SessionState.SetBool("BridgeTests.Retired", true);
+                    return System.Threading.Tasks.Task.FromResult(HistoryCoordinator.PlanResult.Accepted);
+                };
+            }
             if (phase == "Phase3WaitReload")
             {
                 AssetDatabase.importPackageCompleted += name =>
@@ -136,7 +151,7 @@ namespace VRCLibMan.Editor
             var escapedPaths = string.Join(",", paths.Select(JsonEscape));
             var escapedNames = string.Join(",", names.Select(JsonEscape));
             var escapedShas = string.Join(",", sha256s.Select(JsonEscape));
-            return "{\"paths\":[" + escapedPaths + "],\"names\":[" + escapedNames + "],\"sha256s\":[" + escapedShas +
+            return "{\"historyState\":\"disabled\",\"paths\":[" + escapedPaths + "],\"names\":[" + escapedNames + "],\"sha256s\":[" + escapedShas +
                 "],\"index\":" + index + ",\"expiresAtMs\":" + expiresAtMs + ",\"expiresAtTicks\":" + expiresAtTicks +
                 ",\"opening\":" + (opening ? "true" : "false") +
                 ",\"opened\":" + (opened ? "true" : "false") +
@@ -232,7 +247,7 @@ namespace VRCLibMan.Editor
                 else Debug.LogError("QueueTest failed: " + ImportQueue.ConsumeStopMessage());
                 EditorApplication.Exit(passed ? 0 : 1);
             }
-            Check(ImportQueue.Enqueue(items, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300000), "enqueue pair");
+            Check(ImportQueue.Enqueue(items, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300000, "disabled", null), "enqueue pair");
             EditorApplication.update += CheckQueue;
         }
 
@@ -324,8 +339,156 @@ namespace VRCLibMan.Editor
             public static UnityEngine.Object window;
         }
 
+        // Exercise real editor update paths, with the bridge replies and clock injected.
+        // The disposable project has no live token and must never contact a running app.
+        static void CheckCaptureFailure(string kind, string response, bool expired)
+        {
+            var flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var coordinator = typeof(HistoryCoordinator);
+            var active = coordinator.GetField("active", flags);
+            Check(active.GetValue(null) == null, "no other save active");
+            var capture = Activator.CreateInstance(active.FieldType, true);
+            void Set(string name, object value) => active.FieldType.GetField(name).SetValue(capture, value);
+            Set("StartedAt", EditorApplication.timeSinceStartup - (expired ? 121 : 0));
+            Set("Reason", "manual");
+            Set("InFlightKind", kind);
+            Set("InFlight", System.Threading.Tasks.Task.FromResult(response));
+            int notifications = 0;
+            bool published = true;
+            Set("OnComplete", new Action<bool, string, string>((ok, _, msg) => { notifications++; published = ok; }));
+            active.SetValue(null, capture);
+            var update = coordinator.GetMethod("OnUpdate", flags);
+            Check(HistoryCoordinator.ManualProgress.Length > 0, "manual progress");
+            update.Invoke(null, null);
+            update.Invoke(null, null);
+            Check(!HistoryCoordinator.IsBusy && notifications == 1 && !published, "save failed once " + kind);
+        }
+
+        static void CheckEmbeddedHistoryMaterial(Shader shader)
+        {
+            const string path = "Packages/app.vrclibman.unity/Editor/HistoryTest.mat";
+            var mat = new Material(shader);
+            AssetDatabase.CreateAsset(mat, path);
+            try
+            {
+                AssetDatabase.SaveAssets();
+                var before = Sha256File(path);
+                Check(HistoryCoordinator.IsHistoryAsset(path), "embedded material in history scope");
+                Check(UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path)?.source ==
+                    UnityEditor.PackageManager.PackageSource.Embedded, "actual embedded package");
+                mat.renderQueue = 3103;
+                EditorUtility.SetDirty(mat);
+                Check(HistoryCoordinator.HasUnsavedChanges(out _, out var dirty) && dirty, "embedded material dirty");
+                Check(MaterialSnapshots.TryRead(out var copies) && copies.Length == 1 &&
+                    copies[0].path == path && copies[0].yaml.Contains("m_CustomRenderQueue: 3103") &&
+                    copies[0].yaml.Contains("--- !u!21 &2100000"), "embedded material serialized with original id");
+                Check(MaterialSnapshots.Matches(copies), "unchanged dirty edit matches");
+                mat.renderQueue = 3104;
+                Check(!MaterialSnapshots.Matches(copies), "second edit invalidates capture");
+                Check(EditorUtility.IsDirty(mat) && Sha256File(path) == before, "unsaved embedded material not written");
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        // Check before the next editor update, without changing the user's Auto Save setting.
+        static void CheckPrefabHistory()
+        {
+            const string path = "Assets/HistoryStage.prefab";
+            Check(!WorkingBackups.Ready(29, 0, -300) && WorkingBackups.Ready(30, 0, -300), "idle threshold");
+            Check(!WorkingBackups.Ready(599, 500, 300) && WorkingBackups.Ready(600, 500, 300), "backup interval");
+            const string source = "Assets/Working.unity";
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var edited = new GameObject("Before");
+            EditorSceneManager.MarkSceneDirty(scene);
+            Check(!MaterialSnapshots.TryRead(out _, true, true), "never prompt to save untitled scene for a backup");
+            Check(EditorSceneManager.SaveScene(scene, source), "create disposable scene");
+            const string matPath = "Assets/Working.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, matPath);
+            AssetDatabase.SaveAssets();
+            var materialBefore = Sha256File(matPath);
+            var sceneBefore = Sha256File(source);
+            edited.name = "After";
+            EditorSceneManager.MarkSceneDirty(scene);
+            var root = new GameObject("HistoryStage");
+            new GameObject("Arm").transform.SetParent(root.transform);
+            PrefabUtility.SaveAsPrefabAsset(root, path);
+            UnityEngine.Object.DestroyImmediate(root);
+            var before = Sha256File(path);
+            var stage = PrefabStageUtility.OpenPrefab(path);
+            Check(stage != null, "open real Prefab Stage");
+            stage.prefabContentsRoot.transform.GetChild(0).localScale = new Vector3(2, 3, 4);
+            EditorSceneManager.MarkSceneDirty(stage.scene);
+            material.renderQueue = 3107;
+            EditorUtility.SetDirty(material);
+            Check(HistoryCoordinator.DirtyPrefabStage(), "dirty prefab stage");
+            Check(HistoryCoordinator.HasUnsavedChanges(out var scenes, out _) && scenes, "dirty prefab detected");
+            Check(MaterialSnapshots.TryRead(out var snapshots, true) &&
+                snapshots.Any(x => x.path == source && x.yaml.Contains("m_Name: After")) &&
+                snapshots.Any(x => x.path == path && x.yaml.Contains("m_LocalScale: {x: 2, y: 3, z: 4}")),
+                "mixed scene and prefab edits");
+            Check(snapshots.Any(x => x.path == matPath && x.yaml.Contains("m_CustomRenderQueue: 3107")),
+                "mixed material included in working copy");
+            var prefabCopy = snapshots.Single(x => x.path == path).yaml;
+            string[] IdentityLines(string yaml) => yaml.Replace("\r\n", "\n").Split('\n')
+                .Where(line => line.StartsWith("---") || line.Contains("fileID:")).ToArray();
+            Check(IdentityLines(prefabCopy).SequenceEqual(IdentityLines(File.ReadAllText(path))), "prefab file IDs and internal references preserved");
+            Check(MaterialSnapshots.Matches(snapshots, true), "repeat serialization matches");
+            Check(EditorUtility.IsDirty(material) && Sha256File(matPath) == materialBefore,
+                "scene copy must not flush material");
+            Check(scene.path == source && scene.isDirty && Sha256File(source) == sceneBefore,
+                "scene copy keeps original file, path and dirtiness");
+            Check(stage.scene.isDirty && Sha256File(path) == before, "unsaved prefab not written");
+            stage.prefabContentsRoot.transform.GetChild(0).localScale = Vector3.one;
+            Check(!MaterialSnapshots.Matches(snapshots, true), "re-edited prefab not approved");
+            new GameObject("Added").transform.SetParent(stage.prefabContentsRoot.transform);
+            Check(!MaterialSnapshots.TryRead(out _, true, true), "reject changed prefab identity set");
+            AssetDatabase.SaveAssets();
+            Check(!EditorUtility.IsDirty(material) && Sha256File(matPath) != materialBefore,
+                "ordinary asset saves still work after the copy");
+        }
+
         static void RunUnitChecks()
         {
+            Bridge.CheckImportProtocol(Bridge.ImportProtocol);
+            foreach (var mismatch in new[] { Bridge.ImportProtocol - 1, Bridge.ImportProtocol + 1 })
+            {
+                try
+                {
+                    Bridge.CheckImportProtocol(mismatch);
+                    Check(false, "mismatched hello accepted");
+                }
+                catch (BridgeException error)
+                {
+                    Check(error.Message.Contains(mismatch < Bridge.ImportProtocol ? "本体を更新" : "ALCOM"), "hello update guidance");
+                }
+            }
+            CheckCaptureFailure("begin", "{}", true);
+            CheckCaptureFailure("begin", "{broken", false);
+            CheckCaptureFailure("end", "{\"ok\":false}", false);
+            CheckCaptureFailure("poll", "{\"state\":\"done\",\"result\":{\"published\":true,\"pointId\":\"p\"}}", false);
+            var shaderPath = "Assets/HistoryProbe.shader";
+            File.WriteAllText(shaderPath, "Shader \"Hidden/HistoryProbe\" { SubShader { Pass {} } }");
+            AssetDatabase.ImportAsset(shaderPath, ImportAssetOptions.ForceSynchronousImport);
+            var compiled = AssetDatabase.LoadAssetAtPath<Shader>(shaderPath);
+            var probe = new Material(compiled);
+            try
+            {
+                CheckEmbeddedHistoryMaterial(compiled);
+                compiled.hideFlags |= HideFlags.NotEditable;
+                Check(HistoryCoordinator.IsCompiledShader(compiled, shaderPath), "ignore read-only compiled shader");
+                Check(!HistoryCoordinator.IsCompiledShader(compiled, "Assets/Test.asset"), "other assets stay protected");
+                compiled.hideFlags &= ~HideFlags.NotEditable;
+                Check(!HistoryCoordinator.IsCompiledShader(compiled, shaderPath), "editable shader stays protected");
+                probe.hideFlags |= HideFlags.NotEditable;
+                Check(!HistoryCoordinator.IsCompiledShader(probe, "Assets/Test.mat"), "material stays protected");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(probe);
+                AssetDatabase.DeleteAsset(shaderPath);
+            }
+
             Check(!ProjectThumbnail.HasSdkWindow(typeof(SdkPanelFixture)), "Skip SDK lookup while the panel is closed");
             SdkPanelFixture.window = new GameObject("Panel lifetime");
             try
@@ -457,18 +620,32 @@ namespace VRCLibMan.Editor
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing expiry");
             reply.expiresAtMs = now - 1;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "expired prepare");
-            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs), "reject expired queue");
+            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, "disabled", null), "reject expired queue");
             reply.expiresAtMs = now + 16 * 60 * 1000;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "unbounded expiry");
             reply.expiresAtMs = now + 60 * 1000;
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing history decision");
+            reply.historyState = "disabled";
+            Check(LibraryWindow.ValidatePrepareReply(reply, operation, 1), "normal build with history disabled");
+            reply.importProtocol--;
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "old protocol even when history disabled");
+            reply.importProtocol++;
+            foreach (var blocked in new[] { "unknown", "initializing", "needs_relink" })
+            {
+                Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, blocked, "project-A"), "blocked new queue " + blocked);
+                Check(!ImportQueue.Active(out _, out _, out _), "no new queue on unsafe decision");
+            }
+            reply.historyState = "active";
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing tracking id");
+            reply.historyTrackingId = "project-A";
             Check(LibraryWindow.ValidatePrepareReply(reply, operation, 1), "prepare");
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 2), "count mismatch");
             Check(!LibraryWindow.ValidatePrepareReply(reply, request, 1), "operation mismatch");
             prepared.sha256 = "";
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing hash");
-            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs), "reject queue without hash");
+            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, "disabled", null), "reject queue without hash");
 
-            var saved = "{\"paths\":[\"abc\"],\"names\":[\"sample\"],\"sha256s\":[\"" + new string('a', 64) +
+            var saved = "{\"historyState\":\"disabled\",\"paths\":[\"abc\"],\"names\":[\"sample\"],\"sha256s\":[\"" + new string('a', 64) +
                 "\"],\"index\":0,\"expiresAtMs\":" + reply.expiresAtMs + ",\"expiresAtTicks\":" +
                 (System.Diagnostics.Stopwatch.GetTimestamp() + 60 * System.Diagnostics.Stopwatch.Frequency) + "}";
             SessionState.SetString(QueueKey, saved);
@@ -604,7 +781,7 @@ namespace VRCLibMan.Editor
             SessionState.SetString(QueueKey, twoItemOpened);
             // Reject Enqueue while another queue is active.
             var validPrepared = new PreparedItem { name = "x", path = "x.unitypackage", size = 1, sha256 = dummySha };
-            Check(!ImportQueue.Enqueue(new[] { validPrepared }, NowMs() + 60000),
+            Check(!ImportQueue.Enqueue(new[] { validPrepared }, NowMs() + 60000, "disabled", null),
                 "reject Enqueue while queue active");
             Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
                 "rejected Enqueue preserves active queue");
@@ -1364,6 +1541,94 @@ namespace VRCLibMan.Editor
 
             SessionState.SetString(PreDomainKey, CurrentDomainId);
             SessionState.SetString(BeforeReloadKey, "");
+            SessionState.EraseBool("BridgeTests.Retired");
+            preOpenJson = preOpenJson.Replace("\"historyState\":\"disabled\"",
+                "\"historyState\":\"active\",\"historyTrackingId\":\"test-project\",\"importId\":\"old-id\",\"beforePointId\":\"old-point\"");
+            var originalRetire = ImportQueue.RetireUnopened;
+            var originalStatus = ImportQueue.QueryHistory;
+            var historyOn = true;
+            var probes = 0;
+            ImportQueue.QueryHistory = () =>
+            {
+                probes++;
+                return System.Threading.Tasks.Task.FromResult(new HistoryStatusResult {
+                    Kind = HistoryStatusKind.Inactive, HistoryEnabled = historyOn,
+                    ProjectState = historyOn ? "untracked" : "disabled"
+                });
+            };
+            var attempts = 0;
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                Check(id == "old-id" && tracking == "test-project" && point == "old-point", "retain stopped plan");
+                return System.Threading.Tasks.Task.FromResult(++attempts == 1 ? HistoryCoordinator.PlanResult.Retry : HistoryCoordinator.PlanResult.Accepted);
+            };
+            for (var i = 0; i < 3; i++)
+            {
+                SessionState.SetString(QueueKey, preOpenJson);
+                Check(ImportQueue.StopBeforeOpen(i == 0, () => i == 1, i == 2, "test"), "abort before ImportPackage");
+                Check(SessionState.GetString(QueueKey, "") == "", "no queue to replay");
+                ImportQueue.FlushUnopened(100 + i * 20);
+                ImportQueue.ReloadPending();
+                ImportQueue.FlushUnopened(111 + i * 20);
+                Check(attempts == i + 2, "close once after retry");
+            }
+            foreach (var field in new[] { "opening", "opened" })
+            {
+                SessionState.SetString(QueueKey, preOpenJson.Replace("\"" + field + "\":false", "\"" + field + "\":true"));
+                ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+                ImportQueue.FlushUnopened(200);
+                Check(attempts == 4, "never retire " + field);
+            }
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                attempts++;
+                return System.Threading.Tasks.Task.FromResult(HistoryCoordinator.PlanResult.Rejected);
+            };
+            var pendingKey = ImportQueue.PendingKey;
+            foreach (var invalid in new[] { "{\"items\":[", "{\"items\":[{},null]}" })
+            {
+                EditorPrefs.SetString(pendingKey, invalid);
+                ImportQueue.ReloadPending();
+                ImportQueue.FlushUnopened(220);
+                Check(!EditorPrefs.HasKey(pendingKey) && attempts == 4, "corrupt pending data isolated");
+            }
+            SessionState.SetString(QueueKey, preOpenJson);
+            ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+            ImportQueue.FlushUnopened(240);
+            ImportQueue.ReloadPending();
+            ImportQueue.FlushUnopened(280);
+            Check(attempts == 5 && !EditorPrefs.HasKey(pendingKey), "permanent refusal stops retry");
+            // A disconnected POST, global disable for 45 virtual seconds, then
+            // re-enable while the project itself remains untracked.
+            var closes = 0;
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                Check(id == "old-id" && point == "old-point" && tracking == "test-project", "same pending ID");
+                closes++;
+                return System.Threading.Tasks.Task.FromResult(closes == 1 ? HistoryCoordinator.PlanResult.Retry :
+                    closes == 2 ? HistoryCoordinator.PlanResult.Paused : HistoryCoordinator.PlanResult.Accepted);
+            };
+            SessionState.SetString(QueueKey, preOpenJson);
+            ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+            ImportQueue.FlushUnopened(300);
+            historyOn = false;
+            var before = probes;
+            ImportQueue.ReloadPending();
+            for (var second = 301; second <= 345; second++) ImportQueue.FlushUnopened(second);
+            Check(closes == 1 && probes - before == 3 && EditorPrefs.HasKey(pendingKey), "disabled: status only, no POST");
+            historyOn = true;
+            ImportQueue.FlushUnopened(355);
+            Check(closes == 2 && EditorPrefs.HasKey(pendingKey), "disable during POST preserves intent");
+            ImportQueue.FlushUnopened(369);
+            Check(closes == 2, "pause after disabled reply");
+            ImportQueue.FlushUnopened(370);
+            ImportQueue.ReloadPending();
+            ImportQueue.FlushUnopened(400);
+            Check(closes == 3 && !EditorPrefs.HasKey(pendingKey), "one successful close, retry stopped");
+            Check(SessionState.GetString(QueueKey, "") == "", "no package replay on resume");
+            ImportQueue.QueryHistory = originalStatus;
+            ImportQueue.RetireUnopened = originalRetire;
+            SessionState.EraseString(StoppedKey);
             SessionState.SetString(BeforeReloadStateKey, preOpenJson);
             SessionState.SetString(PhaseKey, "Phase6PreOpenReload");
             SetDeadlineSeconds(60);
@@ -1396,6 +1661,7 @@ namespace VRCLibMan.Editor
                     Check(SessionState.GetString(QueueKey, "") == "", "Phase 6 QueueKey erased");
                     Check(stopMsg.Contains("TamperedAfterReload.unitypackage") && stopMsg.Contains("一致しない"),
                         "Phase 6 resumed verification after reload and stopped on SHA-256 mismatch");
+                    Check(SessionState.GetBool("BridgeTests.Retired", false), "unopened plan retired before fresh verification");
                     Check(!ImportQueue.ConsumeCompleted(), "Phase 6 did not mark Completed");
                     Log("Phase 6 passed (post-reload resume + SHA-256 mismatch stop): checks=" + Checks);
                     StartPhase7WindowWaitTimeoutStop();
@@ -1449,10 +1715,7 @@ namespace VRCLibMan.Editor
                         "Phase 7 stopped with missing-dialog safety message");
                     Check(!ImportQueue.ConsumeCompleted(), "Phase 7 did not mark Completed");
 
-                    var totalChecks = Checks;
-                    ClearTestState();
-                    Debug.Log("VRCLibMan bridge checks passed: " + totalChecks + " (Unity " + Application.unityVersion + ")");
-                    EditorApplication.Exit(0);
+                    CheckDisconnectedImport(0);
                     return;
                 }
                 if (PastDeadline())
@@ -1467,6 +1730,85 @@ namespace VRCLibMan.Editor
                 EditorApplication.update -= WatchPhase7WindowWaitStop;
                 Fail(e);
             }
+        }
+
+        // Resume just after the ledger confirms a plan. The captured probe is
+        // mocked, but the second file check and final status request are real queue steps.
+        static void CheckLateHistoryChange(PreparedItem item)
+        {
+            var flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var queue = typeof(ImportQueue);
+            var job = queue.GetNestedType("VerifyJob", BindingFlags.NonPublic);
+            var pending = Activator.CreateInstance(job, true);
+            job.GetField("Generation").SetValue(pending, queue.GetField("verifyGeneration", flags).GetValue(null));
+            job.GetField("Path").SetValue(pending, item.path);
+            job.GetField("Name").SetValue(pending, item.name);
+            job.GetField("ExpectedSha256").SetValue(pending, item.sha256);
+            queue.GetField("beforeImportPendingJob", flags).SetValue(null, pending);
+            queue.GetField("beforeImportLedgerTask", flags).SetValue(null,
+                System.Threading.Tasks.Task.FromResult(HistoryCoordinator.PlanResult.Accepted));
+            var state = BuildQueueJson(new[] { item.path }, new[] { item.name }, new[] { item.sha256 })
+                .Replace("\"historyState\":\"disabled\"",
+                    "\"historyState\":\"active\",\"historyTrackingId\":\"project-A\",\"beforePointId\":\"saved\",\"importId\":\"late\"");
+            SessionState.SetString(QueueKey, state);
+            Check(ImportQueue.PreparationMessage.Contains("取り込み予定"), "ledger waiting message");
+        }
+
+        static void CheckDisconnectedImport(int step)
+        {
+            var path = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            var item = new PreparedItem { name = "Guard.unitypackage", path = path, sha256 = Sha256File(path) };
+            var connected = true;
+            var queried = false;
+            ImportQueue.HistoryConnected = () => connected;
+            ImportQueue.QueryHistory = () =>
+            {
+                queried = true;
+                if (step == 1) connected = false;
+                return System.Threading.Tasks.Task.FromResult(new HistoryStatusResult {
+                    Kind = HistoryStatusKind.Unknown, ProjectState = step == 2 ? "needs_relink" : "unknown"
+                });
+            };
+            if (step == 4) CheckLateHistoryChange(item);
+            else if (step == 3)
+            {
+                var pending = BuildQueueJson(new[] { path }, new[] { item.name }, new[] { item.sha256 },
+                    index: 0, opening: false, opened: false, completed: false)
+                    .Replace("\"historyState\":\"disabled\"",
+                        "\"historyState\":\"active\",\"historyTrackingId\":\"project-A\",\"capturePending\":true");
+                SessionState.SetString(QueueKey, pending);
+            }
+            else Check(ImportQueue.Enqueue(new[] { item }, NowMs() + 60000, "active", "project-A"), "first protected import");
+            Check(SessionState.GetString(QueueKey, "").Contains("project-A"), "prepare tracking persisted");
+            if (step == 0) connected = false;
+            SetDeadlineSeconds(15);
+            void WatchDisconnect()
+            {
+                try
+                {
+                    var message = ImportQueue.ConsumeStopMessage();
+                    if (message == null && !PastDeadline()) return;
+                    EditorApplication.update -= WatchDisconnect;
+                    var expected = step == 3 ? "再読み込み" : step == 2 ? "再紐付け" : "再接続";
+                    Check(message != null && message.Contains(expected), "unsafe import stopped " + step);
+                    Check(queried == (step == 1 || step == 2 || step == 4), "disconnect at expected stage");
+                    Check(!ImportQueue.Active(out _, out _, out _), "no queued import remains");
+                    Check(!ImportQueue.ConsumeCompleted(), "no import completion");
+                    if (step < 4) { CheckDisconnectedImport(step + 1); return; }
+                    Check(EditorPrefs.GetString(ImportQueue.PendingKey, "").Contains("late"), "late disconnect preserves unsubmitted notice");
+                    EditorPrefs.DeleteKey(ImportQueue.PendingKey);
+                    ImportQueue.ReloadPending();
+                    using (File.Open(item.path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                        Check(true, "late disconnect released package guard");
+                    CheckPrefabHistory();
+                    var totalChecks = Checks;
+                    ClearTestState();
+                    Debug.Log("VRCLibMan bridge checks passed: " + totalChecks + " (Unity " + Application.unityVersion + ")");
+                    EditorApplication.Exit(0);
+                }
+                catch (Exception e) { EditorApplication.update -= WatchDisconnect; Fail(e); }
+            }
+            EditorApplication.update += WatchDisconnect;
         }
     }
 }

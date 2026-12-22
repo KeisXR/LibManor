@@ -475,6 +475,11 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
         assert.match(prompts[0], /「Unity の中から使う」をオン/);
         assert.match(prompts[0], /別の PC.*再設定/);
 
+        await show(createElement(ProjectDetailPage, { id: "other", view: "manage" }));
+        assert.match(document.body.textContent, /VPM で追加済み.*ALCOM や VCC/);
+        assert.ok(button("Unity 拡張の更新手順を確認"));
+        assert.ok(!button(label) && !button("このプロジェクトに追加"));
+        assert.deepEqual(requests, []);
         await show(createElement(ProjectDetailPage, { id: moved.id, view: "manage" }));
         assert.match(document.querySelector(".project-bridge-banner").textContent, /別の環境/);
         assert.ok(!button("このプロジェクトに追加"));

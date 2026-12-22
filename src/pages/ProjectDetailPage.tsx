@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, chooseProjectThumbnail, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
+import { api, chooseProjectThumbnail, listenLocalHistoryChanged, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { jumpToAppLocation } from "../appSearchJump";
 import { useAssetSets } from "../assetSets";
 import { copyWithFeedback } from "../clipboard";
 import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { ProjectAvatars } from "../components/ProjectAvatars";
+import { HistoryRegistryError } from "../components/HistoryRegistryError";
+import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
+import {
+  normalizeHistoryPathKey,
+  type ImportLedgerEntry,
+  type TrackedProjectRecord,
+} from "../localHistory";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { mediaSrc } from "../media";
@@ -17,6 +25,7 @@ import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import {
   PROJECT_KIND_LABEL,
+  UNITY_BRIDGE_PACKAGE,
   VERDICT_LABEL,
   backgroundSyncProgress,
   bodySuggestions,
@@ -58,7 +67,61 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => readBridgeHintDismissed(id));
+  const [localHistoryEnabled, setLocalHistoryEnabled] = useState(false);
+  const [historyTracked, setHistoryTracked] = useState<TrackedProjectRecord | null>(null);
+  const [historyUnresolvedImports, setHistoryUnresolvedImports] = useState<ImportLedgerEntry[]>([]);
   const autoScanned = useRef<string | null>(null);
+
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const historyRequest = useRef(0);
+  const loadHistoryForProject = useCallback(async (projectPath: string) => {
+    const request = ++historyRequest.current;
+    setHistoryError(null);
+    try {
+      const st = await api.localHistoryStatus();
+      if (request !== historyRequest.current) return;
+      if (!st.supported || !st.enabled) {
+        setLocalHistoryEnabled(false);
+        setHistoryTracked(null);
+        setHistoryUnresolvedImports([]);
+        return;
+      }
+      const trackedReply = await api.localHistoryTrackedProjects();
+      if (request !== historyRequest.current) return;
+      const targetKey = normalizeHistoryPathKey(projectPath);
+      const trackedRec = trackedReply.projects.find((p) => normalizeHistoryPathKey(p.projectPath) === targetKey) ?? null;
+      // For untracked projects the initial preview resolves the old store on demand.
+      setLocalHistoryEnabled(true);
+      setHistoryTracked(trackedRec);
+      setHistoryUnresolvedImports(
+        trackedReply.unresolvedImports.filter(
+          (e) =>
+            (trackedRec && e.trackingId === trackedRec.trackingId) ||
+            normalizeHistoryPathKey(e.projectPath) === targetKey,
+        ),
+      );
+    } catch (err) {
+      if (request !== historyRequest.current) return;
+      setHistoryError(errorText(err));
+      setLocalHistoryEnabled(false);
+      setHistoryTracked(null);
+      setHistoryUnresolvedImports([]);
+    }
+  }, []);
+
+  const historyPath = project?.path;
+  useEffect(() => {
+    setLocalHistoryEnabled(false);
+    if (!historyPath) return;
+    void loadHistoryForProject(historyPath);
+    let alive = true;
+    const stop = listenLocalHistoryChanged(() => { if (alive) void loadHistoryForProject(historyPath); });
+    return () => {
+      alive = false;
+      ++historyRequest.current;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, [historyPath, loadHistoryForProject]);
 
   useEffect(() => {
     setBridgeHintDismissed(readBridgeHintDismissed(id));
@@ -355,9 +418,34 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
             管理
             {project.bridgeNeedsRepair && <span className="warn-text">拡張の参照切れ</span>}
           </a>
+          {localHistoryEnabled && (
+            <a href={projectDetailHref(id, "history")} className={view === "history" ? "tab active" : "tab"} aria-current={view === "history" ? "page" : undefined}>
+              改変履歴
+              {historyUnresolvedImports.length > 0 && (
+                <span className="warn-text">要確認</span>
+              )}
+            </a>
+          )}
         </nav>
       )}
       {error && <p className="note note-strong">{error}</p>}
+      {historyError && project && (
+        <HistoryRegistryError message={historyError} reload={() => loadHistoryForProject(project.path)}
+          onRepaired={(message) => notify(message, undefined, { persist: true })} />
+      )}
+
+      {project && view === "history" && localHistoryEnabled && (
+        <LocalHistoryTimeline
+          key={project.path}
+          projectName={project.name}
+          projectPath={project.path}
+          storePath={historyTracked?.storePath ?? null}
+          trackedRecord={historyTracked}
+          unresolvedImports={historyUnresolvedImports}
+          unityRunning={project.running === "open"}
+          onStoresChanged={() => void loadHistoryForProject(project.path)}
+        />
+      )}
 
       {project && view === "manage" && (
         <div className="project-management">
@@ -455,7 +543,14 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
             <>
               <h2>Unity エディタ拡張</h2>
               {hasUnityBridgePackage(project) && !project.bridgeNeedsRepair ? (
-                <p className="meta">このプロジェクトに追加済みです。</p>
+                project.packages.some((pkg) => pkg.name === UNITY_BRIDGE_PACKAGE) ? (
+                  <>
+                    <p className="meta">VPM で追加済みです。取り込み手順の版が異なる場合は、Unity を閉じて ALCOM や VCC で拡張を更新してください。</p>
+                    <button className="button secondary" type="button" onClick={() => jumpToAppLocation("#/settings", "settings-unity-bridge-alcom", "settings-unity-bridge")}>
+                      Unity 拡張の更新手順を確認
+                    </button>
+                  </>
+                ) : <p className="meta">このプロジェクトに追加済みです。</p>
               ) : bridgeHintDismissed ? (
                 <button className="button secondary" type="button" onClick={reopenBridgeHint}>Unity 拡張の導入案内を表示</button>
               ) : (

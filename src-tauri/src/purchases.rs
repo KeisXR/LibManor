@@ -687,11 +687,15 @@ const PURCHASED_SCOPE: &str = "SELECT booth_id FROM purchase_items UNION SELECT 
 const ALL_PRODUCTS_SCOPE: &str = "SELECT booth_id FROM products";
 
 fn load_library(connection: &Connection) -> Result<Library, String> {
-    load_library_in(connection, PURCHASED_SCOPE)
+    load_library_in(connection, PURCHASED_SCOPE, None)
 }
 
-/// `scope` は商品 ID を返す固定の副問い合わせ（上の定数だけを渡す）。
-fn load_library_in(connection: &Connection, scope: &str) -> Result<Library, String> {
+/// scope は商品 ID を返す固定の副問い合わせ。指定 ID は JSON 配列としてバインドする。
+fn load_library_in(
+    connection: &Connection,
+    scope: &str,
+    ids: Option<&str>,
+) -> Result<Library, String> {
     let mut products = HashMap::new();
     {
         let mut statement = sql(connection.prepare(&format!(
@@ -700,7 +704,7 @@ fn load_library_in(connection: &Connection, scope: &str) -> Result<Library, Stri
              FROM products
              WHERE booth_id IN ({scope})"
         )))?;
-        let rows = sql(statement.query_map([], |row| {
+        let rows = sql(statement.query_map(rusqlite::params_from_iter(ids), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 LibraryProduct {
@@ -726,7 +730,7 @@ fn load_library_in(connection: &Connection, scope: &str) -> Result<Library, Stri
              WHERE pa.product_id IN ({scope})
              ORDER BY pa.product_id, a.display_name, a.id"
         )))?;
-        let rows = sql(statement.query_map([], |row| {
+        let rows = sql(statement.query_map(rusqlite::params_from_iter(ids), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 AvatarRef {
@@ -748,7 +752,7 @@ fn load_library_in(connection: &Connection, scope: &str) -> Result<Library, Stri
              FROM avatar_sources s JOIN avatars a ON a.id = s.avatar_id
              WHERE s.booth_id IN ({scope})"
         )))?;
-        let rows = sql(statement.query_map([], |row| {
+        let rows = sql(statement.query_map(rusqlite::params_from_iter(ids), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 AvatarRef {
@@ -930,8 +934,12 @@ pub(crate) fn product_refs(
     connection: &Connection,
     booth_ids: &[String],
 ) -> Result<HashMap<String, ProductRef>, String> {
-    // 購入履歴に無い商品（無料配布など）も入っているので、ライブラリのすべての商品から引く。
-    let library = load_library_in(connection, ALL_PRODUCTS_SCOPE)?;
+    // 改変履歴の比較ごとにライブラリ全件を展開せず、該当商品とその関連だけを引く。
+    if booth_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::to_string(booth_ids).map_err(|e| e.to_string())?;
+    let library = load_library_in(connection, "SELECT value FROM json_each(?1)", Some(&ids))?;
     Ok(booth_ids
         .iter()
         .filter_map(|booth_id| {
@@ -960,7 +968,7 @@ pub(crate) fn product_library_link(
     connection: &Connection,
     booth_id: &str,
 ) -> Result<Option<LibraryLink>, String> {
-    let library = load_library_in(connection, ALL_PRODUCTS_SCOPE)?;
+    let library = load_library_in(connection, ALL_PRODUCTS_SCOPE, None)?;
     Ok(library_link(&library, booth_id))
 }
 

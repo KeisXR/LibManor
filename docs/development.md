@@ -6,6 +6,21 @@
 
 開発版で端末固有の Unity 拡張の参照を試すときは、実行ファイルの第 1 引数に `--pause-project-sync` を指定できます。プロジェクト同期をこの起動中だけオフにします。保存済みの有効設定は残り、引数なしの次回起動または設定画面での明示的な有効化で再開します。リモートライブラリの設定には影響しません。Windows の開発版は起動時にログイン項目を変更しません。配布版と開発版は同じ連携ポートを使うため、切り替えるときは先に起動している方をトレイの「終了」から閉じます。
 
+## Windows の改変履歴を含める開発用ビルド
+
+通常版は公開依存だけでビルドできます。公開用の `src-tauri/Cargo.toml` と `Cargo.lock` に非公開エンジンを追加しないでください。Cargo は既定オフの依存も解決します。
+
+履歴付きの試験には非公開エンジンの読み取り権限が必要です。リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
+
+```powershell
+node scripts/local-history/cargo.mjs test --lib
+node scripts/local-history/cargo.mjs build --release
+```
+
+このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
+
+通常の PR は公開依存だけで検証します。試験版の GitHub Actions は main 取り込み後に Windows local history を手動実行します。管理者が事前に環境 `local-history` を main 限定・承認必須で設定し、対象エンジンの Contents 読み取りだけを許可した環境シークレット `HISTORY_ENGINE_READ_TOKEN` を登録してください。試験版のソース・ビルドログ・キャッシュは公開しません。
+
 ## ビルドとテスト
 
 Node.js の LTS、Rust（rustup）、各 OS のビルドツールが必要です。

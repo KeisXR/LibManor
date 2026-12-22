@@ -87,6 +87,9 @@ fn snapshot_deferred(now: Instant) -> HashMap<String, Instant> {
 }
 
 pub(crate) fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = crate::dev_isolated_data_dir() {
+        return Ok(dir.join(store::FILE_NAME));
+    }
     let dir = app
         .path()
         .app_local_data_dir()

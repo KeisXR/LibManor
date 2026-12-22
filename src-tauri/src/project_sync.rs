@@ -84,6 +84,34 @@ fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// 指定プロジェクト個別に「プロジェクト同期（vcc-git-sync）」で管理・有効化・競合中かを確認する。
+/// 通常のユーザー Git リポジトリ（`project_sync` 未登録）には干渉せず `None` を返す。
+#[allow(dead_code)]
+pub(crate) fn project_conflict_note(
+    app: &AppHandle,
+    project_path: &std::path::Path,
+) -> Option<String> {
+    let sync = app.try_state::<ProjectSyncState>()?;
+    let service = sync.current()?;
+    let report = {
+        let _guard = service.registry_lock().lock().ok()?;
+        vcc_git_sync::registry::list_registry(service.registry_options()).ok()?
+    };
+    let key = vcc_git_sync::pathsafe::path_key(project_path).ok();
+    for row in report.projects {
+        let matches = key.as_deref() == Some(row.normalized_path.as_str())
+            || vcc_git_sync::pathsafe::same_path(std::path::Path::new(&row.path), project_path)
+                .unwrap_or(false);
+        if matches && (row.enabled || row.onboard == "in_progress" || row.unpushed > 0) {
+            return Some(
+                "このプロジェクトは「プロジェクト同期」で管理中のため、二重書込を防ぐためローカル履歴を開始・保存できません。先に「プロジェクト同期」側をオフにするか、完了させてください"
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
 impl ProjectSyncState {
     fn active_setting(&self, connection: &Connection) -> Result<bool, String> {
         Ok(!self.paused_at_start.load(Ordering::SeqCst) && enabled(connection)?)
