@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using UnityEditor;
+using PlanResult = VRCLibMan.Editor.HistoryCoordinator.PlanResult;
 using UnityEngine;
 
 namespace VRCLibMan.Editor
@@ -88,12 +89,12 @@ namespace VRCLibMan.Editor
         static int verifyGeneration;
         static VerifyJob verifyJob;
         static Task<HistoryStatusResult> beforeImportCheckTask;
-        static Task<bool> beforeImportLedgerTask;
+        static Task<PlanResult> beforeImportLedgerTask;
         static VerifyJob beforeImportPendingJob;
         static VerifyJob postCaptureReverifyJob;
         static bool beforeImportRunning;
-        static Task<bool> retirePlan;
-        internal static Func<string, string, string, string[], Task<bool>> RetireUnopened =
+        static Task<PlanResult> retirePlan;
+        internal static Func<string, string, string, string[], Task<PlanResult>> RetireUnopened =
             (tracking, id, point, names) => HistoryCoordinator.RecordImportPlanAsync(tracking, id, point, names, true);
         static int beforeImportCompletedIndex = -1;
 
@@ -232,9 +233,9 @@ namespace VRCLibMan.Editor
         {
             public List<PendingClose> items = new List<PendingClose>();
         }
-        static string PendingKey => StateKey + ".NotSubmitted." + Hash128.Compute(Application.dataPath);
+        internal static string PendingKey => StateKey + ".NotSubmitted." + Hash128.Compute(Application.dataPath);
         static PendingCloses pending;
-        static Task<bool> closing;
+        static Task<PlanResult> closing;
         static double nextRetry;
 
         static void RememberUnopened()
@@ -251,13 +252,43 @@ namespace VRCLibMan.Editor
             if (pending.items.Exists(p => p.id == state.importId)) return;
             pending.items.Add(new PendingClose { tracking = state.historyTrackingId, id = state.importId,
                 point = state.beforePointId, name = state.names[state.index] });
-            EditorPrefs.SetString(PendingKey, JsonUtility.ToJson(pending));
+            SavePending();
         }
 
         static void LoadPending()
         {
-            if (pending != null) return;
-            pending = JsonUtility.FromJson<PendingCloses>(EditorPrefs.GetString(PendingKey, "")) ?? new PendingCloses();
+            if (pending == null) ReloadPending();
+        }
+
+        internal static void ReloadPending()
+        {
+            pending = new PendingCloses();
+            var json = EditorPrefs.GetString(PendingKey, "");
+            if (string.IsNullOrEmpty(json)) return;
+            try
+            {
+                var saved = JsonUtility.FromJson<PendingCloses>(json);
+                if (saved?.items != null)
+                {
+                    foreach (var item in saved.items)
+                    {
+                        if (item == null || string.IsNullOrWhiteSpace(item.id) || string.IsNullOrWhiteSpace(item.point) ||
+                            string.IsNullOrWhiteSpace(item.tracking) || string.IsNullOrWhiteSpace(item.name)) continue;
+                        pending.items.Add(item);
+                    }
+                    if (pending.items.Count == saved.items.Count) return;
+                }
+            }
+            catch (Exception) { /* Keep damaged preferences separate from the import queue. */ }
+            EditorPrefs.SetString(PendingKey + ".damaged." + Guid.NewGuid().ToString("N"), json);
+            SavePending();
+            Debug.LogWarning(Bridge.ProductName + " の未投入通知を一部読み込めないため退避しました。改変履歴で未確認の導入予定を確認してください。");
+        }
+
+        static void SavePending()
+        {
+            if (pending.items.Count == 0) EditorPrefs.DeleteKey(PendingKey);
+            else EditorPrefs.SetString(PendingKey, JsonUtility.ToJson(pending));
         }
 
         internal static void FlushUnopened(double now)
@@ -272,14 +303,17 @@ namespace VRCLibMan.Editor
             }
             if (!closing.IsCompleted) return;
             pending.items.RemoveAt(0);
-            if (closing.IsCanceled || closing.IsFaulted || !closing.Result)
+            if (closing.IsCanceled || closing.IsFaulted || closing.Result == PlanResult.Retry)
             {
                 pending.items.Add(item);
                 nextRetry = now + 10;
             }
+            else if (closing.Result == PlanResult.Rejected)
+            {
+                Debug.LogWarning(Bridge.ProductName + " の導入予定と未投入通知が一致しません。再送を停止しました。改変履歴で確認してください。");
+            }
             closing = null;
-            if (pending.items.Count == 0) EditorPrefs.DeleteKey(PendingKey);
-            else EditorPrefs.SetString(PendingKey, JsonUtility.ToJson(pending));
+            SavePending();
         }
 
         /// 残りを開かない（いま開いている Import 画面はそのまま）。
@@ -291,9 +325,9 @@ namespace VRCLibMan.Editor
             RequestScan();
         }
 
-        static void StopQueue(string message)
+        static void StopQueue(string message, bool remember = true)
         {
-            RememberUnopened();
+            if (remember) RememberUnopened();
             CancelVerifyJob();
             SessionState.EraseString(StateKey);
             SessionState.EraseBool(CompletedKey);
@@ -540,9 +574,10 @@ namespace VRCLibMan.Editor
                 if (!retirePlan.IsCompleted) return;
                 var retired = retirePlan;
                 retirePlan = null;
-                if (retired.IsCanceled || retired.IsFaulted || !retired.Result)
+                if (retired.IsCanceled || retired.IsFaulted || retired.Result != PlanResult.Accepted)
                 {
-                    StopQueue("再読み込み前の取り込み予定を確認できません。改変履歴で導入状況を確認してください。");
+                    StopQueue("再読み込み前の取り込み予定を確認できません。改変履歴で導入状況を確認してください。",
+                        retired.IsCanceled || retired.IsFaulted || retired.Result == PlanResult.Retry);
                     return;
                 }
                 state.importId = Guid.NewGuid().ToString("N");
@@ -732,9 +767,10 @@ namespace VRCLibMan.Editor
                 beforeImportLedgerTask = null;
                 beforeImportPendingJob = null;
                 if (job == null || job.Generation != verifyGeneration) return;
-                if (ledgerTask.IsFaulted || ledgerTask.IsCanceled || !ledgerTask.Result)
+                if (ledgerTask.IsFaulted || ledgerTask.IsCanceled || ledgerTask.Result != PlanResult.Accepted)
                 {
-                    StopQueue("導入予定の記録を確定できなかったため、安全のため取り込みを中止しました。もう一度お試しください。");
+                    StopQueue("導入予定の記録を確定できなかったため、安全のため取り込みを中止しました。改変履歴で確認してください。",
+                        ledgerTask.IsFaulted || ledgerTask.IsCanceled || ledgerTask.Result == PlanResult.Retry);
                     return;
                 }
                 var state = Load(out _);

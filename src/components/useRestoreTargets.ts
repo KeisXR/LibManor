@@ -2,11 +2,8 @@ import { useEffect, useState } from "react";
 import { api, isTauri } from "../api";
 import { errorText } from "../ui";
 
-export type RepairTarget = {
+export type RepairTarget = Awaited<ReturnType<typeof api.localHistoryRestoreTargets>>[number] & {
   storePath: string;
-  exportId: string;
-  destination: string;
-  registrationFailed?: boolean;
 };
 
 export function useRestoreTargets(stores: (string | null | undefined)[]) {

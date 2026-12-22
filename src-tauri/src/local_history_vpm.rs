@@ -52,11 +52,19 @@ pub(super) fn remember(data: &Path, store: &Path, id: &str, dest: &Path) -> Stri
     let Some(target) = Target::new(dest) else {
         return "復元先の VPM 設定を確認できません。".into();
     };
-    match target.missing() {
+    let missing = match target.missing() {
         Err(_) => return "保存時の VPM のバージョンを確認できないため、自動取得できません。".into(),
         Ok(m) if m.is_empty()=>return "自動取得できる不足分はありません。版違いや空フォルダを含む既存のパッケージは上書きしません。".into(),
-        _=>{}
-    }
+        Ok(m)=>m,
+    };
+    // Keep a receipt even when the editor version is missing. A later
+    // recheck can then enable retrieval without repeating the export.
+    let blocked = target.editor_version().err().map(|reason| {
+        format!(
+            "VPM パッケージが {} 件不足しています。{reason}",
+            missing.len()
+        )
+    });
     let receipt = Receipt {
         store: store.into(),
         destination: dest.into(),
@@ -67,15 +75,16 @@ pub(super) fn remember(data: &Path, store: &Path, id: &str, dest: &Path) -> Stri
         return "復元 ID を確認できません。".into();
     };
     if persist(&file, &receipt).is_ok() {
-        return "不足している確定版の VPM パッケージを取得できます。既存の版は変更しません。"
-            .into();
+        return blocked
+            .unwrap_or_else(|| "VPM パッケージが不足しています。既存の版は変更しません。".into());
     }
     let durable = persist(&retry_file(data, id), &receipt).is_ok();
     if !durable {
         super::unpoisoned(&FAILED).insert((data.into(), id.into()), receipt);
     }
     format!(
-        "VPM 取得先の記録に失敗しました。{}復元先を再確認して登録してください。",
+        "{}VPM 取得先の記録に失敗しました。{}復元先を再確認して登録してください。",
+        blocked.unwrap_or_default(),
         if durable {
             ""
         } else {
@@ -111,6 +120,7 @@ pub(super) fn retry(data: &Path, store: &Path, id: &str) -> Result<(), String> {
     if target.missing()?.is_empty() {
         return Err("取得可能な不足分がありません。".into());
     }
+    target.editor_version()?;
     persist(&file, &receipt)
         .map_err(|_| "取得先を記録できません。空き容量と書き込み権限を確認してください。")?;
     super::unpoisoned(&FAILED).remove(&(data.into(), id.into()));
@@ -153,10 +163,16 @@ pub(super) fn pending(data: &Path, store: &Path) -> Vec<Value> {
                 Ok(t) => (t, false),
                 Err(_) => (check(failed_receipt(data, &id)?, Some(store)).ok()?, true),
             };
-            if target.missing().ok()?.is_empty() {
+            let missing = target.missing().ok()?;
+            if missing.is_empty() {
                 return None;
             }
-            Some(json!({"exportId":id,"destination":target.root,"registrationFailed":retry}))
+            let editor = target.editor_version();
+            Some(
+                json!({"exportId":id,"destination":target.root,"registrationFailed":retry,
+                "missingPackages":labels(&missing),"editorVersion":editor.as_ref().ok(),
+                "blockedReason":editor.as_ref().err()}),
+            )
         })
         .collect()
 }
@@ -181,7 +197,27 @@ fn read_manifest(root: &Path) -> Result<Vec<u8>, String> {
     fs::read(file).map_err(|e| e.to_string())
 }
 
+fn labels(missing: &BTreeMap<String, String>) -> Vec<String> {
+    missing.iter().map(|(id, v)| format!("{id} {v}")).collect()
+}
+
 impl Target {
+    fn editor_version(&self) -> Result<String, String> {
+        let file = self.root.join("ProjectSettings/ProjectVersion.txt");
+        let reason = "復元先の ProjectSettings/ProjectVersion.txt で Unity の版を確認できません。正しいファイルを用意し、再検査してください。";
+        if engine::is_link_or_reparse(&self.root.join("ProjectSettings"))?
+            || engine::is_link_or_reparse(&file)?
+            || !fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 4096)
+        {
+            return Err(reason.into());
+        }
+        let text = fs::read_to_string(file).map_err(|_| reason)?;
+        let version = crate::unity_projects::parse_project_version(&text)
+            .filter(|v| vrc_get_vpm::version::UnityVersion::parse(v).is_some())
+            .ok_or(reason)?;
+        Ok(version)
+    }
+
     pub(super) fn new(root: &Path) -> Option<Self> {
         let manifest = read_manifest(root).ok()?;
         let identity = compute_fingerprint(root);
@@ -238,11 +274,16 @@ impl Target {
 
     pub(super) fn repair(
         &self,
+        expected_editor: &str,
         confirmed: Option<Vec<String>>,
         resolve: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         let missing = self.missing()?;
-        let labels: Vec<_> = missing.iter().map(|(id, v)| format!("{id} {v}")).collect();
+        let labels = labels(&missing);
+        let editor = self.editor_version()?;
+        if editor != expected_editor {
+            return Err("復元先の Unity の版が変わりました。取得内容を再確認してください。".into());
+        }
         let Some(approved) = confirmed else {
             return Ok(labels);
         };
@@ -268,18 +309,6 @@ impl Target {
         .map_err(|e| e.to_string())?;
         fs::write(packages.join("manifest.json"), br#"{"dependencies":{}}"#)
             .map_err(|e| e.to_string())?;
-        let version_path = self.root.join("ProjectSettings/ProjectVersion.txt");
-        if engine::is_link_or_reparse(&version_path)?
-            || !fs::metadata(&version_path).is_ok_and(|m| m.is_file() && m.len() <= 4096)
-        {
-            return Err("復元先の Unity バージョンを確認できません。".into());
-        }
-        let version = fs::read_to_string(version_path).map_err(|e| e.to_string())?;
-        let editor = version
-            .lines()
-            .find_map(|l| l.strip_prefix("m_EditorVersion: "))
-            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
-            .ok_or("復元先の Unity バージョンを確認できません。")?;
         fs::write(
             stage.path().join("ProjectSettings/ProjectVersion.txt"),
             format!("m_EditorVersion: {editor}\n"),
@@ -308,7 +337,7 @@ impl Target {
                 return Err(format!("取得した内容が {id} {version} と一致しません。"));
             }
         }
-        if self.missing()? != missing {
+        if self.missing()? != missing || self.editor_version()? != editor {
             return Err("取得中に復元先が変更されました。再確認してください。".into());
         }
         self.publish(&packages, &missing, |src, dst| fs::rename(src, dst))
@@ -429,9 +458,11 @@ mod tests {
         remember(home, &store, &id, &root);
         assert_eq!(pending(home, &store).len(), 1);
         let target = load(home, &id, Some(&store)).unwrap();
-        let labels = target.repair(None, |_| panic!()).unwrap();
+        let labels = target.repair("2022.3.22f1", None, |_| panic!()).unwrap();
         target
-            .repair(Some(labels), |stage| resolve_in(stage, &vcc, None))
+            .repair("2022.3.22f1", Some(labels), |stage| {
+                resolve_in(stage, &vcc, None)
+            })
             .unwrap();
         assert!(pending(home, &store).is_empty());
         assert!(load(home, "../bad", None).is_err());
@@ -467,15 +498,66 @@ mod tests {
         fs::write(&manifest, b"{}").unwrap();
         assert!(retry(home, home, &id).is_err());
         fs::write(&manifest, mixed).unwrap();
+        let version = root.join("ProjectSettings/ProjectVersion.txt");
+        for contents in [
+            None,
+            Some(""),
+            Some("m_EditorVersion: latest"),
+            Some("m_EditorVersion: 2022.3.22"),
+        ] {
+            if let Some(text) = contents {
+                fs::write(&version, text).unwrap();
+            }
+            assert!(retry(home, home, &id).is_err());
+            let blocked = &pending(home, home)[0];
+            assert!(blocked["editorVersion"].is_null());
+            assert!(
+                blocked["blockedReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ProjectVersion.txt")
+            );
+            assert_eq!(blocked["missingPackages"], json!(["com.b 1.2.0"]));
+        }
+        fs::write(&version, "m_EditorVersion: 2022.3.22f1").unwrap();
         retry(home, home, &id).unwrap();
         assert_eq!(pending(home, home)[0]["registrationFailed"], false);
         assert_eq!(
             load(home, &id, None)
                 .unwrap()
-                .repair(None, |_| panic!())
+                .repair("2022.3.22f1", None, |_| panic!())
                 .unwrap(),
             ["com.b 1.2.0"]
         );
+        let restored = load(home, &id, None).unwrap();
+        let expected = "2022.3.22f1";
+        let approved = restored.repair(expected, None, |_| panic!()).unwrap();
+        for contents in ["", "m_EditorVersion: 2022.3.23f1"] {
+            fs::write(&version, contents).unwrap();
+            assert!(
+                restored
+                    .repair(expected, Some(approved.clone()), |_| panic!())
+                    .is_err()
+            );
+        }
+        fs::remove_file(&version).unwrap();
+        assert!(restored.repair(expected, None, |_| panic!()).is_err());
+        assert!(pending(home, home)[0]["editorVersion"].is_null());
+        fs::write(&version, "m_EditorVersion: 2022.3.22f1").unwrap();
+        assert_eq!(pending(home, home)[0]["editorVersion"], expected);
+        restored
+            .repair(expected, Some(approved), |stage| {
+                let dir = stage.join("Packages/com.b");
+                fs::create_dir(&dir).unwrap();
+                fs::write(
+                    dir.join("package.json"),
+                    br#"{"name":"com.b","version":"1.2.0"}"#,
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert!(pending(home, home).is_empty());
         assert!(fs::read_to_string(existing).unwrap().contains("2.0.0"));
     }
 
@@ -497,7 +579,17 @@ mod tests {
             fs::create_dir_all(stage.join(id)).unwrap();
         }
         let id = "e".repeat(32);
-        remember(tmp.path(), tmp.path(), &id, &root);
+        assert!(remember(tmp.path(), tmp.path(), &id, &root).contains("ProjectVersion.txt"));
+        assert!(pending(tmp.path(), tmp.path())[0]["editorVersion"].is_null());
+        fs::write(
+            root.join("ProjectSettings/ProjectVersion.txt"),
+            "m_EditorVersion: 2022.3.22f1",
+        )
+        .unwrap();
+        assert_eq!(
+            pending(tmp.path(), tmp.path())[0]["editorVersion"],
+            "2022.3.22f1"
+        );
         let target = load(tmp.path(), &id, None).unwrap();
         let error = target
             .publish(&stage, &target.missing().unwrap(), |a, b| {
@@ -535,12 +627,18 @@ mod tests {
         let manifest = packages.join("vpm-manifest.json");
         fs::write(&manifest, br#"{"locked":{"com.missing":{"version":"1.0.0"},"com.existing":{"version":"2.0.0"},"../other":{"version":"1.0.0"}}}"#).unwrap();
         let target = Target::new(&root).unwrap();
-        let labels = target.repair(None, |_| panic!()).unwrap();
+        let labels = target.repair("2022.3.22f1", None, |_| panic!()).unwrap();
         assert_eq!(labels, ["com.missing 1.0.0"]);
-        assert!(target.repair(Some(vec![]), |_| panic!()).is_err());
         assert!(
             target
-                .repair(Some(labels.clone()), |_| Err("offline".into()))
+                .repair("2022.3.22f1", Some(vec![]), |_| panic!())
+                .is_err()
+        );
+        assert!(
+            target
+                .repair("2022.3.22f1", Some(labels.clone()), |_| Err(
+                    "offline".into()
+                ))
                 .is_err()
         );
         let fake = |stage: &Path, version: &str| {
@@ -556,11 +654,13 @@ mod tests {
         };
         assert!(
             target
-                .repair(Some(labels.clone()), |s| fake(s, "1.1.0"))
+                .repair("2022.3.22f1", Some(labels.clone()), |s| fake(s, "1.1.0"))
                 .is_err()
         );
         assert!(!packages.join("com.missing").exists());
-        target.repair(Some(labels), |s| fake(s, "1.0.0")).unwrap();
+        target
+            .repair("2022.3.22f1", Some(labels), |s| fake(s, "1.0.0"))
+            .unwrap();
         assert!(packages.join("com.missing/package.json").is_file());
         assert!(target.missing().unwrap().is_empty());
         fs::write(manifest, b"{}").unwrap();

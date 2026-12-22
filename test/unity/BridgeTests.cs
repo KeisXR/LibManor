@@ -55,7 +55,7 @@ namespace VRCLibMan.Editor
                     Check(tracking == "test-project" && id == "old-id" && point == "old-point", "retire exact pre-reload plan");
                     Check(names.SequenceEqual(new[] { "TamperedAfterReload.unitypackage" }), "only current package retired");
                     SessionState.SetBool("BridgeTests.Retired", true);
-                    return System.Threading.Tasks.Task.FromResult(true);
+                    return System.Threading.Tasks.Task.FromResult(HistoryCoordinator.PlanResult.Accepted);
                 };
             }
             if (phase == "Phase3WaitReload")
@@ -1390,7 +1390,7 @@ namespace VRCLibMan.Editor
             ImportQueue.RetireUnopened = (tracking, id, point, names) =>
             {
                 Check(id == "old-id" && tracking == "test-project" && point == "old-point", "retain stopped plan");
-                return System.Threading.Tasks.Task.FromResult(++attempts != 1);
+                return System.Threading.Tasks.Task.FromResult(++attempts == 1 ? HistoryCoordinator.PlanResult.Retry : HistoryCoordinator.PlanResult.Accepted);
             };
             for (var i = 0; i < 3; i++)
             {
@@ -1398,6 +1398,7 @@ namespace VRCLibMan.Editor
                 Check(ImportQueue.StopBeforeOpen(i == 0, () => i == 1, i == 2, "test"), "abort before ImportPackage");
                 Check(SessionState.GetString(QueueKey, "") == "", "no queue to replay");
                 ImportQueue.FlushUnopened(100 + i * 20);
+                ImportQueue.ReloadPending();
                 ImportQueue.FlushUnopened(111 + i * 20);
                 Check(attempts == i + 2, "close once after retry");
             }
@@ -1408,6 +1409,25 @@ namespace VRCLibMan.Editor
                 ImportQueue.FlushUnopened(200);
                 Check(attempts == 4, "never retire " + field);
             }
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                attempts++;
+                return System.Threading.Tasks.Task.FromResult(HistoryCoordinator.PlanResult.Rejected);
+            };
+            var pendingKey = ImportQueue.PendingKey;
+            foreach (var invalid in new[] { "{\"items\":[", "{\"items\":[{},null]}" })
+            {
+                EditorPrefs.SetString(pendingKey, invalid);
+                ImportQueue.ReloadPending();
+                ImportQueue.FlushUnopened(220);
+                Check(!EditorPrefs.HasKey(pendingKey) && attempts == 4, "corrupt pending data isolated");
+            }
+            SessionState.SetString(QueueKey, preOpenJson);
+            ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+            ImportQueue.FlushUnopened(240);
+            ImportQueue.ReloadPending();
+            ImportQueue.FlushUnopened(280);
+            Check(attempts == 5 && !EditorPrefs.HasKey(pendingKey), "permanent refusal stops retry");
             ImportQueue.RetireUnopened = originalRetire;
             SessionState.EraseString(StoppedKey);
             SessionState.SetString(BeforeReloadStateKey, preOpenJson);

@@ -147,6 +147,9 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
   icon.href = "/vrclibman.svg";
   document.head.appendChild(icon);
 
+  let blocked = false;
+  let registered = false;
+  let retries = 0;
   const invoked = [];
   mockIPC(
     (cmd, args) => {
@@ -176,6 +179,18 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
           ],
           unreadableStores: [],
         };
+      }
+      if (cmd === "local_history_restore_targets") {
+        return [{ exportId: "recovered", destination: "D:\\Recovered", editorVersion: blocked ? null : "2022.3.22f1",
+          registrationFailed: !registered, blockedReason: blocked ? "ProjectVersion.txt が必要です" : null, missingPackages: ["com.b 1.2.0"] }];
+      }
+      if (cmd === "local_history_retry_registration") {
+        if (++retries === 1) {
+          blocked = true;
+          throw new Error("ProjectVersion.txt が必要です");
+        }
+        registered = true;
+        return;
       }
       if (cmd === "local_history_recovery_points") {
         return {
@@ -223,6 +238,20 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
     assert.ok(document.body.textContent.includes("LibManor 履歴の独立復旧モード"));
     assert.ok(document.body.textContent.includes("追跡設定を確認できません"));
     assert.ok(document.body.textContent.includes("元のプロジェクトを指定して保護"));
+    assert.ok(document.body.textContent.includes("限定救出の親フォルダを選択"));
+    assert.ok(document.body.textContent.includes("ファイル救出済み・VPM 取得待ち"));
+    const action = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+    await act(async () => action("復元先を再確認して登録").click());
+    assert.ok(action("復元先を再検査"));
+    assert.equal(document.body.textContent.split("ProjectVersion.txt が必要です").length - 1, 1);
+    assert.ok(!action("復元先を再確認して登録"));
+    blocked = false;
+    await act(async () => action("復元先を再検査").click());
+    assert.ok(!document.body.textContent.includes("ProjectVersion.txt が必要です"));
+    await act(async () => action("復元先を再確認して登録").click());
+    assert.ok(document.body.textContent.includes("独立復旧中は通信しません"));
+    assert.ok(!invoked.some((entry) => entry.cmd === "local_history_restore_dependencies"));
+    assert.ok(document.body.textContent.includes("com.b 1.2.0"));
     assert.equal(
       invoked.some((entry) => ["library_stats", "get_settings", "setup_status"].includes(entry.cmd)),
       false,
@@ -292,6 +321,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   const rescueCalls = [];
   const repairCalls = [];
   let registered = false;
+  let validVersion = false;
   mockIPC(
     (cmd, args) => {
       if (cmd === "local_history_retry_registration") {
@@ -302,8 +332,8 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
       }
       if (cmd === "local_history_restore_targets") {
         if (args.storePath === oldStore) return rescueCalls.length >= 3
-          ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered }] : [];
-        return [{ exportId: "resumed", destination: "D:\\Restore\\Previous" }];
+          ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered, editorVersion: "2022.3.22f1" }] : [];
+        return [{ exportId: "resumed", blockedReason: validVersion ? null : "ProjectVersion.txt が必要です", editorVersion: validVersion ? "2022.3.22f1" : null, destination: "D:\\Restore\\Previous" }];
       }
       if (cmd === "local_history_restore_dependencies") {
         repairCalls.push(args);
@@ -463,6 +493,11 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("Outfit.unitypackage"));
     assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
     const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
+    assert.ok(document.body.textContent.includes("ProjectVersion.txt が必要です"));
+    assert.ok(!button("不足パッケージを確認して取得"));
+    validVersion = true;
+    await act(async () => button("復元先を再検査").click());
+    assert.ok(button("不足パッケージを確認して取得"));
     await act(async () => button("導入前の時点を別フォルダへ救出").click());
     assert.ok(document.body.textContent.includes("世代 17"));
     assert.ok(document.body.textContent.includes(oldStore));
@@ -488,7 +523,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("接続エラー"));
     await repair();
     assert.deepEqual(repairCalls.map((c) => c.confirmed), [null, ["com.example.test 1.0.0"], null, ["com.example.test 1.0.0"]]);
-    assert.ok(repairCalls.every((c) => c.exportId === "exp_1"));
+    assert.ok(repairCalls.every((c) => c.exportId === "exp_1" && c.editorVersion === "2022.3.22f1"));
     assert.ok(document.body.textContent.includes("復元先に追加しました"));
     assert.ok(document.body.textContent.includes("Previous"));
   } finally {

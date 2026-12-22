@@ -115,7 +115,9 @@ namespace VRCLibMan.Editor
         }
 
         [Serializable]
-        class PlanReply { public bool ok; }
+        class PlanReply { public bool ok, permanent; }
+
+        internal enum PlanResult { Retry, Accepted, Rejected }
 
         [Serializable]
         class ImportMarkRequest
@@ -396,13 +398,11 @@ namespace VRCLibMan.Editor
         }
 
         /// R13: 導入前保存の確定後に、導入予定 ID と復元先時点をアプリ側の永続台帳へ記録する。
-        public static Task<bool> RecordImportPlanAsync(string trackingId, string importId, string beforePointId, string[] packageNames, bool notSubmitted = false)
+        internal static Task<PlanResult> RecordImportPlanAsync(string trackingId, string importId, string beforePointId, string[] packageNames, bool notSubmitted = false)
         {
             var project = ProjectRoot();
             if (string.IsNullOrEmpty(importId) || string.IsNullOrEmpty(project) || string.IsNullOrEmpty(beforePointId))
-            {
-                return Task.FromResult(false);
-            }
+                return Task.FromResult(PlanResult.Rejected);
             var payload = JsonUtility.ToJson(new ImportPlanRequest
             {
                 importId = importId,
@@ -417,12 +417,11 @@ namespace VRCLibMan.Editor
                 try
                 {
                     var reply = JsonUtility.FromJson<PlanReply>(Bridge.Post("history-import-plan", payload));
-                    return reply != null && reply.ok;
+                    if (reply != null && reply.ok) return PlanResult.Accepted;
+                    if (reply != null && reply.permanent) return PlanResult.Rejected;
                 }
-                catch (Exception)
-                {
-                    return false;
-                }
+                catch (Exception) { }
+                return PlanResult.Retry;
             });
         }
 

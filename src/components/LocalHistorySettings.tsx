@@ -88,7 +88,7 @@ export function LocalHistorySettings({
               {showRecovery ? "独立救出を閉じる" : "保存済み履歴を別フォルダへ救出…"}
             </button>
           </div>
-          {showRecovery && <LocalHistoryRecovery embedded />}
+          {showRecovery && <LocalHistoryRecovery embedded historyEnabled={status?.enabled} />}
         </div>
       )}
     </>

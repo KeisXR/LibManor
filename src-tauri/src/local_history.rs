@@ -1410,7 +1410,7 @@ mod engine {
             }
             validate_unity_project_root_with_options(input, true)?;
             store
-                .register_input_root(input)
+                .protect_input_root(input)
                 .map_err(format_engine_error)?;
             last = Some(next);
         }
@@ -2996,6 +2996,70 @@ mod engine {
         }
     }
 
+    // Caller serializes the entire lookup/transition with registry_lock. IO
+    // errors are retryable. A false result is a definitive ledger conflict.
+    pub(super) fn apply_import_plan(
+        data_dir: &Path,
+        req: UnityHistoryImportPlanBody,
+    ) -> Result<bool, String> {
+        if req.package_names.len() != 1
+            || req.package_names[0].trim().is_empty()
+            || [
+                &req.import_id,
+                &req.project,
+                &req.tracking_id,
+                &req.before_point_id,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
+        {
+            return Ok(false);
+        }
+        let key = path_norm_key(req.project.trim());
+        let ledger = ImportLedger::load(data_dir)?;
+        let existing = ledger.entries.iter().find(|e| e.import_id == req.import_id);
+        if let Some(old) = existing {
+            if old.tracking_id.as_deref() != Some(req.tracking_id.as_str())
+                || path_norm_key(&old.project_path) != key
+                || old.before_point_id != req.before_point_id
+                || old.package_names != req.package_names
+            {
+                return Ok(false);
+            }
+            if req.not_submitted {
+                return mark_import_phase_in_data_dir(data_dir, &req.import_id, "not_submitted");
+            }
+        }
+        let reg = ProjectRegistry::load(data_dir)?;
+        let Some(tracked) = reg.find_by_path(&key).filter(|p| {
+            p.state == ProjectTrackingState::Active && p.tracking_id == req.tracking_id
+        }) else {
+            return Ok(false);
+        };
+        let Some(store) = tracked.store_path.as_ref() else {
+            return Ok(false);
+        };
+        if let Some(old) = existing {
+            return Ok(old.phase == "planned" && old.store_path == *store);
+        }
+        // A close can beat the initial POST across Domain Reload. In this
+        // order only an active matching registration can create the record.
+        let entry = record_import_plan_in_data_dir(
+            data_dir,
+            req.import_id,
+            req.project.trim().into(),
+            Some(req.tracking_id),
+            store.clone(),
+            req.before_point_id,
+            req.package_names,
+        )?;
+        if req.not_submitted {
+            mark_import_phase_in_data_dir(data_dir, &entry.import_id, "not_submitted")
+        } else {
+            Ok(entry.phase == "planned")
+        }
+    }
+
     pub(super) fn record_import_plan_in_data_dir(
         data_dir: &Path,
         import_id: String,
@@ -3018,7 +3082,8 @@ mod engine {
             acknowledged: false,
         };
         if let Some(existing) = ledger.entries.iter().find(|e| e.import_id == import_id) {
-            if existing.tracking_id == entry.tracking_id
+            if path_norm_key(&existing.project_path) == path_norm_key(&entry.project_path)
+                && existing.tracking_id == entry.tracking_id
                 && existing.store_path == entry.store_path
                 && existing.before_point_id == entry.before_point_id
                 && existing.package_names == entry.package_names
@@ -3900,17 +3965,21 @@ pub async fn local_history_restore_dependencies(
     history: State<'_, LocalHistoryState>,
     export_id: String,
     confirmed: Option<Vec<String>>,
+    editor_version: String,
 ) -> Result<Vec<String>, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data = resolve_app_data_dir(&app, &history)?;
-        blocking(move || vpm::load(&data, &export_id, None)?.repair(confirmed, vpm::resolve)).await
+        blocking(move || {
+            vpm::load(&data, &export_id, None)?.repair(&editor_version, confirmed, vpm::resolve)
+        })
+        .await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
-        let _ = (app, history, export_id, confirmed);
+        let _ = (app, history, export_id, confirmed, editor_version);
         Err(UNSUPPORTED_MSG.into())
     }
 }
@@ -4536,52 +4605,21 @@ pub(crate) fn handle_unity_route(
                 let req: UnityHistoryImportPlanBody = serde_json::from_str(body)
                     .map_err(|_| (400, "導入予定の記録要求を読めません".to_string()))?;
                 let data_dir = resolve_app_data_dir(app, &history).map_err(|e| (500, e))?;
-                let norm_key = path_norm_key(req.project.trim());
                 let _g = unpoisoned(&history.registry_lock);
-                let reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
-                let tracked = reg.find_by_path(&norm_key);
-                if req.package_names.len() != 1
-                    || !tracked.is_some_and(|p| {
-                        p.state == ProjectTrackingState::Active
-                            && p.store_path.is_some()
-                            && p.tracking_id == req.tracking_id
-                    })
-                {
-                    return Err((409, "導入予定と追跡先を確認できません".into()));
+                let ok = engine::apply_import_plan(&data_dir, req).map_err(|e| (500, e))?;
+                if ok {
+                    let _ = app.emit(CHANGED_EVENT, ());
                 }
-                let store_path = tracked
-                    .and_then(|r| r.store_path.clone())
-                    .unwrap_or_default();
-                let tracking_id = tracked.map(|r| r.tracking_id.clone());
-                let entry = engine::record_import_plan_in_data_dir(
-                    &data_dir,
-                    req.import_id,
-                    req.project.trim().to_string(),
-                    tracking_id,
-                    store_path,
-                    req.before_point_id,
-                    req.package_names,
-                )
-                .map_err(|e| (500, e))?;
-                // Recording the plan first also handles a reload while the first POST was in flight.
-                let ok = if req.not_submitted {
-                    engine::mark_import_phase_in_data_dir(
-                        &data_dir,
-                        &entry.import_id,
-                        "not_submitted",
-                    )
-                    .map_err(|e| (500, e))?
-                } else {
-                    entry.phase == "planned"
-                };
-                let _ = app.emit(CHANGED_EVENT, ());
-                Ok(json!({ "ok": ok }))
+                Ok(json!({ "ok": ok, "permanent": !ok }))
             }
             Route::HistoryImportMark => {
                 let req: UnityHistoryImportMarkBody = serde_json::from_str(body)
                     .map_err(|_| (400, "導入状態の更新要求を読めません".to_string()))?;
                 let data_dir = resolve_app_data_dir(app, &history).map_err(|e| (500, e))?;
                 let _g = unpoisoned(&history.registry_lock);
+                if req.phase.trim() == "not_submitted" {
+                    return Err((400, "未投入の通知には導入予定の照合が必要です".into()));
+                }
                 let updated = engine::mark_import_phase_in_data_dir(
                     &data_dir,
                     req.import_id.trim(),
@@ -5111,6 +5149,85 @@ mod tests {
                 assert_eq!(points.recovered_published, 0);
                 assert!(points.points.is_empty());
             }
+        }
+
+        #[test]
+        fn close_matches_the_original_plan_after_untracking_and_retracking() {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path();
+            let mut registry = ProjectRegistry::default();
+            let mut record = TrackedProjectRecord {
+                tracking_id: "original".into(),
+                project_path: "C:/Avatar".into(),
+                display_name: "Avatar".into(),
+                fingerprint: Default::default(),
+                store_path: Some("original-store".into()),
+                custom_history_root: None,
+                state: ProjectTrackingState::Active,
+                pending_op_id: None,
+                needs_relink_reason: None,
+                unity_was_running: false,
+                last_captured_at: None,
+                last_reason: None,
+                last_error: None,
+            };
+            registry.projects.push(record.clone());
+            registry.save(data).unwrap();
+            let request = |id: &str, close| UnityHistoryImportPlanBody {
+                import_id: id.into(),
+                project: "C:/Avatar".into(),
+                tracking_id: "original".into(),
+                before_point_id: "pt".into(),
+                package_names: vec!["A.unitypackage".into()],
+                not_submitted: close,
+            };
+            let apply = |r| apply_import_plan(data, r).unwrap();
+            assert!(apply(request("race", true)));
+            assert!(!apply(request("race", false)));
+            for id in ["old", "other", "started", "completed"] {
+                assert!(apply(request(id, false)));
+            }
+            for phase in ["started", "completed"] {
+                assert!(mark_import_phase_in_data_dir(data, phase, phase).unwrap());
+            }
+            registry.projects.clear();
+            registry.save(data).unwrap();
+            for i in 0..4 {
+                let mut mismatch = request("old", true);
+                match i {
+                    0 => mismatch.tracking_id = "wrong".into(),
+                    1 => mismatch.project = "C:/Other".into(),
+                    2 => mismatch.before_point_id = "wrong".into(),
+                    _ => mismatch.package_names[0] = "wrong".into(),
+                }
+                assert!(!apply(mismatch));
+            }
+            assert!(!apply(request("unknown", true)));
+            assert!(apply(request("old", true)));
+            record.tracking_id = "replacement".into();
+            record.store_path = Some("replacement-store".into());
+            registry.projects.push(record);
+            registry.save(data).unwrap();
+            let mut new = request("new", false);
+            new.tracking_id = "replacement".into();
+            assert!(apply(new));
+            assert!(apply(request("old", true))); // lost response
+            assert!(apply(request("other", true)));
+            assert!(!apply(request("started", true)));
+            assert!(!apply(request("completed", true)));
+            let ledger = ImportLedger::load(data).unwrap();
+            let get = |id: &str| ledger.entries.iter().find(|e| e.import_id == id).unwrap();
+            assert_eq!(get("new").phase, "planned");
+            assert_eq!(get("old").store_path, "original-store");
+            assert_eq!(get("other").phase, "not_submitted");
+            assert_eq!(get("started").phase, "started");
+            assert_eq!(get("completed").phase, "completed");
+            assert!(
+                ledger
+                    .unresolved()
+                    .iter()
+                    .all(|e| matches!(e.import_id.as_str(), "new" | "started"))
+            );
         }
 
         #[test]
@@ -6183,6 +6300,52 @@ mod tests {
 
             let sp = PathBuf::from(started.project.store_path.as_ref().unwrap());
             let moved = tmp.path().join("MovedA");
+            fs::rename(&proj_a, &moved).unwrap();
+            let only = tmp.path().join("limited");
+            let next = tmp.path().join("next");
+            let roots = std::slice::from_ref(&custom_root);
+            confirm_rescue_input(&data_dir, roots, git_exe.clone(), &sp, None, Some(&only))
+                .unwrap();
+            let (_, limited) = plan_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &only,
+                None,
+            )
+            .unwrap();
+            export_confirmed_plan_in_roots(roots, git_exe.clone(), limited, None, None).unwrap();
+            fs::rename(&moved, &proj_a).unwrap();
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            assert!(
+                plan_export_in_roots(
+                    roots,
+                    git_exe.clone(),
+                    &sp,
+                    &started.capture.point_id,
+                    &next,
+                    None
+                )
+                .is_err()
+            );
+            set_project_state_in_data_dir(
+                Some(&git_exe),
+                &data_dir,
+                &started.project.tracking_id,
+                "relink",
+                Some(&proj_a),
+            )
+            .unwrap();
+            plan_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &next,
+                None,
+            )
+            .unwrap();
             fs::rename(&proj_a, &moved).unwrap();
             set_project_state_in_data_dir(
                 Some(&git_exe),

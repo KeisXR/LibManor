@@ -974,11 +974,11 @@ export const api = {
       ...(jobKey ? { jobKey } : {}),
     }),
   localHistoryRestoreTargets: (storePath: string) =>
-    call<{ exportId: string; destination: string; registrationFailed?: boolean }[]>("local_history_restore_targets", { storePath }),
+    call<{ exportId: string; destination: string; registrationFailed?: boolean; editorVersion?: string; blockedReason?: string; missingPackages?: string[] }[]>("local_history_restore_targets", { storePath }),
   localHistoryRetryRegistration: (storePath: string, exportId: string) =>
     call<void>("local_history_retry_registration", { storePath, exportId }),
-  localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null) =>
-    call<string[]>("local_history_restore_dependencies", { exportId, confirmed }),
+  localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null, editorVersion: string) =>
+    call<string[]>("local_history_restore_dependencies", { exportId, confirmed, editorVersion }),
   localHistoryResumeExport: (storePath: string, exportId: string) =>
     call<string>("local_history_resume_export", { storePath, exportId }),
   localHistoryCancelExport: (storePath: string, exportId: string) =>

@@ -743,29 +743,31 @@ export function LocalHistoryTimeline({
     setRepairBusy(true);
     setLocalError(null);
     try {
-      const { exportId, destination } = repairTarget;
+      const { exportId, destination, editorVersion } = repairTarget;
+      if (repairTarget.blockedReason || !editorVersion) return;
       if (repairTarget.registrationFailed) {
         await api.localHistoryRetryRegistration(repairTarget.storePath, exportId);
         repairs.refresh();
         reportNotice("復元先を再確認し、VPM 取得先に登録しました。");
         return;
       }
-      const packages = await api.localHistoryRestoreDependencies(exportId, null);
+      const packages = await api.localHistoryRestoreDependencies(exportId, null, editorVersion);
       if (!packages.length) {
         repairs.remove(exportId);
         reportNotice("自動取得できる不足パッケージはありません。既存のバージョン違いなどは復元先で確認してください。");
         return;
       }
       const ok = await confirmAction(
-        "登録済みの VPM リポジトリから次のパッケージを取得します。\n\n" +
+        "Unity " + editorVersion + " の復元先に、登録済みの VPM リポジトリから次のパッケージを取得します。\n\n" +
         packages.join("\n") + "\n\n追加先　" + destination +
         "\n既存のファイルは上書きしません。取得元とパッケージを信頼できる場合のみ続けてください。",
       );
       if (!ok) return;
-      const installed = await api.localHistoryRestoreDependencies(exportId, packages);
+      const installed = await api.localHistoryRestoreDependencies(exportId, packages, editorVersion);
       reportNotice("復元先に追加しました　" + installed.join("、") + "。既存のバージョン違いは変更していません。", true);
       repairs.remove(exportId);
     } catch (err) {
+      repairs.refresh();
       reportError(errorText(err));
     } finally {
       setRepairBusy(false);
@@ -1182,12 +1184,22 @@ export function LocalHistoryTimeline({
         <div className="project-sync-card" key={repairTarget.exportId}>
           <strong>復元先の VPM パッケージ</strong>
           <p className="meta project-sync-path">{repairTarget.destination}</p>
-          <p className="meta">Unity を閉じてください。保存時のバージョンが分かり、フォルダがないものだけを追加できます。</p>
+          {repairTarget.missingPackages?.length ? <p>不足分　{repairTarget.missingPackages.join("、")}</p> : null}
           {repairTarget.registrationFailed && <p role="alert">復元は完了しましたが、VPM 取得先の記録に失敗しました。</p>}
-          <button className="button secondary" type="button" disabled={repairBusy || busy || restoreBusy}
-            onClick={() => void repairDependencies(repairTarget)}>
-            {repairBusy ? "処理中…" : repairTarget.registrationFailed ? "復元先を再確認して登録" : "不足パッケージを確認して取得…"}
-          </button>
+          {repairTarget.blockedReason || !repairTarget.editorVersion ? (
+            <>
+              <p role="alert">{repairTarget.blockedReason ?? "復元先の Unity バージョンを確認できません。"}</p>
+              <button className="button secondary" type="button" onClick={repairs.refresh}>復元先を再検査</button>
+            </>
+          ) : (
+            <>
+              <p className="meta">Unity {repairTarget.editorVersion} を閉じてください。既存のパッケージは変更しません。</p>
+              <button className="button secondary" type="button" disabled={repairBusy || busy || restoreBusy}
+                onClick={() => void repairDependencies(repairTarget)}>
+                {repairBusy ? "処理中…" : repairTarget.registrationFailed ? "復元先を再確認して登録" : "不足パッケージを確認して取得…"}
+              </button>
+            </>
+          )}
         </div>
       ))}
 
