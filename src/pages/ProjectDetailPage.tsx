@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseProjectThumbnail, listenLocalHistoryChanged, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { jumpToAppLocation } from "../appSearchJump";
 import { useAssetSets } from "../assetSets";
 import { copyWithFeedback } from "../clipboard";
 import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
@@ -24,6 +25,7 @@ import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import {
   PROJECT_KIND_LABEL,
+  UNITY_BRIDGE_PACKAGE,
   VERDICT_LABEL,
   backgroundSyncProgress,
   bodySuggestions,
@@ -541,7 +543,14 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
             <>
               <h2>Unity エディタ拡張</h2>
               {hasUnityBridgePackage(project) && !project.bridgeNeedsRepair ? (
-                <p className="meta">このプロジェクトに追加済みです。</p>
+                project.packages.some((pkg) => pkg.name === UNITY_BRIDGE_PACKAGE) ? (
+                  <>
+                    <p className="meta">VPM で追加済みです。取り込み手順の版が異なる場合は、Unity を閉じて ALCOM や VCC で拡張を更新してください。</p>
+                    <button className="button secondary" type="button" onClick={() => jumpToAppLocation("#/settings", "settings-unity-bridge-alcom", "settings-unity-bridge")}>
+                      Unity 拡張の更新手順を確認
+                    </button>
+                  </>
+                ) : <p className="meta">このプロジェクトに追加済みです。</p>
               ) : bridgeHintDismissed ? (
                 <button className="button secondary" type="button" onClick={reopenBridgeHint}>Unity 拡張の導入案内を表示</button>
               ) : (

@@ -1,0 +1,13 @@
+# Windows-only additions for the separate development build.
+[features]
+experimental-local-history = ["dep:libmanor-history", "dep:vrc-get-vpm"]
+
+[target.'cfg(windows)'.dependencies.libmanor-history]
+git = "https://github.com/KeisXR/libmanor-history"
+rev = "dda5bf8e80f53771466b0150b6c765811d748b22"
+optional = true
+
+[target.'cfg(windows)'.dependencies.vrc-get-vpm]
+version = "=0.0.17"
+default-features = false
+optional = true

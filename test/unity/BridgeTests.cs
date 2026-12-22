@@ -450,6 +450,19 @@ namespace VRCLibMan.Editor
 
         static void RunUnitChecks()
         {
+            Bridge.CheckImportProtocol(Bridge.ImportProtocol);
+            foreach (var mismatch in new[] { Bridge.ImportProtocol - 1, Bridge.ImportProtocol + 1 })
+            {
+                try
+                {
+                    Bridge.CheckImportProtocol(mismatch);
+                    Check(false, "mismatched hello accepted");
+                }
+                catch (BridgeException error)
+                {
+                    Check(error.Message.Contains(mismatch < Bridge.ImportProtocol ? "本体を更新" : "ALCOM"), "hello update guidance");
+                }
+            }
             CheckCaptureFailure("begin", "{}", true);
             CheckCaptureFailure("begin", "{broken", false);
             CheckCaptureFailure("end", "{\"ok\":false}", false);
@@ -612,6 +625,11 @@ namespace VRCLibMan.Editor
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "unbounded expiry");
             reply.expiresAtMs = now + 60 * 1000;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing history decision");
+            reply.historyState = "disabled";
+            Check(LibraryWindow.ValidatePrepareReply(reply, operation, 1), "normal build with history disabled");
+            reply.importProtocol--;
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "old protocol even when history disabled");
+            reply.importProtocol++;
             foreach (var blocked in new[] { "unknown", "initializing", "needs_relink" })
             {
                 Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, blocked, "project-A"), "blocked new queue " + blocked);

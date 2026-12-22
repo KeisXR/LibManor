@@ -768,9 +768,14 @@ struct CancelBody {
 
 fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
     if protocol != IMPORT_PROTOCOL {
-        return Err(bad_request(
-            "Unity を閉じて本体の「設定 → Unity」で拡張を更新し、プロジェクトを開き直してください",
-        ));
+        let action = if protocol < IMPORT_PROTOCOL {
+            "本体の「設定 → Unity」で手順を確認して拡張を更新してください。ALCOM や VCC で追加した場合は、そちらで更新してください。"
+        } else {
+            "本体を更新してください。"
+        };
+        return Err(bad_request(&format!(
+            "取り込み手順の版が異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
+        )));
     }
     if !crate::mcp_api::token_ok(id) {
         return Err(bad_request("操作の識別子を読めません"));
@@ -1679,7 +1684,12 @@ mod tests {
                 .1
                 .contains("拡張を更新")
         );
-        assert!(check_protocol(IMPORT_PROTOCOL - 1, CODE).is_err());
+        let old = check_protocol(IMPORT_PROTOCOL - 1, CODE).unwrap_err();
+        assert_eq!(old.0, 400);
+        assert!(old.1.contains("ALCOM"));
+        let newer = check_protocol(IMPORT_PROTOCOL + 1, CODE).unwrap_err();
+        assert_eq!(newer.0, 400);
+        assert!(newer.1.contains("本体を更新"));
         assert!(check_protocol(IMPORT_PROTOCOL, "").is_err());
         assert_eq!(ok("/unity/prepare?x=1"), Ok(Route::Prepare));
         assert!(

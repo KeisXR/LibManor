@@ -250,13 +250,21 @@ namespace VRCLibMan.Editor
             Buffer.BlockCopy(nonce, 0, message, label.Length, nonce.Length);
             using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token))) expected = hmac.ComputeHash(message);
             if (proof == null || !SameBytes(proof, expected)) throw new BridgeException(NotVrcLibMan);
-            if (reply.importProtocol != ImportProtocol)
-                throw new BridgeException("取り込み手順の版が異なります。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。");
+            CheckImportProtocol(reply.importProtocol);
             lock (verifyLock)
             {
                 verifiedToken = token;
                 verifiedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             }
+        }
+
+        internal static void CheckImportProtocol(int appProtocol)
+        {
+            if (appProtocol == ImportProtocol) return;
+            var reason = $"取り込み手順の版が異なります（本体 {appProtocol}、拡張 {ImportProtocol}）。";
+            if (appProtocol < ImportProtocol)
+                throw new BridgeException(reason + "Unity を閉じて " + ProductName + " 本体を更新してください。");
+            throw new BridgeException(reason + "Unity を閉じて本体の「設定 → Unity」で拡張の更新手順を確認してください。ALCOM や VCC で追加した場合は、そちらで更新してください。");
         }
 
         internal static string ToHex(byte[] bytes)
