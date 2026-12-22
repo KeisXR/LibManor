@@ -5,11 +5,11 @@ import { useAssetSets } from "../assetSets";
 import { copyWithFeedback } from "../clipboard";
 import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { ProjectAvatars } from "../components/ProjectAvatars";
+import { HistoryRegistryError } from "../components/HistoryRegistryError";
 import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
 import {
   normalizeHistoryPathKey,
   type ImportLedgerEntry,
-  type LocalHistoryStoreSummary,
   type TrackedProjectRecord,
 } from "../localHistory";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
@@ -66,7 +66,6 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
   const [error, setError] = useState<string | null>(null);
   const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => readBridgeHintDismissed(id));
   const [localHistoryEnabled, setLocalHistoryEnabled] = useState(false);
-  const [historyStore, setHistoryStore] = useState<LocalHistoryStoreSummary | null>(null);
   const [historyTracked, setHistoryTracked] = useState<TrackedProjectRecord | null>(null);
   const [historyUnresolvedImports, setHistoryUnresolvedImports] = useState<ImportLedgerEntry[]>([]);
   const autoScanned = useRef<string | null>(null);
@@ -81,7 +80,6 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
       if (request !== historyRequest.current) return;
       if (!st.supported || !st.enabled) {
         setLocalHistoryEnabled(false);
-        setHistoryStore(null);
         setHistoryTracked(null);
         setHistoryUnresolvedImports([]);
         return;
@@ -90,14 +88,9 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
       if (request !== historyRequest.current) return;
       const targetKey = normalizeHistoryPathKey(projectPath);
       const trackedRec = trackedReply.projects.find((p) => normalizeHistoryPathKey(p.projectPath) === targetKey) ?? null;
-      // A tracked project already has its own store. Never inspect unrelated repositories here.
-      const matched = trackedRec?.storePath ? null : (await api.localHistoryStores()).stores.find(
-        (s) => normalizeHistoryPathKey(s.sourcePath) === targetKey,
-      ) ?? null;
-      if (request !== historyRequest.current) return;
+      // For untracked projects the initial preview resolves the old store on demand.
       setLocalHistoryEnabled(true);
       setHistoryTracked(trackedRec);
-      setHistoryStore(matched);
       setHistoryUnresolvedImports(
         trackedReply.unresolvedImports.filter(
           (e) =>
@@ -109,7 +102,6 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
       if (request !== historyRequest.current) return;
       setHistoryError(errorText(err));
       setLocalHistoryEnabled(false);
-      setHistoryStore(null);
       setHistoryTracked(null);
       setHistoryUnresolvedImports([]);
     }
@@ -427,9 +419,6 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
           {localHistoryEnabled && (
             <a href={projectDetailHref(id, "history")} className={view === "history" ? "tab active" : "tab"} aria-current={view === "history" ? "page" : undefined}>
               改変履歴
-              {historyStore && historyStore.livePoints > 0 && (
-                <span className="tab-count">{historyStore.livePoints}</span>
-              )}
               {historyUnresolvedImports.length > 0 && (
                 <span className="warn-text">要確認</span>
               )}
@@ -438,14 +427,17 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
         </nav>
       )}
       {error && <p className="note note-strong">{error}</p>}
-      {historyError && <p className="note note-strong">ローカル履歴を確認できません。{historyError}</p>}
+      {historyError && project && (
+        <HistoryRegistryError message={historyError} reload={() => loadHistoryForProject(project.path)}
+          onRepaired={(message) => notify(message, undefined, { persist: true })} />
+      )}
 
       {project && view === "history" && localHistoryEnabled && (
         <LocalHistoryTimeline
           key={project.path}
           projectName={project.name}
           projectPath={project.path}
-          storePath={historyStore?.storePath ?? historyTracked?.storePath ?? null}
+          storePath={historyTracked?.storePath ?? null}
           trackedRecord={historyTracked}
           unresolvedImports={historyUnresolvedImports}
           unityRunning={project.running === "open"}

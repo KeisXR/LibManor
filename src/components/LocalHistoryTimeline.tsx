@@ -20,6 +20,7 @@ import {
   type LocalHistoryPointView,
   type TrackedProjectRecord,
 } from "../localHistory";
+import type { ProgressBoard } from "../progress";
 import type { JobProgress } from "../types";
 import { projectProductHref } from "../unityProjects";
 import { ProgressTrack, errorText } from "../ui";
@@ -225,6 +226,16 @@ function dependencyStatusLabel(status: string): string {
   }
 }
 
+// Do not carry validated state, restore plans or pending jobs across views.
+const lastLists = new Map<string, LocalHistoryPointView[]>();
+
+export function projectHistoryJobs(board: ProgressBoard | undefined, trackingId?: string) {
+  if (!trackingId || !board) return [];
+  return ["local-history-auto", "local-history-import", "local-history-unity-manual"]
+    .map((prefix) => board.jobs[prefix + ":" + trackingId])
+    .filter((job) => job != null);
+}
+
 export interface LocalHistoryTimelineProps {
   projectName: string;
   projectPath: string | null;
@@ -257,15 +268,17 @@ export function LocalHistoryTimeline({
   const menu = useContextMenu();
 
   const trackingState = trackedRecord?.state ?? "untracked";
-  const effectiveStorePath = trackedRecord?.storePath ?? storePath;
-
   const [initPreview, setInitPreview] = useState<LocalHistoryInitPreview | null>(null);
+  const effectiveStorePath = trackedRecord?.storePath ?? storePath ??
+    (trackingState === "untracked" ? initPreview?.existingStorePath : null) ?? null;
+  const captureJobs = projectHistoryJobs(shell?.progressBoard, trackedRecord?.trackingId);
   const [initPreviewError, setInitPreviewError] = useState<string | null>(null);
   const [customHistoryRoot, setCustomHistoryRoot] = useState<string | null>(
     trackedRecord?.customHistoryRoot ?? null,
   );
 
   const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
+  const [showingPrevious, setShowingPrevious] = useState(false);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
   const [showCapacity, setShowCapacity] = useState(false);
   const [diffId, setDiffId] = useState<string | null>(null);
@@ -378,6 +391,11 @@ export function LocalHistoryTimeline({
         setIncompleteExports([]);
         return;
       }
+      if (!verify && pointsCount.current) {
+        setShowingPrevious(true);
+        setPoints((rows) => rows.map((pt) => ({ ...pt, status: "unverified", available: false })));
+        setIncompleteExports([]);
+      }
       setBusy(true);
       setTask(verify ? "検証の準備中…" : "履歴を読み込み中…");
       setProgress(null);
@@ -397,6 +415,12 @@ export function LocalHistoryTimeline({
         });
         if (pointsReqRef.current !== reqId) return;
         setPoints(reply.points);
+        setShowingPrevious(false);
+        if (trackedRecord?.trackingId) {
+          const key = JSON.stringify([trackedRecord.trackingId, targetStorePath]);
+          if (!lastLists.has(key) && lastLists.size >= 8) lastLists.delete(lastLists.keys().next().value!);
+          lastLists.set(key, reply.points.slice(0, 100).map((pt) => ({ ...pt, status: "unverified", available: false })));
+        }
         setIncompleteExports(reply.incompleteExports);
         if (verify) {
           const missing = reply.points.filter((p) => p.status === "missing").length;
@@ -404,6 +428,9 @@ export function LocalHistoryTimeline({
         }
       } catch (err) {
         if (pointsReqRef.current !== reqId) return;
+        setShowingPrevious(false);
+        setPoints([]);
+        setIncompleteExports([]);
         reportError(errorText(err));
       } finally {
         if (pointsReqRef.current === reqId) {
@@ -415,11 +442,16 @@ export function LocalHistoryTimeline({
         }
       }
     },
-    [reportError],
+    [reportError, trackedRecord?.trackingId],
   );
 
   useEffect(() => {
-    setPoints([]);
+    const previous = effectiveStorePath && trackedRecord?.trackingId
+      ? lastLists.get(JSON.stringify([trackedRecord.trackingId, effectiveStorePath]))
+      : undefined;
+    setShowingPrevious(Boolean(previous?.length));
+    setPoints(previous ?? []);
+    setIncompleteExports([]);
     setBusy(false);
     setChecking(null);
     setRestoreTarget(null);
@@ -429,7 +461,7 @@ export function LocalHistoryTimeline({
     setLocalError(null);
     setLocalNotice(null);
     return () => { loaded.current = null; ++pointsReqRef.current; };
-  }, [effectiveStorePath]);
+  }, [effectiveStorePath, trackedRecord?.trackingId]);
 
   // A capture changes the catalog even when the project and store paths stay the same.
   const capturedAt = trackedRecord?.lastCapturedAt;
@@ -494,6 +526,11 @@ export function LocalHistoryTimeline({
     overrideNewPath: string | null = null,
   ) {
     if (!trackedRecord) return;
+    if (action === "relink" && !await confirmAction(
+      "次のプロジェクトを旧履歴に紐付け、自動記録を再開しますか？\n\n" +
+      (overrideNewPath ?? trackedRecord.projectPath) + "\n\n履歴の保存先　" + trackedRecord.storePath +
+      "\n同じプロジェクトの履歴であることを確認してください。",
+    )) return;
     if (action === "untrack") {
       const ok = await confirmAction(
         `「${projectName}」の自動記録（管理）を解除しますか？\n\nこれまでに保存された履歴データは削除されず、必要なときは別フォルダへ復元できます。`,
@@ -847,7 +884,7 @@ export function LocalHistoryTimeline({
                         : `導入 ID ${entry.importId.slice(0, 8)}`}
                     </strong>
                     <span className="badge attention">
-                      {entry.phase === "started" ? "導入開始後に応答なし" : "導入予定のまま未完了"}
+                      {entry.phase === "unknown" ? "台帳の修復後、導入結果を確認できません" : entry.phase === "started" ? "導入開始後に応答なし" : "導入予定のまま未完了"}
                     </span>
                   </div>
                   <div className="row-actions">
@@ -1011,7 +1048,7 @@ export function LocalHistoryTimeline({
       {/* 再紐付け待ち（同一パス別プロジェクト混入防止・移動検出） */}
       {trackingState === "needs_relink" && trackedRecord && (
         <div className="project-sync-card" role="alert">
-          <h3>フォルダの変更を検出したため自動記録を保留しています</h3>
+          <h3>自動記録を保留しています</h3>
           <p className="meta">
             {trackedRecord.needsRelinkReason ??
               "プロジェクトフォルダが移動されたか、同じ場所に別のプロジェクトが配置された可能性があります。旧履歴への混入を防ぐため自動記録を止めています。"}
@@ -1072,6 +1109,7 @@ export function LocalHistoryTimeline({
           {initPreviewError && (
             <p className="note-strong error-text" role="alert">
               {initPreviewError}
+              {" "}<a href="#/local-history">保存済みの履歴を一覧で確認</a>
             </p>
           )}
 
@@ -1219,6 +1257,10 @@ export function LocalHistoryTimeline({
         </div>
       ))}
 
+      {captureJobs.map((job) => job.state === "running"
+        ? <HistoryProgress key={job.job} label={job.message} current={job.current} total={job.total} />
+        : <p key={job.job} role={job.state === "error" ? "alert" : "status"}>{job.message}</p>)}
+
       {busy && !restoreTarget && (
         <div>
           {checking ? (
@@ -1277,7 +1319,10 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
-      {effectiveStorePath && !busy && points.length === 0 ? (
+      {showingPrevious && (
+        <p className="meta" role="status">前回の一覧を表示中です。最新の一覧を取得してから復元や検証ができます。</p>
+      )}
+      {effectiveStorePath && !busy && !localError && points.length === 0 ? (
         <div className="project-sync-card">
           <p className="meta">まだ保存された時点がありません。</p>
         </div>
@@ -1365,7 +1410,7 @@ export function LocalHistoryTimeline({
                     </button>
                   </div>
                 </div>
-                {prevPoint && effectiveStorePath && expanded && (
+                {prevPoint && effectiveStorePath && expanded && !showingPrevious && (
                   <HistoryChanges key={prevPoint.pointId + pt.pointId} store={effectiveStorePath} older={prevPoint} newer={pt} />
                 )}
                 <p className="meta">

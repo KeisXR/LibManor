@@ -180,6 +180,7 @@ namespace VRCLibMan.Editor
 
         void OnImportQueueStopped(string message)
         {
+            doneNote = null;
             var consumed = ImportQueue.ConsumeStopMessage();
             var shown = string.IsNullOrEmpty(consumed) ? message : consumed;
             if (!string.IsNullOrEmpty(shown)) queueError = shown;
@@ -197,8 +198,9 @@ namespace VRCLibMan.Editor
             }
             // Import 画面を順に開いているあいだ（照合中を含む）、進んだら件数を出し直す。
             var queue = ImportQueue.Active(out var position, out var total, out _, out var verifying)
-                ? position + "/" + total + (verifying ? ":v" : ImportQueue.NeedsManualAdvance ? ":m" : "")
+                ? position + "/" + total + (verifying ? ImportQueue.PreparationMessage : ImportQueue.NeedsManualAdvance ? ":m" : "")
                 : "";
+            queue += HistoryCoordinator.ManualProgress;
             if (queue != queueShown)
             {
                 queueShown = queue;
@@ -864,6 +866,8 @@ namespace VRCLibMan.Editor
                     }
                 }
             }
+            if (HistoryCoordinator.ManualProgress.Length > 0)
+                EditorGUILayout.HelpBox(HistoryCoordinator.ManualProgress, MessageType.Info);
             DrawQueue();
             if (importBoothId != null)
             {
@@ -1170,9 +1174,7 @@ namespace VRCLibMan.Editor
             using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
             {
                 var label = verifying
-                    ? (total > 1
-                        ? "取り込み前の整合性を確認しています（" + position + " / " + total + "）: " + current
-                        : "取り込み前の整合性を確認しています: " + current)
+                    ? ImportQueue.PreparationMessage + (total > 1 ? "（" + position + " / " + total + "）" : "") + " " + current
                     : (manual ? "Unity で取り込みが完了したことを確認してください" : "Import の完了と Unity の更新を待っています")
                         + "（" + position + " / " + total + "） " + current;
                 EditorGUILayout.LabelField(label, EditorStyles.wordWrappedLabel);

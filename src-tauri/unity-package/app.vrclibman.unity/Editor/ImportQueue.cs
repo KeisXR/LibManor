@@ -55,6 +55,7 @@ namespace VRCLibMan.Editor
             public string historyTrackingId;
             public string importId;
             public string beforePointId;
+            public bool capturePending;
         }
 
         enum VerifyOutcome
@@ -96,7 +97,21 @@ namespace VRCLibMan.Editor
         static Task<PlanResult> retirePlan;
         internal static Func<string, string, string, string[], Task<PlanResult>> RetireUnopened =
             (tracking, id, point, names) => HistoryCoordinator.RecordImportPlanAsync(tracking, id, point, names, true);
-        static int beforeImportCompletedIndex = -1;
+        // Keep the rechecked file stable while the last status request is pending.
+        static FileStream checkedPackage;
+
+        internal static string PreparationMessage
+        {
+            get
+            {
+                if (beforeImportRunning) return "導入前の履歴を記録しています";
+                if (beforeImportLedgerTask != null) return "導入前の記録を確認し、取り込み予定を登録しています";
+                if (postCaptureReverifyJob != null) return "導入前の記録が完了しました。ファイルを再照合しています";
+                if (beforeImportCheckTask != null) return "このプロジェクトの履歴の状態を確認しています";
+                if (retirePlan != null) return "再読み込み前の取り込み予定を確認しています";
+                return "取り込み前の整合性を確認しています";
+            }
+        }
 
         static ImportQueue()
         {
@@ -564,9 +579,15 @@ namespace VRCLibMan.Editor
             beforeImportLedgerTask = null;
             beforeImportPendingJob = null;
             beforeImportRunning = false;
-            beforeImportCompletedIndex = -1;
+            ReleasePackage();
             DisposeJob(ref verifyJob);
             DisposeJob(ref postCaptureReverifyJob);
+        }
+
+        static void ReleasePackage()
+        {
+            checkedPackage?.Dispose();
+            checkedPackage = null;
         }
 
         static void DisposeJob(ref VerifyJob slot)
@@ -588,6 +609,14 @@ namespace VRCLibMan.Editor
             if (EditorApplication.isCompiling || EditorApplication.isUpdating || !string.IsNullOrEmpty(desktopResult)) return;
             var state = Load(out _);
             if (state == null || state.opened || state.opening) return;
+            if (beforeImportRunning || beforeImportCheckTask != null) return;
+            if (state.capturePending)
+            {
+                // Reload may even precede history-begin's response. Never silently
+                // restart an interrupted save or assume its result is known.
+                StopQueue("保存中に Unity が再読み込みされました。導入前の記録結果を改変履歴で確認してから、もう一度取り込んでください。");
+                return;
+            }
             // A reload after recording a plan must not reuse its ID for a fresh capture.
             // opening/opened never enter this branch, even if completion was lost.
             if (!string.IsNullOrEmpty(state.beforePointId))
@@ -666,19 +695,14 @@ namespace VRCLibMan.Editor
                         StopQueue("別の Import 画面が開いています。閉じてから、もう一度取り込み直してください。");
                         return;
                     }
-                    if (beforeImportCompletedIndex != job.Index)
+                    if (!HistoryConnected())
                     {
-                        if (!HistoryConnected())
-                        {
-                            StopQueue("連携が切れました。再接続してから、もう一度取り込んでください。");
-                            return;
-                        }
-                        beforeImportPendingJob = job;
-                        beforeImportCheckTask = QueryHistory();
+                        StopQueue("連携が切れました。再接続してから、もう一度取り込んでください。");
                         return;
                     }
-                    OpenVerifiedPackage(job);
-                    break;
+                    beforeImportPendingJob = job;
+                    beforeImportCheckTask = QueryHistory();
+                    return;
                 case VerifyOutcome.Mismatch:
                     StopQueue("「" + job.Name + "」の内容が検査時と一致しないため、安全のため取り込みを停止しました。もう一度取り込み直してください。");
                     break;
@@ -710,6 +734,7 @@ namespace VRCLibMan.Editor
                 if (state == null || state.opened || state.index != job.Index)
                 {
                     beforeImportPendingJob = null;
+                    ReleasePackage();
                     return;
                 }
                 var status = (!task.IsFaulted && !task.IsCanceled)
@@ -724,7 +749,9 @@ namespace VRCLibMan.Editor
                 if (!HistoryConnected() || status == null || status.Kind == HistoryStatusKind.Unknown)
                 {
                     beforeImportPendingJob = null;
-                    StopQueue("ローカル履歴の状態を確認できません。再接続してから、もう一度取り込んでください。" + status?.Message);
+                    StopQueue(status?.ProjectState == "needs_relink"
+                        ? "履歴の再紐付けが必要なため、取り込みを停止しました。" + Bridge.ProductName + " の改変履歴を確認してください。"
+                        : "ローカル履歴の状態を確認できません。再接続してから、もう一度取り込んでください。" + status?.Message);
                     return;
                 }
 
@@ -736,7 +763,6 @@ namespace VRCLibMan.Editor
                         StopQueue("取り込み開始時に有効だったローカル履歴が停止または対象外になったため、安全のため取り込みを停止しました。");
                         return;
                     }
-                    beforeImportCompletedIndex = job.Index;
                     OpenVerifiedPackage(job);
                     return;
                 }
@@ -748,7 +774,25 @@ namespace VRCLibMan.Editor
                     StopQueue("履歴の追跡先が変更されました。もう一度取り込んでください。");
                     return;
                 }
+                if (checkedPackage != null)
+                {
+                    beforeImportPendingJob = null;
+                    try
+                    {
+                        if (state.historyState != "active" || string.IsNullOrEmpty(state.beforePointId) ||
+                            EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                            HistoryCoordinator.HasUnsavedChanges(out _, out _))
+                        {
+                            StopQueue("導入前の記録後に Unity の状態が変わりました。変更内容を確認してから、もう一度取り込んでください。");
+                            return;
+                        }
+                        OpenVerifiedPackage(job);
+                    }
+                    finally { ReleasePackage(); }
+                    return;
+                }
                 state.historyState = "active";
+                state.capturePending = true;
                 state.historyTrackingId = status.TrackingId;
                 if (string.IsNullOrEmpty(state.importId)) state.importId = Guid.NewGuid().ToString("N");
                 Save(state);
@@ -756,12 +800,8 @@ namespace VRCLibMan.Editor
                 beforeImportRunning = true;
                 HistoryCoordinator.TryStartCoordinatedCapture("before_import", (ok, pointId, message) =>
                 {
+                    if (job.Generation != verifyGeneration) return;
                     beforeImportRunning = false;
-                    if (job.Generation != verifyGeneration)
-                    {
-                        beforeImportPendingJob = null;
-                        return;
-                    }
                     if (!ok || string.IsNullOrEmpty(pointId))
                     {
                         beforeImportPendingJob = null;
@@ -775,6 +815,7 @@ namespace VRCLibMan.Editor
                         beforeImportPendingJob = null;
                         return;
                     }
+                    latest.capturePending = false;
                     latest.beforePointId = pointId;
                     Save(latest);
                     // R13: 導入予定 ID と導入前時点を永続台帳へ記録してから最終再検証へ進む。
@@ -807,6 +848,15 @@ namespace VRCLibMan.Editor
                 {
                     return;
                 }
+                try
+                {
+                    checkedPackage = new FileStream(job.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }
+                catch (Exception)
+                {
+                    StopQueue("導入前の記録後にパッケージを開けなくなりました。もう一度取り込んでください。");
+                    return;
+                }
                 var cts = new CancellationTokenSource();
                 var token = cts.Token;
                 postCaptureReverifyJob = new VerifyJob
@@ -832,8 +882,10 @@ namespace VRCLibMan.Editor
                 if (rejob.Generation != verifyGeneration) return;
                 if (StopBeforeOpen(EditorApplication.isCompiling || EditorApplication.isUpdating,
                     ImportWindowOpen, rejob.Task.IsCanceled || rejob.Task.IsFaulted || rejob.Task.Result != VerifyOutcome.Ok, rejob.Name)) return;
-                beforeImportCompletedIndex = rejob.Index;
-                OpenVerifiedPackage(rejob);
+                // A valid token alone says nothing about a disconnected app, a
+                // missing registry, or a project moved while we were saving.
+                beforeImportPendingJob = rejob;
+                beforeImportCheckTask = QueryHistory();
             }
         }
 

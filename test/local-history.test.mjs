@@ -337,6 +337,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
         return;
       }
       if (cmd === "local_history_restore_targets") {
+        if (args.storePath === "D:/Another") return [];
         if (args.storePath === oldStore) return rescueCalls.length >= 3
           ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered, editorVersion: "2022.3.22f1" }] : [];
         const other = { exportId: "other", destination: "D:\\Restore\\Other", editorVersion: null, blockedReason: "別の対象のエラー" };
@@ -468,7 +469,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("自動記録を開始しました"));
 
     // 2. Active project with R13 unresolved import shows rescue alert & separates file restorability from VPM deps.
-    await act(async () =>
+    const renderTracked = (otherStore = false) => act(async () =>
       root.render(
         createElement(
           ContextMenuProvider,
@@ -493,6 +494,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
               lastError: null,
             },
             unresolvedImports: [
+              ...(otherStore ? [{ importId: "another", storePath: "D:/Another", packageNames: [], beforePointId: "test" }] : []),
               {
                 importId: "imp_r13_1",
                 projectPath: "D:\\Projects\\AvatarA",
@@ -509,6 +511,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
         ),
       ),
     );
+    await renderTracked();
     for (let i = 0; i < 40 && !document.body.textContent.includes("導入前の時点を別フォルダへ救出…"); i++) {
       await act(delay);
     }
@@ -531,6 +534,12 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
     await act(async () => button("復元先を再検査").click());
     assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
+    for (const extra of [true, false]) {
+      await renderTracked(extra);
+      assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
+      assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
+      assert.ok(!button("不足パッケージを確認して取得"));
+    }
     listed = true;
     assert.ok(!button("不足パッケージを確認して取得"));
     validVersion = true;
@@ -613,7 +622,7 @@ test("history renders a verified point before the last reply, updates same-store
     const render = (lastCapturedAt) => act(async () => root.render(createElement(ContextMenuProvider, null,
       createElement(LocalHistoryTimeline, {
         projectName: "Sample", projectPath: "D:/Sample", storePath: "D:/Store",
-        trackedRecord: { state: "active", lastCapturedAt, storePath: "D:/Store" },
+        trackedRecord: { trackingId: "sample", state: "active", lastCapturedAt, storePath: "D:/Store" },
       }))));
     await render("2026-12-22T01:00:00Z");
     assert.match(document.body.textContent, /マテリアルを変更　Coat（_Color）/);
@@ -681,6 +690,26 @@ test("history renders a verified point before the last reply, updates same-store
     await render("2026-12-22T01:01:00Z");
     assert.match(document.body.textContent, /id2→id3/);
     assert.equal(reads, 2);
+    await act(async () => root.render(null));
+    let resolve;
+    api.localHistoryPoints = () => new Promise((done) => { resolve = done; });
+    await render("2026-12-22T01:01:00Z");
+    assert.match(document.body.textContent, /前回の一覧を表示中/);
+    assert.match(document.body.textContent, /id3/);
+    assert.doesNotMatch(document.body.textContent, /復元可/);
+    assert.ok(button("別フォルダへ復元…").disabled);
+    await act(async () => resolve({ points: [point(4)], incompleteExports: [] }));
+    assert.doesNotMatch(document.body.textContent, /前回の一覧を表示中|id3/);
+    assert.match(document.body.textContent, /id4/);
+    const { projectHistoryJobs } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");
+    const jobs = {
+      "local-history-auto:sample": { state: "running" },
+      "local-history-import:sample": { state: "done" },
+      "local-history-unity-manual:sample": { state: "error" },
+      "local-history-auto:other": { state: "running" },
+    };
+    assert.deepEqual(projectHistoryJobs({ jobs }, "sample").map((p) => p.state), ["running", "done", "error"]);
+    assert.deepEqual(projectHistoryJobs({ jobs }, null), []);
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();
@@ -715,6 +744,105 @@ test("history shows finished stores and projects while slower store checks are p
     await act(async () => finish());
     assert.match(document.body.textContent, /読み取り失敗/);
     assert.equal(document.querySelector('[role="progressbar"]'), null);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("a broken registry drops stale tracking actions, offers rescue and confirms repair before reloading", async () => {
+  const window = setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const { createElement, act } = await import("react");
+  let root;
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { LocalHistoryPage } = await server.ssrLoadModule("/src/pages/LocalHistoryPage.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    let failure = "";
+    let state = "active";
+    let repairs = 0;
+    api.localHistoryStatus = async () => ({ enabled: true, supported: true });
+    api.unityProjects = async () => ({ projects: [{ id: "p", path: "D:/Project", name: "Sample", kind: "avatar" }] });
+    api.localHistoryStores = async () => ({ stores: [], unreadableStores: [] });
+    api.localHistoryTrackedProjects = async () => {
+      if (failure) throw new Error(failure);
+      return { projects: [{ projectPath: "D:/Project", trackingId: "p", state }], unresolvedImports: [] };
+    };
+    api.localHistoryRepairRegistry = async () => {
+      repairs++;
+      failure = "";
+      state = "needs_relink";
+      return "候補を復元しました";
+    };
+    root = createRoot(document.getElementById("root"));
+    await act(async () => root.render(createElement(LocalHistoryPage)));
+    const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
+    assert.ok(button("一時停止"));
+    failure = "アクセス権を確認してください";
+    await act(async () => button("一覧を更新").click());
+    assert.ok(!button("一時停止"));
+    assert.ok(!button("履歴の管理情報を修復…"));
+    assert.match(document.body.textContent, /独立救出/);
+    assert.doesNotMatch(document.body.textContent, /確認中/);
+    failure = "[履歴修復] 追跡設定が見つかりません";
+    await act(async () => button("再確認").click());
+    window.confirm = async () => false;
+    await act(async () => button("履歴の管理情報を修復…").click());
+    assert.equal(repairs, 0);
+    window.confirm = async () => true;
+    await act(async () => button("履歴の管理情報を修復…").click());
+    assert.equal(repairs, 1);
+    assert.match(document.body.textContent, /候補を復元しました/);
+    assert.ok(button("再紐付け・救出…"));
+    assert.ok(!button("一時停止"));
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("independent rescue streams stores and verified points, preserves the selected store on refresh", async () => {
+  setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const { createElement, act } = await import("react");
+  let root;
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { LocalHistoryRecovery } = await server.ssrLoadModule("/src/components/LocalHistoryRecovery.tsx");
+    const { ContextMenuProvider } = await server.ssrLoadModule("/src/components/ContextMenu.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const stores = ["A", "B"].map((name) => ({ storeId: name, displayName: name, storePath: name, livePoints: 2 }));
+    let finishScan, finishCheck;
+    api.localHistoryRecoveryStatus = async () => ({ supported: true });
+    api.localHistoryRecoveryStores = async (send) => {
+      send([1, 2, stores[0]]);
+      return new Promise((resolve) => { finishScan = () => resolve({ stores, unreadableStores: [] }); });
+    };
+    api.localHistoryRecoveryPoints = async (path, verify, send) => {
+      const point = (n, status = "unverified") => ({ pointId: path + n, generation: n, status });
+      if (!verify) return { points: [point(2), point(1)], incompleteExports: [] };
+      send([1, 2, point(2, "verified")]);
+      return new Promise((resolve) => {
+        finishCheck = () => resolve({ points: [point(2, "verified"), point(1, "missing")], incompleteExports: [] });
+      });
+    };
+    root = createRoot(document.getElementById("root"));
+    await act(async () => root.render(createElement(ContextMenuProvider, null, createElement(LocalHistoryRecovery))));
+    const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent.startsWith(name));
+    assert.match(document.body.textContent, /保存先を確認中　1 \/ 2 件/);
+    assert.match(document.body.textContent, /A2/);
+    await act(async () => finishScan());
+    await act(async () => button("B（").click());
+    await act(async () => button("全時点を検証").click());
+    assert.match(document.body.textContent, /検証済み　1 \/ 2 時点/);
+    assert.match(document.body.textContent, /確認済み（復元可）/);
+    await act(async () => finishCheck());
+    assert.match(document.body.textContent, /原本不足・破損/);
+    await act(async () => button("一覧を更新").click());
+    await act(async () => finishScan());
+    assert.match(document.body.textContent, /B2/);
+    assert.doesNotMatch(document.body.textContent, /A2|原本不足・破損/);
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();

@@ -883,6 +883,7 @@ export const api = {
   localHistoryStatus: () => call<LocalHistoryStatus>("local_history_status"),
   setLocalHistoryEnabled: (enabled: boolean) =>
     call<LocalHistoryStatus>("local_history_set_enabled", { enabled }),
+  localHistoryRepairRegistry: () => call<string>("local_history_repair_registry"),
   localHistoryTrackedProjects: () =>
     call<LocalHistoryTrackedReply>("local_history_tracked_projects"),
   localHistoryPreviewInit: (projectPath: string, customRoot: string | null = null) =>
@@ -987,9 +988,19 @@ export const api = {
   localHistoryRecoveryConfirmInput: (storePath: string, source: string | null, rescueOnly: string | null = null) =>
     call<void>("local_history_recovery_confirm_input", { storePath, source, rescueOnly }),
   localHistoryRecoveryStatus: () => call<LocalHistoryRecoveryStatus>("local_history_recovery_status"),
-  localHistoryRecoveryStores: () => call<LocalHistoryStoresReply>("local_history_recovery_stores"),
-  localHistoryRecoveryPoints: (storePath: string, verify = false) =>
-    call<LocalHistoryPointsReply>("local_history_recovery_points", { storePath, verify }),
+  localHistoryRecoveryAddRoot: (storePath: string) =>
+    call<string>("local_history_recovery_add_root", { storePath }),
+  localHistoryRecoveryStores: (onStore?: (update: [number, number, LocalHistoryStoreSummary | null]) => void) =>
+    call<LocalHistoryStoresReply>("local_history_recovery_stores", {
+      updates: isTauri() ? new Channel(onStore) : undefined,
+    }),
+  localHistoryRecoveryPoints: (
+    storePath: string,
+    verify = false,
+    onPoint?: (update: [number, number, LocalHistoryPointView]) => void,
+  ) => call<LocalHistoryPointsReply>("local_history_recovery_points", {
+    storePath, verify, updates: isTauri() ? new Channel(onPoint) : undefined,
+  }),
   localHistoryRecoveryDescribe: (storePath: string, pointId: string) =>
     call<LocalHistoryPointView>("local_history_recovery_describe", { storePath, pointId }),
   localHistoryRecoveryPlanExport: (storePath: string, pointId: string, destination: string) =>

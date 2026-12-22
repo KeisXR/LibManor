@@ -42,6 +42,9 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
   const [status, setStatus] = useState<LocalHistoryRecoveryStatus | null>(null);
   const [stores, setStores] = useState<LocalHistoryStoreSummary[]>([]);
   const [unreadableStores, setUnreadableStores] = useState<LocalHistoryUnreadableStore[]>([]);
+  const scanRef = useRef(0);
+  const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
+  const [checking, setChecking] = useState<{ done: number; total: number } | null>(null);
   const [selectedStorePath, setSelectedStorePath] = useState("");
   const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
@@ -73,55 +76,111 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
     };
   }, []);
 
-  const loadStores = useCallback(async () => {
+  const loadStores = useCallback(async (preferred = "") => {
+    const id = ++scanRef.current;
     setError(null);
+    setScan({ done: 0, total: 0 });
+    setStores([]);
+    setUnreadableStores([]);
+    setPlanned(null);
+    setSelectedStorePath("");
     try {
       const st = await api.localHistoryRecoveryStatus();
+      if (id !== scanRef.current) return;
       setStatus(st);
       if (!st.supported) return;
-      const reply = await api.localHistoryRecoveryStores();
+      const reply = await api.localHistoryRecoveryStores(([done, total, store]) => {
+        if (id !== scanRef.current) return;
+        setScan({ done, total });
+        if (store) {
+          setStores((rows) => [...rows, store]);
+          if (!preferred || preferred === store.storePath) {
+            setSelectedStorePath((prev) => prev || store.storePath);
+          }
+        }
+      });
+      if (id !== scanRef.current) return;
       setStores(reply.stores);
       setUnreadableStores(reply.unreadableStores);
       setSelectedStorePath((prev) => {
-        if (prev && reply.stores.some((s) => s.storePath === prev)) return prev;
+        const desired = prev || preferred;
+        if (desired && reply.stores.some((s) => s.storePath === desired)) return desired;
         return reply.stores[0]?.storePath ?? "";
       });
     } catch (err) {
-      setError(errorText(err));
+      if (id === scanRef.current) setError(errorText(err));
+    } finally {
+      if (id === scanRef.current) {
+        ++scanRef.current;
+        setScan(null);
+      }
     }
   }, []);
+
+  async function locateStore() {
+    if (busy || scan || !isTauri()) return;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const folder = await open({ directory: true, multiple: false, title: "store.json がある履歴フォルダを選択" });
+      if (!folder || typeof folder !== "string") return;
+      if (!await confirmAction("この履歴と同じ保存先の履歴を、アプリを閉じるまで一覧に追加します。自動記録は開始しません。\n\n" + folder)) return;
+      await loadStores(await api.localHistoryRecoveryAddRoot(folder));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   const loadPoints = useCallback(async (storePath: string, verify: boolean) => {
     const reqId = ++pointsReqRef.current;
     setPlanned(null);
+    setChecking(null);
     if (!storePath) {
       setPoints([]);
       setIncompleteExports([]);
+      setBusy(false);
       return;
     }
     setBusy(true);
     setError(null);
+    setProgress(null);
+    if (verify) {
+      setChecking({ done: 0, total: 0 });
+      setPoints((rows) => rows.map((p) => ({ ...p, status: "unverified", available: false })));
+    }
     try {
-      const reply = await api.localHistoryRecoveryPoints(storePath, verify);
+      const reply = await api.localHistoryRecoveryPoints(storePath, verify, ([done, total, point]) => {
+        if (pointsReqRef.current !== reqId) return;
+        setChecking({ done, total });
+        setPoints((rows) => rows.some((p) => p.pointId === point.pointId)
+          ? rows.map((p) => p.pointId === point.pointId ? point : p)
+          : [...rows, point].sort((a, b) => b.generation - a.generation));
+      });
       if (pointsReqRef.current !== reqId) return;
       setPoints(reply.points);
       setIncompleteExports(reply.incompleteExports);
     } catch (err) {
       if (pointsReqRef.current !== reqId) return;
+      setPoints([]);
+      setIncompleteExports([]);
       setError(errorText(err));
     } finally {
-      if (pointsReqRef.current === reqId) setBusy(false);
+      if (pointsReqRef.current === reqId) {
+        ++pointsReqRef.current;
+        setBusy(false);
+        setChecking(null);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadStores();
+    return () => { ++scanRef.current; ++pointsReqRef.current; };
   }, [loadStores]);
 
   useEffect(() => {
-    if (selectedStorePath) {
-      void loadPoints(selectedStorePath, false);
-    }
+    setPoints([]);
+    setIncompleteExports([]);
+    void loadPoints(selectedStorePath, false);
   }, [selectedStorePath, loadPoints]);
 
   async function confirmInput() {
@@ -324,7 +383,10 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
             {status?.historyRoot ? ` 保存先: ${status.historyRoot}` : ""}
           </p>
         </div>
-        <button className="button secondary" type="button" disabled={busy} onClick={() => { repairs.refresh(); void loadStores(); }}>
+        <button className="button secondary" type="button" disabled={busy || !!scan} onClick={() => void locateStore()}>
+          履歴フォルダを指定…
+        </button>
+        <button className="button secondary" type="button" disabled={busy || !!scan} onClick={() => { repairs.refresh(); void loadStores(selectedStorePath); }}>
           一覧を更新
         </button>
       </div>
@@ -387,14 +449,21 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
       <div className="settings-sections">
         <section className="settings-section">
           <h2>保存済み履歴ストア</h2>
-          {stores.length === 0 ? (
+          {scan && (
+            <div className="project-sync-card">
+              <p className="meta" role="status">保存先を確認中{scan.total ? "　" + scan.done + " / " + scan.total + " 件" : "…"}</p>
+              <ProgressTrack current={scan.done} total={scan.total} label="救出できる履歴の確認" />
+            </div>
+          )}
+          {stores.length === 0 && scan ? null : stores.length === 0 ? (
             <p className="meta">読み込める履歴ストアがありません。</p>
           ) : (
             <div className="project-sync-card">
               <div className="row-actions">
                 {stores.map((s) => (
                   <button
-                    key={s.storeId}
+                    key={s.storePath}
+                    disabled={busy}
                     type="button"
                     className={s.storePath === selectedStorePath ? "button primary" : "button secondary"}
                     onClick={() => {
@@ -505,12 +574,18 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
           <section className="settings-section">
             <div className="page-head">
               <h2>保存時点の一覧</h2>
+              {checking && (
+                <div className="project-sync-card">
+                  <p className="meta" role="status">検証済み　{checking.done} / {checking.total} 時点</p>
+                  <ProgressTrack current={checking.done} total={checking.total} label="救出できる時点の検証" />
+                </div>
+              )}
               <button className="button secondary" type="button" disabled={busy} onClick={() => void loadPoints(selectedStorePath, true)}>
                 全時点を検証
               </button>
             </div>
             {points.length === 0 ? (
-              <p className="meta">保存済みの時点がありません。</p>
+              <p className="meta">{busy ? "時点を読み込み中…" : error ? "一覧を確認できません。" : "保存済みの時点がありません。"}</p>
             ) : (
               <ul className="project-sync-list">
                 {points.map((pt) => (

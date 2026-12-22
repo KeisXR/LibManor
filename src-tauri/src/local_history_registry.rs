@@ -14,6 +14,126 @@ use serde::{Deserialize, Serialize};
 pub(crate) const PROJECTS_REGISTRY_FILE: &str = "history_projects.json";
 pub(crate) const IMPORT_LEDGER_FILE: &str = "import_ledger.json";
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreBinding {
+    pub store_id: String,
+    pub directory_id: String,
+}
+
+const REPAIR: &str = "[履歴修復]";
+
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("履歴設定のアクセス権を確認してください。{e}")),
+        Ok(m) if !m.is_file() => return Err("履歴設定が通常ファイルではありません。".into()),
+        Ok(_) => {}
+    }
+    fs::read(path)
+        .map(Some)
+        .map_err(|e| format!("履歴設定を読み取れません。アクセス権を確認してください。{e}"))
+}
+
+// The caller holds registry_lock. Write through a fresh file, never truncate the old one.
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("{}.tmp", generate_hex_id(12)?));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create_new(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(tmp);
+        return Err(format!("履歴設定を確定できません。{e}"));
+    }
+    Ok(())
+}
+
+fn load_record<T: serde::de::DeserializeOwned + Default>(
+    dir: &Path,
+    name: &str,
+    label: &str,
+    validate: fn(&T) -> Result<(), String>,
+) -> Result<T, String> {
+    let backup = dir.join(format!("{name}.bak"));
+    let Some(bytes) = read_regular(&dir.join(name))? else {
+        if (name == PROJECTS_REGISTRY_FILE
+            && dir.join("history_roots.json").try_exists().unwrap_or(true))
+            || [
+                backup,
+                dir.join(format!("{name}.prev")),
+                dir.join(format!("{name}.initialized")),
+            ]
+            .iter()
+            .any(|p| p.try_exists().unwrap_or(true))
+        {
+            return Err(format!(
+                "{REPAIR} {label}が見つかりません。導入と記録を保留しました。"
+            ));
+        }
+        return Ok(T::default());
+    };
+    let value: T = serde_json::from_slice(&bytes).map_err(|_| {
+        format!("{REPAIR} {label}を読み取れません。破損した設定を保全して修復できます。")
+    })?;
+    validate(&value)?;
+    // Cover upgrades before the first subsequent write, including read-only status checks.
+    if !backup.try_exists().map_err(|e| e.to_string())? {
+        atomic_write(&backup, &bytes)?;
+    }
+    Ok(value)
+}
+
+fn save_record(dir: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let backup = dir.join(format!("{name}.bak"));
+    if let Some(prev) = read_regular(&backup)? {
+        if prev != bytes {
+            atomic_write(&dir.join(format!("{name}.prev")), &prev)?;
+        }
+    }
+    let marker = dir.join(format!("{name}.initialized"));
+    if !marker.try_exists().map_err(|e| e.to_string())? {
+        atomic_write(&marker, b"1")?;
+    }
+    // A backup is a candidate, never authorization to begin tracking or retry an import.
+    atomic_write(&backup, &bytes)?;
+    atomic_write(&dir.join(name), &bytes)
+}
+
+fn repair_candidate<T: serde::de::DeserializeOwned + Default>(
+    dir: &Path,
+    name: &str,
+    validate: fn(&T) -> Result<(), String>,
+) -> Result<T, String> {
+    if let Some(bytes) = read_regular(&dir.join(name))? {
+        let archive = dir.join(format!("{name}.{}.damaged", generate_hex_id(12)?));
+        atomic_write(&archive, &bytes)?;
+    }
+    for suffix in ["bak", "prev"] {
+        if let Some(bytes) = read_regular(&dir.join(format!("{name}.{suffix}")))? {
+            if let Ok(candidate) = serde_json::from_slice::<T>(&bytes) {
+                if validate(&candidate).is_ok() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Ok(T::default())
+}
+
+pub(crate) fn requires_repair<T>(result: Result<T, String>) -> Result<bool, String> {
+    match result {
+        Ok(_) => Ok(false),
+        Err(e) if e.starts_with(REPAIR) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectTrackingState {
@@ -68,6 +188,8 @@ pub struct TrackedProjectRecord {
     pub display_name: String,
     pub fingerprint: ProjectFingerprint,
     pub store_path: Option<String>,
+    #[serde(default)]
+    pub store_binding: Option<StoreBinding>,
     pub custom_history_root: Option<String>,
     pub state: ProjectTrackingState,
     pub pending_op_id: Option<String>,
@@ -89,48 +211,52 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
-    pub fn load(data_dir: &Path) -> Result<Self, String> {
-        let path = data_dir.join(PROJECTS_REGISTRY_FILE);
-        let error = |reason: String| {
-            format!(
-                "履歴の追跡設定（{}）を確認できません。上書きを停止しました。ファイルのアクセス権を確認するか、正常な控えから復旧してください。{reason}",
-                PROJECTS_REGISTRY_FILE
-            )
-        };
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    && fs::symlink_metadata(&path)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Ok(Self {
-                    version: 1,
-                    projects: Vec::new(),
-                });
-            }
-            Err(e) => return Err(error(e.to_string())),
-        };
-        let value: Self = serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
-        if value.version != 1 {
-            return Err(error("未対応の形式です。".to_owned()));
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("未対応の履歴設定のため上書きを停止しました。".into());
         }
-        Ok(value)
-    }
 
+        let mut paths = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        let mut stores = std::collections::HashSet::new();
+        let mut bindings = std::collections::HashSet::new();
+        for p in &self.projects {
+            if p.tracking_id.is_empty()
+                || p.project_path.is_empty()
+                || !paths.insert(path_norm_key(&p.project_path))
+                || !ids.insert(&p.tracking_id)
+                || p.store_path
+                    .as_ref()
+                    .is_some_and(|s| !stores.insert(path_norm_key(s)))
+                || p.store_binding
+                    .as_ref()
+                    .is_some_and(|b| !bindings.insert(&b.store_id))
+            {
+                return Err(format!(
+                    "{REPAIR} 追跡先の重複または不正な登録を検出しました。"
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
+        load_record(
+            data_dir,
+            PROJECTS_REGISTRY_FILE,
+            "履歴の追跡設定",
+            Self::validate,
+        )
+    }
+    pub fn repair_candidate(data_dir: &Path) -> Result<Self, String> {
+        repair_candidate(data_dir, PROJECTS_REGISTRY_FILE, Self::validate)
+    }
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
         fs::create_dir_all(data_dir)
             .map_err(|e| format!("履歴設定フォルダを作成できません: {e}"))?;
-        let path = data_dir.join(PROJECTS_REGISTRY_FILE);
-        let tmp = data_dir.join(format!("{PROJECTS_REGISTRY_FILE}.tmp"));
         let mut out = self.clone();
         out.version = 1;
-        let bytes = serde_json::to_vec_pretty(&out)
-            .map_err(|e| format!("履歴プロジェクト設定の生成に失敗しました: {e}"))?;
-        fs::write(&tmp, bytes).map_err(|e| format!("履歴プロジェクト設定を書き込めません: {e}"))?;
-        fs::rename(&tmp, &path)
-            .map_err(|e| format!("履歴プロジェクト設定を確定できません: {e}"))?;
-        Ok(())
+        out.validate()?;
+        save_record(data_dir, PROJECTS_REGISTRY_FILE, &out)
     }
 
     pub fn find_by_path(&self, normalized_key: &str) -> Option<&TrackedProjectRecord> {
@@ -182,40 +308,22 @@ pub struct ImportLedger {
 }
 
 impl ImportLedger {
-    pub fn load(data_dir: &Path) -> Result<Self, String> {
-        let path = data_dir.join(IMPORT_LEDGER_FILE);
-        let error = |reason: String| {
-            format!(
-                "導入履歴の台帳（{}）を確認できません。上書きを停止しました。ファイルのアクセス権を確認するか、正常な控えから復旧してください。{reason}",
-                IMPORT_LEDGER_FILE
-            )
-        };
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    && fs::symlink_metadata(&path)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Ok(Self {
-                    version: 1,
-                    entries: Vec::new(),
-                });
-            }
-            Err(e) => return Err(error(e.to_string())),
-        };
-        let value: Self = serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
-        if value.version != 1 {
-            return Err(error("未対応の形式です。".to_owned()));
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("未対応の履歴設定のため上書きを停止しました。".into());
         }
-        Ok(value)
-    }
 
+        Ok(())
+    }
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
+        load_record(data_dir, IMPORT_LEDGER_FILE, "導入台帳", Self::validate)
+    }
+    pub fn repair_candidate(data_dir: &Path) -> Result<Self, String> {
+        repair_candidate(data_dir, IMPORT_LEDGER_FILE, Self::validate)
+    }
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
         fs::create_dir_all(data_dir)
             .map_err(|e| format!("導入台帳フォルダを作成できません: {e}"))?;
-        let path = data_dir.join(IMPORT_LEDGER_FILE);
-        let tmp = data_dir.join(format!("{IMPORT_LEDGER_FILE}.tmp"));
         let mut out = self.clone();
         out.version = 1;
         // A long batch must never evict a pending rescue.
@@ -228,17 +336,16 @@ impl ImportLedger {
                 true
             }
         });
-        let bytes = serde_json::to_vec_pretty(&out)
-            .map_err(|e| format!("導入台帳の生成に失敗しました: {e}"))?;
-        fs::write(&tmp, bytes).map_err(|e| format!("導入台帳を書き込めません: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("導入台帳を確定できません: {e}"))?;
-        Ok(())
+        out.validate()?;
+        save_record(data_dir, IMPORT_LEDGER_FILE, &out)
     }
 
     pub fn unresolved(&self) -> Vec<ImportLedgerEntry> {
         self.entries
             .iter()
-            .filter(|e| !e.acknowledged && matches!(e.phase.as_str(), "planned" | "started"))
+            .filter(|e| {
+                !e.acknowledged && matches!(e.phase.as_str(), "planned" | "started" | "unknown")
+            })
             .cloned()
             .collect()
     }
@@ -298,7 +405,7 @@ fn read_unity_product_guid(project_root: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn read_dir_file_id(dir: &Path) -> Option<String> {
+pub(crate) fn read_dir_file_id(dir: &Path) -> Option<String> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -322,7 +429,7 @@ fn read_dir_file_id(dir: &Path) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn read_dir_file_id(_dir: &Path) -> Option<String> {
+pub(crate) fn read_dir_file_id(_dir: &Path) -> Option<String> {
     None
 }
 

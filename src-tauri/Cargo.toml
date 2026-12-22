@@ -90,7 +90,7 @@ windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "F
 # Optional Windows-only experimental local history engine (enabled via `--features experimental-local-history`).
 # Pinned to the matching engine revision. The experimental build needs read access to that repository.
 vrc-get-vpm = { version = "=0.0.17", default-features = false, optional = true }
-libmanor-history = { git = "https://github.com/KeisXR/libmanor-history", rev = "5642714d0dccf5779ed4f6e0c672f62c33c42c45", optional = true }
+libmanor-history = { git = "https://github.com/KeisXR/libmanor-history", rev = "8e3baccdcdc569a2a695c178587eec1640bde3c1", optional = true }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, listenLocalHistoryChanged } from "../api";
 import { useOptionalShell } from "../App";
+import { HistoryRegistryError } from "../components/HistoryRegistryError";
 import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
@@ -64,6 +65,7 @@ export function LocalHistoryPage() {
 
   const loadId = useRef(0);
   const [scan, setScan] = useState<{ done: number; total: number } | null>({ done: 0, total: 0 });
+  const [registryError, setRegistryError] = useState("");
   const [registryReady, setRegistryReady] = useState(false);
   const loadAll = useCallback(async () => {
     const id = ++loadId.current;
@@ -89,7 +91,14 @@ export function LocalHistoryPage() {
         if (!current()) return;
         setTracked(reply.projects);
         setUnresolvedImports(reply.unresolvedImports);
+        setRegistryError("");
         setRegistryReady(true);
+      }).catch((err) => {
+        if (!current()) return;
+        setTracked([]);
+        setUnresolvedImports([]);
+        setRegistryReady(false);
+        setRegistryError(errorText(err));
       }),
       api.unityProjects().then((list) => { if (current()) setProjects(list.projects); }),
     ];
@@ -133,9 +142,7 @@ export function LocalHistoryPage() {
       const key = normalizeHistoryPathKey(proj.path);
       const t = trackedByPath.get(key) ?? null;
       const matched =
-        (t?.storePath ? storeByStorePath.get(normalizeHistoryPathKey(t.storePath)) : null) ??
-        storeBySourcePath.get(key) ??
-        null;
+        (t?.storePath ? storeByStorePath.get(normalizeHistoryPathKey(t.storePath)) : storeBySourcePath.get(key)) ?? null;
       if (proj.hidden && !matched && !t) continue;
       if (matched) matchedStorePaths.add(matched.storePath);
       if (t) matchedTrackedIds.add(t.trackingId);
@@ -188,7 +195,7 @@ export function LocalHistoryPage() {
     for (const s of stores) {
       if (matchedStorePaths.has(s.storePath)) continue;
       standalone.push({
-        key: `store:${s.storeId}`,
+        key: `store:${s.storePath}`,
         name: s.displayName,
         projectPath: s.sourcePath,
         project: null,
@@ -209,7 +216,7 @@ export function LocalHistoryPage() {
     if (!selectedKey) return null;
     return allRows.find((r) => r.key === selectedKey ||
       (r.tracked && selectedKey === "tracked:" + r.tracked.trackingId) ||
-      (r.store && selectedKey === "store:" + r.store.storeId)) ?? null;
+      (r.store && selectedKey === "store:" + r.store.storePath)) ?? null;
   }, [allRows, selectedKey]);
 
   async function quickStateToggle(row: ProjectHistoryRow, action: "pause" | "resume") {
@@ -243,14 +250,13 @@ export function LocalHistoryPage() {
   }
 
   // ---- 一覧外フォルダの初回設定・タイムライン ----
-  if (customFolderPath) {
+  if (customFolderPath && registryReady) {
     const norm = normalizeHistoryPathKey(customFolderPath);
     const matchedTracked = tracked.find((t) => normalizeHistoryPathKey(t.projectPath) === norm) ?? null;
     const matchedStore =
       (matchedTracked?.storePath
         ? stores.find((s) => normalizeHistoryPathKey(s.storePath) === normalizeHistoryPathKey(matchedTracked.storePath))
-        : null) ??
-      stores.find((s) => normalizeHistoryPathKey(s.sourcePath) === norm) ??
+        : stores.find((s) => normalizeHistoryPathKey(s.sourcePath) === norm)) ??
       null;
     const folderName = customFolderPath.split(/[\\/]/).filter(Boolean).pop() ?? "Unity プロジェクト";
     const rowAlerts = unresolvedImports.filter(
@@ -276,6 +282,7 @@ export function LocalHistoryPage() {
           </div>
         </div>
         <LocalHistoryTimeline
+          key={customFolderPath}
           projectName={folderName}
           projectPath={customFolderPath}
           storePath={matchedStore?.storePath ?? null}
@@ -288,7 +295,7 @@ export function LocalHistoryPage() {
   }
 
   // ---- 選択中プロジェクトの詳細（タイムライン） ----
-  if (selectedRow) {
+  if (selectedRow && registryReady) {
     const norm = normalizeHistoryPathKey(selectedRow.projectPath);
     const rowAlerts = unresolvedImports.filter(
       (e) =>
@@ -386,6 +393,9 @@ export function LocalHistoryPage() {
         </div>
       )}
 
+      {registryError && (
+        <HistoryRegistryError message={registryError} reload={loadAll} onRepaired={(msg) => reportNotice(msg, true)} />
+      )}
       {localError && (
         <p className="note-strong error-text" role="alert">
           {localError}
@@ -412,7 +422,7 @@ export function LocalHistoryPage() {
                 <button
                   className="button primary"
                   type="button"
-                  disabled={busyKey !== null}
+                  disabled={busyKey !== null || !registryReady}
                   onClick={() => void pickFolderToSetup()}
                 >
                   プロジェクトフォルダを選ぶ…
@@ -438,7 +448,7 @@ export function LocalHistoryPage() {
                               : "badge"
                           }
                         >
-                          {registryReady ? trackingStateLabel(state) : "確認中"}
+                          {registryReady ? trackingStateLabel(state) : registryError ? "確認できません" : "確認中"}
                         </span>
                         {row.project && (
                           <span className="badge">{PROJECT_KIND_LABEL[row.project.kind]}</span>
@@ -473,7 +483,7 @@ export function LocalHistoryPage() {
                           disabled={busyKey !== null || !registryReady}
                           onClick={() => setSelectedKey(row.key)}
                         >
-                          {!registryReady ? "確認中…" : state === "untracked"
+                          {!registryReady ? (registryError ? "履歴を開けません" : "確認中…") : state === "untracked"
                             ? "履歴を開始…"
                             : state === "needs_relink"
                               ? "再紐付け・救出…"
@@ -579,7 +589,7 @@ export function LocalHistoryPage() {
                 <button
                   className="button secondary"
                   type="button"
-                  disabled={busyKey !== null || !manualPath.trim()}
+                  disabled={busyKey !== null || !registryReady || !manualPath.trim()}
                   onClick={() => setCustomFolderPath(manualPath.trim())}
                 >
                   このフォルダの履歴画面を開く

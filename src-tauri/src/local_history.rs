@@ -35,8 +35,9 @@ use crate::AppState;
 use crate::db;
 #[cfg(all(windows, feature = "experimental-local-history"))]
 use crate::local_history_registry::{
-    ImportLedger, ProjectRegistry, ProjectTrackingState, compute_fingerprint, disk_free_bytes,
-    estimate_unity_scope, generate_hex_id, inspect_dependency_notes, path_norm_key, utc_now_iso,
+    ImportLedger, ProjectRegistry, ProjectTrackingState, StoreBinding, compute_fingerprint,
+    disk_free_bytes, estimate_unity_scope, generate_hex_id, inspect_dependency_notes,
+    path_norm_key, read_dir_file_id, requires_repair, utc_now_iso,
 };
 use crate::local_history_registry::{ImportLedgerEntry, TrackedProjectRecord};
 
@@ -118,6 +119,8 @@ pub struct LocalHistoryState {
     standalone_recovery: AtomicBool,
     toggle_lock: Mutex<()>,
     registry_lock: Mutex<()>,
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    rescue_roots: Mutex<Vec<PathBuf>>,
     watcher_running: AtomicBool,
     epoch: AtomicU64,
     #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -139,6 +142,8 @@ impl Default for LocalHistoryState {
             standalone_recovery: AtomicBool::new(false),
             toggle_lock: Mutex::new(()),
             registry_lock: Mutex::new(()),
+            #[cfg(all(windows, feature = "experimental-local-history"))]
+            rescue_roots: Mutex::new(Vec::new()),
             watcher_running: AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -571,6 +576,7 @@ fn allowed_history_roots(
 ) -> Result<Vec<PathBuf>, String> {
     let default_root = resolve_history_root(app, history)?;
     let mut roots = vec![default_root];
+    roots.extend(unpoisoned(&history.rescue_roots).iter().cloned());
     if let Ok(data_dir) = resolve_app_data_dir(app, history) {
         for r in engine::read_hint_roots(&data_dir) {
             if !roots
@@ -861,7 +867,7 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                         drop(_toggle);
                         let (slot, cb) = engine::make_tauri_progress(
                             app_handle.clone(),
-                            "local-history-auto",
+                            &format!("local-history-auto:{}", active_rec.tracking_id),
                             "履歴の自動保存",
                         );
                         let result = engine::capture_project_with_store(
@@ -1338,6 +1344,12 @@ mod engine {
         validate_store_path_in_roots(&[history_root.to_path_buf()], store_path)
     }
 
+    pub(super) fn validate_rescue_store(store: &Path, git: PathBuf) -> Result<(), String> {
+        store_binding(store)?;
+        Store::inspect(store, base_open_options(git, None, None)).map_err(format_engine_error)?;
+        Ok(())
+    }
+
     pub(super) fn validate_store_path_in_roots(
         allowed_roots: &[PathBuf],
         store_path: &Path,
@@ -1402,6 +1414,12 @@ mod engine {
                 .is_some_and(|s| path_norm_key(s) == key)
             {
                 continue;
+            }
+            if record.store_binding.is_some() {
+                if standalone && check_binding(&record).is_err() {
+                    continue;
+                }
+                check_binding(&record)?;
             }
             let input = Path::new(&record.project_path);
             let next = path_norm_key(&record.project_path);
@@ -1775,7 +1793,7 @@ mod engine {
 
     #[allow(clippy::too_many_arguments)]
     fn capture_project_impl(
-        initial_id: Option<&str>,
+        initial: Option<(&str, &Mutex<()>)>,
         history_root: &Path,
         store_dir_override: Option<&Path>,
         hint_dir: Option<&Path>,
@@ -1835,6 +1853,38 @@ mod engine {
             })
             .unwrap_or_else(|| project_id.clone());
 
+        let initial_id = initial.map(|(id, _)| id);
+        let registered = if let (Some(data), Some(dir)) = (hint_dir, store_dir_override) {
+            let reg = ProjectRegistry::load(data)?;
+            let rec = reg
+                .find_by_path(&path_norm_key(&project_path.to_string_lossy()))
+                .ok_or("追跡設定が変更されました。")?
+                .clone();
+            if rec.store_path.as_deref().map(path_norm_key)
+                != Some(path_norm_key(&dir.to_string_lossy()))
+                || !rec.fingerprint.matches(&compute_fingerprint(project_path))
+            {
+                return Err(STORE_CHANGED.into());
+            }
+            if let Some(id) = initial_id {
+                if rec.state != ProjectTrackingState::Initializing
+                    || rec.pending_op_id.as_deref() != Some(id)
+                {
+                    return Err("初回保存が変更されました。".into());
+                }
+                if rec.pending_relink {
+                    check_binding(&rec)?;
+                } else if dir.try_exists().map_err(|e| e.to_string())? {
+                    return Err(STORE_CHANGED.into());
+                }
+            } else {
+                check_capture_target(&rec, project_path)?;
+            }
+            Some(rec)
+        } else {
+            None
+        };
+
         // 3. Only after ALL validations pass, create history_root & record hint & open/create store.
         fs::create_dir_all(history_root)
             .map_err(|err| format!("履歴保存領域を作成できません: {err}"))?;
@@ -1843,12 +1893,36 @@ mod engine {
         }
 
         let opts = unity_open_options(git_exe, cancel_flag, progress);
-        let mut store = if store_path.join("store.json").is_file() {
-            Store::open(&store_path, opts).map_err(format_engine_error)?
-        } else {
+        let create = match &registered {
+            Some(rec) => initial.is_some() && !rec.pending_relink,
+            None => !store_path.join("store.json").is_file(),
+        };
+        let mut store = if create {
             Store::create(&store_path, &project_id, &resolved_name, opts)
                 .map_err(format_engine_error)?
+        } else {
+            Store::open(&store_path, opts).map_err(format_engine_error)?
         };
+        if let Some(rec) = &registered {
+            let binding = store_binding(&store_path)?;
+            if binding.store_id != store.store_id()
+                || (!create && rec.store_binding.as_ref() != Some(&binding))
+            {
+                return Err(STORE_CHANGED.into());
+            }
+            if let (true, Some((id, lock)), Some(data)) = (create, initial, hint_dir) {
+                let _guard = unpoisoned(lock);
+                let mut reg = ProjectRegistry::load(data)?;
+                let row = reg
+                    .find_by_id_mut(&rec.tracking_id)
+                    .ok_or("初回保存が中止されました。")?;
+                if row.pending_op_id.as_deref() != Some(id) {
+                    return Err("初回保存が変更されました。".into());
+                }
+                row.store_binding = Some(binding);
+                reg.save(data)?;
+            }
+        }
         let _ = store.recover().map_err(format_engine_error)?;
 
         let store_id = store.store_id().to_string();
@@ -2552,6 +2626,200 @@ mod engine {
         "Unity 拡張が未導入・未接続の状態で Unity を開いたまま行った変更（Unity 終了後に自動記録されます）",
     ];
 
+    const STORE_CHANGED: &str = "保存先が見つからないか、別の履歴に入れ替わっています。保存を停止しました。元の保存先を確認してください。";
+    fn store_binding(path: &Path) -> Result<StoreBinding, String> {
+        #[derive(Deserialize)]
+        struct Identity {
+            store_id: String,
+        }
+        if is_link_or_reparse(path)? || is_link_or_reparse(&path.join("store.json"))? {
+            return Err(STORE_CHANGED.into());
+        }
+        let id: Identity = fs::read(path.join("store.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or(STORE_CHANGED)?;
+        if id.store_id.is_empty() {
+            return Err(STORE_CHANGED.into());
+        }
+        Ok(StoreBinding {
+            store_id: id.store_id,
+            directory_id: read_dir_file_id(path).ok_or(STORE_CHANGED)?,
+        })
+    }
+
+    fn check_binding(rec: &TrackedProjectRecord) -> Result<(), String> {
+        let sp = Path::new(rec.store_path.as_deref().ok_or(STORE_CHANGED)?);
+        let binding = rec.store_binding.as_ref().ok_or(STORE_CHANGED)?;
+        if *binding != store_binding(sp)? {
+            return Err(STORE_CHANGED.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_registered_store(data: &Path, store: &Path) -> Result<(), String> {
+        let reg = ProjectRegistry::load(data)?;
+        let key = path_norm_key(&store.to_string_lossy());
+        for record in reg
+            .projects
+            .iter()
+            .filter(|r| r.store_path.as_deref().map(path_norm_key).as_ref() == Some(&key))
+        {
+            if record.store_binding.is_some() {
+                check_binding(record)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_unique(
+        reg: &ProjectRegistry,
+        except: Option<&str>,
+        project: &Path,
+        store: &Path,
+        binding: Option<&StoreBinding>,
+    ) -> Result<(), String> {
+        let key = path_norm_key(&project.to_string_lossy());
+        let file_id =
+            read_dir_file_id(project).ok_or("プロジェクトのフォルダを識別できません。")?;
+        for other in &reg.projects {
+            if Some(other.tracking_id.as_str()) == except {
+                continue;
+            }
+            if path_norm_key(&other.project_path) == key
+                || other.fingerprint.dir_file_id.as_ref() == Some(&file_id)
+                || read_dir_file_id(Path::new(&other.project_path)).as_ref() == Some(&file_id)
+                || other
+                    .store_path
+                    .as_deref()
+                    .is_some_and(|s| path_norm_key(s) == path_norm_key(&store.to_string_lossy()))
+                || binding.is_some_and(|b| {
+                    other.store_binding.as_ref().is_some_and(|o| {
+                        o.store_id == b.store_id || o.directory_id == b.directory_id
+                    }) || other.store_path.as_deref().is_some_and(|s| {
+                        store_binding(Path::new(s)).is_ok_and(|v| v.store_id == b.store_id)
+                    })
+                })
+            {
+                return Err("このプロジェクトまたは保存先は別の登録で使用中です。重複した追跡は開始できません。".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_capture_target(
+        rec: &TrackedProjectRecord,
+        project: &Path,
+    ) -> Result<(), String> {
+        if rec.state != ProjectTrackingState::Active
+            || !project.is_dir()
+            || rec.fingerprint.dir_file_id.is_none()
+            || rec.fingerprint.dir_file_id != read_dir_file_id(project)
+            || path_norm_key(&rec.project_path) != path_norm_key(&project.to_string_lossy())
+            || !rec.fingerprint.matches(&compute_fingerprint(project))
+        {
+            return Err(
+                "プロジェクトの追跡状態またはフォルダが変更されました。保存を停止しました。".into(),
+            );
+        }
+        check_binding(rec)
+    }
+
+    // Explicit user action only. Existing bindings are not credentials to resume.
+    pub(super) fn repair_tracking(
+        data: &Path,
+        roots: &[PathBuf],
+        git: &Path,
+    ) -> Result<String, String> {
+        let repair_projects = requires_repair(ProjectRegistry::load(data))?;
+        let repair_ledger = requires_repair(ImportLedger::load(data))?;
+        if !repair_projects && !repair_ledger {
+            return Err("修復が必要な履歴設定はありません。".into());
+        }
+        let mut count = 0;
+        let mut skipped = 0;
+        let mut unknown = 0;
+        if repair_projects {
+            let mut reg = ProjectRegistry::repair_candidate(data)?;
+            for rec in &mut reg.projects {
+                rec.state = ProjectTrackingState::NeedsRelink;
+                rec.pending_op_id = None;
+                rec.pending_relink = false;
+                rec.unity_was_running = false;
+                rec.last_error = None;
+                rec.needs_relink_reason = Some(
+                    "控えから復旧しました。プロジェクトと保存先を確認し、再紐付けしてください。"
+                        .into(),
+                );
+            }
+            let found = list_stores_in_roots(roots, git.to_owned())?;
+            skipped = found.unreadable_stores.len();
+            for store in found.stores {
+                if reg.projects.iter().any(|p| {
+                    p.store_path
+                        .as_deref()
+                        .is_some_and(|sp| path_norm_key(sp) == path_norm_key(&store.store_path))
+                }) {
+                    continue;
+                }
+                let Some(path) = store.source_path else {
+                    skipped += 1;
+                    continue;
+                };
+                let sp = Path::new(&store.store_path);
+                let input = Path::new(&path);
+                let Ok(binding) = store_binding(sp) else {
+                    skipped += 1;
+                    continue;
+                };
+                if binding.store_id != store.store_id
+                    || !input.is_absolute()
+                    || has_parent_traversal(input)
+                    || ensure_unique(&reg, None, input, sp, Some(&binding)).is_err()
+                {
+                    skipped += 1;
+                    continue;
+                }
+                reg.projects.push(TrackedProjectRecord {
+                    tracking_id: format!("proj_{}", generate_hex_id(6)?),
+                    fingerprint: compute_fingerprint(input),
+                    project_path: path,
+                    display_name: store.display_name,
+                    store_path: Some(store.store_path),
+                    store_binding: Some(binding),
+                    custom_history_root: None,
+                    state: ProjectTrackingState::NeedsRelink,
+                    pending_op_id: None,
+                    pending_relink: false,
+                    needs_relink_reason: Some("履歴から見つかった候補です。元のプロジェクトを確認し、再紐付けしてください。".into()),
+                    unity_was_running: false,
+                    last_captured_at: None,
+                    last_reason: None,
+                    last_error: None,
+                });
+            }
+            count = reg.projects.len();
+            if count == 0 {
+                return Err("[履歴修復] 追跡先を特定できません。設定の「Unity」から独立救出を行い、元の保存先や控えを確認してください。".into());
+            }
+            reg.save(data)?;
+        }
+        if repair_ledger {
+            let mut ledger = ImportLedger::repair_candidate(data)?;
+            for item in &mut ledger.entries {
+                if matches!(item.phase.as_str(), "planned" | "started") {
+                    item.phase = "unknown".into();
+                    item.acknowledged = false;
+                    unknown += 1;
+                }
+            }
+            ledger.save(data)?;
+        }
+        Ok(format!(
+            "履歴設定を修復しました。再紐付け待ち {count} 件、登録できない候補 {skipped} 件、確認が必要な導入 {unknown} 件。控えにない導入結果は不明です。再投入は行いません。"
+        ))
+    }
+
     fn confirm_relink(store_path: &Path, git: &Path, project: &Path) -> Result<(), String> {
         validate_unity_project_root_with_options(project, true)?;
         let mut store = Store::open(store_path, base_open_options(git.to_owned(), None, None))
@@ -2574,6 +2842,7 @@ mod engine {
         {
             return Err("初回保存の操作が一致しません。".into());
         }
+        check_binding(rec)?;
         let proj = Path::new(&rec.project_path);
         if validate_unity_project_root_with_options(proj, true).is_err()
             || !rec.fingerprint.matches(&compute_fingerprint(proj))
@@ -2609,6 +2878,20 @@ mod engine {
         let mut changed = false;
         for rec in &mut reg.projects {
             let proj = PathBuf::from(&rec.project_path);
+            if rec.state != ProjectTrackingState::NeedsRelink && check_binding(rec).is_err() {
+                if rec.state == ProjectTrackingState::Initializing && rec.store_binding.is_none() {
+                    continue;
+                }
+                rec.state = ProjectTrackingState::NeedsRelink;
+                rec.needs_relink_reason = Some(if rec.store_binding.is_none() {
+                    "旧版の登録です。プロジェクトと履歴の保存先を確認し、再紐付けしてください。"
+                        .into()
+                } else {
+                    STORE_CHANGED.into()
+                });
+                changed = true;
+                continue;
+            }
             match rec.state {
                 ProjectTrackingState::Initializing => {
                     let (Some(sp), Some(git), Some(op)) = (
@@ -2823,7 +3106,41 @@ mod engine {
         let guard = unpoisoned(registry_lock);
         let mut reg = ProjectRegistry::load(data_dir)?;
         let existed_before = reg.find_by_path(&proj_key).cloned();
+        if !matches!(mode, "new" | "relink") {
+            return Err("開始方法を確認してください。".into());
+        }
+        if existed_before.as_ref().is_some_and(|p| {
+            matches!(
+                p.state,
+                ProjectTrackingState::Active | ProjectTrackingState::Paused
+            )
+        }) {
+            return Err("既に登録されたプロジェクトです。".into());
+        }
+        let binding = if mode == "relink" {
+            Some(store_binding(&store_dir)?)
+        } else {
+            None
+        };
+        ensure_unique(
+            &reg,
+            existed_before.as_ref().map(|p| p.tracking_id.as_str()),
+            &clean_project,
+            &store_dir,
+            binding.as_ref(),
+        )?;
+        if let Some(previous) = &existed_before {
+            if previous
+                .store_path
+                .as_ref()
+                .is_some_and(|p| path_norm_key(p) == path_norm_key(&store_dir.to_string_lossy()))
+                && previous.store_binding.is_some()
+            {
+                check_binding(previous)?;
+            }
+        }
         let init_rec = TrackedProjectRecord {
+            store_binding: binding,
             tracking_id: tracking_id.clone(),
             project_path: proj_str.clone(),
             display_name: resolved_name.clone(),
@@ -2856,7 +3173,7 @@ mod engine {
 
         drop(guard);
         let capture_res = capture_project_impl(
-            Some(&op_id),
+            Some((&op_id, registry_lock)),
             &hist_root_for_capture,
             Some(&store_dir),
             Some(data_dir),
@@ -2955,6 +3272,10 @@ mod engine {
         match action {
             "pause" => {
                 let rec = &mut reg.projects[idx];
+                if rec.state != ProjectTrackingState::Active {
+                    return Err("追跡状態を再確認してください。".into());
+                }
+                check_binding(rec)?;
                 rec.state = ProjectTrackingState::Paused;
                 rec.last_error = None;
                 let out = rec.clone();
@@ -2963,6 +3284,10 @@ mod engine {
             }
             "resume" => {
                 let rec = &mut reg.projects[idx];
+                if rec.state != ProjectTrackingState::Paused {
+                    return Err("追跡状態を再確認してください。".into());
+                }
+                check_binding(rec)?;
                 let proj = PathBuf::from(&rec.project_path);
                 let valid = proj.is_dir()
                     && proj.join("Assets").is_dir()
@@ -3009,11 +3334,24 @@ mod engine {
                     .store_path
                     .as_deref()
                     .ok_or("再紐付けする保存先がありません")?;
+                let binding = store_binding(Path::new(sp))?;
+                if reg.projects[idx].store_binding.is_some() {
+                    check_binding(&reg.projects[idx])?;
+                }
+                ensure_unique(
+                    &reg,
+                    Some(tracking_id),
+                    &clean,
+                    Path::new(sp),
+                    Some(&binding),
+                )?;
                 let git = relink_git.ok_or("再紐付け用の Git が見つかりません")?;
                 confirm_relink(Path::new(sp), git, &clean)?;
                 let rec = &mut reg.projects[idx];
                 rec.pending_op_id = None;
                 rec.pending_relink = false;
+                rec.store_binding = Some(binding);
+                rec.unity_was_running = false;
                 rec.project_path = clean.to_string_lossy().into_owned();
                 rec.fingerprint = fp;
                 rec.state = ProjectTrackingState::Active;
@@ -3076,6 +3414,11 @@ mod engine {
         let Some(store) = tracked.store_path.as_ref() else {
             return Ok(false);
         };
+        if tracked.store_binding.is_some()
+            && check_capture_target(tracked, Path::new(req.project.trim())).is_err()
+        {
+            return Ok(false);
+        }
         if let Some(old) = existing {
             return Ok(old.phase == "planned" && old.store_path == *store);
         }
@@ -3188,8 +3531,8 @@ mod engine {
     ) {
         if let Some(pg) = unpoisoned(slot).take() {
             match result {
-                Ok(r) if r.published => pg.done("履歴を自動保存しました"),
-                Ok(_) => pg.fail("自動保存の結果を確認してください"),
+                Ok(r) if r.published => pg.done("履歴を保存しました"),
+                Ok(_) => pg.fail("保存結果を確認してください"),
                 Err(e) => pg.fail(e.clone()),
             }
         }
@@ -3197,7 +3540,7 @@ mod engine {
 
     pub(super) fn make_tauri_progress(
         app: AppHandle,
-        job: &'static str,
+        job: &str,
         label: &'static str,
     ) -> (
         Arc<Mutex<Option<ProgressGuard<AppHandle>>>>,
@@ -3308,6 +3651,40 @@ pub fn local_history_set_enabled(
         history_root: root,
         standalone_recovery: false,
     })
+}
+
+#[tauri::command(async)]
+pub async fn local_history_repair_registry(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    history: State<'_, LocalHistoryState>,
+) -> Result<String, String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let dir = resolve_app_data_dir(&app, &history)?;
+        let roots = allowed_history_roots(&app, &history)?;
+        let git = engine::resolve_git_executable_strict(&app)?;
+        let worker = app.clone();
+        let result = blocking(move || {
+            let h = worker.state::<LocalHistoryState>();
+            let _guard = unpoisoned(&h.registry_lock);
+            if !unpoisoned(&h.active_jobs).is_empty() {
+                return Err("進行中の処理が完了してから修復してください。".into());
+            }
+            engine::repair_tracking(&dir, &roots, &git)
+        })
+        .await;
+        let _ = app.emit(CHANGED_EVENT, ());
+        result
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (&app, &history);
+        Err(UNSUPPORTED_MSG.to_owned())
+    }
 }
 
 #[tauri::command(async)]
@@ -3453,7 +3830,7 @@ pub async fn local_history_start_project(
         let pid = engine::project_id_for_path(&proj)?;
         let key = job_key.unwrap_or_else(|| format!("start:{pid}"));
         let cancel_flag = history.register_job(key.clone());
-        let lock = history.lock_for(&proj);
+        let lock = history.lock_for(relink_sp.as_deref().unwrap_or(&proj));
         let app_for_worker = app.clone();
         let (pg_holder, progress_cb) = engine::make_tauri_progress(
             app.clone(),
@@ -3696,6 +4073,9 @@ pub async fn local_history_capture(
             let version = rec.as_ref().map(|r| history.project_epoch(&r.tracking_id));
             (rec, version)
         };
+        if tracked.is_none() {
+            return Err("先にこのプロジェクトの履歴を開始してください。".into());
+        }
         if let Some(ref rec) = tracked {
             if rec.state == ProjectTrackingState::NeedsRelink {
                 return Err(
@@ -3765,6 +4145,20 @@ pub async fn local_history_capture(
             }
             if tracked_id.as_ref().map(|id| h.project_epoch(id)) != project_epoch {
                 return Err("待機中にプロジェクトの追跡が変更されました".into());
+            }
+            {
+                let _g = unpoisoned(&h.registry_lock);
+                let current = ProjectRegistry::load(&data_dir_worker)?;
+                let row = current
+                    .find_by_path(&norm_key)
+                    .ok_or("待機中に登録が解除されました。")?;
+                if Some(&row.tracking_id) != tracked_id.as_ref()
+                    || row.store_path.as_deref().map(Path::new) != store_override.as_deref()
+                    || row.store_binding != tracked.as_ref().and_then(|r| r.store_binding.clone())
+                {
+                    return Err("待機中に保存先が変更されました。".into());
+                }
+                engine::check_capture_target(row, &input)?;
             }
             let cap = engine::capture_project_with_store(
                 &hist_root,
@@ -3837,6 +4231,7 @@ pub async fn local_history_points(
     ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
+        let data = resolve_app_data_dir(&app, &history)?;
         let roots = allowed_history_roots(&app, &history)?;
         let git_exe = engine::resolve_git_executable_strict(&app)?;
         let sp = PathBuf::from(store_path);
@@ -3847,6 +4242,7 @@ pub async fn local_history_points(
         let callback = progress.as_ref().map(|(_, cb)| cb.clone());
         let result = blocking(move || {
             let _guard = unpoisoned(&lock);
+            engine::check_registered_store(&data, &sp)?;
             engine::scan_points(
                 &roots,
                 git_exe,
@@ -4075,12 +4471,14 @@ pub async fn local_history_protect(
     ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
+        let data = resolve_app_data_dir(&app, &history)?;
         let roots = allowed_history_roots(&app, &history)?;
         let git_exe = engine::resolve_git_executable_strict(&app)?;
         let sp = PathBuf::from(store_path);
         let lock = history.lock_for(&sp);
         blocking(move || {
             let _guard = unpoisoned(&lock);
+            engine::check_registered_store(&data, &sp)?;
             engine::protect_point_in_roots(&roots, git_exe, &sp, &point_id, protected)
         })
         .await
@@ -4105,12 +4503,14 @@ pub async fn local_history_logical_delete(
     ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
+        let data = resolve_app_data_dir(&app, &history)?;
         let roots = allowed_history_roots(&app, &history)?;
         let git_exe = engine::resolve_git_executable_strict(&app)?;
         let sp = PathBuf::from(store_path);
         let lock = history.lock_for(&sp);
         blocking(move || {
             let _guard = unpoisoned(&lock);
+            engine::check_registered_store(&data, &sp)?;
             engine::logical_delete_point_in_roots(&roots, git_exe, &sp, &point_id)
         })
         .await
@@ -4362,11 +4762,10 @@ pub(crate) fn handle_unity_route(
             let mut reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
             if let Some(rec) = reg.find_by_path_mut(&norm_key) {
                 if rec.state == ProjectTrackingState::Active {
-                    let fp = compute_fingerprint(Path::new(proj_trimmed));
-                    if !rec.fingerprint.matches(&fp) {
+                    if engine::check_capture_target(rec, Path::new(proj_trimmed)).is_err() {
                         rec.state = ProjectTrackingState::NeedsRelink;
                         rec.needs_relink_reason = Some(
-                            "同じ場所に別プロジェクトが配置された可能性があるため、自動記録を保留しました。"
+                            "プロジェクトまたは保存先を確認できないため、自動記録を保留しました。"
                                 .to_string(),
                         );
                         let tid = rec.tracking_id.clone();
@@ -4566,8 +4965,20 @@ pub(crate) fn handle_unity_route(
                                 );
                                 let (slot, cb) = engine::make_tauri_progress(
                                     app_worker.clone(),
-                                    "local-history-import",
-                                    "導入前の自動保存",
+                                    &format!(
+                                        "{}:{}",
+                                        if reason_str == "before_import" {
+                                            "local-history-import"
+                                        } else {
+                                            "local-history-unity-manual"
+                                        },
+                                        tracking_id
+                                    ),
+                                    if reason_str == "before_import" {
+                                        "導入前の自動保存"
+                                    } else {
+                                        "Unity からの手動保存"
+                                    },
                                 );
                                 let result = engine::capture_project_with_store(
                                     &hist_root,
@@ -4757,18 +5168,64 @@ pub async fn local_history_recovery_confirm_input(
     }
 }
 
+// A lost root hint must not make a custom store undiscoverable. Keep the
+// selected parent only in memory. Selecting it grants no tracking consent.
+#[tauri::command(async)]
+pub async fn local_history_recovery_add_root(
+    view: tauri::Webview,
+    app: AppHandle,
+    history: State<'_, LocalHistoryState>,
+    store_path: String,
+) -> Result<String, String> {
+    require_recovery_view(&view)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let path = PathBuf::from(store_path);
+        let git = engine::resolve_git_executable_strict(&app)?;
+        let (parent, validated) = blocking(move || {
+            let parent = path.parent().ok_or("履歴のフォルダを指定してください。")?;
+            let validated = engine::validate_store_path_in_roots(&[parent.to_owned()], &path)?;
+            engine::validate_rescue_store(&validated, git)?;
+            Ok((
+                validated
+                    .parent()
+                    .ok_or("保存先を確認できません。")?
+                    .to_owned(),
+                validated,
+            ))
+        })
+        .await?;
+        let mut roots = unpoisoned(&history.rescue_roots);
+        if !roots.contains(&parent) {
+            roots.push(parent);
+        }
+        Ok(validated.to_string_lossy().into_owned())
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (&app, &history, &store_path);
+        Err(UNSUPPORTED_MSG.to_owned())
+    }
+}
+
 #[tauri::command(async)]
 pub async fn local_history_recovery_stores(
     view: tauri::Webview,
     app: AppHandle,
     history: State<'_, LocalHistoryState>,
+    updates: tauri::ipc::Channel<(usize, usize, Option<LocalHistoryStoreSummary>)>,
 ) -> Result<LocalHistoryStoresReply, String> {
     require_recovery_view(&view)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let roots = allowed_history_roots(&app, &history)?;
         let git_exe = engine::resolve_git_executable_strict(&app)?;
-        blocking(move || engine::list_stores_in_roots(&roots, git_exe)).await
+        blocking(move || {
+            engine::scan_stores(&roots, git_exe, |done, total, store| {
+                let _ = updates.send((done, total, store.cloned()));
+            })
+        })
+        .await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
@@ -4784,6 +5241,7 @@ pub async fn local_history_recovery_points(
     history: State<'_, LocalHistoryState>,
     store_path: String,
     verify: bool,
+    updates: tauri::ipc::Channel<(usize, usize, LocalHistoryPointView)>,
 ) -> Result<LocalHistoryPointsReply, String> {
     require_recovery_view(&view)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -4794,7 +5252,9 @@ pub async fn local_history_recovery_points(
         let lock = history.lock_for(&sp);
         blocking(move || {
             let _guard = unpoisoned(&lock);
-            engine::list_points_in_roots(&roots, git_exe, &sp, verify)
+            engine::scan_points(&roots, git_exe, &sp, verify, None, |point, done, total| {
+                let _ = updates.send((done, total, point));
+            })
         })
         .await
     }
@@ -5211,6 +5671,7 @@ mod tests {
             let data = tmp.path();
             let mut registry = ProjectRegistry::default();
             let mut record = TrackedProjectRecord {
+                store_binding: None,
                 tracking_id: "original".into(),
                 project_path: "C:/Avatar".into(),
                 display_name: "Avatar".into(),
@@ -6015,6 +6476,219 @@ mod tests {
         }
 
         #[test]
+        fn repair_missing_broken_registry_ledger_and_relink_only_by_consent() {
+            let temp = tempfile::tempdir().unwrap();
+            let data = temp.path().join("data");
+            let root = temp.path().join("history");
+            let roots = std::slice::from_ref(&root);
+            let p = temp.path().join("Avatar");
+            make_unity_project(&p, "abc01234abc01234abc01234abc01234", "untouched");
+            let git = test_git_exe();
+            let first = start_project_in_root(
+                &Mutex::new(()),
+                &data,
+                &root,
+                roots,
+                git.clone(),
+                &p,
+                None,
+                None,
+                "new",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let tid = &first.project.tracking_id;
+            let primary = data.join("history_projects.json");
+            let ledger = data.join("import_ledger.json");
+            let store = PathBuf::from(first.project.store_path.as_ref().unwrap());
+            let request = || UnityHistoryImportPlanBody {
+                import_id: "pending".into(),
+                project: p.to_string_lossy().into_owned(),
+                tracking_id: tid.clone(),
+                before_point_id: first.capture.point_id.clone(),
+                package_names: vec!["test".into()],
+                not_submitted: false,
+            };
+            assert!(apply_import_plan(&data, request()).unwrap());
+            let active = fs::read(&primary).unwrap();
+            set_project_state_in_data_dir(None, &data, tid, "pause", None).unwrap();
+            fs::write(data.join("history_projects.json.bak"), &active).unwrap();
+            fs::remove_file(&primary).unwrap();
+            assert!(
+                ProjectRegistry::load(&data)
+                    .unwrap_err()
+                    .starts_with("[履歴修復]")
+            );
+            assert!(apply_import_plan(&data, request()).is_err());
+            fs::write(&ledger, b"{bad").unwrap();
+            repair_tracking(&data, roots, &git).unwrap();
+            let repaired = reconcile_registry(&data, Some(&git)).unwrap();
+            assert!(!repaired.has_active());
+            assert_eq!(
+                repaired.projects[0].state,
+                ProjectTrackingState::NeedsRelink
+            );
+            assert!(set_project_state_in_data_dir(None, &data, tid, "resume", None).is_err());
+            assert!(set_project_state_in_data_dir(None, &data, tid, "pause", None).is_err());
+            let uncertain = ImportLedger::load(&data).unwrap().unresolved();
+            assert_eq!(uncertain.len(), 1);
+            assert_eq!(uncertain[0].phase, "unknown");
+            assert!(!mark_import_phase_in_data_dir(&data, "pending", "started").unwrap());
+            assert!(!apply_import_plan(&data, request()).unwrap());
+            assert!(
+                fs::read_dir(&data).unwrap().flatten().any(|f| f
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".damaged")
+                    && fs::read(f.path()).unwrap() == b"{bad")
+            );
+            let relinked =
+                set_project_state_in_data_dir(Some(&git), &data, tid, "relink", Some(&p)).unwrap();
+            assert!(check_capture_target(&relinked, &p).is_ok());
+            assert!(!apply_import_plan(&data, request()).unwrap());
+            for f in [
+                "history_projects.json",
+                "history_projects.json.bak",
+                "history_projects.json.prev",
+            ] {
+                fs::write(data.join(f), b"{bad").unwrap();
+            }
+            repair_tracking(&data, roots, &git).unwrap();
+            let candidate = ProjectRegistry::load(&data).unwrap().projects.remove(0);
+            assert_eq!(candidate.state, ProjectTrackingState::NeedsRelink);
+            assert_eq!(candidate.store_binding, first.project.store_binding);
+            assert_eq!(candidate.store_path, first.project.store_path);
+            assert!(repair_tracking(&data, roots, &git).is_err());
+            let rec = set_project_state_in_data_dir(
+                Some(&git),
+                &data,
+                &candidate.tracking_id,
+                "relink",
+                Some(&p),
+            )
+            .unwrap();
+            assert_eq!(rec.state, ProjectTrackingState::Active);
+            assert_eq!(
+                list_points_in_roots(roots, git, &store, false)
+                    .unwrap()
+                    .points
+                    .len(),
+                1
+            );
+        }
+
+        #[test]
+        fn reject_duplicate_project_and_swapped_store_before_writes() {
+            let temp = tempfile::tempdir().unwrap();
+            let data = temp.path().join("data");
+            let root = temp.path().join("history");
+            let roots = std::slice::from_ref(&root);
+            let a = temp.path().join("A");
+            let b = temp.path().join("B");
+            let c = temp.path().join("C");
+            let git = test_git_exe();
+            for (i, p) in [&a, &b, &c].iter().enumerate() {
+                make_unity_project(p, "abc01234abc01234abc01234abc01234", &format!("mat {i}"));
+            }
+            let lock = Mutex::new(());
+            let start = |p: &Path, sp: Option<&Path>| {
+                start_project_in_root(
+                    &lock,
+                    &data,
+                    &root,
+                    roots,
+                    git.clone(),
+                    p,
+                    None,
+                    None,
+                    if sp.is_some() { "relink" } else { "new" },
+                    sp,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let aa = start(&a, None).unwrap().project;
+            let bb = start(&b, None).unwrap().project;
+            let sa = PathBuf::from(aa.store_path.as_deref().unwrap());
+            let sb = PathBuf::from(bb.store_path.as_deref().unwrap());
+            let hints = fs::read(sa.join("local_hints.json")).unwrap();
+            let registry = fs::read(data.join("history_projects.json")).unwrap();
+            assert!(
+                set_project_state_in_data_dir(
+                    Some(&git),
+                    &data,
+                    &aa.tracking_id,
+                    "relink",
+                    Some(&b)
+                )
+                .is_err()
+            );
+            assert!(start(&c, Some(&sa)).is_err());
+            assert!(start(&b, None).is_err());
+            assert_eq!(hints, fs::read(sa.join("local_hints.json")).unwrap());
+            assert_eq!(
+                registry,
+                fs::read(data.join("history_projects.json")).unwrap()
+            );
+            let held = root.join("held");
+            fs::rename(&sa, &held).unwrap();
+            let capture = || {
+                capture_project_with_store(
+                    &root,
+                    Some(&sa),
+                    Some(&data),
+                    git.clone(),
+                    &a,
+                    None,
+                    CaptureReason::Manual,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            assert!(capture().is_err());
+            assert!(!sa.exists());
+            fs::create_dir(&sa).unwrap();
+            fs::copy(held.join("store.json"), sa.join("store.json")).unwrap();
+            assert!(capture().is_err());
+            assert_eq!(fs::read_dir(&sa).unwrap().count(), 1);
+            fs::rename(&sa, root.join("copy")).unwrap();
+            fs::rename(&sb, &sa).unwrap();
+            let before = snapshot_tree(&sa);
+            assert!(capture().is_err());
+            assert!(
+                set_project_state_in_data_dir(
+                    Some(&git),
+                    &data,
+                    &aa.tracking_id,
+                    "relink",
+                    Some(&a)
+                )
+                .is_err()
+            );
+            assert_eq!(before, snapshot_tree(&sa));
+            fs::rename(&sa, &sb).unwrap();
+            fs::rename(&held, &sa).unwrap();
+            assert!(check_capture_target(&aa, &a).is_ok());
+            fs::rename(&a, temp.path().join("removed")).unwrap();
+            fs::rename(&c, &a).unwrap();
+            assert!(check_capture_target(&aa, &a).is_err());
+            assert!(capture().is_err());
+            assert_eq!(
+                list_points_in_roots(roots, git, &sa, false)
+                    .unwrap()
+                    .points
+                    .len(),
+                1
+            );
+        }
+
+        #[test]
         fn parallel_starts_preserve_other_project_updates_and_saved_dependencies() {
             let tmp = tempfile::tempdir().unwrap();
             let data = tmp.path().join("appdata");
@@ -6136,6 +6810,7 @@ mod tests {
             assert_eq!(project_usage(&data, &store), None);
             let mut reg = ProjectRegistry::load(&data).unwrap();
             reg.projects.push(TrackedProjectRecord {
+                store_binding: None,
                 tracking_id: "a".into(),
                 project_path: root.to_string_lossy().into_owned(),
                 display_name: "a".into(),
@@ -6313,6 +6988,7 @@ mod tests {
                     .unwrap()
                     .pending_op_id = Some(started.capture.op_id.clone());
                 r.projects.push(TrackedProjectRecord {
+                    store_binding: None,
                     tracking_id: "proj_dead01".to_string(),
                     project_path: proj_b.to_string_lossy().into_owned(),
                     display_name: "未完B".to_string(),

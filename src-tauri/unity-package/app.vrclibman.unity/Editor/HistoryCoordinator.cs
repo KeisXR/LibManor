@@ -134,6 +134,7 @@ namespace VRCLibMan.Editor
             public string SessionId;
             public bool EditingHeld;
             public bool EndSent;
+            public bool EndApproved;
             public double StartedAt;
             public double LastPollAt;
             public Task<string> InFlight;
@@ -152,7 +153,7 @@ namespace VRCLibMan.Editor
             AssemblyReloadEvents.beforeAssemblyReload += OnBeforeReload;
             EditorApplication.update += OnUpdate;
 
-            // Domain Reload が協調保存の途中で発生していたら、公開を確実に拒否させる（NotPublished）。
+            // 応答を待っているセッションを中断する。既に公開されている場合の結果は未確定。
             var staleSession = SessionState.GetString(ActiveSessionKey, "");
             if (!string.IsNullOrEmpty(staleSession))
             {
@@ -165,7 +166,7 @@ namespace VRCLibMan.Editor
                     reason = "domain_reload",
                 });
                 EditorApplication.delayCall += () => Task.Run(() => Bridge.TryPostSilent("history-end", payload));
-                Debug.LogWarning(Bridge.ProductName + ": ローカル履歴の保存中にスクリプト再読み込み（Domain Reload）が発生したため、保存を中止しました。");
+                Debug.LogWarning(Bridge.ProductName + ": ローカル履歴の保存中にスクリプト再読み込み（Domain Reload）が発生しました。改変履歴で記録結果を確認してください。");
             }
         }
 
@@ -175,6 +176,12 @@ namespace VRCLibMan.Editor
         }
 
         public static bool IsBusy => active != null || pendingManualStatus != null;
+
+        internal static string ManualProgress => pendingManualStatus != null
+            ? "このプロジェクトの履歴の状態を確認しています。"
+            : active?.Reason == "manual"
+                ? active.EndSent ? "履歴の記録結果を確認しています。" : "現在の状態を履歴に記録しています。"
+                : "";
 
         public static string ProjectRoot()
         {
@@ -189,9 +196,28 @@ namespace VRCLibMan.Editor
                 path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool IsHistoryAsset(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("ProjectSettings/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)) return false;
+            // Only embedded packages are part of the project's Packages tree. A registry
+            // cache or external local dependency must not prompt the user to save it.
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            return package == null || package.source == UnityEditor.PackageManager.PackageSource.Embedded;
+        }
+
+        internal static bool DirtyPrefabStage()
+        {
+            var stage = PrefabStageUtility.GetCurrentPrefabStage();
+            return stage != null && stage.scene.IsValid() && stage.scene.isDirty;
+        }
+
         public static bool HasUnsavedChanges(out bool dirtyScenes, out bool dirtyAssets)
         {
-            dirtyScenes = false;
+            // A Prefab Stage uses a preview scene that sceneCount may not enumerate.
+            dirtyScenes = DirtyPrefabStage();
             dirtyAssets = false;
             var count = EditorSceneManager.sceneCount;
             for (var i = 0; i < count; i++)
@@ -212,12 +238,7 @@ namespace VRCLibMan.Editor
                 if (obj == null || !EditorUtility.IsDirty(obj)) continue;
                 if (!EditorUtility.IsPersistent(obj)) continue;
                 var assetPath = AssetDatabase.GetAssetPath(obj);
-                if (string.IsNullOrEmpty(assetPath)) continue;
-                if (!assetPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) &&
-                    !assetPath.StartsWith("ProjectSettings/", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                if (!IsHistoryAsset(assetPath)) continue;
                 if (assetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) continue;
                 if (IsCompiledShader(obj, assetPath)) continue;
                 dirtyAssets = true;
@@ -259,6 +280,11 @@ namespace VRCLibMan.Editor
                 return;
             }
 
+            if (DirtyPrefabStage())
+            {
+                EditorUtility.DisplayDialog(Bridge.ProductName, "編集中の Prefab に未保存の変更があります。Prefab モードで保存してから、もう一度記録してください。", "OK");
+                return;
+            }
             if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets))
             {
                 var detail = dirtyScenes && dirtyAssets
@@ -472,7 +498,8 @@ namespace VRCLibMan.Editor
             }
             if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets))
             {
-                var detail = dirtyScenes && dirtyAssets
+                var detail = DirtyPrefabStage() ? "編集中の Prefab に未保存の変更"
+                    : dirtyScenes && dirtyAssets
                     ? "未保存のシーンとアセット（.mat / Prefab 等）"
                     : dirtyScenes
                         ? "未保存のシーン"
@@ -548,6 +575,17 @@ namespace VRCLibMan.Editor
         {
             try
             {
+                if (!ok && !string.IsNullOrEmpty(session.SessionId) && !session.EndSent)
+                {
+                    var abortJson = JsonUtility.ToJson(new EndRequest
+                    {
+                        sessionId = session.SessionId,
+                        generation = CurrentReloadGeneration(),
+                        ok = false,
+                        reason = "capture_interrupted",
+                    });
+                    Task.Run(() => Bridge.TryPostSilent("history-end", abortJson));
+                }
                 ReleaseAssetEditing(session);
                 SessionState.EraseString(ActiveSessionKey);
             }
@@ -559,6 +597,17 @@ namespace VRCLibMan.Editor
         }
 
         static void OnUpdate()
+        {
+            try { UpdateSession(); }
+            catch (Exception ex)
+            {
+                var session = active;
+                if (session == null) throw;
+                Finish(session, false, "", "履歴の記録結果を確認できません。改変履歴を確認してください。" + ex.Message);
+            }
+        }
+
+        static void UpdateSession()
         {
             if (pendingManualStatus != null && pendingManualStatus.IsCompleted)
             {
@@ -581,18 +630,7 @@ namespace VRCLibMan.Editor
             var now = EditorApplication.timeSinceStartup;
             if (now - session.StartedAt > CaptureTimeoutSeconds)
             {
-                if (!string.IsNullOrEmpty(session.SessionId) && !session.EndSent)
-                {
-                    var abortJson = JsonUtility.ToJson(new EndRequest
-                    {
-                        sessionId = session.SessionId,
-                        generation = CurrentReloadGeneration(),
-                        ok = false,
-                        reason = "timeout",
-                    });
-                    Task.Run(() => Bridge.TryPostSilent("history-end", abortJson));
-                }
-                Finish(session, false, "", "ローカル履歴の保存がタイムアウトしました。");
+                Finish(session, false, "", "履歴の記録が120秒以内に確認できませんでした。改変履歴で結果を確認してください。");
                 return;
             }
 
@@ -662,6 +700,7 @@ namespace VRCLibMan.Editor
                             ok = stillClean,
                             reason = failReason,
                         });
+                        session.EndApproved = stillClean;
                         session.InFlightKind = "end";
                         session.InFlight = Task.Run(() => Bridge.Post("history-end", endJson));
                         return;
@@ -669,7 +708,7 @@ namespace VRCLibMan.Editor
                     if (reply.state == "done")
                     {
                         var res = reply.result;
-                        if (res != null && res.published)
+                        if (session.EndApproved && res != null && res.published && !string.IsNullOrEmpty(res.pointId))
                         {
                             var pid = res.pointId ?? "";
                             var shortId = pid.Length >= 8 ? pid.Substring(0, 8) : pid;
@@ -694,6 +733,11 @@ namespace VRCLibMan.Editor
 
                 if (kind == "end")
                 {
+                    if (JsonUtility.FromJson<PlanReply>(raw)?.ok != true || !session.EndApproved)
+                    {
+                        Finish(session, false, "", "保存中に Unity の状態が変わったか、記録を確定できませんでした。改変履歴を確認してください。");
+                        return;
+                    }
                     session.LastPollAt = 0;
                     return;
                 }

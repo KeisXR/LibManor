@@ -14,9 +14,6 @@ export function useRestoreTargets(stores: (string | null | undefined)[]) {
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const key = JSON.stringify([...new Set(stores.filter(Boolean))]);
-  useEffect(() => {
-    failed.current.clear();
-  }, [key]);
 
   useEffect(() => {
     let current = true;
@@ -24,6 +21,10 @@ export function useRestoreTargets(stores: (string | null | undefined)[]) {
     setError("");
     if (!isTauri()) return;
     const paths: string[] = JSON.parse(key);
+    // An unrelated import can add/remove a store while a failed target is missing.
+    for (const [id, target] of failed.current) {
+      if (!paths.includes(target.storePath)) failed.current.delete(id);
+    }
     void Promise.all(paths.map(async (storePath) => {
       try {
         const rows = await api.localHistoryRestoreTargets(storePath);
@@ -46,6 +47,9 @@ export function useRestoreTargets(stores: (string | null | undefined)[]) {
     refresh();
   }
   function refresh() { setRevision((v) => v + 1); }
-  function remove(id: string) { setTargets((prev) => prev.filter((t) => t.exportId !== id)); }
+  function remove(id: string) {
+    failed.current.delete(id);
+    setTargets((prev) => prev.filter((t) => t.exportId !== id));
+  }
   return { targets, refresh, retainFailure, remove, error };
 }
