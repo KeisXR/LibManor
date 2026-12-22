@@ -652,6 +652,8 @@ namespace VRCLibMan.Editor
     [Serializable]
     internal class PrepareReply
     {
+        public string historyState;
+        public string historyTrackingId;
         public int importProtocol;
         public string operationId;
         public long expiresAtMs;

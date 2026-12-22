@@ -111,6 +111,8 @@ struct CoordHandle {
 /// 状態遷移の直列化・ストア排他・進行中ジョブ取消・確認済み復元計画・DB 独立復旧・Unity 協調保存を保持する。
 /// 起動時の `setup()` はメモリ登録のみでディスク・Git・DB へ一切触れない。
 pub struct LocalHistoryState {
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    restored_targets: Mutex<HashMap<String, vpm::Target>>,
     app_data_dir: Mutex<Option<PathBuf>>,
     db_failure_error: Mutex<Option<String>>,
     standalone_recovery: AtomicBool,
@@ -142,6 +144,8 @@ impl Default for LocalHistoryState {
             active_jobs: Mutex::new(HashMap::new()),
             #[cfg(all(windows, feature = "experimental-local-history"))]
             confirmed_plans: Mutex::new(HashMap::new()),
+            #[cfg(all(windows, feature = "experimental-local-history"))]
+            restored_targets: Mutex::new(HashMap::new()),
             #[cfg(all(windows, feature = "experimental-local-history"))]
             unity_sessions: Mutex::new(HashMap::new()),
         }
@@ -384,6 +388,8 @@ pub struct LocalHistoryExportPlanView {
     pub workspace_diff: Vec<LocalHistoryDiffEntry>,
     pub dependency_status: String,
     pub dependency_notes: Vec<String>,
+    pub workspace_dependency_status: String,
+    pub workspace_dependency_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -541,9 +547,9 @@ fn allowed_history_roots(
         }
         let reg = {
             let _g = unpoisoned(&history.registry_lock);
-            ProjectRegistry::load(&data_dir)
+            ProjectRegistry::load(&data_dir).ok()
         };
-        for p in reg.projects {
+        for p in reg.into_iter().flat_map(|r| r.projects) {
             if let Some(custom) = p.custom_history_root {
                 let cp = PathBuf::from(&custom);
                 if !roots.iter().any(|x| {
@@ -603,7 +609,12 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
         };
         let has_active = {
             let _g = unpoisoned(&history.registry_lock);
-            ProjectRegistry::load(&data_dir).has_active()
+            ProjectRegistry::load(&data_dir).is_ok_and(|r| {
+                r.has_active()
+                    || r.projects
+                        .iter()
+                        .any(|p| p.state == ProjectTrackingState::Initializing)
+            })
         };
         if !has_active {
             return;
@@ -652,7 +663,20 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                 };
                 let snapshot = {
                     let _g = unpoisoned(&h.registry_lock);
-                    ProjectRegistry::load(&data_dir)
+                    let result = if first_pass {
+                        engine::reconcile_registry(
+                            &data_dir,
+                            engine::resolve_git_executable_strict(&app_handle)
+                                .ok()
+                                .as_deref(),
+                        )
+                    } else {
+                        ProjectRegistry::load(&data_dir)
+                    };
+                    let Ok(snapshot) = result else {
+                        break;
+                    };
+                    snapshot
                 };
                 if !snapshot.has_active() {
                     break;
@@ -668,7 +692,9 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                     if lock_state == engine::UnityLockState::Locked {
                         if !rec.unity_was_running {
                             let _g = unpoisoned(&h.registry_lock);
-                            let mut reg = ProjectRegistry::load(&data_dir);
+                            let Ok(mut reg) = ProjectRegistry::load(&data_dir) else {
+                                continue;
+                            };
                             if let Some(target) = reg.find_by_id_mut(&rec.tracking_id) {
                                 target.unity_was_running = true;
                                 let _ = reg.save(&data_dir);
@@ -692,6 +718,7 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                     } else {
                         "on_exit"
                     };
+                    let watch_epoch = h.current_epoch();
                     // Stability wait (2s) so Unity finishes flushing metadata/lockfile removal.
                     std::thread::sleep(Duration::from_secs(2));
                     if engine::unity_lock_state(&proj) == engine::UnityLockState::Locked {
@@ -707,7 +734,9 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                     }
                     let current_rec = {
                         let _g = unpoisoned(&h.registry_lock);
-                        let mut reg = ProjectRegistry::load(&data_dir);
+                        let Ok(mut reg) = ProjectRegistry::load(&data_dir) else {
+                            continue;
+                        };
                         let found = reg
                             .projects
                             .iter()
@@ -762,17 +791,35 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                     let conflict = crate::project_sync::project_conflict_note(&app_handle, &proj);
                     let cap_res = {
                         let _store_guard = unpoisoned(&store_lock);
-                        // Re-check project state inside store lock so pause/untrack never leaks.
-                        let still_active = {
-                            let _g = unpoisoned(&h.registry_lock);
-                            ProjectRegistry::load(&data_dir).projects.iter().any(|p| {
-                                p.tracking_id == active_rec.tracking_id
-                                    && p.state == ProjectTrackingState::Active
-                            })
-                        };
-                        if !still_active {
+                        let key = format!("auto:{}", active_rec.tracking_id);
+                        let _toggle = unpoisoned(&h.toggle_lock);
+                        if watch_epoch != h.current_epoch()
+                            || !database(&st)
+                                .ok()
+                                .and_then(|c| enabled(&c).ok())
+                                .unwrap_or(false)
+                        {
                             continue;
                         }
+                        let _registry = unpoisoned(&h.registry_lock);
+                        // Re-check project state inside store lock so pause/untrack never leaks.
+                        let still_active = {
+                            ProjectRegistry::load(&data_dir).is_ok_and(|r| {
+                                r.projects.iter().any(|p| {
+                                    p.tracking_id == active_rec.tracking_id
+                                        && p.state == ProjectTrackingState::Active
+                                        && p.project_path == active_rec.project_path
+                                        && p.store_path == active_rec.store_path
+                                        && p.fingerprint.matches(&compute_fingerprint(&proj))
+                                })
+                            })
+                        };
+                        if !still_active || watch_epoch != h.current_epoch() {
+                            continue;
+                        }
+                        let flag = h.register_job(key.clone());
+                        drop(_registry);
+                        drop(_toggle);
                         let (slot, cb) = engine::make_tauri_progress(
                             app_handle.clone(),
                             "local-history-auto",
@@ -787,17 +834,26 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                             Some(&active_rec.display_name),
                             reason,
                             conflict.as_deref(),
-                            None,
+                            Some(flag),
                             Some(cb),
                             None,
                         );
+                        h.finish_job(&key);
                         engine::finish_auto_progress(&slot, &result);
                         result
                     };
                     {
                         let _g = unpoisoned(&h.registry_lock);
-                        let mut reg = ProjectRegistry::load(&data_dir);
+                        let Ok(mut reg) = ProjectRegistry::load(&data_dir) else {
+                            continue;
+                        };
                         if let Some(m) = reg.find_by_id_mut(&active_rec.tracking_id) {
+                            if m.state != ProjectTrackingState::Active
+                                || m.project_path != active_rec.project_path
+                                || m.store_path != active_rec.store_path
+                            {
+                                continue;
+                            }
                             m.unity_was_running = false;
                             match cap_res {
                                 Ok(ref r) if r.published => {
@@ -844,6 +900,10 @@ async fn blocking<T: Send + 'static>(
 #[cfg(all(windows, feature = "experimental-local-history"))]
 #[path = "local_history_changes.rs"]
 mod changes;
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+#[path = "local_history_vpm.rs"]
+mod vpm;
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
 mod engine {
@@ -1149,30 +1209,32 @@ mod engine {
                     .to_string(),
             );
         }
-        // T12: Reject unexpanded Git LFS pointers when .gitattributes declares filter=lfs.
-        check_unexpanded_git_lfs(input)?;
         Ok(())
     }
 
-    pub(super) fn check_unexpanded_git_lfs(project_root: &Path) -> Result<(), String> {
-        let attrs_path = project_root.join(".gitattributes");
-        let Ok(attrs) = fs::read_to_string(&attrs_path) else {
-            return Ok(());
-        };
-        if !attrs.contains("filter=lfs") {
-            return Ok(());
-        }
+    pub(super) fn check_unexpanded_git_lfs(project_root: &Path, git: &Path) -> Result<(), String> {
+        let mut pointers = Vec::new();
         for top in UNITY_SCOPE {
             let dir = project_root.join(top);
             if !dir.is_dir() || is_link_or_reparse(&dir)? {
                 continue;
             }
-            scan_dir_for_lfs_pointer(project_root, &dir)?;
+            scan_dir_for_lfs_pointer(project_root, &dir, &mut pointers)?;
         }
-        Ok(())
+        if pointers.is_empty() {
+            return Ok(());
+        }
+        let scratch =
+            tempfile::tempdir().map_err(|e| format!("Git 属性の確認準備に失敗しました。{e}"))?;
+        libmanor_history::check_lfs_paths(git, scratch.path(), project_root, &pointers)
+            .map_err(format_engine_error)
     }
 
-    fn scan_dir_for_lfs_pointer(base: &Path, dir: &Path) -> Result<(), String> {
+    fn scan_dir_for_lfs_pointer(
+        base: &Path,
+        dir: &Path,
+        pointers: &mut Vec<String>,
+    ) -> Result<(), String> {
         let Ok(rd) = fs::read_dir(dir) else {
             return Ok(());
         };
@@ -1188,8 +1250,8 @@ mod engine {
                 if entry.file_name() == ".git" {
                     continue;
                 }
-                scan_dir_for_lfs_pointer(base, &path)?;
-            } else if meta.is_file() && meta.len() >= 64 && meta.len() <= 512 {
+                scan_dir_for_lfs_pointer(base, &path, pointers)?;
+            } else if meta.is_file() && meta.len() >= 64 && meta.len() <= 1024 {
                 if let Ok(bytes) = fs::read(&path) {
                     if libmanor_history::looks_like_lfs_pointer(&bytes) {
                         let rel = path
@@ -1197,9 +1259,7 @@ mod engine {
                             .unwrap_or(&path)
                             .to_string_lossy()
                             .replace('\\', "/");
-                        return Err(format!(
-                            "未展開の Git LFS ポインターを検出したため保存を中止しました（{rel}）。先に LFS 実体を展開してください"
-                        ));
+                        pointers.push(rel);
                     }
                 }
             }
@@ -1271,6 +1331,46 @@ mod engine {
         Ok(strip_win_verbatim(store_canon))
     }
 
+    // Earlier versions recorded a relink only in the app registry. Protect that path
+    // before even a previously planned or interrupted export can touch its destination.
+    pub(super) fn sync_registered_input(
+        data_dir: &Path,
+        roots: &[PathBuf],
+        git: &Path,
+        store_path: &Path,
+        standalone: bool,
+    ) -> Result<(), String> {
+        let validated = validate_store_path_in_roots(roots, store_path)?;
+        let registry = match ProjectRegistry::load(data_dir) {
+            Ok(r) => r,
+            Err(_) if standalone => return Ok(()), // independent rescue still checks persisted store roots
+            Err(e) => return Err(e),
+        };
+        let key = path_norm_key(&validated.to_string_lossy());
+        let mut last = read_store_source_path(&validated).map(|s| path_norm_key(&s));
+        for record in registry.projects {
+            if !record
+                .store_path
+                .as_deref()
+                .is_some_and(|s| path_norm_key(s) == key)
+            {
+                continue;
+            }
+            let input = Path::new(&record.project_path);
+            let next = path_norm_key(&record.project_path);
+            if last.as_ref() == Some(&next) || !input.try_exists().map_err(|e| e.to_string())? {
+                continue;
+            }
+            validate_unity_project_root_with_options(input, true)?;
+            Store::open(&validated, base_open_options(git.to_owned(), None, None))
+                .map_err(format_engine_error)?
+                .register_input_root(input)
+                .map_err(format_engine_error)?;
+            last = Some(next);
+        }
+        Ok(())
+    }
+
     pub(super) fn read_hint_roots(hint_dir: &Path) -> Vec<PathBuf> {
         let path = hint_dir.join(ROOTS_HINT_FILE);
         fs::read(&path)
@@ -1287,6 +1387,8 @@ mod engine {
     }
 
     fn record_history_root_hint(hint_dir: &Path, history_root: &Path) {
+        static HINT_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = unpoisoned(&HINT_LOCK);
         let path = hint_dir.join(ROOTS_HINT_FILE);
         let mut roots: Vec<String> = fs::read(&path)
             .ok()
@@ -1496,6 +1598,7 @@ mod engine {
             None
         };
         capture_project_impl(
+            None,
             history_root,
             None,
             hint_dir,
@@ -1525,6 +1628,7 @@ mod engine {
         coordinator: Option<&mut dyn CaptureCoordinator>,
     ) -> Result<LocalHistoryCaptureResult, String> {
         capture_project_impl(
+            None,
             history_root,
             store_dir_override,
             hint_dir,
@@ -1562,6 +1666,7 @@ mod engine {
             None
         };
         capture_project_impl(
+            None,
             history_root,
             None,
             hint_dir,
@@ -1578,6 +1683,7 @@ mod engine {
 
     #[allow(clippy::too_many_arguments)]
     fn capture_project_impl(
+        initial_id: Option<&str>,
         history_root: &Path,
         store_dir_override: Option<&Path>,
         hint_dir: Option<&Path>,
@@ -1596,6 +1702,10 @@ mod engine {
             return Err(conflict_msg.to_string());
         }
 
+        // The engine also checks the captured bytes. Reject before creating a new store.
+        if !store_dir_override.is_some_and(|dir| dir.join("store.json").is_file()) {
+            check_unexpanded_git_lfs(project_path, &git_exe)?;
+        }
         // 2. Validate ZERO overlap between input project and history_root / store_path / hint_dir BEFORE any writes!
         if paths_overlap(project_path, history_root)? {
             return Err(
@@ -1656,6 +1766,9 @@ mod engine {
         // 4. Run capture; NEVER drop a published outcome on post-capture inspect failure!
         let outcome = match coordinator {
             Some(coord) => store.capture_with_coordinator(project_path, reason, coord),
+            None if initial_id.is_some() => {
+                store.capture_initial(project_path, initial_id.unwrap())
+            }
             None => store.capture(project_path, reason),
         };
         match outcome {
@@ -1989,7 +2102,7 @@ mod engine {
     // cache and other existing files. Never follow a stale store hint to a new project.
     pub(super) fn project_usage(data_dir: &Path, store: &Path) -> Option<u64> {
         let key = path_norm_key(&store.to_string_lossy());
-        let registry = ProjectRegistry::load(data_dir);
+        let registry = ProjectRegistry::load(data_dir).ok()?;
         let record = registry.projects.iter().find(|p| {
             matches!(
                 p.state,
@@ -2123,8 +2236,16 @@ mod engine {
         let validated = validate_store_path_in_roots(allowed_roots, store_path)?;
         let store = Store::open(&validated, base_open_options(git_exe, None, progress))
             .map_err(format_engine_error)?;
-        let plan = store
-            .plan_export(point_id, destination)
+        let (plan, (dependency_status, dependency_notes)) = store
+            .plan_export_inspecting(point_id, destination, |files, read| {
+                inspect_dependency_notes(|path| {
+                    if files.contains(path) {
+                        read(path).map(Some).ok_or(())
+                    } else {
+                        Ok(None)
+                    }
+                })
+            })
             .map_err(format_engine_error)?;
 
         let source_hint = workspace_override
@@ -2149,8 +2270,33 @@ mod engine {
             },
             None => (false, Vec::new()),
         };
-        let (dependency_status, dependency_notes) =
-            inspect_dependency_notes(valid_workspace.as_deref());
+        let (workspace_dependency_status, workspace_dependency_notes) =
+            match valid_workspace.as_deref() {
+                None => (
+                    "unverified".into(),
+                    vec!["現在の作業フォルダを確認できません。".into()],
+                ),
+                Some(root) => inspect_dependency_notes(|relative| {
+                    let file = root.join(relative);
+                    for p in [
+                        root.join("Packages"),
+                        file.parent().unwrap().to_path_buf(),
+                        file.clone(),
+                    ] {
+                        match fs::symlink_metadata(&p) {
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                            Ok(m)
+                                if !is_link_or_reparse(&p).map_err(|_| ())?
+                                    && m.len() <= 2 * 1024 * 1024 =>
+                            {
+                                ()
+                            }
+                            _ => return Err(()),
+                        }
+                    }
+                    fs::read_to_string(file).map(Some).map_err(|_| ())
+                }),
+            };
         let destination_free_bytes = disk_free_bytes(destination);
 
         let view = LocalHistoryExportPlanView {
@@ -2169,6 +2315,8 @@ mod engine {
             workspace_diff,
             dependency_status,
             dependency_notes,
+            workspace_dependency_status,
+            workspace_dependency_notes,
         };
         let confirmed = ConfirmedExportPlan {
             export_id: plan.export_id.clone(),
@@ -2233,6 +2381,8 @@ mod engine {
             workspace_diff: Vec::new(),
             dependency_status: "unverified".to_string(),
             dependency_notes: Vec::new(),
+            workspace_dependency_status: "unverified".into(),
+            workspace_dependency_notes: Vec::new(),
         })
     }
 
@@ -2302,24 +2452,47 @@ mod engine {
         data_dir: &Path,
         git_exe: Option<&Path>,
     ) -> Result<ProjectRegistry, String> {
-        let mut reg = ProjectRegistry::load(data_dir);
+        let mut reg = ProjectRegistry::load(data_dir)?;
         let mut changed = false;
         for rec in &mut reg.projects {
             let proj = PathBuf::from(&rec.project_path);
             match rec.state {
                 ProjectTrackingState::Initializing => {
-                    if let (Some(sp), Some(git)) = (rec.store_path.as_deref(), git_exe) {
-                        let opts = base_open_options(git.to_path_buf(), None, None);
-                        if let Ok(info) = Store::inspect(Path::new(sp), opts) {
-                            if info.live_points > 0 {
-                                rec.state = ProjectTrackingState::Active;
-                                rec.pending_op_id = None;
-                                rec.last_error = None;
-                                rec.needs_relink_reason = None;
-                                changed = true;
-                            }
-                        }
+                    let (Some(sp), Some(git), Some(op)) = (
+                        rec.store_path.as_deref(),
+                        git_exe,
+                        rec.pending_op_id.as_deref(),
+                    ) else {
+                        continue;
+                    };
+                    let opts = base_open_options(git.to_path_buf(), None, None);
+                    let Ok(mut store) = Store::open(Path::new(sp), opts) else {
+                        continue;
+                    };
+                    if store.recover_pending_for_listing().is_err() {
+                        continue;
                     }
+                    let Some(point) = store
+                        .list_unverified()
+                        .map_err(format_engine_error)?
+                        .into_iter()
+                        .find(|p| p.op_id == op && p.reason == "initial")
+                    else {
+                        continue;
+                    };
+                    if !proj.is_dir() || !rec.fingerprint.matches(&compute_fingerprint(&proj)) {
+                        rec.state = ProjectTrackingState::NeedsRelink;
+                        rec.needs_relink_reason =
+                            Some("初回保存後にプロジェクトが移動または変更されました。".into());
+                    } else {
+                        rec.state = ProjectTrackingState::Active;
+                        rec.needs_relink_reason = None;
+                    }
+                    rec.last_captured_at = Some(point.captured_at);
+                    rec.last_reason = Some(point.reason);
+                    rec.pending_op_id = None;
+                    rec.last_error = None;
+                    changed = true;
                 }
                 ProjectTrackingState::Active | ProjectTrackingState::Paused => {
                     let valid_dir = proj.is_dir()
@@ -2349,12 +2522,13 @@ mod engine {
             }
         }
         if changed {
-            let _ = reg.save(data_dir);
+            reg.save(data_dir)?;
         }
         Ok(reg)
     }
 
     pub(super) fn preview_init_for_project(
+        git_exe: &Path,
         allowed_roots: &[PathBuf],
         default_root: &Path,
         project_path: &Path,
@@ -2373,7 +2547,7 @@ mod engine {
         }
         let unity_running = unity_lock_state(project_path) == UnityLockState::Locked;
         let has_git_dir = fs::symlink_metadata(project_path.join(".git")).is_ok();
-        let unexpanded_lfs_error = check_unexpanded_git_lfs(project_path).err();
+        let unexpanded_lfs_error = check_unexpanded_git_lfs(project_path, git_exe).err();
         let (estimated_bytes, estimated_files) = estimate_unity_scope(project_path);
         let destination_free_bytes = disk_free_bytes(&chosen_root);
 
@@ -2431,6 +2605,7 @@ mod engine {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_project_in_root(
+        registry_lock: &Mutex<()>,
         data_dir: &Path,
         default_root: &Path,
         allowed_roots: &[PathBuf],
@@ -2497,8 +2672,9 @@ mod engine {
             (tid, sd, chosen_root.clone())
         };
 
-        // Record `Initializing` BEFORE running initial capture so restart/crash reconciliation can distinguish incomplete starts.
-        let mut reg = ProjectRegistry::load(data_dir);
+        let op_id = generate_hex_id(16)?;
+        let guard = unpoisoned(registry_lock);
+        let mut reg = ProjectRegistry::load(data_dir)?;
         let existed_before = reg.find_by_path(&proj_key).cloned();
         let init_rec = TrackedProjectRecord {
             tracking_id: tracking_id.clone(),
@@ -2516,7 +2692,7 @@ mod engine {
                     .into_owned()
             }),
             state: ProjectTrackingState::Initializing,
-            pending_op_id: None,
+            pending_op_id: Some(op_id.clone()),
             needs_relink_reason: None,
             unity_was_running: false,
             last_captured_at: None,
@@ -2530,7 +2706,9 @@ mod engine {
         }
         reg.save(data_dir)?;
 
-        let capture_res = capture_project_with_store(
+        drop(guard);
+        let capture_res = capture_project_impl(
+            Some(&op_id),
             &hist_root_for_capture,
             Some(&store_dir),
             Some(data_dir),
@@ -2544,7 +2722,26 @@ mod engine {
             None,
         );
 
-        let mut reg_after = ProjectRegistry::load(data_dir);
+        let _guard = unpoisoned(registry_lock);
+        let mut reg_after = ProjectRegistry::load(data_dir)?;
+        let slot = reg_after
+            .find_by_id_mut(&tracking_id)
+            .ok_or("初回保存中に追跡先が変更されました")?;
+        if slot.state != ProjectTrackingState::Initializing
+            || slot.pending_op_id.as_deref() != Some(&op_id)
+        {
+            if slot.state == ProjectTrackingState::Active
+                && capture_res
+                    .as_ref()
+                    .is_ok_and(|c| c.published && c.op_id == op_id)
+            {
+                return Ok(LocalHistoryStartResult {
+                    project: slot.clone(),
+                    capture: capture_res?,
+                });
+            }
+            return Err("初回保存の操作が切り替わったため、現在の設定を維持しました".into());
+        }
         match capture_res {
             Ok(cap) if cap.published => {
                 if let Some(slot) = reg_after.find_by_id_mut(&tracking_id) {
@@ -2568,11 +2765,7 @@ mod engine {
                 // Uncertain or not published: keep `Initializing` (NEVER mark Active!) so user can recheck / change destination / cancel.
                 if let Some(slot) = reg_after.find_by_id_mut(&tracking_id) {
                     slot.state = ProjectTrackingState::Initializing;
-                    slot.pending_op_id = if cap.op_id.is_empty() {
-                        None
-                    } else {
-                        Some(cap.op_id.clone())
-                    };
+                    slot.pending_op_id = Some(op_id);
                     slot.last_error = cap.message.clone().or_else(|| {
                         Some("初回履歴の確定状態を確認できませんでした。再確認またはやり直しを行ってください。".to_string())
                     });
@@ -2594,19 +2787,20 @@ mod engine {
                 } else {
                     reg_after.projects.retain(|p| p.tracking_id != tracking_id);
                 }
-                let _ = reg_after.save(data_dir);
+                reg_after.save(data_dir)?;
                 Err(err)
             }
         }
     }
 
     pub(super) fn set_project_state_in_data_dir(
+        relink_git: Option<&Path>,
         data_dir: &Path,
         tracking_id: &str,
         action: &str,
         new_path: Option<&Path>,
     ) -> Result<TrackedProjectRecord, String> {
-        let mut reg = ProjectRegistry::load(data_dir);
+        let mut reg = ProjectRegistry::load(data_dir)?;
         let idx = reg
             .projects
             .iter()
@@ -2666,6 +2860,17 @@ mod engine {
                 validate_unity_project_root_with_options(&target, true)?;
                 let clean = strip_win_verbatim(target);
                 let fp = compute_fingerprint(&clean);
+                let sp = reg.projects[idx]
+                    .store_path
+                    .as_deref()
+                    .ok_or("再紐付けする保存先がありません")?;
+                let git = relink_git.ok_or("再紐付け用の Git が見つかりません")?;
+                let mut store =
+                    Store::open(Path::new(sp), base_open_options(git.to_owned(), None, None))
+                        .map_err(format_engine_error)?;
+                store
+                    .register_input_root(&clean)
+                    .map_err(format_engine_error)?;
                 let rec = &mut reg.projects[idx];
                 rec.project_path = clean.to_string_lossy().into_owned();
                 rec.fingerprint = fp;
@@ -2695,7 +2900,7 @@ mod engine {
         before_point_id: String,
         package_names: Vec<String>,
     ) -> Result<ImportLedgerEntry, String> {
-        let mut ledger = ImportLedger::load(data_dir);
+        let mut ledger = ImportLedger::load(data_dir)?;
         let entry = ImportLedgerEntry {
             import_id: import_id.clone(),
             project_path,
@@ -2707,8 +2912,14 @@ mod engine {
             updated_at: utc_now_iso(),
             acknowledged: false,
         };
-        if let Some(existing) = ledger.entries.iter_mut().find(|e| e.import_id == import_id) {
-            *existing = entry.clone();
+        if let Some(existing) = ledger.entries.iter().find(|e| e.import_id == import_id) {
+            if existing.store_path == entry.store_path
+                && existing.before_point_id == entry.before_point_id
+                && existing.package_names == entry.package_names
+            {
+                return Ok(existing.clone());
+            }
+            return Err("既に別の導入で使用された ID です".into());
         } else {
             ledger.entries.push(entry.clone());
         }
@@ -2724,10 +2935,16 @@ mod engine {
         if !matches!(phase, "started" | "completed" | "cancelled" | "failed") {
             return Err("不正な導入状態です".to_string());
         }
-        let mut ledger = ImportLedger::load(data_dir);
+        let mut ledger = ImportLedger::load(data_dir)?;
         let Some(entry) = ledger.entries.iter_mut().find(|e| e.import_id == import_id) else {
             return Ok(false);
         };
+        if entry.phase == phase {
+            return Ok(true);
+        }
+        if !matches!(entry.phase.as_str(), "planned" | "started") {
+            return Ok(false);
+        }
         entry.phase = phase.to_string();
         entry.updated_at = utc_now_iso();
         if matches!(phase, "completed" | "cancelled") {
@@ -2741,7 +2958,7 @@ mod engine {
         data_dir: &Path,
         import_id: &str,
     ) -> Result<bool, String> {
-        let mut ledger = ImportLedger::load(data_dir);
+        let mut ledger = ImportLedger::load(data_dir)?;
         let Some(entry) = ledger.entries.iter_mut().find(|e| e.import_id == import_id) else {
             return Ok(false);
         };
@@ -2897,7 +3114,11 @@ pub async fn local_history_tracked_projects(
             let h = app_for_worker.state::<LocalHistoryState>();
             let _g = unpoisoned(&h.registry_lock);
             let reg = engine::reconcile_registry(&data_dir, git_exe.as_deref())?;
-            let ledger = ImportLedger::load(&data_dir);
+            let ledger = ImportLedger::load(&data_dir)?;
+            drop(_g);
+            if reg.has_active() {
+                maybe_start_watcher(&app_for_worker);
+            }
             Ok(LocalHistoryTrackedReply {
                 projects: reg.projects,
                 unresolved_imports: ledger.unresolved(),
@@ -2943,8 +3164,10 @@ pub async fn local_history_preview_init(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let conflict = crate::project_sync::project_conflict_note(&app, &proj);
+        let git = engine::resolve_git_executable_strict(&app)?;
         blocking(move || {
             engine::preview_init_for_project(
+                &git,
                 &allowed_roots,
                 &default_root,
                 &proj,
@@ -3037,6 +3260,7 @@ pub async fn local_history_start_project(
                 }
             }
             engine::start_project_in_root(
+                &h.registry_lock,
                 &data_dir,
                 &default_root,
                 &allowed_roots,
@@ -3113,7 +3337,13 @@ pub async fn local_history_set_project_state(
         let res = blocking(move || {
             let h = app_for_worker.state::<LocalHistoryState>();
             let _g = unpoisoned(&h.registry_lock);
+            if matches!(action_for_worker.as_str(), "pause" | "untrack" | "relink") {
+                h.cancel_job(&format!("auto:{tracking_id}"));
+            }
             engine::set_project_state_in_data_dir(
+                engine::resolve_git_executable_strict(&app_for_worker)
+                    .ok()
+                    .as_deref(),
                 &data_dir,
                 &tracking_id,
                 &action_for_worker,
@@ -3238,7 +3468,7 @@ pub async fn local_history_capture(
         let norm_key = path_norm_key(&input.to_string_lossy());
         let tracked = {
             let _g = unpoisoned(&history.registry_lock);
-            let reg = ProjectRegistry::load(&data_dir);
+            let reg = ProjectRegistry::load(&data_dir)?;
             reg.find_by_path(&norm_key).cloned()
         };
         if let Some(ref rec) = tracked {
@@ -3251,7 +3481,7 @@ pub async fn local_history_capture(
             let fp = compute_fingerprint(&input);
             if !rec.fingerprint.matches(&fp) {
                 let _g = unpoisoned(&history.registry_lock);
-                let mut reg = ProjectRegistry::load(&data_dir);
+                let mut reg = ProjectRegistry::load(&data_dir)?;
                 if let Some(m) = reg.find_by_id_mut(&rec.tracking_id) {
                     m.state = ProjectTrackingState::NeedsRelink;
                     m.needs_relink_reason = Some(
@@ -3324,7 +3554,7 @@ pub async fn local_history_capture(
             if cap.published {
                 if let Some(ref tid) = tracked_id {
                     let _g = unpoisoned(&h.registry_lock);
-                    let mut reg = ProjectRegistry::load(&data_dir_worker);
+                    let mut reg = ProjectRegistry::load(&data_dir_worker)?;
                     if let Some(m) = reg.find_by_id_mut(tid) {
                         m.store_path = Some(cap.store_path.clone());
                         m.last_captured_at = Some(utc_now_iso());
@@ -3484,7 +3714,7 @@ pub async fn local_history_export(
 ) -> Result<LocalHistoryExportPlanView, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
-    export_common(
+    let result = export_common(
         &app,
         &history,
         store_path,
@@ -3493,7 +3723,41 @@ pub async fn local_history_export(
         export_id,
         job_key,
     )
-    .await
+    .await?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    if let Some(target) = vpm::Target::new(Path::new(&result.destination)) {
+        let mut targets = unpoisoned(&history.restored_targets);
+        if targets.len() >= 8 {
+            targets.clear();
+        }
+        targets.insert(result.export_id.clone(), target);
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
+pub async fn local_history_restore_dependencies(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    history: State<'_, LocalHistoryState>,
+    export_id: String,
+    confirmed: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let target = unpoisoned(&history.restored_targets)
+            .get(&export_id)
+            .cloned()
+            .ok_or("このセッションで復元したフォルダを確認できません。")?;
+        blocking(move || target.repair(confirmed, vpm::resolve)).await
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (history, export_id, confirmed);
+        Err(UNSUPPORTED_MSG.into())
+    }
 }
 
 #[tauri::command(async)]
@@ -3614,7 +3878,7 @@ pub async fn local_history_diff(
                 &to_point_id,
                 index.as_deref().map(|p| (p, &*state)),
             )?;
-            let ledger = ImportLedger::load(&data_dir);
+            let ledger = ImportLedger::load(&data_dir)?;
             for entry in ledger.entries.iter().filter(|e| {
                 e.phase == "completed"
                     && e.before_point_id == from_point_id
@@ -3766,6 +4030,7 @@ struct UnityHistoryEndBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnityHistoryImportPlanBody {
+    tracking_id: String,
     import_id: String,
     project: String,
     before_point_id: String,
@@ -3809,24 +4074,17 @@ pub(crate) fn handle_unity_route(
                     "trackingId": Value::Null,
                 }));
             }
-            let req = serde_json::from_str::<UnityHistoryStatusBody>(body).unwrap_or(
-                UnityHistoryStatusBody {
-                    project: String::new(),
-                },
-            );
+            let req = serde_json::from_str::<UnityHistoryStatusBody>(body)
+                .map_err(|_| (400, "プロジェクトを確認できません".to_owned()))?;
             let proj_trimmed = req.project.trim();
             if proj_trimmed.is_empty() {
-                return Ok(json!({
-                    "supported": true,
-                    "enabled": true,
-                    "projectState": "untracked",
-                    "trackingId": Value::Null,
-                }));
+                return Err((400, "プロジェクトが指定されていません".into()));
             }
             let data_dir = resolve_app_data_dir(app, &history).map_err(|e| (500, e))?;
             let norm_key = path_norm_key(proj_trimmed);
             let _g = unpoisoned(&history.registry_lock);
-            let mut reg = ProjectRegistry::load(&data_dir);
+            ImportLedger::load(&data_dir).map_err(|e| (500, e))?;
+            let mut reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
             if let Some(rec) = reg.find_by_path_mut(&norm_key) {
                 if rec.state == ProjectTrackingState::Active {
                     let fp = compute_fingerprint(Path::new(proj_trimmed));
@@ -3904,7 +4162,7 @@ pub(crate) fn handle_unity_route(
                 let norm_key = path_norm_key(&input.to_string_lossy());
                 let tracked_rec = {
                     let _g = unpoisoned(&history.registry_lock);
-                    let mut reg = ProjectRegistry::load(&data_dir);
+                    let mut reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
                     let Some(rec) = reg.find_by_path_mut(&norm_key) else {
                         return Err((
                             409,
@@ -4002,10 +4260,12 @@ pub(crate) fn handle_unity_route(
                             let still_active = {
                                 let _g = unpoisoned(&h.registry_lock);
                                 let reg = ProjectRegistry::load(&data_dir);
-                                reg.projects.iter().any(|p| {
-                                    p.tracking_id == tracking_id
-                                        && p.state == ProjectTrackingState::Active
-                                        && p.fingerprint.matches(&compute_fingerprint(&input))
+                                reg.is_ok_and(|r| {
+                                    r.projects.iter().any(|p| {
+                                        p.tracking_id == tracking_id
+                                            && p.state == ProjectTrackingState::Active
+                                            && p.fingerprint.matches(&compute_fingerprint(&input))
+                                    })
                                 })
                             };
                             if !still_active {
@@ -4044,13 +4304,14 @@ pub(crate) fn handle_unity_route(
                         if res.published {
                             let h = app_worker.state::<LocalHistoryState>();
                             let _g = unpoisoned(&h.registry_lock);
-                            let mut reg = ProjectRegistry::load(&data_dir);
-                            if let Some(m) = reg.find_by_id_mut(&tracking_id) {
-                                m.store_path = Some(res.store_path.clone());
-                                m.last_captured_at = Some(utc_now_iso());
-                                m.last_reason = Some(reason_str);
-                                m.last_error = None;
-                                let _ = reg.save(&data_dir);
+                            if let Ok(mut reg) = ProjectRegistry::load(&data_dir) {
+                                if let Some(m) = reg.find_by_id_mut(&tracking_id) {
+                                    m.store_path = Some(res.store_path.clone());
+                                    m.last_captured_at = Some(utc_now_iso());
+                                    m.last_reason = Some(reason_str);
+                                    m.last_error = None;
+                                    let _ = reg.save(&data_dir);
+                                }
                             }
                             let _ = app_worker.emit(CHANGED_EVENT, ());
                         }
@@ -4107,8 +4368,17 @@ pub(crate) fn handle_unity_route(
                 let data_dir = resolve_app_data_dir(app, &history).map_err(|e| (500, e))?;
                 let norm_key = path_norm_key(req.project.trim());
                 let _g = unpoisoned(&history.registry_lock);
-                let reg = ProjectRegistry::load(&data_dir);
+                let reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
                 let tracked = reg.find_by_path(&norm_key);
+                if req.package_names.len() != 1
+                    || !tracked.is_some_and(|p| {
+                        p.state == ProjectTrackingState::Active
+                            && p.store_path.is_some()
+                            && p.tracking_id == req.tracking_id
+                    })
+                {
+                    return Err((409, "導入予定と追跡先を確認できません".into()));
+                }
                 let store_path = tracked
                     .and_then(|r| r.store_path.clone())
                     .unwrap_or_default();
@@ -4318,6 +4588,8 @@ async fn plan_export_common(
 ) -> Result<LocalHistoryExportPlanView, String> {
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
+        let data_dir = resolve_app_data_dir(app, history)?;
+        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp = PathBuf::from(store_path);
@@ -4325,6 +4597,7 @@ async fn plan_export_common(
         let (slot, cb) =
             engine::make_tauri_progress(app.clone(), "local-history-plan", "復元の確認");
         let result = blocking(move || {
+            engine::sync_registered_input(&data_dir, &roots, &git_exe, &sp, standalone)?;
             engine::plan_with_progress(&roots, git_exe, &sp, &point_id, &dest, None, Some(cb))
         })
         .await;
@@ -4363,6 +4636,8 @@ async fn export_common(
         let eid = export_id.ok_or_else(|| {
             "事前に確認した復元計画が見つかりません。もう一度復元計画を確認してください".to_string()
         })?;
+        let data_dir = resolve_app_data_dir(app, history)?;
+        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp_validated = engine::validate_store_path_in_roots(&roots, Path::new(&store_path))?;
@@ -4392,6 +4667,13 @@ async fn export_common(
 
         let res = blocking(move || {
             let _guard = unpoisoned(&lock);
+            engine::sync_registered_input(
+                &data_dir,
+                &roots,
+                &git_exe,
+                &confirmed.store_path,
+                standalone,
+            )?;
             engine::export_confirmed_plan_in_roots(
                 &roots,
                 git_exe,
@@ -4434,12 +4716,15 @@ async fn resume_export_common(
 ) -> Result<(), String> {
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
+        let data_dir = resolve_app_data_dir(app, history)?;
+        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp = PathBuf::from(store_path);
         let lock = history.lock_for(&sp);
         blocking(move || {
             let _guard = unpoisoned(&lock);
+            engine::sync_registered_input(&data_dir, &roots, &git_exe, &sp, standalone)?;
             engine::resume_export_in_roots(&roots, git_exe, &sp, &export_id)
         })
         .await
@@ -4505,6 +4790,132 @@ mod tests {
         use super::super::*;
         use libmanor_history::CaptureReason;
         use std::fs;
+
+        #[test]
+        fn broken_history_metadata_cannot_be_replaced_by_empty_defaults() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            assert!(ProjectRegistry::load(dir).unwrap().projects.is_empty());
+            assert!(ImportLedger::load(dir).unwrap().entries.is_empty());
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                ProjectRegistry::default().save(dir).unwrap();
+                let locked = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(dir.join("history_projects.json"))
+                    .unwrap();
+                assert!(ProjectRegistry::load(dir).is_err());
+                drop(locked);
+                assert!(ProjectRegistry::load(dir).is_ok());
+            }
+            for f in ["history_projects.json", "import_ledger.json"] {
+                fs::write(dir.join(f), b"{invalid").unwrap();
+            }
+            assert!(reconcile_registry(dir, None).is_err());
+            assert!(mark_import_phase_in_data_dir(dir, "a", "started").is_err());
+            for f in ["history_projects.json", "import_ledger.json"] {
+                assert_eq!(fs::read(dir.join(f)).unwrap(), b"{invalid");
+            }
+        }
+
+        #[test]
+        fn auto_jobs_cancel_individually_and_on_global_disable() {
+            let state = LocalHistoryState::default();
+            let a = state.register_job("auto:a".into());
+            let b = state.register_job("auto:b".into());
+            assert!(state.cancel_job("auto:a"));
+            assert!(a.load(Ordering::SeqCst));
+            assert!(!b.load(Ordering::SeqCst));
+            let epoch = state.current_epoch();
+            state.cancel_all_and_bump_epoch();
+            assert!(b.load(Ordering::SeqCst));
+            assert_ne!(state.current_epoch(), epoch);
+        }
+
+        #[test]
+        fn auto_capture_stopped_at_publication_stays_cancelled_after_recovery() {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().join("unity");
+            let root = tmp.path().join("history");
+            let store = root.join("a");
+            make_unity_project(&project, "0123456789abcdef0123456789abcdef", "original");
+            let state = Arc::new(LocalHistoryState::default());
+            for global in [false, true] {
+                let flag = state.register_job("auto:a".into());
+                let h = state.clone();
+                let result = capture_project_with_store(
+                    &root,
+                    Some(&store),
+                    None,
+                    test_git_exe(),
+                    &project,
+                    None,
+                    CaptureReason::OnExit,
+                    None,
+                    Some(flag),
+                    Some(Arc::new(move |p| {
+                        if p.stage == "publish" {
+                            if global {
+                                h.cancel_all_and_bump_epoch();
+                            } else {
+                                assert!(h.cancel_job("auto:a"));
+                            }
+                        }
+                    })),
+                    None,
+                );
+                state.finish_job("auto:a");
+                assert!(result.is_err());
+                let points = list_points_in_roots(
+                    std::slice::from_ref(&root),
+                    test_git_exe(),
+                    &store,
+                    false,
+                )
+                .unwrap();
+                assert_eq!(points.recovered_published, 0);
+                assert!(points.points.is_empty());
+            }
+        }
+
+        #[test]
+        fn each_package_keeps_its_point_and_terminal_result() {
+            for outcome in [Some("completed"), Some("cancelled"), None] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = tmp.path();
+                let plan = |id: &str, name: &str| {
+                    record_import_plan_in_data_dir(
+                        dir,
+                        id.into(),
+                        "project".into(),
+                        Some("track".into()),
+                        "store".into(),
+                        format!("before-{id}"),
+                        vec![name.into()],
+                    )
+                };
+                plan("a", "A").unwrap();
+                mark_import_phase_in_data_dir(dir, "a", "completed").unwrap();
+                assert!(!mark_import_phase_in_data_dir(dir, "a", "started").unwrap());
+                assert!(plan("a", "B").is_err());
+                plan("b", "B").unwrap();
+                mark_import_phase_in_data_dir(dir, "b", "started").unwrap();
+                if let Some(phase) = outcome {
+                    mark_import_phase_in_data_dir(dir, "b", phase).unwrap();
+                }
+                let ledger = ImportLedger::load(dir).unwrap();
+                let a = ledger.entries.iter().find(|e| e.import_id == "a").unwrap();
+                assert_eq!(a.phase, "completed");
+                assert_eq!(a.before_point_id, "before-a");
+                assert_eq!(a.package_names, ["A"]);
+                if outcome.is_none() {
+                    assert_eq!(ledger.unresolved()[0].before_point_id, "before-b");
+                } else {
+                    assert!(ledger.unresolved().is_empty());
+                }
+            }
+        }
 
         fn test_git_exe() -> PathBuf {
             if let Some(p) = std::env::var_os(GIT_OVERRIDE_ENV).filter(|v| !v.is_empty()) {
@@ -5133,6 +5544,116 @@ mod tests {
         }
 
         #[test]
+        fn parallel_starts_preserve_other_project_updates_and_saved_dependencies() {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path().join("appdata");
+            let root = data.join("history");
+            let lock = Arc::new(Mutex::new(()));
+            let git = test_git_exe();
+            let paths = ["A", "B", "C"].map(|name| tmp.path().join(name));
+            for (i, project) in paths.iter().enumerate() {
+                make_unity_project(project, &format!("{i:032x}"), "original");
+            }
+            let start = |path: &Path, cb| {
+                start_project_in_root(
+                    &lock,
+                    &data,
+                    &root,
+                    std::slice::from_ref(&root),
+                    git.clone(),
+                    path,
+                    None,
+                    None,
+                    "new",
+                    None,
+                    None,
+                    None,
+                    cb,
+                )
+                .unwrap()
+            };
+            let a = &paths[0];
+            fs::create_dir_all(a.join("Packages/com.example.test")).unwrap();
+            fs::write(
+                a.join("Packages/vpm-manifest.json"),
+                r#"{"locked":{"com.example.test":{"version":"1.0.0"}}}"#,
+            )
+            .unwrap();
+            fs::write(
+                a.join("Packages/com.example.test/package.json"),
+                r#"{"name":"com.example.test","version":"1.0.0"}"#,
+            )
+            .unwrap();
+            let b = start(&paths[1], None);
+            let during_walk = {
+                let lock = lock.clone();
+                let data = data.clone();
+                let id = b.project.tracking_id.clone();
+                Arc::new(move |p: libmanor_history::ProgressUpdate| {
+                    if p.stage == "walk" {
+                        let _guard = unpoisoned(&lock);
+                        set_project_state_in_data_dir(None, &data, &id, "pause", None).unwrap();
+                    }
+                })
+            };
+            let started = std::thread::scope(|scope| {
+                let c = scope.spawn(|| start(&paths[2], None));
+                let a = start(a, Some(during_walk));
+                assert!(c.join().unwrap().capture.published);
+                a
+            });
+            let registry = ProjectRegistry::load(&data).unwrap();
+            assert_eq!(registry.projects.len(), 3);
+            for rec in registry.projects {
+                assert_eq!(
+                    rec.state,
+                    if rec.tracking_id == b.project.tracking_id {
+                        ProjectTrackingState::Paused
+                    } else {
+                        ProjectTrackingState::Active
+                    }
+                );
+            }
+            fs::write(
+                a.join("Packages/vpm-manifest.json"),
+                r#"{"locked":{"com.example.new":{"version":"2.0.0"}}}"#,
+            )
+            .unwrap();
+            let sp = PathBuf::from(started.capture.store_path);
+            let (plan, _) = plan_export_in_roots(
+                std::slice::from_ref(&root),
+                git.clone(),
+                &sp,
+                &started.capture.point_id,
+                &tmp.path().join("restore"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(plan.dependency_status, "ok");
+            assert_eq!(plan.workspace_dependency_status, "missing");
+
+            let moved = tmp.path().join("legacy-relink");
+            fs::rename(a, &moved).unwrap();
+            let mut reg = ProjectRegistry::load(&data).unwrap();
+            reg.find_by_id_mut(&started.project.tracking_id)
+                .unwrap()
+                .project_path = moved.to_string_lossy().into_owned();
+            reg.save(&data).unwrap();
+            sync_registered_input(&data, std::slice::from_ref(&root), &git, &sp, false).unwrap();
+            assert!(
+                plan_export_in_roots(
+                    &[root],
+                    git,
+                    &sp,
+                    &started.capture.point_id,
+                    &moved.join("rescue"),
+                    None
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
         fn project_usage_counts_the_working_folder_separately_and_rejects_a_replacement() {
             let tmp = tempfile::tempdir().unwrap();
             let data = tmp.path().join("data");
@@ -5142,7 +5663,7 @@ mod tests {
             fs::create_dir_all(&store).unwrap();
             fs::write(store.join("other"), [0u8; 100]).unwrap();
             assert_eq!(project_usage(&data, &store), None);
-            let mut reg = ProjectRegistry::load(&data);
+            let mut reg = ProjectRegistry::load(&data).unwrap();
             reg.projects.push(TrackedProjectRecord {
                 tracking_id: "a".into(),
                 project_path: root.to_string_lossy().into_owned(),
@@ -5184,6 +5705,7 @@ mod tests {
 
             // Scenario 1 & 6: Preview shows scope, free space, and explicit non-guaranteed paths (direct "Unity で開く").
             let preview = preview_init_for_project(
+                &git_exe,
                 &[default_root.clone()],
                 &default_root,
                 &proj_a,
@@ -5217,6 +5739,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     start_project_in_root(
+                        &Mutex::new(()),
                         &data_dir,
                         &default_root,
                         &[default_root.clone()],
@@ -5232,12 +5755,18 @@ mod tests {
                     )
                     .is_err()
                 );
-                assert!(ProjectRegistry::load(&data_dir).projects.is_empty());
+                assert!(
+                    ProjectRegistry::load(&data_dir)
+                        .unwrap()
+                        .projects
+                        .is_empty()
+                );
             }
             fs::remove_file(proj_a.join("Temp/UnityLockfile")).unwrap();
 
             // Retry with custom destination root -> transitions cleanly to Active; Project B remains untracked (0 records).
             let started = start_project_in_root(
+                &Mutex::new(()),
                 &data_dir,
                 &default_root,
                 &[default_root.clone()],
@@ -5255,7 +5784,7 @@ mod tests {
             assert_eq!(started.project.state, ProjectTrackingState::Active);
             assert!(started.capture.published);
             assert_eq!(started.project.last_reason.as_deref(), Some("initial"));
-            let reg = ProjectRegistry::load(&data_dir);
+            let reg = ProjectRegistry::load(&data_dir).unwrap();
             assert_eq!(reg.projects.len(), 1);
             assert!(
                 reg.find_by_path(&path_norm_key(&proj_b.to_string_lossy()))
@@ -5272,6 +5801,7 @@ mod tests {
 
             // Scenario 2: Pause -> Resume -> Untrack (store files remain intact on disk!).
             let paused = set_project_state_in_data_dir(
+                None,
                 &data_dir,
                 &started.project.tracking_id,
                 "pause",
@@ -5280,6 +5810,7 @@ mod tests {
             .unwrap();
             assert_eq!(paused.state, ProjectTrackingState::Paused);
             let resumed = set_project_state_in_data_dir(
+                None,
                 &data_dir,
                 &started.project.tracking_id,
                 "resume",
@@ -5291,10 +5822,24 @@ mod tests {
             // Scenario 3 (restart reconciliation): simulated Initializing with published store promotes to Active;
             // simulated Initializing with empty store stays Initializing!
             {
-                let mut r = ProjectRegistry::load(&data_dir);
+                let mut r = ProjectRegistry::load(&data_dir).unwrap();
                 r.find_by_id_mut(&started.project.tracking_id)
                     .unwrap()
                     .state = ProjectTrackingState::Initializing;
+                r.find_by_id_mut(&started.project.tracking_id)
+                    .unwrap()
+                    .pending_op_id = Some("wrong-operation".into());
+                r.save(&data_dir).unwrap();
+                assert_eq!(
+                    reconcile_registry(&data_dir, Some(&git_exe))
+                        .unwrap()
+                        .projects[0]
+                        .state,
+                    ProjectTrackingState::Initializing
+                );
+                r.find_by_id_mut(&started.project.tracking_id)
+                    .unwrap()
+                    .pending_op_id = Some(started.capture.op_id.clone());
                 r.projects.push(TrackedProjectRecord {
                     tracking_id: "proj_dead01".to_string(),
                     project_path: proj_b.to_string_lossy().into_owned(),
@@ -5337,10 +5882,52 @@ mod tests {
                 ProjectTrackingState::Initializing
             );
 
-            // Untrack removes tracking without deleting history store files.
             let sp = PathBuf::from(started.project.store_path.as_ref().unwrap());
-            set_project_state_in_data_dir(&data_dir, &started.project.tracking_id, "untrack", None)
-                .unwrap();
+            let moved = tmp.path().join("MovedA");
+            fs::rename(&proj_a, &moved).unwrap();
+            set_project_state_in_data_dir(
+                Some(&git_exe),
+                &data_dir,
+                &started.project.tracking_id,
+                "relink",
+                Some(&moved),
+            )
+            .unwrap();
+            assert!(
+                plan_export_in_roots(
+                    &[custom_root.clone()],
+                    git_exe.clone(),
+                    &sp,
+                    &started.capture.point_id,
+                    &moved.join("Rescue"),
+                    None
+                )
+                .is_err()
+            );
+            fs::write(moved.join("Assets/avatar.mat"), "edited after move").unwrap();
+            let (plan, _) = plan_export_in_roots(
+                &[custom_root],
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &tmp.path().join("safe"),
+                None,
+            )
+            .unwrap();
+            assert!(
+                plan.workspace_diff
+                    .iter()
+                    .any(|d| d.path == "Assets/avatar.mat")
+            );
+            // Untrack removes tracking without deleting history store files.
+            set_project_state_in_data_dir(
+                None,
+                &data_dir,
+                &started.project.tracking_id,
+                "untrack",
+                None,
+            )
+            .unwrap();
             assert!(sp.join("store.json").is_file());
         }
 
@@ -5360,6 +5947,7 @@ mod tests {
             .unwrap();
 
             let started = start_project_in_root(
+                &Mutex::new(()),
                 &data_dir,
                 &history_root,
                 &[history_root.clone()],
@@ -5426,7 +6014,7 @@ mod tests {
             )
             .unwrap();
             mark_import_phase_in_data_dir(&data_dir, "imp_r13_001", "started").unwrap();
-            let reloaded_ledger = ImportLedger::load(&data_dir);
+            let reloaded_ledger = ImportLedger::load(&data_dir).unwrap();
             let unresolved = reloaded_ledger.unresolved();
             assert_eq!(unresolved.len(), 1);
             assert_eq!(unresolved[0].before_point_id, cap_before.point_id);
@@ -5435,6 +6023,13 @@ mod tests {
             // Scenario 10 (part A): Workspace modified + missing VPM dep -> plan separates file restorability from dependency status and shows workspace diff!
             fs::write(proj.join("Assets/avatar.mat"), b"mat: modified-now").unwrap();
             let dest1 = tmp.path().join("RestoreWithDepMissing");
+            let pkg = proj.join("Packages/com.example.missing-gimmick");
+            fs::create_dir_all(&pkg).unwrap();
+            fs::write(
+                pkg.join("package.json"),
+                r#"{"name":"com.example.missing-gimmick","version":"1.0.0"}"#,
+            )
+            .unwrap();
             let (plan1, confirmed1) = plan_export_in_roots(
                 &[history_root.clone()],
                 git_exe.clone(),
@@ -5449,6 +6044,7 @@ mod tests {
                 "files themselves are 100% restorable"
             );
             assert_eq!(plan1.dependency_status, "missing");
+            assert_eq!(plan1.workspace_dependency_status, "ok");
             assert!(plan1.workspace_diff_available);
             assert!(
                 plan1
@@ -5469,7 +6065,12 @@ mod tests {
                 b"mat: original"
             );
             ack_import_alert_in_data_dir(&data_dir, "imp_r13_001").unwrap();
-            assert!(ImportLedger::load(&data_dir).unresolved().is_empty());
+            assert!(
+                ImportLedger::load(&data_dir)
+                    .unwrap()
+                    .unresolved()
+                    .is_empty()
+            );
 
             // Scenario 9: Replace same path with a DIFFERENT Unity project -> NeedsRelink (0 mixing into old store!).
             fs::remove_dir_all(&proj).unwrap();
@@ -5489,6 +6090,7 @@ mod tests {
 
             // Starting a fresh history for the replacement project uses a DIFFERENT store dir -> zero mixing!
             let started_new = start_project_in_root(
+                &Mutex::new(()),
                 &data_dir,
                 &history_root,
                 &[history_root.clone()],
@@ -5551,6 +6153,7 @@ mod tests {
             );
 
             let started = start_project_in_root(
+                &Mutex::new(()),
                 &data_dir,
                 &history_root,
                 &[history_root.clone()],

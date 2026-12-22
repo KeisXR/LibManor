@@ -86,18 +86,33 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
-    pub fn load(data_dir: &Path) -> Self {
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
         let path = data_dir.join(PROJECTS_REGISTRY_FILE);
-        let Ok(bytes) = fs::read(&path) else {
-            return Self {
-                version: 1,
-                projects: Vec::new(),
-            };
+        let error = |reason: String| {
+            format!(
+                "履歴の追跡設定（{}）を確認できません。上書きを停止しました。ファイルのアクセス権を確認するか、正常な控えから復旧してください。{reason}",
+                PROJECTS_REGISTRY_FILE
+            )
         };
-        serde_json::from_slice(&bytes).unwrap_or(Self {
-            version: 1,
-            projects: Vec::new(),
-        })
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self {
+                    version: 1,
+                    projects: Vec::new(),
+                });
+            }
+            Err(e) => return Err(error(e.to_string())),
+        };
+        let value: Self = serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
+        if value.version != 1 {
+            return Err(error("未対応の形式です。".to_owned()));
+        }
+        Ok(value)
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
@@ -164,18 +179,33 @@ pub struct ImportLedger {
 }
 
 impl ImportLedger {
-    pub fn load(data_dir: &Path) -> Self {
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
         let path = data_dir.join(IMPORT_LEDGER_FILE);
-        let Ok(bytes) = fs::read(&path) else {
-            return Self {
-                version: 1,
-                entries: Vec::new(),
-            };
+        let error = |reason: String| {
+            format!(
+                "導入履歴の台帳（{}）を確認できません。上書きを停止しました。ファイルのアクセス権を確認するか、正常な控えから復旧してください。{reason}",
+                IMPORT_LEDGER_FILE
+            )
         };
-        serde_json::from_slice(&bytes).unwrap_or(Self {
-            version: 1,
-            entries: Vec::new(),
-        })
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self {
+                    version: 1,
+                    entries: Vec::new(),
+                });
+            }
+            Err(e) => return Err(error(e.to_string())),
+        };
+        let value: Self = serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
+        if value.version != 1 {
+            return Err(error("未対応の形式です。".to_owned()));
+        }
+        Ok(value)
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
@@ -185,11 +215,16 @@ impl ImportLedger {
         let tmp = data_dir.join(format!("{IMPORT_LEDGER_FILE}.tmp"));
         let mut out = self.clone();
         out.version = 1;
-        // Keep last 64 entries so the ledger stays bounded.
-        if out.entries.len() > 64 {
-            let drain = out.entries.len() - 64;
-            out.entries.drain(0..drain);
-        }
+        // A long batch must never evict a pending rescue.
+        let mut remove = out.entries.len().saturating_sub(64);
+        out.entries.retain(|e| {
+            if remove > 0 && e.acknowledged {
+                remove -= 1;
+                false
+            } else {
+                true
+            }
+        });
         let bytes = serde_json::to_vec_pretty(&out)
             .map_err(|e| format!("導入台帳の生成に失敗しました: {e}"))?;
         fs::write(&tmp, bytes).map_err(|e| format!("導入台帳を書き込めません: {e}"))?;
@@ -339,52 +374,80 @@ pub(crate) fn estimate_unity_scope(project_root: &Path) -> (u64, usize) {
     (total_bytes, total_files)
 }
 
-/// プロジェクト内の VPM / UPM マニフェストを軽く確認し、ファイル復元とは独立した依存注記を返す。
-pub(crate) fn inspect_dependency_notes(project_root: Option<&Path>) -> (String, Vec<String>) {
-    let mut notes = Vec::new();
-    let Some(root) = project_root else {
-        notes.push(
-            "元のプロジェクトフォルダが確認できないため、Unity / VPM パッケージ環境の準備状態は未確認です（ファイル本体の復元可否とは別です）。"
-                .to_string(),
-        );
-        return ("unverified".to_string(), notes);
+/// Only an absent file proves a missing package. Unreadable or ambiguous data stays unknown.
+pub(crate) fn inspect_dependency_notes(
+    read: impl Fn(&str) -> Result<Option<String>, ()>,
+) -> (String, Vec<String>) {
+    let json = |path: &str| -> Result<Option<serde_json::Value>, ()> {
+        read(path)?
+            .map(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|_| ()))
+            .transpose()
     };
-    let vpm_manifest = root.join("Packages").join("vpm-manifest.json");
-    if vpm_manifest.is_file() {
-        if let Ok(text) = fs::read_to_string(&vpm_manifest) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                let locked = val
-                    .get("locked")
-                    .and_then(|v| v.as_object())
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                let mut missing_pkgs = Vec::new();
-                if let Some(obj) = val.get("locked").and_then(|v| v.as_object()) {
-                    for pkg_name in obj.keys() {
-                        if !root.join("Packages").join(pkg_name).is_dir() {
-                            missing_pkgs.push(pkg_name.clone());
-                        }
-                    }
-                }
-                if !missing_pkgs.is_empty() {
-                    notes.push(format!(
-                        "VPM マニフェスト記載パッケージのうち {} 件が現在の Packages/ に見当たりません（例: {}）。ファイル復元後に ALCOM / VCC で依存を解決してください。",
-                        missing_pkgs.len(),
-                        missing_pkgs.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
-                    ));
-                    return ("missing".to_string(), notes);
-                }
-                notes.push(format!(
-                    "VPM パッケージ {} 件を検出しました。ファイル復元可否と Unity / VPM 環境の準備は別管理です（復元先の初回起動時に Unity による Library 再生成が必要です）。",
-                    locked
-                ));
-                return ("unverified".to_string(), notes);
+    let Ok(Some(manifest)) = json("Packages/vpm-manifest.json") else {
+        return (
+            "unverified".into(),
+            vec!["VPM マニフェストがないか、読み取れません。".into()],
+        );
+    };
+    let mut packages = std::collections::BTreeMap::new();
+    let mut unknown = false;
+    for section in ["dependencies", "locked"] {
+        let Some(value) = manifest.get(section) else {
+            continue;
+        };
+        let Some(map) = value.as_object() else {
+            unknown = true;
+            continue;
+        };
+        for (name, spec) in map {
+            if !crate::unity_index_store::vpm_folder_name(name) {
+                unknown = true;
+                continue;
             }
+            let version = spec
+                .get("version")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty() && section == "locked");
+            packages.insert(name, version);
         }
     }
-    notes.push(
-        "ファイル復元可否と Unity 本体・パッケージ環境の準備状態は別管理です（復元先の初回起動時に Library の再生成が必要です）。"
-            .to_string(),
-    );
-    ("unverified".to_string(), notes)
+    let mut missing = Vec::new();
+    let mut checked = 0;
+    for (name, version) in &packages {
+        match json(&format!("Packages/{name}/package.json")) {
+            Ok(None) => {
+                missing.push(version.map_or_else(|| name.to_string(), |v| format!("{name} {v}")))
+            }
+            Ok(Some(pkg)) if pkg["name"].as_str() == Some(name.as_str()) => {
+                match (version, pkg["version"].as_str()) {
+                    (Some(want), Some(got)) if *want == got => checked += 1,
+                    (Some(want), Some(got)) => {
+                        missing.push(format!("{name}（必要 {want}、検出 {got}）"))
+                    }
+                    _ => unknown = true,
+                }
+            }
+            _ => unknown = true,
+        }
+    }
+    let mut notes = vec![format!(
+        "VPM パッケージ {} 件のうち、名前とバージョンが一致したものは {checked} 件です。",
+        packages.len()
+    )];
+    let status = if !missing.is_empty() {
+        notes.push(format!(
+            "不足またはバージョン違い {} 件　{}",
+            missing.len(),
+            missing.join("、")
+        ));
+        "missing"
+    } else if unknown || packages.is_empty() {
+        "unverified"
+    } else {
+        "ok"
+    };
+    if unknown {
+        notes.push("一部の依存関係は確認できませんでした。".into());
+    }
+    (status.into(), notes)
 }

@@ -1532,6 +1532,20 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 .map_err(|_| bad_request("Unity 拡張を更新してから、もう一度選んでください"))?;
             check_protocol(body.import_protocol, &body.operation_id)?;
             let project = find_project(app, &body.project)?;
+            let status = crate::local_history::handle_unity_route(
+                app,
+                Route::HistoryStatus,
+                &json!({"project": project.path}).to_string(),
+            )?;
+            let history_state = match status["projectState"].as_str() {
+                Some(state @ ("active" | "disabled" | "paused" | "untracked")) => state,
+                _ => {
+                    return Err((
+                        409,
+                        "履歴の追跡状態を確認してから、もう一度取り込んでください".into(),
+                    ));
+                }
+            };
             let owner = Owner::Extension(project.id.clone());
             let registry = app.state::<Registry>();
             let batch = registry
@@ -1546,6 +1560,8 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 "importProtocol": IMPORT_PROTOCOL,
                 "operationId": body.operation_id,
                 "expiresAtMs": expires_at_ms,
+                "historyState": history_state,
+                "historyTrackingId": status["trackingId"],
                 "packages": prepared,
             }))
         }
@@ -2402,7 +2418,10 @@ mod tests {
         assert_eq!(excluded.0, 404);
         assert_eq!(
             excluded.1,
-            "この商品は VRCLibMan に登録されていないか、除外しているため開けません"
+            format!(
+                "この商品は {} に登録されていないか、除外しているため開けません",
+                crate::product_name()
+            )
         );
         // プロジェクトは一覧にあるものだけ。行き先はアプリが組み立てる。
         let id = crate::unity_projects::project_id(

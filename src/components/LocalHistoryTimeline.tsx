@@ -216,11 +216,11 @@ function HistoryChanges({ store, older, newer }: {
 function dependencyStatusLabel(status: string): string {
   switch (status) {
     case "missing":
-      return "不足あり（復元後に VPM / ALCOM で解決が必要）";
+      return "不足またはバージョン違いあり";
     case "ok":
       return "確認済み";
     default:
-      return "未確認（復元先の初回起動時に Unity の Library 再生成が必要）";
+      return "未確認";
   }
 }
 
@@ -277,11 +277,13 @@ export function LocalHistoryTimeline({
   const [localNotice, setLocalNotice] = useState<string | null>(null);
 
   // モーダル復元ダイアログの状態
-  const [restoreTarget, setRestoreTarget] = useState<LocalHistoryPointView | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<(LocalHistoryPointView & { storePath: string }) | null>(null);
   const [restoreDest, setRestoreDest] = useState("");
   const [restorePlan, setRestorePlan] = useState<LocalHistoryExportPlanView | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
+  const [repairTarget, setRepairTarget] = useState<{ exportId: string; destination: string } | null>(null);
+  const [repairBusy, setRepairBusy] = useState(false);
 
   const pointsCount = useRef(0);
   pointsCount.current = points.length;
@@ -631,33 +633,33 @@ export function LocalHistoryTimeline({
     }
   }
 
-  function openRestoreDialog(pt: LocalHistoryPointView) {
-    setRestoreTarget(pt);
+  function openRestoreDialog(pt: LocalHistoryPointView, source = effectiveStorePath) {
+    if (!source) return;
+    setRestoreTarget({ ...pt, storePath: source });
     setRestoreDest("");
     setRestorePlan(null);
     setRestoreError(null);
   }
 
-  function openRestoreByPointId(pointId: string) {
-    const matched = points.find((p) => p.pointId === pointId);
-    if (matched) {
-      openRestoreDialog(matched);
-      return;
+  async function openImportRestore(entry: ImportLedgerEntry) {
+    setRestoreBusy(true);
+    setLocalError(null);
+    try {
+      if (!entry.storePath || !entry.beforePointId) throw new Error("記録に保存先または時点がありません。");
+      const point = await api.localHistoryDescribe(entry.storePath, entry.beforePointId);
+      if (point.pointId !== entry.beforePointId || !point.available || !point.capturedAt) {
+        throw new Error("導入前の時点を確認できません。");
+      }
+      openRestoreDialog(point, entry.storePath);
+    } catch (err) {
+      reportError(errorText(err) + " 「改変履歴」で導入当時の保存先（" + (entry.storePath || "不明") + "）を再指定してください。");
+    } finally {
+      setRestoreBusy(false);
     }
-    openRestoreDialog({
-      pointId,
-      opId: "",
-      protected: false,
-      available: true,
-      status: "unverified",
-      reason: "before_import",
-      capturedAt: new Date().toISOString(),
-      generation: 0,
-    });
   }
 
   async function runRestorePlan(pointId: string, destination: string) {
-    if (!effectiveStorePath) return;
+    if (!restoreTarget || restoreTarget.pointId !== pointId) return;
     const trimmed = destination.trim();
     if (!trimmed) {
       setRestoreError("復元先の空フォルダを指定してください");
@@ -666,7 +668,7 @@ export function LocalHistoryTimeline({
     setRestoreBusy(true);
     setRestoreError(null);
     try {
-      const plan = await api.localHistoryPlanExport(effectiveStorePath, pointId, trimmed);
+      const plan = await api.localHistoryPlanExport(restoreTarget.storePath, pointId, trimmed);
       setRestorePlan(plan);
       if (plan.missingCount > 0) {
         setRestoreError(
@@ -697,7 +699,8 @@ export function LocalHistoryTimeline({
   async function executeRestore() {
     if (!restoreTarget || !restorePlan || restorePlan.missingCount > 0) return;
     if (
-      restorePlan.storePath !== effectiveStorePath ||
+      restorePlan.storePath !== restoreTarget.storePath ||
+      restorePlan.pointId !== restoreTarget.pointId ||
       restorePlan.destination.toLowerCase() !== restoreDest.trim().toLowerCase()
     ) {
       setRestorePlan(null);
@@ -721,6 +724,9 @@ export function LocalHistoryTimeline({
         jobKey,
       );
       const dest = restorePlan.destination;
+      setRepairTarget(restorePlan.dependencyStatus === "missing"
+        ? { exportId: restorePlan.exportId, destination: dest }
+        : null);
       setRestoreTarget(null);
       setRestorePlan(null);
       setRestoreDest("");
@@ -730,6 +736,33 @@ export function LocalHistoryTimeline({
     } finally {
       setRestoreBusy(false);
       setActiveJobKey(null);
+    }
+  }
+
+  async function repairDependencies() {
+    if (!repairTarget || repairBusy) return;
+    setRepairBusy(true);
+    setLocalError(null);
+    try {
+      const { exportId, destination } = repairTarget;
+      const packages = await api.localHistoryRestoreDependencies(exportId, null);
+      if (!packages.length) {
+        reportNotice("自動取得できる不足パッケージはありません。既存のバージョン違いなどは復元先で確認してください。");
+        return;
+      }
+      const ok = await confirmAction(
+        "vrc-get を使って登録済みの VPM リポジトリから次のパッケージを取得します。\n\n" +
+        packages.join("\n") + "\n\n追加先　" + destination +
+        "\n既存のファイルは上書きしません。取得元とパッケージを信頼できる場合のみ続けてください。",
+      );
+      if (!ok) return;
+      const installed = await api.localHistoryRestoreDependencies(exportId, packages);
+      reportNotice("復元先に追加しました　" + installed.join("、") + "。既存のバージョン違いは変更していません。", true);
+      setRepairTarget(null);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setRepairBusy(false);
     }
   }
 
@@ -800,8 +833,8 @@ export function LocalHistoryTimeline({
                     <button
                       className="button primary"
                       type="button"
-                      disabled={busy || !effectiveStorePath}
-                      onClick={() => openRestoreByPointId(entry.beforePointId)}
+                      disabled={busy || restoreBusy}
+                      onClick={() => void openImportRestore(entry)}
                     >
                       導入前の時点を別フォルダへ救出…
                     </button>
@@ -1137,6 +1170,18 @@ export function LocalHistoryTimeline({
         </p>
       )}
 
+      {repairTarget && (
+        <div className="project-sync-card">
+          <strong>復元先の VPM パッケージ</strong>
+          <p className="meta project-sync-path">{repairTarget.destination}</p>
+          <p className="meta">Unity を閉じてください。保存時のバージョンが分かり、フォルダがないものだけを追加できます。</p>
+          <button className="button secondary" type="button" disabled={repairBusy || busy || restoreBusy}
+            onClick={() => void repairDependencies()}>
+            {repairBusy ? "不足パッケージを処理中…" : "不足パッケージを確認して取得…"}
+          </button>
+        </div>
+      )}
+
       {busy && !restoreTarget && (
         <div>
           {checking ? (
@@ -1317,7 +1362,7 @@ export function LocalHistoryTimeline({
               <button
                 className="button primary"
                 type="button"
-                disabled={restoreBusy || !restorePlan || restorePlan.missingCount > 0}
+                disabled={repairBusy || restoreBusy || !restorePlan || restorePlan.missingCount > 0}
                 onClick={() => void executeRestore()}
               >
                 {restoreBusy ? "復元しています…" : "この内容で別フォルダへ復元"}
@@ -1330,6 +1375,7 @@ export function LocalHistoryTimeline({
             <strong>{formatHistoryDate(restoreTarget.capturedAt)}</strong>
             {restoreTarget.generation > 0 ? `（世代 ${restoreTarget.generation}）` : ""}を取り出します。
           </p>
+          <p className="meta project-sync-path">履歴の保存先　{restoreTarget.storePath}</p>
           <p className="meta">
             元のプロジェクトフォルダは変更しません。新規または空のフォルダを選んでください。
           </p>
@@ -1429,14 +1475,21 @@ export function LocalHistoryTimeline({
               )}
 
               <p className="meta">
-                <strong>Unity / VPM 環境の準備（ファイル復元とは別）:</strong>{" "}
-                {dependencyStatusLabel(restorePlan.dependencyStatus)}
+                <strong>復元する時点の VPM パッケージ</strong>　{dependencyStatusLabel(restorePlan.dependencyStatus)}
               </p>
-              {restorePlan.dependencyNotes.map((note) => (
-                <p key={note} className="meta">
-                  {note}
-                </p>
-              ))}
+              {restorePlan.dependencyNotes.map((note) => <p key={note} className="meta">{note}</p>)}
+              <p className="meta">
+                <strong>現在の作業フォルダの VPM パッケージ</strong>　{dependencyStatusLabel(restorePlan.workspaceDependencyStatus)}
+              </p>
+              {restorePlan.workspaceDependencyNotes.map((note) => <p key={note} className="meta">{note}</p>)}
+              <p className="meta">
+                ファイルを復元できても、Unity や UPM の動作は未確認です。復元先の初回起動時には Library が再生成されます。
+                {restorePlan.dependencyStatus === "missing" && "復元後に不足パッケージを確認して取得できます。既存フォルダのバージョン違いは自動で変更しません。"}
+              </p>
+              <button className="button secondary" type="button" disabled={restoreBusy}
+                onClick={() => void runRestorePlan(restoreTarget.pointId, restoreDest)}>
+                依存関係と復元計画を再確認
+              </button>
             </div>
           )}
 

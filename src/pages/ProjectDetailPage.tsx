@@ -71,9 +71,11 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
   const [historyUnresolvedImports, setHistoryUnresolvedImports] = useState<ImportLedgerEntry[]>([]);
   const autoScanned = useRef<string | null>(null);
 
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const historyRequest = useRef(0);
   const loadHistoryForProject = useCallback(async (projectPath: string) => {
     const request = ++historyRequest.current;
+    setHistoryError(null);
     try {
       const st = await api.localHistoryStatus();
       if (request !== historyRequest.current) return;
@@ -103,8 +105,9 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
             normalizeHistoryPathKey(e.projectPath) === targetKey,
         ),
       );
-    } catch {
+    } catch (err) {
       if (request !== historyRequest.current) return;
+      setHistoryError(errorText(err));
       setLocalHistoryEnabled(false);
       setHistoryStore(null);
       setHistoryTracked(null);
@@ -435,6 +438,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
         </nav>
       )}
       {error && <p className="note note-strong">{error}</p>}
+      {historyError && <p className="note note-strong">ローカル履歴を確認できません。{historyError}</p>}
 
       {project && view === "history" && localHistoryEnabled && (
         <LocalHistoryTimeline

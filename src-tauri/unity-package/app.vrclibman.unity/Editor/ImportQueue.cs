@@ -49,7 +49,8 @@ namespace VRCLibMan.Editor
             public bool opened;
             public bool completed;
             // T03 / R13: 導入前保存が必須だったか・導入台帳 ID・導入前時点 ID（再読み込み後も保持）。
-            public bool requireBeforeImport;
+            public string historyState;
+            public string historyTrackingId;
             public string importId;
             public string beforePointId;
         }
@@ -119,10 +120,19 @@ namespace VRCLibMan.Editor
             return ValidExpiry(state.expiresAtMs) && Stopwatch.GetTimestamp() < state.expiresAtTicks;
         }
 
-        /// 有効期限の違う別操作を待機列に混ぜない。再読み込みや時計の巻き戻しで延長しない。
-        public static bool Enqueue(PreparedItem[] items, long expiresAtMs, bool requireBeforeImport = false)
+        internal static Func<bool> HistoryConnected = Bridge.HasToken;
+        internal static Func<Task<HistoryStatusResult>> QueryHistory = HistoryCoordinator.QueryStatusAsync;
+
+        internal static bool ValidHistory(string state, string trackingId)
         {
-            if (items == null || items.Length == 0 || !ValidExpiry(expiresAtMs)) return false;
+            return state == "disabled" || state == "untracked" || state == "paused" ||
+                (state == "active" && !string.IsNullOrEmpty(trackingId));
+        }
+
+        /// 有効期限の違う別操作を待機列に混ぜない。再読み込みや時計の巻き戻しで延長しない。
+        public static bool Enqueue(PreparedItem[] items, long expiresAtMs, string historyState, string trackingId)
+        {
+            if (!ValidHistory(historyState, trackingId) || items == null || items.Length == 0 || !ValidExpiry(expiresAtMs)) return false;
             if (Load(out var stoppedInvalid) != null || stoppedInvalid) return false;
             var ticks = Stopwatch.GetTimestamp();
             var remainingMs = expiresAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -133,7 +143,8 @@ namespace VRCLibMan.Editor
                 sha256s = new string[items.Length],
                 expiresAtMs = expiresAtMs,
                 expiresAtTicks = ticks + remainingMs * Stopwatch.Frequency / 1000,
-                requireBeforeImport = requireBeforeImport,
+                historyState = historyState,
+                historyTrackingId = trackingId,
                 importId = Guid.NewGuid().ToString("N"),
                 beforePointId = "",
             };
@@ -326,7 +337,7 @@ namespace VRCLibMan.Editor
                     (outcome == "cancelled" ? "をキャンセルした" : "に失敗した") + "ため、残りの取り込みを停止しました。");
                 return;
             }
-            if (state.index + 1 >= state.paths.Length && !string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
+            if (!string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
             {
                 HistoryCoordinator.MarkImportPhaseSilent(state.importId, "completed");
             }
@@ -402,6 +413,8 @@ namespace VRCLibMan.Editor
             if (!state.completed) return;
             state.completed = false;
             state.index++;
+            state.importId = Guid.NewGuid().ToString("N");
+            state.beforePointId = "";
             state.opened = false;
             if (state.index >= state.paths.Length)
             {
@@ -500,18 +513,13 @@ namespace VRCLibMan.Editor
                     }
                     if (beforeImportCompletedIndex != job.Index)
                     {
-                        if (!Bridge.HasToken())
+                        if (!HistoryConnected())
                         {
-                            if (state.requireBeforeImport)
-                            {
-                                StopQueue("ローカル履歴の接続トークンが確認できないため、安全のため取り込みを停止しました。");
-                                return;
-                            }
-                            OpenVerifiedPackage(job);
+                            StopQueue("連携が切れました。再接続してから、もう一度取り込んでください。");
                             return;
                         }
                         beforeImportPendingJob = job;
-                        beforeImportCheckTask = HistoryCoordinator.QueryStatusAsync();
+                        beforeImportCheckTask = QueryHistory();
                         return;
                     }
                     OpenVerifiedPackage(job);
@@ -558,25 +566,17 @@ namespace VRCLibMan.Editor
                         Message = task.Exception?.GetBaseException()?.Message ?? "状態確認に失敗しました。",
                     };
 
-                // Review #2: 通信失敗・トークン消失・再紐付け待ち等（Unknown）は明示オフと区別し、保護対象なら必ず投入を停止する。
-                if (status == null || status.Kind == HistoryStatusKind.Unknown)
+                if (!HistoryConnected() || status == null || status.Kind == HistoryStatusKind.Unknown)
                 {
                     beforeImportPendingJob = null;
-                    if (state.requireBeforeImport || Bridge.HasToken())
-                    {
-                        StopQueue("ローカル履歴の状態を確認できなかったため、安全のため取り込みを停止しました: " +
-                            (status != null && !string.IsNullOrEmpty(status.Message) ? status.Message : "応答がありません。"));
-                        return;
-                    }
-                    beforeImportCompletedIndex = job.Index;
-                    OpenVerifiedPackage(job);
+                    StopQueue("ローカル履歴の状態を確認できません。再接続してから、もう一度取り込んでください。" + status?.Message);
                     return;
                 }
 
                 if (status.Kind == HistoryStatusKind.Inactive)
                 {
                     beforeImportPendingJob = null;
-                    if (state.requireBeforeImport)
+                    if (state.historyState == "active")
                     {
                         StopQueue("取り込み開始時に有効だったローカル履歴が停止または対象外になったため、安全のため取り込みを停止しました。");
                         return;
@@ -587,7 +587,14 @@ namespace VRCLibMan.Editor
                 }
 
                 // Active: この取り込みに導入前保存を必須として SessionState へ固定する。
-                state.requireBeforeImport = true;
+                if (string.IsNullOrEmpty(status.TrackingId) ||
+                    (state.historyState == "active" && state.historyTrackingId != status.TrackingId))
+                {
+                    StopQueue("履歴の追跡先が変更されました。もう一度取り込んでください。");
+                    return;
+                }
+                state.historyState = "active";
+                state.historyTrackingId = status.TrackingId;
                 if (string.IsNullOrEmpty(state.importId)) state.importId = Guid.NewGuid().ToString("N");
                 Save(state);
 
@@ -617,9 +624,10 @@ namespace VRCLibMan.Editor
                     Save(latest);
                     // R13: 導入予定 ID と導入前時点を永続台帳へ記録してから最終再検証へ進む。
                     beforeImportLedgerTask = HistoryCoordinator.RecordImportPlanAsync(
+                        latest.historyTrackingId,
                         latest.importId,
                         pointId,
-                        latest.names);
+                        new[] { latest.names[latest.index] });
                 });
                 return;
             }
@@ -699,6 +707,11 @@ namespace VRCLibMan.Editor
             if (ImportWindowOpen())
             {
                 StopQueue("別の Import 画面が開いています。閉じてから、もう一度取り込み直してください。");
+                return;
+            }
+            if (!HistoryConnected() || (state.historyState == "active" && string.IsNullOrEmpty(state.beforePointId)))
+            {
+                StopQueue("接続または導入前の記録を確認できません。再接続してから、もう一度取り込んでください。");
                 return;
             }
             issuing = true;
@@ -807,6 +820,7 @@ namespace VRCLibMan.Editor
         static bool IsValidState(State state)
         {
             if (state == null || state.paths == null || state.names == null || state.sha256s == null) return false;
+            if (!ValidHistory(state.historyState, state.historyTrackingId)) return false;
             var count = state.paths.Length;
             if (count == 0 || state.names.Length != count || state.sha256s.Length != count) return false;
             if (state.index < 0 || state.index >= count) return false;

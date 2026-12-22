@@ -219,6 +219,8 @@ export interface LocalHistoryExportPlanView {
   workspaceDiff: LocalHistoryDiffEntry[];
   dependencyStatus: string;
   dependencyNotes: string[];
+  workspaceDependencyStatus: string;
+  workspaceDependencyNotes: string[];
 }
 
 export interface LocalHistoryDiffEntry {

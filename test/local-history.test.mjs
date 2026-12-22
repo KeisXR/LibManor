@@ -285,8 +285,21 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
   window.getSelection = () => ({ toString: () => "" });
 
+  const oldStore = "C:\\Temp\\local-history\\proj_original";
+  const rescueCalls = [];
+  const repairCalls = [];
   mockIPC(
-    (cmd) => {
+    (cmd, args) => {
+      if (cmd === "local_history_restore_dependencies") {
+        repairCalls.push(args);
+        if (args.confirmed && repairCalls.length === 2) throw new Error("接続エラー");
+        return ["com.example.test 1.0.0"];
+      }
+      if (cmd === "local_history_export") { rescueCalls.push(args); return {}; }
+      if (cmd === "local_history_describe") {
+        rescueCalls.push(args);
+        return { pointId: args.pointId, available: true, capturedAt: "2025-04-01T10:00:00Z", generation: 17 };
+      }
       if (cmd === "local_history_preview_init") {
         return {
           projectPath: "D:\\Projects\\AvatarA",
@@ -327,9 +340,12 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
         };
       }
       if (cmd === "local_history_plan_export") {
+        rescueCalls.push(args);
         return {
           exportId: "exp_1",
-          storePath: "C:\\Temp\\local-history\\proj_a",
+          storePath: oldStore,
+          workspaceDependencyStatus: "ok",
+          workspaceDependencyNotes: ["現在は一致"],
           pointId: "aaaa1111bbbb2222",
           destination: "D:\\Restore\\Out",
           requiredBytes: 1024 * 1024,
@@ -410,7 +426,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
                 importId: "imp_r13_1",
                 projectPath: "D:\\Projects\\AvatarA",
                 trackingId: "proj_a",
-                storePath: "C:\\Temp\\local-history\\proj_a",
+                storePath: oldStore,
                 beforePointId: "aaaa1111bbbb2222",
                 packageNames: ["Outfit.unitypackage"],
                 phase: "started",
@@ -430,6 +446,31 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("管理を解除"));
     assert.ok(document.body.textContent.includes("パッケージ導入の完了を確認できませんでした（要確認）"));
     assert.ok(document.body.textContent.includes("Outfit.unitypackage"));
+    const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
+    await act(async () => button("導入前の時点を別フォルダへ救出").click());
+    assert.ok(document.body.textContent.includes("世代 17"));
+    assert.ok(document.body.textContent.includes(oldStore));
+    const input = document.querySelector('[aria-label="復元先フォルダパス"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "D:\\Restore\\Out");
+      const propsKey = Object.keys(input).find((key) => key.startsWith("__reactProps$"));
+      input[propsKey].onChange({ target: input, currentTarget: input });
+    });
+    await act(async () => button("復元計画を確認").click());
+    assert.deepEqual(rescueCalls.map((c) => c.storePath), [oldStore, oldStore]);
+    assert.ok(rescueCalls.every((c) => c.pointId === "aaaa1111bbbb2222"));
+    assert.ok(document.body.textContent.includes("現在は一致"));
+    assert.ok(document.body.textContent.includes("不足またはバージョン違いあり"));
+    await act(async () => button("この内容で別フォルダへ復元").click());
+    assert.equal(rescueCalls[2].storePath, oldStore);
+    assert.equal(repairCalls.length, 0);
+    const repair = () => act(async () => button("不足パッケージを確認して取得").click());
+    await repair();
+    assert.ok(document.body.textContent.includes("接続エラー"));
+    await repair();
+    assert.deepEqual(repairCalls.map((c) => c.confirmed), [null, ["com.example.test 1.0.0"], null, ["com.example.test 1.0.0"]]);
+    assert.ok(repairCalls.every((c) => c.exportId === "exp_1"));
+    assert.ok(document.body.textContent.includes("復元先に追加しました"));
   } finally {
     if (root) {
       const { act } = await import("react");

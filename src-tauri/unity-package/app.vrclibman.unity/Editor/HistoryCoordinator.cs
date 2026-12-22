@@ -109,6 +109,7 @@ namespace VRCLibMan.Editor
             public string importId;
             public string project;
             public string beforePointId;
+            public string trackingId;
             public string[] packageNames;
         }
 
@@ -135,7 +136,6 @@ namespace VRCLibMan.Editor
 
         static ActiveCapture active;
         static Task<HistoryStatusResult> pendingManualStatus;
-        public static bool LastKnownActive { get; private set; }
 
         static HistoryCoordinator()
         {
@@ -304,7 +304,6 @@ namespace VRCLibMan.Editor
         {
             if (!Bridge.HasToken())
             {
-                LastKnownActive = false;
                 return Task.FromResult(new HistoryStatusResult
                 {
                     Kind = HistoryStatusKind.Unknown,
@@ -315,7 +314,6 @@ namespace VRCLibMan.Editor
             var project = ProjectRoot();
             if (string.IsNullOrEmpty(project))
             {
-                LastKnownActive = false;
                 return Task.FromResult(new HistoryStatusResult
                 {
                     Kind = HistoryStatusKind.Unknown,
@@ -332,7 +330,6 @@ namespace VRCLibMan.Editor
                     var reply = JsonUtility.FromJson<StatusReply>(raw);
                     if (reply == null)
                     {
-                        LastKnownActive = false;
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Unknown,
@@ -340,9 +337,8 @@ namespace VRCLibMan.Editor
                             Message = Bridge.ProductName + " からのローカル履歴状態の応答を読めませんでした。",
                         };
                     }
-                    if (!reply.supported || !reply.enabled || reply.projectState == "disabled")
+                    if (!reply.enabled && reply.projectState == "disabled")
                     {
-                        LastKnownActive = false;
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Inactive,
@@ -350,9 +346,8 @@ namespace VRCLibMan.Editor
                             Message = "ローカル履歴はオフです。",
                         };
                     }
-                    if (reply.projectState == "active")
+                    if (reply.enabled && reply.supported && reply.projectState == "active" && !string.IsNullOrEmpty(reply.trackingId))
                     {
-                        LastKnownActive = true;
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Active,
@@ -361,9 +356,8 @@ namespace VRCLibMan.Editor
                             Message = "",
                         };
                     }
-                    if (reply.projectState == "untracked" || reply.projectState == "paused")
+                    if (reply.enabled && reply.supported && (reply.projectState == "untracked" || reply.projectState == "paused"))
                     {
-                        LastKnownActive = false;
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Inactive,
@@ -375,7 +369,6 @@ namespace VRCLibMan.Editor
                         };
                     }
                     // initializing / needs_relink / unknown は保護対象として安全側（Unknown）へ倒す。
-                    LastKnownActive = false;
                     return new HistoryStatusResult
                     {
                         Kind = HistoryStatusKind.Unknown,
@@ -388,7 +381,6 @@ namespace VRCLibMan.Editor
                 }
                 catch (Exception ex)
                 {
-                    LastKnownActive = false;
                     return new HistoryStatusResult
                     {
                         Kind = HistoryStatusKind.Unknown,
@@ -400,7 +392,7 @@ namespace VRCLibMan.Editor
         }
 
         /// R13: 導入前保存の確定後に、導入予定 ID と復元先時点をアプリ側の永続台帳へ記録する。
-        public static Task<bool> RecordImportPlanAsync(string importId, string beforePointId, string[] packageNames)
+        public static Task<bool> RecordImportPlanAsync(string trackingId, string importId, string beforePointId, string[] packageNames)
         {
             var project = ProjectRoot();
             if (string.IsNullOrEmpty(importId) || string.IsNullOrEmpty(project) || string.IsNullOrEmpty(beforePointId))
@@ -412,6 +404,7 @@ namespace VRCLibMan.Editor
                 importId = importId,
                 project = project,
                 beforePointId = beforePointId,
+                trackingId = trackingId,
                 packageNames = packageNames ?? new string[0],
             });
             return Task.Run(() =>

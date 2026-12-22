@@ -638,6 +638,7 @@ pub fn run() {
             local_history::local_history_reachability,
             local_history::local_history_plan_export,
             local_history::local_history_export,
+            local_history::local_history_restore_dependencies,
             local_history::local_history_resume_export,
             local_history::local_history_cancel_export,
             local_history::local_history_recovery_status,

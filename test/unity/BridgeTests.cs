@@ -40,6 +40,10 @@ namespace VRCLibMan.Editor
 
         static BridgeTests()
         {
+            // The disposable project has no live endpoint. Simulate an explicit disabled response.
+            ImportQueue.HistoryConnected = () => true;
+            ImportQueue.QueryHistory = () => System.Threading.Tasks.Task.FromResult(
+                new HistoryStatusResult { Kind = HistoryStatusKind.Inactive, ProjectState = "disabled" });
             var phase = SessionState.GetString(PhaseKey, "");
             if (string.IsNullOrEmpty(phase)) return;
             if (!Application.isBatchMode || Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") != "app.vrclibman.bridge.test")
@@ -136,7 +140,7 @@ namespace VRCLibMan.Editor
             var escapedPaths = string.Join(",", paths.Select(JsonEscape));
             var escapedNames = string.Join(",", names.Select(JsonEscape));
             var escapedShas = string.Join(",", sha256s.Select(JsonEscape));
-            return "{\"paths\":[" + escapedPaths + "],\"names\":[" + escapedNames + "],\"sha256s\":[" + escapedShas +
+            return "{\"historyState\":\"disabled\",\"paths\":[" + escapedPaths + "],\"names\":[" + escapedNames + "],\"sha256s\":[" + escapedShas +
                 "],\"index\":" + index + ",\"expiresAtMs\":" + expiresAtMs + ",\"expiresAtTicks\":" + expiresAtTicks +
                 ",\"opening\":" + (opening ? "true" : "false") +
                 ",\"opened\":" + (opened ? "true" : "false") +
@@ -232,7 +236,7 @@ namespace VRCLibMan.Editor
                 else Debug.LogError("QueueTest failed: " + ImportQueue.ConsumeStopMessage());
                 EditorApplication.Exit(passed ? 0 : 1);
             }
-            Check(ImportQueue.Enqueue(items, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300000), "enqueue pair");
+            Check(ImportQueue.Enqueue(items, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300000, "disabled", null), "enqueue pair");
             EditorApplication.update += CheckQueue;
         }
 
@@ -457,18 +461,22 @@ namespace VRCLibMan.Editor
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing expiry");
             reply.expiresAtMs = now - 1;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "expired prepare");
-            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs), "reject expired queue");
+            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, "disabled", null), "reject expired queue");
             reply.expiresAtMs = now + 16 * 60 * 1000;
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "unbounded expiry");
             reply.expiresAtMs = now + 60 * 1000;
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing history decision");
+            reply.historyState = "active";
+            Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing tracking id");
+            reply.historyTrackingId = "project-A";
             Check(LibraryWindow.ValidatePrepareReply(reply, operation, 1), "prepare");
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 2), "count mismatch");
             Check(!LibraryWindow.ValidatePrepareReply(reply, request, 1), "operation mismatch");
             prepared.sha256 = "";
             Check(!LibraryWindow.ValidatePrepareReply(reply, operation, 1), "missing hash");
-            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs), "reject queue without hash");
+            Check(!ImportQueue.Enqueue(reply.packages, reply.expiresAtMs, "disabled", null), "reject queue without hash");
 
-            var saved = "{\"paths\":[\"abc\"],\"names\":[\"sample\"],\"sha256s\":[\"" + new string('a', 64) +
+            var saved = "{\"historyState\":\"disabled\",\"paths\":[\"abc\"],\"names\":[\"sample\"],\"sha256s\":[\"" + new string('a', 64) +
                 "\"],\"index\":0,\"expiresAtMs\":" + reply.expiresAtMs + ",\"expiresAtTicks\":" +
                 (System.Diagnostics.Stopwatch.GetTimestamp() + 60 * System.Diagnostics.Stopwatch.Frequency) + "}";
             SessionState.SetString(QueueKey, saved);
@@ -604,7 +612,7 @@ namespace VRCLibMan.Editor
             SessionState.SetString(QueueKey, twoItemOpened);
             // Reject Enqueue while another queue is active.
             var validPrepared = new PreparedItem { name = "x", path = "x.unitypackage", size = 1, sha256 = dummySha };
-            Check(!ImportQueue.Enqueue(new[] { validPrepared }, NowMs() + 60000),
+            Check(!ImportQueue.Enqueue(new[] { validPrepared }, NowMs() + 60000, "disabled", null),
                 "reject Enqueue while queue active");
             Check(SessionState.GetString(QueueKey, "") == twoItemOpened,
                 "rejected Enqueue preserves active queue");
@@ -1449,10 +1457,7 @@ namespace VRCLibMan.Editor
                         "Phase 7 stopped with missing-dialog safety message");
                     Check(!ImportQueue.ConsumeCompleted(), "Phase 7 did not mark Completed");
 
-                    var totalChecks = Checks;
-                    ClearTestState();
-                    Debug.Log("VRCLibMan bridge checks passed: " + totalChecks + " (Unity " + Application.unityVersion + ")");
-                    EditorApplication.Exit(0);
+                    CheckDisconnectedImport(false);
                     return;
                 }
                 if (PastDeadline())
@@ -1467,6 +1472,45 @@ namespace VRCLibMan.Editor
                 EditorApplication.update -= WatchPhase7WindowWaitStop;
                 Fail(e);
             }
+        }
+
+        static void CheckDisconnectedImport(bool duringQuery)
+        {
+            var path = ProjectFile("VRCLibMan-" + AfterReloadStamp + "-AfterReload.unitypackage");
+            var item = new PreparedItem { name = "Guard.unitypackage", path = path, sha256 = Sha256File(path) };
+            var connected = true;
+            var queried = false;
+            ImportQueue.HistoryConnected = () => connected;
+            ImportQueue.QueryHistory = () =>
+            {
+                queried = true;
+                connected = false;
+                return System.Threading.Tasks.Task.FromResult(new HistoryStatusResult { Kind = HistoryStatusKind.Unknown });
+            };
+            Check(ImportQueue.Enqueue(new[] { item }, NowMs() + 60000, "active", "project-A"), "first protected import");
+            Check(SessionState.GetString(QueueKey, "").Contains("project-A"), "prepare tracking persisted");
+            if (!duringQuery) connected = false;
+            SetDeadlineSeconds(15);
+            void WatchDisconnect()
+            {
+                try
+                {
+                    var message = ImportQueue.ConsumeStopMessage();
+                    if (message == null && !PastDeadline()) return;
+                    EditorApplication.update -= WatchDisconnect;
+                    Check(message != null && message.Contains("再接続"), "disconnected import stopped before opening");
+                    Check(queried == duringQuery, "disconnect at expected stage");
+                    Check(!ImportQueue.Active(out _, out _, out _), "no queued import remains");
+                    Check(!ImportQueue.ConsumeCompleted(), "no import completion");
+                    if (!duringQuery) { CheckDisconnectedImport(true); return; }
+                    var totalChecks = Checks;
+                    ClearTestState();
+                    Debug.Log("VRCLibMan bridge checks passed: " + totalChecks + " (Unity " + Application.unityVersion + ")");
+                    EditorApplication.Exit(0);
+                }
+                catch (Exception e) { EditorApplication.update -= WatchDisconnect; Fail(e); }
+            }
+            EditorApplication.update += WatchDisconnect;
         }
     }
 }

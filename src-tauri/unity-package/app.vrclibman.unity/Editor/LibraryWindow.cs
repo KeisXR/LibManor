@@ -686,6 +686,7 @@ namespace VRCLibMan.Editor
         {
             if (reply == null || reply.importProtocol != Bridge.ImportProtocol || reply.operationId != operationId ||
                 !ImportQueue.ValidExpiry(reply.expiresAtMs) ||
+                !ImportQueue.ValidHistory(reply.historyState, reply.historyTrackingId) ||
                 reply.packages == null || reply.packages.Length == 0 || reply.packages.Length != expectedCount) return false;
             foreach (var item in reply.packages)
             {
@@ -774,7 +775,7 @@ namespace VRCLibMan.Editor
                     return;
                 }
                 // Import 画面を 1 件ずつ出す。各件の直前に SHA-256 を照合し、取り込むかどうかは本人が決める。
-                if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs, HistoryCoordinator.LastKnownActive))
+                if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs, parsed.historyState, parsed.historyTrackingId))
                 {
                     error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてから、もう一度お試しください。";
                     return;

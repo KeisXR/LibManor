@@ -973,6 +973,8 @@ export const api = {
       exportId,
       ...(jobKey ? { jobKey } : {}),
     }),
+  localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null) =>
+    call<string[]>("local_history_restore_dependencies", { exportId, confirmed }),
   localHistoryResumeExport: (storePath: string, exportId: string) =>
     call<void>("local_history_resume_export", { storePath, exportId }),
   localHistoryCancelExport: (storePath: string, exportId: string) =>
