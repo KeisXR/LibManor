@@ -285,6 +285,15 @@ export function LocalHistoryTimeline({
   const [restoreBusy, setRestoreBusy] = useState(false);
   const repairs = useRestoreTargets([...unresolvedImports.map((e) => e.storePath), effectiveStorePath]);
   const [repairBusy, setRepairBusy] = useState(false);
+  const [repairErrors, setRepairErrors] = useState<Record<string, string>>({});
+
+  function clearRepairError(id: string) {
+    setRepairErrors((previous) => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }
 
   const pointsCount = useRef(0);
   pointsCount.current = points.length;
@@ -741,7 +750,7 @@ export function LocalHistoryTimeline({
   async function repairDependencies(repairTarget: RepairTarget) {
     if (repairBusy) return;
     setRepairBusy(true);
-    setLocalError(null);
+    clearRepairError(repairTarget.exportId);
     try {
       const { exportId, destination, editorVersion } = repairTarget;
       if (repairTarget.blockedReason || !editorVersion) return;
@@ -767,8 +776,9 @@ export function LocalHistoryTimeline({
       reportNotice("復元先に追加しました　" + installed.join("、") + "。既存のバージョン違いは変更していません。", true);
       repairs.remove(exportId);
     } catch (err) {
+      const message = errorText(err);
+      setRepairErrors((previous) => ({ ...previous, [repairTarget.exportId]: message }));
       repairs.refresh();
-      reportError(errorText(err));
     } finally {
       setRepairBusy(false);
     }
@@ -1185,11 +1195,15 @@ export function LocalHistoryTimeline({
           <strong>復元先の VPM パッケージ</strong>
           <p className="meta project-sync-path">{repairTarget.destination}</p>
           {repairTarget.missingPackages?.length ? <p>不足分　{repairTarget.missingPackages.join("、")}</p> : null}
+          {repairErrors[repairTarget.exportId] && repairErrors[repairTarget.exportId] !== repairTarget.blockedReason && (
+            <p className="note-strong error-text" role="alert">{repairErrors[repairTarget.exportId]}</p>
+          )}
           {repairTarget.registrationFailed && <p role="alert">復元は完了しましたが、VPM 取得先の記録に失敗しました。</p>}
           {repairTarget.blockedReason || !repairTarget.editorVersion ? (
             <>
               <p role="alert">{repairTarget.blockedReason ?? "復元先の Unity バージョンを確認できません。"}</p>
-              <button className="button secondary" type="button" onClick={repairs.refresh}>復元先を再検査</button>
+              <button className="button secondary" type="button" disabled={repairBusy}
+                onClick={() => { clearRepairError(repairTarget.exportId); repairs.refresh(); }}>復元先を再検査</button>
             </>
           ) : (
             <>

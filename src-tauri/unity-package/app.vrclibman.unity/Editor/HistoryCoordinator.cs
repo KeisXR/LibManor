@@ -27,6 +27,7 @@ namespace VRCLibMan.Editor
     internal sealed class HistoryStatusResult
     {
         public HistoryStatusKind Kind;
+        public bool HistoryEnabled;
         public string ProjectState;
         public string TrackingId;
         public string Message;
@@ -115,9 +116,9 @@ namespace VRCLibMan.Editor
         }
 
         [Serializable]
-        class PlanReply { public bool ok, permanent; }
+        class PlanReply { public bool ok, permanent, paused; }
 
-        internal enum PlanResult { Retry, Accepted, Rejected }
+        internal enum PlanResult { Retry, Accepted, Rejected, Paused }
 
         [Serializable]
         class ImportMarkRequest
@@ -357,6 +358,7 @@ namespace VRCLibMan.Editor
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Active,
+                            HistoryEnabled = true,
                             ProjectState = "active",
                             TrackingId = reply.trackingId,
                             Message = "",
@@ -367,6 +369,7 @@ namespace VRCLibMan.Editor
                         return new HistoryStatusResult
                         {
                             Kind = HistoryStatusKind.Inactive,
+                            HistoryEnabled = true,
                             ProjectState = reply.projectState,
                             TrackingId = reply.trackingId,
                             Message = reply.projectState == "paused"
@@ -378,6 +381,7 @@ namespace VRCLibMan.Editor
                     return new HistoryStatusResult
                     {
                         Kind = HistoryStatusKind.Unknown,
+                        HistoryEnabled = reply.enabled && reply.supported,
                         ProjectState = string.IsNullOrEmpty(reply.projectState) ? "unknown" : reply.projectState,
                         TrackingId = reply.trackingId,
                         Message = reply.projectState == "needs_relink"
@@ -418,6 +422,7 @@ namespace VRCLibMan.Editor
                 {
                     var reply = JsonUtility.FromJson<PlanReply>(Bridge.Post("history-import-plan", payload));
                     if (reply != null && reply.ok) return PlanResult.Accepted;
+                    if (reply != null && reply.paused) return PlanResult.Paused;
                     if (reply != null && reply.permanent) return PlanResult.Rejected;
                 }
                 catch (Exception) { }

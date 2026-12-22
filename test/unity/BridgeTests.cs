@@ -1386,6 +1386,17 @@ namespace VRCLibMan.Editor
             preOpenJson = preOpenJson.Replace("\"historyState\":\"disabled\"",
                 "\"historyState\":\"active\",\"historyTrackingId\":\"test-project\",\"importId\":\"old-id\",\"beforePointId\":\"old-point\"");
             var originalRetire = ImportQueue.RetireUnopened;
+            var originalStatus = ImportQueue.QueryHistory;
+            var historyOn = true;
+            var probes = 0;
+            ImportQueue.QueryHistory = () =>
+            {
+                probes++;
+                return System.Threading.Tasks.Task.FromResult(new HistoryStatusResult {
+                    Kind = HistoryStatusKind.Inactive, HistoryEnabled = historyOn,
+                    ProjectState = historyOn ? "untracked" : "disabled"
+                });
+            };
             var attempts = 0;
             ImportQueue.RetireUnopened = (tracking, id, point, names) =>
             {
@@ -1428,6 +1439,35 @@ namespace VRCLibMan.Editor
             ImportQueue.ReloadPending();
             ImportQueue.FlushUnopened(280);
             Check(attempts == 5 && !EditorPrefs.HasKey(pendingKey), "permanent refusal stops retry");
+            // A disconnected POST, global disable for 45 virtual seconds, then
+            // re-enable while the project itself remains untracked.
+            var closes = 0;
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                Check(id == "old-id" && point == "old-point" && tracking == "test-project", "same pending ID");
+                closes++;
+                return System.Threading.Tasks.Task.FromResult(closes == 1 ? HistoryCoordinator.PlanResult.Retry :
+                    closes == 2 ? HistoryCoordinator.PlanResult.Paused : HistoryCoordinator.PlanResult.Accepted);
+            };
+            SessionState.SetString(QueueKey, preOpenJson);
+            ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+            ImportQueue.FlushUnopened(300);
+            historyOn = false;
+            var before = probes;
+            ImportQueue.ReloadPending();
+            for (var second = 301; second <= 345; second++) ImportQueue.FlushUnopened(second);
+            Check(closes == 1 && probes - before == 3 && EditorPrefs.HasKey(pendingKey), "disabled: status only, no POST");
+            historyOn = true;
+            ImportQueue.FlushUnopened(355);
+            Check(closes == 2 && EditorPrefs.HasKey(pendingKey), "disable during POST preserves intent");
+            ImportQueue.FlushUnopened(369);
+            Check(closes == 2, "pause after disabled reply");
+            ImportQueue.FlushUnopened(370);
+            ImportQueue.ReloadPending();
+            ImportQueue.FlushUnopened(400);
+            Check(closes == 3 && !EditorPrefs.HasKey(pendingKey), "one successful close, retry stopped");
+            Check(SessionState.GetString(QueueKey, "") == "", "no package replay on resume");
+            ImportQueue.QueryHistory = originalStatus;
             ImportQueue.RetireUnopened = originalRetire;
             SessionState.EraseString(StoppedKey);
             SessionState.SetString(BeforeReloadStateKey, preOpenJson);

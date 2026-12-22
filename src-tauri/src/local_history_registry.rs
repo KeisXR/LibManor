@@ -71,6 +71,9 @@ pub struct TrackedProjectRecord {
     pub custom_history_root: Option<String>,
     pub state: ProjectTrackingState,
     pub pending_op_id: Option<String>,
+    /// Only an explicit relink start authorizes lifting rescue_only after publication.
+    #[serde(default)]
+    pub pending_relink: bool,
     pub needs_relink_reason: Option<String>,
     pub unity_was_running: bool,
     pub last_captured_at: Option<String>,

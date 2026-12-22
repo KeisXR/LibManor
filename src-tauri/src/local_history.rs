@@ -2552,6 +2552,54 @@ mod engine {
         "Unity 拡張が未導入・未接続の状態で Unity を開いたまま行った変更（Unity 終了後に自動記録されます）",
     ];
 
+    fn confirm_relink(store_path: &Path, git: &Path, project: &Path) -> Result<(), String> {
+        validate_unity_project_root_with_options(project, true)?;
+        let mut store = Store::open(store_path, base_open_options(git.to_owned(), None, None))
+            .map_err(format_engine_error)?;
+        store
+            .register_input_root(project)
+            .map_err(format_engine_error)
+    }
+
+    // Live completion and restart use the same persisted intent and publication
+    // identity. If registration fails, keep Initializing for a subsequent retry.
+    fn finish_initial(
+        rec: &mut TrackedProjectRecord,
+        git: &Path,
+        operation: &str,
+        captured_at: String,
+    ) -> Result<(), String> {
+        if rec.state != ProjectTrackingState::Initializing
+            || rec.pending_op_id.as_deref() != Some(operation)
+        {
+            return Err("初回保存の操作が一致しません。".into());
+        }
+        let proj = Path::new(&rec.project_path);
+        if validate_unity_project_root_with_options(proj, true).is_err()
+            || !rec.fingerprint.matches(&compute_fingerprint(proj))
+        {
+            rec.state = ProjectTrackingState::NeedsRelink;
+            rec.needs_relink_reason =
+                Some("初回保存後にプロジェクトが移動または変更されました。".into());
+        } else {
+            if rec.pending_relink {
+                let sp = rec
+                    .store_path
+                    .as_deref()
+                    .ok_or("再紐付けする保存先がありません")?;
+                confirm_relink(Path::new(sp), git, proj)?;
+            }
+            rec.state = ProjectTrackingState::Active;
+            rec.needs_relink_reason = None;
+        }
+        rec.last_captured_at = Some(captured_at);
+        rec.last_reason = Some("initial".into());
+        rec.pending_op_id = None;
+        rec.pending_relink = false;
+        rec.last_error = None;
+        Ok(())
+    }
+
     /// 追跡レジストリと実フォルダの同一性・`Initializing` の再起動後照合を行う。
     pub(super) fn reconcile_registry(
         data_dir: &Path,
@@ -2585,18 +2633,12 @@ mod engine {
                     else {
                         continue;
                     };
-                    if !proj.is_dir() || !rec.fingerprint.matches(&compute_fingerprint(&proj)) {
-                        rec.state = ProjectTrackingState::NeedsRelink;
-                        rec.needs_relink_reason =
-                            Some("初回保存後にプロジェクトが移動または変更されました。".into());
-                    } else {
-                        rec.state = ProjectTrackingState::Active;
-                        rec.needs_relink_reason = None;
+                    if let Err(err) = finish_initial(rec, git, &point.op_id, point.captured_at) {
+                        if rec.last_error.as_ref() == Some(&err) {
+                            continue;
+                        }
+                        rec.last_error = Some(err);
                     }
-                    rec.last_captured_at = Some(point.captured_at);
-                    rec.last_reason = Some(point.reason);
-                    rec.pending_op_id = None;
-                    rec.last_error = None;
                     changed = true;
                 }
                 ProjectTrackingState::Active | ProjectTrackingState::Paused => {
@@ -2798,6 +2840,7 @@ mod engine {
             }),
             state: ProjectTrackingState::Initializing,
             pending_op_id: Some(op_id.clone()),
+            pending_relink: mode == "relink",
             needs_relink_reason: None,
             unity_was_running: false,
             last_captured_at: None,
@@ -2817,7 +2860,7 @@ mod engine {
             &hist_root_for_capture,
             Some(&store_dir),
             Some(data_dir),
-            git_exe,
+            git_exe.clone(),
             &clean_project,
             Some(&resolved_name),
             CaptureReason::Initial,
@@ -2849,22 +2892,19 @@ mod engine {
         }
         match capture_res {
             Ok(cap) if cap.published => {
-                if let Some(slot) = reg_after.find_by_id_mut(&tracking_id) {
-                    slot.state = ProjectTrackingState::Active;
-                    slot.store_path = Some(cap.store_path.clone());
-                    slot.pending_op_id = None;
-                    slot.last_captured_at = Some(utc_now_iso());
-                    slot.last_reason = Some("initial".to_string());
-                    slot.last_error = None;
-                    slot.needs_relink_reason = None;
-                    let updated = slot.clone();
+                if let Err(err) = finish_initial(slot, &git_exe, &cap.op_id, utc_now_iso()) {
+                    slot.last_error = Some(err.clone());
                     reg_after.save(data_dir)?;
-                    return Ok(LocalHistoryStartResult {
-                        project: updated,
-                        capture: cap,
-                    });
+                    return Err(format!(
+                        "初回保存は完了しましたが、追跡設定を確定できません。再確認してください。{err}"
+                    ));
                 }
-                Err("プロジェクトの追跡情報を更新できませんでした".to_string())
+                let updated = slot.clone();
+                reg_after.save(data_dir)?;
+                Ok(LocalHistoryStartResult {
+                    project: updated,
+                    capture: cap,
+                })
             }
             Ok(cap) => {
                 // Uncertain or not published: keep `Initializing` (NEVER mark Active!) so user can recheck / change destination / cancel.
@@ -2970,13 +3010,10 @@ mod engine {
                     .as_deref()
                     .ok_or("再紐付けする保存先がありません")?;
                 let git = relink_git.ok_or("再紐付け用の Git が見つかりません")?;
-                let mut store =
-                    Store::open(Path::new(sp), base_open_options(git.to_owned(), None, None))
-                        .map_err(format_engine_error)?;
-                store
-                    .register_input_root(&clean)
-                    .map_err(format_engine_error)?;
+                confirm_relink(Path::new(sp), git, &clean)?;
                 let rec = &mut reg.projects[idx];
+                rec.pending_op_id = None;
+                rec.pending_relink = false;
                 rec.project_path = clean.to_string_lossy().into_owned();
                 rec.fingerprint = fp;
                 rec.state = ProjectTrackingState::Active;
@@ -4362,6 +4399,11 @@ pub(crate) fn handle_unity_route(
         return Err((409, UNSUPPORTED_MSG.to_string()));
     }
     if !is_on {
+        // No ledger mutation while disabled. Preserve the notification if the
+        // switch changed after the editor checked history-status.
+        if route == Route::HistoryImportPlan {
+            return Ok(json!({"ok":false,"paused":true}));
+        }
         return Err((409, DISABLED_MSG.to_string()));
     }
 
@@ -5165,6 +5207,7 @@ mod tests {
                 custom_history_root: None,
                 state: ProjectTrackingState::Active,
                 pending_op_id: None,
+                pending_relink: false,
                 needs_relink_reason: None,
                 unity_was_running: false,
                 last_captured_at: None,
@@ -6089,6 +6132,7 @@ mod tests {
                 custom_history_root: None,
                 state: ProjectTrackingState::Paused,
                 pending_op_id: None,
+                pending_relink: false,
                 needs_relink_reason: None,
                 unity_was_running: false,
                 last_captured_at: None,
@@ -6270,6 +6314,7 @@ mod tests {
                     custom_history_root: None,
                     state: ProjectTrackingState::Initializing,
                     pending_op_id: Some("op-pending".to_string()),
+                    pending_relink: false,
                     needs_relink_reason: None,
                     unity_was_running: false,
                     last_captured_at: None,
@@ -6537,6 +6582,113 @@ mod tests {
             assert_eq!(
                 fs::read(isolated.join("Assets/avatar.mat")).unwrap(),
                 b"mat: A-v1"
+            );
+        }
+
+        #[test]
+        fn untracked_relink_start_lifts_limit_only_for_published_initial_even_after_restart() {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path().join("data");
+            let root = data.join("history");
+            let roots = std::slice::from_ref(&root);
+            let git = test_git_exe();
+            let project = tmp.path().join("Avatar");
+            let moved = tmp.path().join("hidden");
+            let limited = tmp.path().join("B");
+            let outside = tmp.path().join("C");
+            make_unity_project(&project, "11112222333344445555666677778888", "original");
+            let lock = Mutex::new(());
+            let start = |store: Option<&Path>, cancel, progress| {
+                start_project_in_root(
+                    &lock,
+                    &data,
+                    &root,
+                    roots,
+                    git.clone(),
+                    &project,
+                    None,
+                    None,
+                    if store.is_some() { "relink" } else { "new" },
+                    store,
+                    None,
+                    cancel,
+                    progress,
+                )
+            };
+            let first = start(None, None, None).unwrap();
+            let store = PathBuf::from(&first.capture.store_path);
+            set_project_state_in_data_dir(None, &data, &first.project.tracking_id, "untrack", None)
+                .unwrap();
+            fs::rename(&project, &moved).unwrap();
+            confirm_rescue_input(&data, roots, git.clone(), &store, None, Some(&limited)).unwrap();
+            let plan = |id: &str, dest: &Path| {
+                plan_export_in_roots(roots, git.clone(), &store, id, dest, None)
+            };
+            let export = |id: &str, dest: &Path| {
+                let (_, confirmed) = plan(id, dest).unwrap();
+                export_confirmed_plan_in_roots(roots, git.clone(), confirmed, None, None).unwrap();
+            };
+            export(&first.capture.point_id, &limited);
+            fs::rename(&moved, &project).unwrap();
+            let preview =
+                preview_init_for_project(&git, roots, &root, &project, None, true, None).unwrap();
+            assert_eq!(
+                preview.existing_store_path,
+                Some(first.capture.store_path.clone())
+            );
+            assert!(start(Some(&store), Some(Arc::new(AtomicBool::new(true))), None).is_err());
+            assert!(plan(&first.capture.point_id, &outside).is_err());
+            assert!(ProjectRegistry::load(&data).unwrap().projects.is_empty());
+            fs::write(project.join("Assets/avatar.mat"), "after relink").unwrap();
+
+            // Capture the exact durable state before the app finalizes the initial
+            // point, then replay that crash boundary on the published store.
+            let saved = Arc::new(Mutex::new(None));
+            let before = {
+                let saved = saved.clone();
+                let data = data.clone();
+                Arc::new(move |p: libmanor_history::ProgressUpdate| {
+                    if p.stage == "walk" {
+                        *saved.lock().unwrap() = Some(ProjectRegistry::load(&data).unwrap());
+                    }
+                })
+            };
+            let hints = store.join("local_hints.json");
+            let restricted = fs::read(&hints).unwrap();
+            let linked = start(Some(&store), None, Some(before)).unwrap();
+            assert!(linked.capture.published && !linked.project.pending_relink);
+            assert_eq!(linked.project.state, ProjectTrackingState::Active);
+            let latest = &linked.capture.point_id;
+            assert!(plan(latest, &outside).is_ok());
+            let mut snapshot = saved.lock().unwrap().take().unwrap();
+            assert!(snapshot.projects[0].pending_relink);
+            assert_eq!(
+                snapshot.projects[0].pending_op_id.as_deref(),
+                Some(linked.capture.op_id.as_str())
+            );
+            fs::write(&hints, &restricted).unwrap();
+            // Legacy and ordinary initial captures cannot grant relink consent.
+            snapshot.projects[0].pending_relink = false;
+            snapshot.save(&data).unwrap();
+            reconcile_registry(&data, Some(&git)).unwrap();
+            assert!(plan(latest, &outside).is_err());
+            snapshot.projects[0].pending_relink = true;
+            snapshot.save(&data).unwrap();
+            for _ in 0..2 {
+                let state = reconcile_registry(&data, Some(&git)).unwrap();
+                assert_eq!(state.projects[0].state, ProjectTrackingState::Active);
+                assert!(!state.projects[0].pending_relink);
+            }
+            assert!(plan(latest, &project.join("Assets/Rescue")).is_err());
+            assert!(plan(latest, &limited).is_err());
+            export(latest, &outside);
+            assert_eq!(
+                fs::read(outside.join("Assets/avatar.mat")).unwrap(),
+                b"after relink"
+            );
+            assert_eq!(
+                fs::read(limited.join("Assets/avatar.mat")).unwrap(),
+                b"original"
             );
         }
 

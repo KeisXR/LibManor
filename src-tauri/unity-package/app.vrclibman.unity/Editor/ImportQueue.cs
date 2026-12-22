@@ -236,6 +236,8 @@ namespace VRCLibMan.Editor
         internal static string PendingKey => StateKey + ".NotSubmitted." + Hash128.Compute(Application.dataPath);
         static PendingCloses pending;
         static Task<PlanResult> closing;
+        static Task<HistoryStatusResult> pendingStatus;
+        const double DisabledCheckSeconds = 15;
         static double nextRetry;
 
         static void RememberUnopened()
@@ -298,10 +300,36 @@ namespace VRCLibMan.Editor
             var item = pending.items[0];
             if (closing == null)
             {
-                if (!HistoryConnected()) { nextRetry = now + 5; return; }
+                // The Unity bridge can remain connected while history is disabled.
+                // Only probe status while paused, even after an editor restart.
+                if (pendingStatus == null)
+                {
+                    if (!HistoryConnected()) { nextRetry = now + 5; return; }
+                    pendingStatus = QueryHistory();
+                }
+                if (!pendingStatus.IsCompleted) return;
+                var status = pendingStatus;
+                pendingStatus = null;
+                if (status.IsCanceled || status.IsFaulted || status.Result == null || !HistoryConnected())
+                {
+                    nextRetry = now + 10;
+                    return;
+                }
+                if (!status.Result.HistoryEnabled)
+                {
+                    nextRetry = now + (status.Result.ProjectState == "disabled" ? DisabledCheckSeconds : 10);
+                    return;
+                }
                 closing = RetireUnopened(item.tracking, item.id, item.point, new[] { item.name });
             }
             if (!closing.IsCompleted) return;
+            if (!closing.IsCanceled && !closing.IsFaulted && closing.Result == PlanResult.Paused)
+            {
+                // The switch changed between history-status and the ledger request.
+                closing = null;
+                nextRetry = now + DisabledCheckSeconds;
+                return;
+            }
             pending.items.RemoveAt(0);
             if (closing.IsCanceled || closing.IsFaulted || closing.Result == PlanResult.Retry)
             {
@@ -577,7 +605,7 @@ namespace VRCLibMan.Editor
                 if (retired.IsCanceled || retired.IsFaulted || retired.Result != PlanResult.Accepted)
                 {
                     StopQueue("再読み込み前の取り込み予定を確認できません。改変履歴で導入状況を確認してください。",
-                        retired.IsCanceled || retired.IsFaulted || retired.Result == PlanResult.Retry);
+                        retired.IsCanceled || retired.IsFaulted || retired.Result != PlanResult.Rejected);
                     return;
                 }
                 state.importId = Guid.NewGuid().ToString("N");
@@ -770,7 +798,7 @@ namespace VRCLibMan.Editor
                 if (ledgerTask.IsFaulted || ledgerTask.IsCanceled || ledgerTask.Result != PlanResult.Accepted)
                 {
                     StopQueue("導入予定の記録を確定できなかったため、安全のため取り込みを中止しました。改変履歴で確認してください。",
-                        ledgerTask.IsFaulted || ledgerTask.IsCanceled || ledgerTask.Result == PlanResult.Retry);
+                        ledgerTask.IsFaulted || ledgerTask.IsCanceled || ledgerTask.Result != PlanResult.Rejected);
                     return;
                 }
                 var state = Load(out _);

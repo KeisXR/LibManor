@@ -335,7 +335,12 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
           ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered, editorVersion: "2022.3.22f1" }] : [];
         return [{ exportId: "resumed", blockedReason: validVersion ? null : "ProjectVersion.txt が必要です", editorVersion: validVersion ? "2022.3.22f1" : null, destination: "D:\\Restore\\Previous" }];
       }
+      if (cmd === "local_history_set_project_state") throw new Error("追跡設定の変更に失敗しました");
       if (cmd === "local_history_restore_dependencies") {
+        if (args.exportId === "resumed") {
+          validVersion = false;
+          throw new Error("版情報を読み取れませんでした");
+        }
         repairCalls.push(args);
         if (args.confirmed && repairCalls.length === 2) throw new Error("接続エラー");
         return ["com.example.test 1.0.0"];
@@ -497,6 +502,15 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(!button("不足パッケージを確認して取得"));
     validVersion = true;
     await act(async () => button("復元先を再検査").click());
+    assert.ok(button("不足パッケージを確認して取得"));
+    await act(async () => button("一時停止").click());
+    await act(async () => button("不足パッケージを確認して取得").click());
+    assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
+    assert.ok(!button("不足パッケージを確認して取得"));
+    validVersion = true;
+    await act(async () => button("復元先を再検査").click());
+    assert.ok(!document.body.textContent.includes("版情報を読み取れませんでした"));
+    assert.ok(document.body.textContent.includes("追跡設定の変更に失敗しました"));
     assert.ok(button("不足パッケージを確認して取得"));
     await act(async () => button("導入前の時点を別フォルダへ救出").click());
     assert.ok(document.body.textContent.includes("世代 17"));
