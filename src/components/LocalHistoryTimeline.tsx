@@ -466,10 +466,12 @@ export function LocalHistoryTimeline({
         relinkStorePath,
         jobKey,
       );
-      if (res.capture.publishStatus === "uncertain" || !res.capture.published) {
+      if (!res.capture.published || !["published", "published_pending_post_process"].includes(res.capture.publishStatus)) {
         reportError(
           `初回の履歴作成の結果が確定しませんでした（操作 ${res.capture.opId || "不明"}）。保存先の変更・やり直し・取り消しを選べます。${res.capture.message ? ` ${res.capture.message}` : ""}`,
         );
+      } else if (res.project.state !== "active") {
+        reportNotice("初回の履歴は保存しました。自動記録は保留中です。フォルダを確認し、旧履歴に再紐付けしてください。", true);
       } else {
         reportNotice(
           `「${projectName}」の自動記録を開始しました。以降は導入前と Unity 終了時に自動で履歴を残します。`,
@@ -778,7 +780,7 @@ export function LocalHistoryTimeline({
     } catch (err) {
       const message = errorText(err);
       setRepairErrors((previous) => ({ ...previous, [repairTarget.exportId]: message }));
-      repairs.refresh();
+      repairs.retainFailure(repairTarget, message);
     } finally {
       setRepairBusy(false);
     }

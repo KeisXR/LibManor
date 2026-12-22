@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, isTauri } from "../api";
 import { errorText } from "../ui";
 
@@ -8,9 +8,16 @@ export type RepairTarget = Awaited<ReturnType<typeof api.localHistoryRestoreTarg
 
 export function useRestoreTargets(stores: (string | null | undefined)[]) {
   const [targets, setTargets] = useState<RepairTarget[]>([]);
+  // A failed target may be omitted while Unity is open or its identity has
+  // changed. Only fresh, validated rows can enable an install.
+  const failed = useRef(new Map<string, RepairTarget>());
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const key = JSON.stringify([...new Set(stores.filter(Boolean))]);
+  useEffect(() => {
+    failed.current.clear();
+  }, [key]);
+
   useEffect(() => {
     let current = true;
     setTargets([]);
@@ -26,12 +33,19 @@ export function useRestoreTargets(stores: (string | null | undefined)[]) {
         return [];
       }
     })).then((results) => {
-      if (current) setTargets(results.flat());
+      if (!current) return;
+      const rows = results.flat();
+      for (const row of rows) failed.current.delete(row.exportId);
+      setTargets([...failed.current.values(), ...rows]);
     });
     return () => { current = false; };
   }, [key, revision]);
 
+  function retainFailure(target: RepairTarget, message: string) {
+    failed.current.set(target.exportId, { ...target, editorVersion: undefined, blockedReason: message });
+    refresh();
+  }
   function refresh() { setRevision((v) => v + 1); }
   function remove(id: string) { setTargets((prev) => prev.filter((t) => t.exportId !== id)); }
-  return { targets, refresh, remove, error };
+  return { targets, refresh, retainFailure, remove, error };
 }

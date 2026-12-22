@@ -3494,7 +3494,19 @@ pub async fn local_history_start_project(
         history.finish_job(&key);
         if let Some(pg) = unpoisoned(&pg_holder).take() {
             match &res {
-                Ok(r) if r.capture.published => pg.done("このプロジェクトの履歴記録を開始しました"),
+                Ok(r)
+                    if r.capture.published
+                        && matches!(
+                            r.capture.publish_status,
+                            "published" | "published_pending_post_process"
+                        ) =>
+                {
+                    if r.project.state == ProjectTrackingState::Active {
+                        pg.done("このプロジェクトの履歴記録を開始しました");
+                    } else {
+                        pg.done("初回の履歴は保存しました。自動記録は保留中です。フォルダを確認し、旧履歴に再紐付けしてください。");
+                    }
+                }
                 Ok(_) => pg.fail("初回の保存結果を確認してください"),
                 Err(msg) => pg.fail(msg.clone()),
             }
@@ -6667,6 +6679,16 @@ mod tests {
                 Some(linked.capture.op_id.as_str())
             );
             fs::write(&hints, &restricted).unwrap();
+            // A published initial survives a move between publication and restart.
+            snapshot.save(&data).unwrap();
+            fs::rename(&project, &moved).unwrap();
+            for _ in 0..2 {
+                let state = reconcile_registry(&data, Some(&git)).unwrap();
+                assert_eq!(state.projects[0].state, ProjectTrackingState::NeedsRelink);
+                assert!(state.projects[0].pending_op_id.is_none());
+            }
+            assert!(plan(latest, &outside).is_err());
+            fs::rename(&moved, &project).unwrap();
             // Legacy and ordinary initial captures cannot grant relink consent.
             snapshot.projects[0].pending_relink = false;
             snapshot.save(&data).unwrap();

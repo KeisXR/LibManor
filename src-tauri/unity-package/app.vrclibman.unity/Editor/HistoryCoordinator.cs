@@ -181,6 +181,14 @@ namespace VRCLibMan.Editor
             return Directory.GetParent(Application.dataPath)?.FullName ?? "";
         }
 
+        // Unity can leave the read-only compiled Shader dirty after SaveAssets.
+        // Its .shader source is already on disk. Importers and materials remain editable.
+        internal static bool IsCompiledShader(UnityEngine.Object obj, string path)
+        {
+            return obj is Shader && (obj.hideFlags & HideFlags.NotEditable) != 0 &&
+                path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool HasUnsavedChanges(out bool dirtyScenes, out bool dirtyAssets)
         {
             dirtyScenes = false;
@@ -211,6 +219,7 @@ namespace VRCLibMan.Editor
                     continue;
                 }
                 if (assetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsCompiledShader(obj, assetPath)) continue;
                 dirtyAssets = true;
                 break;
             }

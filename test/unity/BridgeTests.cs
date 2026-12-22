@@ -340,6 +340,27 @@ namespace VRCLibMan.Editor
 
         static void RunUnitChecks()
         {
+            var shaderPath = "Assets/HistoryProbe.shader";
+            File.WriteAllText(shaderPath, "Shader \"Hidden/HistoryProbe\" { SubShader { Pass {} } }");
+            AssetDatabase.ImportAsset(shaderPath, ImportAssetOptions.ForceSynchronousImport);
+            var compiled = AssetDatabase.LoadAssetAtPath<Shader>(shaderPath);
+            var probe = new Material(compiled);
+            try
+            {
+                compiled.hideFlags |= HideFlags.NotEditable;
+                Check(HistoryCoordinator.IsCompiledShader(compiled, shaderPath), "ignore read-only compiled shader");
+                Check(!HistoryCoordinator.IsCompiledShader(compiled, "Assets/Test.asset"), "other assets stay protected");
+                compiled.hideFlags &= ~HideFlags.NotEditable;
+                Check(!HistoryCoordinator.IsCompiledShader(compiled, shaderPath), "editable shader stays protected");
+                probe.hideFlags |= HideFlags.NotEditable;
+                Check(!HistoryCoordinator.IsCompiledShader(probe, "Assets/Test.mat"), "material stays protected");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(probe);
+                AssetDatabase.DeleteAsset(shaderPath);
+            }
+
             Check(!ProjectThumbnail.HasSdkWindow(typeof(SdkPanelFixture)), "Skip SDK lookup while the panel is closed");
             SdkPanelFixture.window = new GameObject("Panel lifetime");
             try

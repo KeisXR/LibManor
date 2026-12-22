@@ -321,9 +321,15 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   const rescueCalls = [];
   const repairCalls = [];
   let registered = false;
+  let initial = "needs_relink";
+  let listed = true;
   let validVersion = false;
   mockIPC(
     (cmd, args) => {
+      if (cmd === "local_history_start_project") return {
+        project: { state: initial },
+        capture: { published: initial !== "initializing", publishStatus: initial === "initializing" ? "uncertain" : "published", storePath: "C:\\Temp\\local-history\\proj_a" },
+      };
       if (cmd === "local_history_retry_registration") {
         assert.equal(args.exportId, "exp_1");
         assert.equal(args.storePath, oldStore);
@@ -333,11 +339,14 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
       if (cmd === "local_history_restore_targets") {
         if (args.storePath === oldStore) return rescueCalls.length >= 3
           ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered, editorVersion: "2022.3.22f1" }] : [];
-        return [{ exportId: "resumed", blockedReason: validVersion ? null : "ProjectVersion.txt が必要です", editorVersion: validVersion ? "2022.3.22f1" : null, destination: "D:\\Restore\\Previous" }];
+        const other = { exportId: "other", destination: "D:\\Restore\\Other", editorVersion: null, blockedReason: "別の対象のエラー" };
+        if (!listed) return [other];
+        return [{ exportId: "resumed", blockedReason: validVersion ? null : "ProjectVersion.txt が必要です", editorVersion: validVersion ? "2022.3.22f1" : null, destination: "D:\\Restore\\Previous" }, other];
       }
       if (cmd === "local_history_set_project_state") throw new Error("追跡設定の変更に失敗しました");
       if (cmd === "local_history_restore_dependencies") {
         if (args.exportId === "resumed") {
+          listed = false;
           validVersion = false;
           throw new Error("版情報を読み取れませんでした");
         }
@@ -435,6 +444,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
             projectPath: "D:\\Projects\\AvatarA",
             storePath: null,
             trackedRecord: null,
+            onStoresChanged: () => {},
           }),
         ),
       ),
@@ -445,6 +455,17 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("この PC で履歴を残す"));
     assert.ok(document.body.textContent.includes("導入前保存の保証範囲外となる操作について"));
     assert.ok(document.body.textContent.includes("保存先フォルダを変更…"));
+
+    const start = () => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("この PC で履歴を残す")).click());
+    await start();
+    assert.ok(!document.body.textContent.includes("自動記録を開始しました"));
+    assert.ok(document.body.textContent.includes("初回の履歴は保存しました。自動記録は保留中です"));
+    initial = "initializing";
+    await start();
+    assert.ok(document.body.textContent.includes("結果が確定しませんでした"));
+    initial = "active";
+    await start();
+    assert.ok(document.body.textContent.includes("自動記録を開始しました"));
 
     // 2. Active project with R13 unresolved import shows rescue alert & separates file restorability from VPM deps.
     await act(async () =>
@@ -505,11 +526,17 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(button("不足パッケージを確認して取得"));
     await act(async () => button("一時停止").click());
     await act(async () => button("不足パッケージを確認して取得").click());
+    assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
+    assert.ok(document.body.textContent.includes("D:\\Restore\\Other"));
     assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
+    await act(async () => button("復元先を再検査").click());
+    assert.ok(document.body.textContent.includes("版情報を読み取れませんでした"));
+    listed = true;
     assert.ok(!button("不足パッケージを確認して取得"));
     validVersion = true;
     await act(async () => button("復元先を再検査").click());
     assert.ok(!document.body.textContent.includes("版情報を読み取れませんでした"));
+    assert.ok(document.body.textContent.includes("別の対象のエラー"));
     assert.ok(document.body.textContent.includes("追跡設定の変更に失敗しました"));
     assert.ok(button("不足パッケージを確認して取得"));
     await act(async () => button("導入前の時点を別フォルダへ救出").click());
