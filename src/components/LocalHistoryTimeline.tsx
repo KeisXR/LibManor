@@ -1,3 +1,4 @@
+import { useRestoreTargets, type RepairTarget } from "./useRestoreTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, listenProgress } from "../api";
 import { useOptionalShell } from "../App";
@@ -282,21 +283,7 @@ export function LocalHistoryTimeline({
   const [restorePlan, setRestorePlan] = useState<LocalHistoryExportPlanView | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
-  type RepairTarget = { exportId: string; destination: string };
-  const [repairTargets, setRepairTargets] = useState<RepairTarget[]>([]);
-  const [repairRefresh, setRepairRefresh] = useState(0);
-  useEffect(() => {
-    let current = true;
-    setRepairTargets([]);
-    if (effectiveStorePath && isTauri()) {
-      void api.localHistoryRestoreTargets(effectiveStorePath).then((targets) => {
-        if (current && Array.isArray(targets)) setRepairTargets((prev) => [
-          ...prev, ...targets.filter((t) => !prev.some((p) => p.exportId === t.exportId)),
-        ]);
-      }).catch((err) => { if (current) setLocalError(errorText(err)); });
-    }
-    return () => { current = false; };
-  }, [effectiveStorePath, repairRefresh]);
+  const repairs = useRestoreTargets([...unresolvedImports.map((e) => e.storePath), effectiveStorePath]);
   const [repairBusy, setRepairBusy] = useState(false);
 
   const pointsCount = useRef(0);
@@ -730,7 +717,7 @@ export function LocalHistoryTimeline({
     setActiveJobKey(jobKey);
     setRestoreError(null);
     try {
-      await api.localHistoryExport(
+      const result = await api.localHistoryExport(
         restorePlan.storePath,
         restorePlan.pointId,
         restorePlan.destination,
@@ -738,14 +725,11 @@ export function LocalHistoryTimeline({
         jobKey,
       );
       const dest = restorePlan.destination;
-      if (restorePlan.dependencyStatus === "missing") {
-        const target = { exportId: restorePlan.exportId, destination: dest };
-        setRepairTargets((prev) => [target, ...prev.filter((t) => t.destination !== dest)]);
-      }
+      repairs.refresh();
       setRestoreTarget(null);
       setRestorePlan(null);
       setRestoreDest("");
-      reportNotice(`別フォルダへ復元しました: ${dest}`, true);
+      reportNotice("別フォルダへ復元しました　" + dest + "　" + (result.vpmNotice ?? ""), true);
     } catch (err) {
       setRestoreError(errorText(err));
     } finally {
@@ -760,8 +744,15 @@ export function LocalHistoryTimeline({
     setLocalError(null);
     try {
       const { exportId, destination } = repairTarget;
+      if (repairTarget.registrationFailed) {
+        await api.localHistoryRetryRegistration(repairTarget.storePath, exportId);
+        repairs.refresh();
+        reportNotice("復元先を再確認し、VPM 取得先に登録しました。");
+        return;
+      }
       const packages = await api.localHistoryRestoreDependencies(exportId, null);
       if (!packages.length) {
+        repairs.remove(exportId);
         reportNotice("自動取得できる不足パッケージはありません。既存のバージョン違いなどは復元先で確認してください。");
         return;
       }
@@ -773,7 +764,7 @@ export function LocalHistoryTimeline({
       if (!ok) return;
       const installed = await api.localHistoryRestoreDependencies(exportId, packages);
       reportNotice("復元先に追加しました　" + installed.join("、") + "。既存のバージョン違いは変更していません。", true);
-      setRepairTargets((prev) => prev.filter((t) => t.exportId !== exportId));
+      repairs.remove(exportId);
     } catch (err) {
       reportError(errorText(err));
     } finally {
@@ -785,9 +776,9 @@ export function LocalHistoryTimeline({
     if (!effectiveStorePath) return;
     setBusy(true);
     try {
-      await api.localHistoryResumeExport(effectiveStorePath, exportId);
-      setRepairRefresh((value) => value + 1);
-      reportNotice("中断していた復元を完了しました");
+      const notice = await api.localHistoryResumeExport(effectiveStorePath, exportId);
+      repairs.refresh();
+      reportNotice("中断していた復元を完了しました。" + (notice ?? ""));
       await loadPoints(effectiveStorePath, false);
     } catch (err) {
       reportError(errorText(err));
@@ -1186,14 +1177,16 @@ export function LocalHistoryTimeline({
         </p>
       )}
 
-      {repairTargets.map((repairTarget) => (
+      {repairs.error && <p role="alert">{repairs.error}</p>}
+      {repairs.targets.map((repairTarget) => (
         <div className="project-sync-card" key={repairTarget.exportId}>
           <strong>復元先の VPM パッケージ</strong>
           <p className="meta project-sync-path">{repairTarget.destination}</p>
           <p className="meta">Unity を閉じてください。保存時のバージョンが分かり、フォルダがないものだけを追加できます。</p>
+          {repairTarget.registrationFailed && <p role="alert">復元は完了しましたが、VPM 取得先の記録に失敗しました。</p>}
           <button className="button secondary" type="button" disabled={repairBusy || busy || restoreBusy}
             onClick={() => void repairDependencies(repairTarget)}>
-            {repairBusy ? "不足パッケージを処理中…" : "不足パッケージを確認して取得…"}
+            {repairBusy ? "処理中…" : repairTarget.registrationFailed ? "復元先を再確認して登録" : "不足パッケージを確認して取得…"}
           </button>
         </div>
       ))}

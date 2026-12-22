@@ -10,7 +10,7 @@ use vrc_get_vpm::{
     io::{DefaultEnvironmentIo, DefaultProjectIo},
 };
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Receipt {
     store: PathBuf,
     destination: PathBuf,
@@ -25,36 +25,66 @@ fn receipt_file(data: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(data.join("history-restores").join(format!("{id}.json")))
 }
 
-// Export completion is independent of package availability. Store only enough
-// metadata to revalidate the destination, never a copy of the manifest.
-pub(super) fn remember(data: &Path, store: &Path, id: &str, dest: &Path) -> Result<(), String> {
-    let Some(target) = Target::new(dest) else {
-        return Ok(());
-    };
-    if !target.missing().is_ok_and(|m| !m.is_empty()) {
-        return Ok(());
-    }
-    let file = receipt_file(data, id)?;
+// A receipt can only be minted for a just-completed export. Never accept a
+// destination from the UI when retrying a failed registration.
+type Failed = BTreeMap<(PathBuf, String), Receipt>;
+static FAILED: std::sync::Mutex<Failed> = std::sync::Mutex::new(BTreeMap::new());
+
+fn persist(file: &Path, receipt: &Receipt) -> Result<(), String> {
     let dir = file.parent().unwrap();
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, receipt).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist_noclobber(file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn retry_file(data: &Path, id: &str) -> PathBuf {
+    data.join("history-restore-retries")
+        .join(format!("{id}.json"))
+}
+
+pub(super) fn remember(data: &Path, store: &Path, id: &str, dest: &Path) -> String {
+    if !dest.join("Packages/vpm-manifest.json").exists() {
+        return String::new();
+    }
+    let Some(target) = Target::new(dest) else {
+        return "復元先の VPM 設定を確認できません。".into();
+    };
+    match target.missing() {
+        Err(_) => return "保存時の VPM のバージョンを確認できないため、自動取得できません。".into(),
+        Ok(m) if m.is_empty()=>return "自動取得できる不足分はありません。版違いや空フォルダを含む既存のパッケージは上書きしません。".into(),
+        _=>{}
+    }
     let receipt = Receipt {
         store: store.into(),
         destination: dest.into(),
         identity: target.identity,
         manifest_hash: Sha256::digest(target.manifest).into(),
     };
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, &receipt).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist_noclobber(file).map_err(|e| e.to_string())?;
-    Ok(())
+    let Ok(file) = receipt_file(data, id) else {
+        return "復元 ID を確認できません。".into();
+    };
+    if persist(&file, &receipt).is_ok() {
+        return "不足している確定版の VPM パッケージを取得できます。既存の版は変更しません。"
+            .into();
+    }
+    let durable = persist(&retry_file(data, id), &receipt).is_ok();
+    if !durable {
+        super::unpoisoned(&FAILED).insert((data.into(), id.into()), receipt);
+    }
+    format!(
+        "VPM 取得先の記録に失敗しました。{}復元先を再確認して登録してください。",
+        if durable {
+            ""
+        } else {
+            "アプリを閉じる前に"
+        }
+    )
 }
 
-pub(super) fn load(data: &Path, id: &str, store: Option<&Path>) -> Result<Target, String> {
-    let file = receipt_file(data, id)?;
-    let receipt: Receipt =
-        serde_json::from_reader(fs::File::open(file).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+fn check(receipt: Receipt, store: Option<&Path>) -> Result<Target, String> {
     if store.is_some_and(|s| s != receipt.store) {
         return Err("保存先が異なります。".into());
     }
@@ -67,28 +97,68 @@ pub(super) fn load(data: &Path, id: &str, store: Option<&Path>) -> Result<Target
     Ok(target)
 }
 
+fn failed_receipt(data: &Path, id: &str) -> Option<Receipt> {
+    super::unpoisoned(&FAILED)
+        .get(&(data.into(), id.into()))
+        .cloned()
+        .or_else(|| serde_json::from_slice(&fs::read(retry_file(data, id)).ok()?).ok())
+}
+
+pub(super) fn retry(data: &Path, store: &Path, id: &str) -> Result<(), String> {
+    let file = receipt_file(data, id)?;
+    let receipt = failed_receipt(data, id).ok_or("再登録できる復元先がありません。")?;
+    let target = check(receipt.clone(), Some(store))?;
+    if target.missing()?.is_empty() {
+        return Err("取得可能な不足分がありません。".into());
+    }
+    persist(&file, &receipt)
+        .map_err(|_| "取得先を記録できません。空き容量と書き込み権限を確認してください。")?;
+    super::unpoisoned(&FAILED).remove(&(data.into(), id.into()));
+    let _ = fs::remove_file(retry_file(data, id));
+    Ok(())
+}
+
+pub(super) fn load(data: &Path, id: &str, store: Option<&Path>) -> Result<Target, String> {
+    let file = receipt_file(data, id)?;
+    let receipt: Receipt =
+        serde_json::from_reader(fs::File::open(file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    check(receipt, store)
+}
+
 pub(super) fn pending(data: &Path, store: &Path) -> Vec<Value> {
-    let mut list = Vec::new();
-    for entry in fs::read_dir(data.join("history-restores"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Ok(target) = load(data, id, Some(store)) else {
-            continue;
-        };
-        if target.missing().is_ok_and(|m| !m.is_empty()) {
-            list.push(json!({"exportId":id,"destination":target.root}));
+    let mut ids: std::collections::BTreeSet<String> = super::unpoisoned(&FAILED)
+        .keys()
+        .filter(|(root, _)| root == data)
+        .map(|(_, id)| id.clone())
+        .collect();
+    for dir in ["history-restores", "history-restore-retries"] {
+        for entry in fs::read_dir(data.join(dir)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|id| receipt_file(data, id).is_ok())
+            {
+                ids.insert(id.to_string());
+            }
         }
     }
-    list
+    ids.into_iter()
+        .filter_map(|id| {
+            let (target, retry) = match load(data, &id, Some(store)) {
+                Ok(t) => (t, false),
+                Err(_) => (check(failed_receipt(data, &id)?, Some(store)).ok()?, true),
+            };
+            if target.missing().ok()?.is_empty() {
+                return None;
+            }
+            Some(json!({"exportId":id,"destination":target.root,"registrationFailed":retry}))
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -356,7 +426,7 @@ mod tests {
         .unwrap();
         let id = "a".repeat(32);
         let store = home.join("store");
-        remember(home, &store, &id, &root).unwrap();
+        remember(home, &store, &id, &root);
         assert_eq!(pending(home, &store).len(), 1);
         let target = load(home, &id, Some(&store)).unwrap();
         let labels = target.repair(None, |_| panic!()).unwrap();
@@ -366,6 +436,47 @@ mod tests {
         assert!(pending(home, &store).is_empty());
         assert!(load(home, "../bad", None).is_err());
         assert!(root.join("Packages/com.example.qa/package.json").is_file());
+    }
+
+    #[test]
+    fn restore_registration_distinguishes_untouchable_existing_packages_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let root = home.join("copy");
+        let packages = root.join("Packages");
+        for dir in ["Assets", "ProjectSettings", "Packages/com.a"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let manifest = packages.join("vpm-manifest.json");
+        let id = "3".repeat(32);
+        fs::write(&manifest, b"{}").unwrap();
+        assert!(remember(home, home, &id, &root).contains("確認できない"));
+        fs::write(&manifest, br#"{"locked":{"com.a":{"version":"1.0.0"}}}"#).unwrap();
+        assert!(remember(home, home, &id, &root).contains("不足分はありません"));
+        let existing = packages.join("com.a/package.json");
+        fs::write(&existing, br#"{"name":"com.a","version":"2.0.0"}"#).unwrap();
+        assert!(remember(home, home, &id, &root).contains("不足分はありません"));
+        assert!(pending(home, home).is_empty());
+        let mixed = br#"{"locked":{"com.a":{"version":"1.0.0"},"com.b":{"version":"1.2.0"}}}"#;
+        fs::write(&manifest, mixed).unwrap();
+        let blocker = home.join("history-restores");
+        fs::write(&blocker, "blocked").unwrap();
+        assert!(remember(home, home, &id, &root).contains("記録に失敗"));
+        assert_eq!(pending(home, home)[0]["registrationFailed"], true);
+        fs::remove_file(&blocker).unwrap();
+        fs::write(&manifest, b"{}").unwrap();
+        assert!(retry(home, home, &id).is_err());
+        fs::write(&manifest, mixed).unwrap();
+        retry(home, home, &id).unwrap();
+        assert_eq!(pending(home, home)[0]["registrationFailed"], false);
+        assert_eq!(
+            load(home, &id, None)
+                .unwrap()
+                .repair(None, |_| panic!())
+                .unwrap(),
+            ["com.b 1.2.0"]
+        );
+        assert!(fs::read_to_string(existing).unwrap().contains("2.0.0"));
     }
 
     #[test]
@@ -386,7 +497,7 @@ mod tests {
             fs::create_dir_all(stage.join(id)).unwrap();
         }
         let id = "e".repeat(32);
-        remember(tmp.path(), tmp.path(), &id, &root).unwrap();
+        remember(tmp.path(), tmp.path(), &id, &root);
         let target = load(tmp.path(), &id, None).unwrap();
         let error = target
             .publish(&stage, &target.missing().unwrap(), |a, b| {

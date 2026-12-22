@@ -974,16 +974,18 @@ export const api = {
       ...(jobKey ? { jobKey } : {}),
     }),
   localHistoryRestoreTargets: (storePath: string) =>
-    call<{ exportId: string; destination: string }[]>("local_history_restore_targets", { storePath }),
+    call<{ exportId: string; destination: string; registrationFailed?: boolean }[]>("local_history_restore_targets", { storePath }),
+  localHistoryRetryRegistration: (storePath: string, exportId: string) =>
+    call<void>("local_history_retry_registration", { storePath, exportId }),
   localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null) =>
     call<string[]>("local_history_restore_dependencies", { exportId, confirmed }),
   localHistoryResumeExport: (storePath: string, exportId: string) =>
-    call<void>("local_history_resume_export", { storePath, exportId }),
+    call<string>("local_history_resume_export", { storePath, exportId }),
   localHistoryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_cancel_export", { storePath, exportId }),
   /** DB 非依存・機能オフ時でも到達可能な独立復旧経路。 */
-  localHistoryRecoveryConfirmInput: (storePath: string, source: string) =>
-    call<void>("local_history_recovery_confirm_input", { storePath, source }),
+  localHistoryRecoveryConfirmInput: (storePath: string, source: string | null, rescueOnly: string | null = null) =>
+    call<void>("local_history_recovery_confirm_input", { storePath, source, rescueOnly }),
   localHistoryRecoveryStatus: () => call<LocalHistoryRecoveryStatus>("local_history_recovery_status"),
   localHistoryRecoveryStores: () => call<LocalHistoryStoresReply>("local_history_recovery_stores"),
   localHistoryRecoveryPoints: (storePath: string, verify = false) =>
@@ -1007,7 +1009,7 @@ export const api = {
       ...(jobKey ? { jobKey } : {}),
     }),
   localHistoryRecoveryResumeExport: (storePath: string, exportId: string) =>
-    call<void>("local_history_recovery_resume_export", { storePath, exportId }),
+    call<string>("local_history_recovery_resume_export", { storePath, exportId }),
   localHistoryRecoveryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_recovery_cancel_export", { storePath, exportId }),
 };

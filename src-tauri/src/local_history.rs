@@ -409,6 +409,7 @@ pub struct LocalHistoryPointsReply {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalHistoryExportPlanView {
+    pub vpm_notice: String,
     pub export_id: String,
     pub store_path: String,
     pub point_id: String,
@@ -1381,20 +1382,17 @@ mod engine {
         let validated = validate_store_path_in_roots(roots, store_path)?;
         let registry = match ProjectRegistry::load(data_dir) {
             Ok(r) => r,
-            Err(_) if standalone => {
-                let store = Store::open(&validated, base_open_options(git.to_owned(), None, None))
-                    .map_err(format_engine_error)?;
-                let protected = store.known_input_roots().map_err(format_engine_error)?;
-                if protected.is_empty() {
-                    return Err("元プロジェクトを確認できません。元のフォルダを指定してから復元計画を再確認してください。".into());
-                }
-                for path in protected {
-                    normalize_for_overlap(&path)?;
-                }
-                return Ok(());
-            }
+            Err(_) if standalone => ProjectRegistry::default(),
             Err(e) => return Err(e),
         };
+        // Even a healthy registry can be empty. The engine enforces nonempty
+        // protection or a single explicitly approved rescue destination on every export.
+        let mut store = Store::open(&validated, base_open_options(git.to_owned(), None, None))
+            .map_err(format_engine_error)?;
+        let protected = store.known_input_roots().map_err(|_| "元フォルダの保護情報を読めません。設定の独立救出で元のプロジェクトを指定して保護情報を修復してください。".to_string())?;
+        for path in protected {
+            normalize_for_overlap(&path)?;
+        }
         let key = path_norm_key(&validated.to_string_lossy());
         let mut last = read_store_source_path(&validated).map(|s| path_norm_key(&s));
         for record in registry.projects {
@@ -1411,8 +1409,7 @@ mod engine {
                 continue;
             }
             validate_unity_project_root_with_options(input, true)?;
-            Store::open(&validated, base_open_options(git.to_owned(), None, None))
-                .map_err(format_engine_error)?
+            store
                 .register_input_root(input)
                 .map_err(format_engine_error)?;
             last = Some(next);
@@ -1421,16 +1418,48 @@ mod engine {
     }
 
     pub(super) fn confirm_rescue_input(
+        data: &Path,
         roots: &[PathBuf],
         git: PathBuf,
         path: &Path,
-        source: &Path,
+        source: Option<&Path>,
+        rescue_only: Option<&Path>,
     ) -> Result<(), String> {
-        validate_unity_project_root_with_options(source, true)?;
         let store = validate_store_path_in_roots(roots, path)?;
+        let key = path_norm_key(&store.to_string_lossy());
+        let mut inputs = Vec::new();
+        if let Ok(registry) = ProjectRegistry::load(data) {
+            for record in registry.projects {
+                if record
+                    .store_path
+                    .as_deref()
+                    .is_some_and(|p| path_norm_key(p) == key)
+                {
+                    let input = PathBuf::from(record.project_path);
+                    if !input.is_absolute() || has_parent_traversal(&input) {
+                        return Err("登録済みの元フォルダを確認できません。".into());
+                    }
+                    inputs.push(input);
+                }
+            }
+        }
+        match (source, rescue_only) {
+            (Some(input), None) => {
+                validate_unity_project_root_with_options(input, true)?;
+                inputs.push(input.to_owned());
+            }
+            (None, Some(dest)) if dest.is_absolute() && !has_parent_traversal(dest) => {
+                for root in roots {
+                    if paths_overlap(root, dest)? {
+                        return Err("履歴の保存領域外に新規フォルダを指定してください。".into());
+                    }
+                }
+            }
+            _ => return Err("元のプロジェクトまたは新しい救出先を指定してください。".into()),
+        }
         Store::open(&store, base_open_options(git, None, None))
             .map_err(format_engine_error)?
-            .register_input_root(source)
+            .repair_input_hints(&inputs, rescue_only)
             .map_err(format_engine_error)
     }
 
@@ -2363,6 +2392,7 @@ mod engine {
         let destination_free_bytes = disk_free_bytes(destination);
 
         let view = LocalHistoryExportPlanView {
+            vpm_notice: String::new(),
             export_id: plan.export_id.clone(),
             store_path: validated.to_string_lossy().into_owned(),
             point_id: plan.point_id.clone(),
@@ -2431,6 +2461,7 @@ mod engine {
         .map_err(format_engine_error)?;
         store.export(&confirmed.plan).map_err(format_engine_error)?;
         Ok(LocalHistoryExportPlanView {
+            vpm_notice: String::new(),
             export_id: confirmed.export_id,
             store_path: validated.to_string_lossy().into_owned(),
             point_id: confirmed.point_id,
@@ -3814,12 +3845,10 @@ pub async fn local_history_export(
 pub async fn local_history_restore_targets(
     view: tauri::Webview,
     app: AppHandle,
-    state: State<'_, AppState>,
     history: State<'_, LocalHistoryState>,
     store_path: String,
 ) -> Result<Vec<Value>, String> {
-    require_main_view(&view)?;
-    ensure_enabled(&state)?;
+    require_recovery_view(&view)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data = resolve_app_data_dir(&app, &history)?;
@@ -3833,6 +3862,32 @@ pub async fn local_history_restore_targets(
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
         let _ = (app, history, store_path);
+        Err(UNSUPPORTED_MSG.into())
+    }
+}
+
+#[tauri::command(async)]
+pub async fn local_history_retry_registration(
+    view: tauri::Webview,
+    app: AppHandle,
+    history: State<'_, LocalHistoryState>,
+    store_path: String,
+    export_id: String,
+) -> Result<(), String> {
+    require_recovery_view(&view)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let data = resolve_app_data_dir(&app, &history)?;
+        let roots = allowed_history_roots(&app, &history)?;
+        blocking(move || {
+            let store = engine::validate_store_path_in_roots(&roots, Path::new(&store_path))?;
+            vpm::retry(&data, &store, &export_id)
+        })
+        .await
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (app, history, store_path, export_id);
         Err(UNSUPPORTED_MSG.into())
     }
 }
@@ -3868,7 +3923,7 @@ pub async fn local_history_resume_export(
     history: State<'_, LocalHistoryState>,
     store_path: String,
     export_id: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
     resume_export_common(false, &app, &history, store_path, export_id).await
@@ -4580,21 +4635,32 @@ pub async fn local_history_recovery_confirm_input(
     app: AppHandle,
     history: State<'_, LocalHistoryState>,
     store_path: String,
-    source: String,
+    source: Option<String>,
+    rescue_only: Option<String>,
 ) -> Result<(), String> {
     require_recovery_view(&view)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let roots = allowed_history_roots(&app, &history)?;
         let git = engine::resolve_git_executable_strict(&app)?;
+        let data = resolve_app_data_dir(&app, &history)?;
+        let lock = history.lock_for(Path::new(&store_path));
         blocking(move || {
-            engine::confirm_rescue_input(&roots, git, Path::new(&store_path), Path::new(&source))
+            let _guard = unpoisoned(&lock);
+            engine::confirm_rescue_input(
+                &data,
+                &roots,
+                git,
+                Path::new(&store_path),
+                source.as_deref().map(Path::new),
+                rescue_only.as_deref().map(Path::new),
+            )
         })
         .await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
-        let _ = (app, history, store_path, source);
+        let _ = (app, history, store_path, source, rescue_only);
         Err(UNSUPPORTED_MSG.into())
     }
 }
@@ -4715,7 +4781,7 @@ pub async fn local_history_recovery_resume_export(
     history: State<'_, LocalHistoryState>,
     store_path: String,
     export_id: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     require_recovery_view(&view)?;
     resume_export_common(true, &app, &history, store_path, export_id).await
 }
@@ -4833,21 +4899,19 @@ async fn export_common(
                 &confirmed.store_path,
                 standalone,
             )?;
-            let result = engine::export_confirmed_plan_in_roots(
+            let mut result = engine::export_confirmed_plan_in_roots(
                 &roots,
                 git_exe,
                 confirmed,
                 Some(cancel_flag),
                 Some(progress_cb),
             )?;
-            if let Err(e) = vpm::remember(
+            result.vpm_notice = vpm::remember(
                 &data_dir,
                 Path::new(&result.store_path),
                 &result.export_id,
                 Path::new(&result.destination),
-            ) {
-                eprintln!("復元は完了しましたが、VPM 再取得先の記録に失敗しました。{e}");
-            }
+            );
             Ok(result)
         })
         .await;
@@ -4882,7 +4946,7 @@ async fn resume_export_common(
     history: &LocalHistoryState,
     store_path: String,
     export_id: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data_dir = resolve_app_data_dir(app, history)?;
@@ -4895,10 +4959,7 @@ async fn resume_export_common(
             let _guard = unpoisoned(&lock);
             engine::sync_registered_input(&data_dir, &roots, &git_exe, &sp, standalone)?;
             let dest = engine::resume_export_in_roots(&roots, git_exe, &sp, &export_id)?;
-            if let Err(e) = vpm::remember(&data_dir, &sp, &export_id, &dest) {
-                eprintln!("復元は完了しましたが、VPM 再取得先の記録に失敗しました。{e}");
-            }
-            Ok(())
+            Ok(vpm::remember(&data_dir, &sp, &export_id, &dest))
         })
         .await
     }
@@ -6223,11 +6284,47 @@ mod tests {
                 b"mat: A-v1"
             );
             assert_eq!(fs::read(&registry_path).unwrap(), b"{truncated");
-            fs::remove_file(sp.join("local_hints.json")).unwrap();
-            assert!(sync_registered_input(&data_dir, roots, &git_exe, &sp, true).is_err());
-            confirm_rescue_input(roots, git_exe.clone(), &sp, &moved).unwrap();
-            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
-            fs::write(registry_path, saved).unwrap();
+            let hints = sp.join("local_hints.json");
+            let blocked = moved.join("Assets/Rescue");
+            let check_blocked = || {
+                assert!(
+                    plan_export_in_roots(
+                        roots,
+                        git_exe.clone(),
+                        &sp,
+                        &started.capture.point_id,
+                        &blocked,
+                        None
+                    )
+                    .is_err()
+                );
+                assert!(!blocked.exists());
+            };
+            for registry in [b"{truncated".as_slice(), saved.as_slice()] {
+                fs::write(&registry_path, registry).unwrap();
+                fs::write(&hints, b"{").unwrap();
+                assert!(sync_registered_input(&data_dir, roots, &git_exe, &sp, true).is_err());
+                confirm_rescue_input(&data_dir, roots, git_exe.clone(), &sp, Some(&moved), None)
+                    .unwrap();
+                sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+                check_blocked();
+                assert_eq!(fs::read(&registry_path).unwrap(), registry);
+                let external = tmp.path().join(format!("fixed-{}", registry.len()));
+                let (_, plan) = plan_export_in_roots(
+                    roots,
+                    git_exe.clone(),
+                    &sp,
+                    &started.capture.point_id,
+                    &external,
+                    None,
+                )
+                .unwrap();
+                export_confirmed_plan_in_roots(roots, git_exe.clone(), plan, None, None).unwrap();
+                assert_eq!(
+                    fs::read(external.join("Assets/avatar.mat")).unwrap(),
+                    b"mat: A-v1"
+                );
+            }
             // Untrack removes tracking without deleting history store files.
             set_project_state_in_data_dir(
                 None,
@@ -6238,6 +6335,46 @@ mod tests {
             )
             .unwrap();
             assert!(sp.join("store.json").is_file());
+            fs::remove_file(&hints).unwrap();
+            for registry in [None, Some("{"), Some(r#"{"version":1,"projects":[]}"#)] {
+                sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+                check_blocked();
+                match registry {
+                    None => fs::remove_file(&registry_path).unwrap(),
+                    Some(bytes) => fs::write(&registry_path, bytes).unwrap(),
+                }
+            }
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            check_blocked();
+            assert!(
+                confirm_rescue_input(&data_dir, roots, git_exe.clone(), &sp, None, Some(&blocked))
+                    .is_err()
+            );
+            let isolated = tmp.path().join("isolated");
+            confirm_rescue_input(
+                &data_dir,
+                roots,
+                git_exe.clone(),
+                &sp,
+                None,
+                Some(&isolated),
+            )
+            .unwrap();
+            check_blocked();
+            let (_, plan) = plan_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &isolated,
+                None,
+            )
+            .unwrap();
+            export_confirmed_plan_in_roots(roots, git_exe.clone(), plan, None, None).unwrap();
+            assert_eq!(
+                fs::read(isolated.join("Assets/avatar.mat")).unwrap(),
+                b"mat: A-v1"
+            );
         }
 
         #[test]

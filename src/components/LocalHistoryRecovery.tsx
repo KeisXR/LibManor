@@ -1,3 +1,4 @@
+import { useRestoreTargets } from "./useRestoreTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauri, listenProgress } from "../api";
 import { confirmAction } from "../confirm";
@@ -51,6 +52,7 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const repairs = useRestoreTargets([selectedStorePath]);
   const pointsReqRef = useRef(0);
 
   useEffect(() => {
@@ -142,6 +144,37 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
     }
   }
 
+  async function confirmLostSource() {
+    const dest = destinationPath.trim();
+    if (!selectedStorePath || !dest || busy) return;
+    if (!await confirmAction("元のプロジェクトが消失した場合のみ続けてください。過去の移動先はすべて確認できない場合があります。破損した保護情報は退避し、次の新規フォルダだけを救出先に設定します。\n" + dest + "\n\n既存の Unity プロジェクト内には救出できません。")) return;
+    setBusy(true);
+    try {
+      await api.localHistoryRecoveryConfirmInput(selectedStorePath, null, dest);
+      setError(null);
+      setPlanned(null);
+      setNotice("救出先を限定しました。取り出したい時点の復元を計画してください。");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryRegistration(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.localHistoryRetryRegistration(selectedStorePath, id);
+      repairs.refresh();
+      setNotice("復元先を再確認し、VPM 取得先に登録しました。");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function pickDestination() {
     if (!isTauri()) {
       setNotice("ブラウザ見本では OS フォルダ選択を開けません。復元先パスを直接入力してください。");
@@ -219,14 +252,15 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
     setActiveJobKey(jobKey);
     setError(null);
     try {
-      await api.localHistoryRecoveryExport(
+      const result = await api.localHistoryRecoveryExport(
         planned.storePath,
         planned.pointId,
         planned.destination,
         planned.exportId,
         jobKey,
       );
-      setNotice(`別フォルダへ救出しました: ${planned.destination}`);
+      repairs.refresh();
+      setNotice("別フォルダへ救出しました　" + planned.destination + "　" + (result.vpmNotice ?? ""));
       setPlanned(null);
     } catch (err) {
       setError(errorText(err));
@@ -246,8 +280,9 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
     setBusy(true);
     setError(null);
     try {
-      await api.localHistoryRecoveryResumeExport(selectedStorePath, exportId);
-      setNotice("中断していた復元を完了しました");
+      const note = await api.localHistoryRecoveryResumeExport(selectedStorePath, exportId);
+      repairs.refresh();
+      setNotice("中断していた復元を完了しました。" + (note ?? ""));
       await loadPoints(selectedStorePath, false);
     } catch (err) {
       setError(errorText(err));
@@ -292,14 +327,15 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
         </button>
       </div>
 
-      {status?.registryError && (
-        <div className="project-sync-card">
-          <p className="note-strong error-text" role="alert">{status.registryError}</p>
-          <p>保存済みの元フォルダ情報を使って救出できます。移動後や元フォルダが未登録の場合は、履歴を選んで元のプロジェクトを指定してください。</p>
-          <button className="button secondary" type="button" disabled={busy || !selectedStorePath}
-            onClick={() => void confirmInput()}>元のプロジェクトを指定して保護…</button>
+      {status?.registryError && <p className="note-strong error-text" role="alert">{status.registryError}</p>}
+      {repairs.error && <p role="alert">{repairs.error}</p>}
+      {repairs.targets.filter((t) => t.registrationFailed).map((t) => (
+        <div key={t.exportId} className="project-sync-card">
+          <p>救出は完了しましたが、VPM 取得先の記録に失敗しました。{t.destination}</p>
+          <button className="button secondary" type="button" disabled={busy}
+            onClick={() => void retryRegistration(t.exportId)}>復元先を再確認して登録</button>
         </div>
-      )}
+      ))}
       {status?.dbError && (
         <p className="note-strong error-text" role="alert">
           本体データベース（library.sqlite）を開けませんでした（元のファイルは変更・削除していません）: {status.dbError}
@@ -373,6 +409,11 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
           <section className="settings-section">
             <h2>救出先の空フォルダ</h2>
             <div className="project-sync-card">
+              <p>元フォルダが未登録・移動済みの場合や保護情報が壊れている場合は、元のプロジェクトを指定してください。壊れた情報は退避します。過去の移動先はすべて確認できない場合があります。</p>
+              <button className="button secondary" type="button" disabled={busy}
+                onClick={() => void confirmInput()}>元のプロジェクトを指定して保護…</button>
+            </div>
+            <div className="project-sync-card">
               <label className="field">
                 <span>復元先フォルダ（元のプロジェクトとは別の新規または空フォルダ）</span>
                 <input
@@ -390,6 +431,8 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
                 <button className="button secondary" type="button" disabled={busy} onClick={() => void pickDestination()}>
                   フォルダを選択…
                 </button>
+                <button className="button secondary" type="button" disabled={busy || !destinationPath.trim()}
+                  onClick={() => void confirmLostSource()}>元のプロジェクトが消失した場合はこの新規パスだけ許可…</button>
               </div>
             </div>
           </section>

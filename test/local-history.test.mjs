@@ -291,9 +291,18 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   const oldStore = "C:\\Temp\\local-history\\proj_original";
   const rescueCalls = [];
   const repairCalls = [];
+  let registered = false;
   mockIPC(
     (cmd, args) => {
+      if (cmd === "local_history_retry_registration") {
+        assert.equal(args.exportId, "exp_1");
+        assert.equal(args.storePath, oldStore);
+        registered = true;
+        return;
+      }
       if (cmd === "local_history_restore_targets") {
+        if (args.storePath === oldStore) return rescueCalls.length >= 3
+          ? [{ exportId: "exp_1", destination: "D:\\Restore\\Out", registrationFailed: !registered }] : [];
         return [{ exportId: "resumed", destination: "D:\\Restore\\Previous" }];
       }
       if (cmd === "local_history_restore_dependencies") {
@@ -471,6 +480,9 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     await act(async () => button("この内容で別フォルダへ復元").click());
     assert.equal(rescueCalls[2].storePath, oldStore);
     assert.equal(repairCalls.length, 0);
+    assert.ok(document.body.textContent.includes("VPM 取得先の記録に失敗"));
+    await act(async () => button("復元先を再確認して登録").click());
+    assert.ok(registered);
     const repair = () => act(async () => button("不足パッケージを確認して取得").click());
     await repair();
     assert.ok(document.body.textContent.includes("接続エラー"));

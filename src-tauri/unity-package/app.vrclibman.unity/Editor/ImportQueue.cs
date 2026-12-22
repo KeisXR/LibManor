@@ -5,6 +5,7 @@
 // （エディタを閉じると消える）。各件を開く直前に別スレッドで SHA-256 を照合し、不一致や旧形式のキューは停止する。
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -220,9 +221,71 @@ namespace VRCLibMan.Editor
             quietSince = -1;
         }
 
+        // Keep only the ledger identity, never a package path or a command to open it.
+        [Serializable]
+        sealed class PendingClose
+        {
+            public string tracking, id, point, name;
+        }
+        [Serializable]
+        sealed class PendingCloses
+        {
+            public List<PendingClose> items = new List<PendingClose>();
+        }
+        static string PendingKey => StateKey + ".NotSubmitted." + Hash128.Compute(Application.dataPath);
+        static PendingCloses pending;
+        static Task<bool> closing;
+        static double nextRetry;
+
+        static void RememberUnopened()
+        {
+            var json = SessionState.GetString(StateKey, "");
+            if (string.IsNullOrEmpty(json)) return;
+            State state;
+            try { state = JsonUtility.FromJson<State>(json); }
+            catch (ArgumentException) { return; }
+            if (!IsValidState(state) || state.opening || state.opened || state.completed ||
+                string.IsNullOrEmpty(state.beforePointId) || string.IsNullOrEmpty(state.importId) ||
+                string.IsNullOrEmpty(state.historyTrackingId)) return;
+            LoadPending();
+            if (pending.items.Exists(p => p.id == state.importId)) return;
+            pending.items.Add(new PendingClose { tracking = state.historyTrackingId, id = state.importId,
+                point = state.beforePointId, name = state.names[state.index] });
+            EditorPrefs.SetString(PendingKey, JsonUtility.ToJson(pending));
+        }
+
+        static void LoadPending()
+        {
+            if (pending != null) return;
+            pending = JsonUtility.FromJson<PendingCloses>(EditorPrefs.GetString(PendingKey, "")) ?? new PendingCloses();
+        }
+
+        internal static void FlushUnopened(double now)
+        {
+            LoadPending();
+            if (pending.items.Count == 0 || now < nextRetry) return;
+            var item = pending.items[0];
+            if (closing == null)
+            {
+                if (!HistoryConnected()) { nextRetry = now + 5; return; }
+                closing = RetireUnopened(item.tracking, item.id, item.point, new[] { item.name });
+            }
+            if (!closing.IsCompleted) return;
+            pending.items.RemoveAt(0);
+            if (closing.IsCanceled || closing.IsFaulted || !closing.Result)
+            {
+                pending.items.Add(item);
+                nextRetry = now + 10;
+            }
+            closing = null;
+            if (pending.items.Count == 0) EditorPrefs.DeleteKey(PendingKey);
+            else EditorPrefs.SetString(PendingKey, JsonUtility.ToJson(pending));
+        }
+
         /// 残りを開かない（いま開いている Import 画面はそのまま）。
         public static void Clear()
         {
+            RememberUnopened();
             CancelVerifyJob();
             SessionState.EraseString(StateKey);
             RequestScan();
@@ -230,6 +293,7 @@ namespace VRCLibMan.Editor
 
         static void StopQueue(string message)
         {
+            RememberUnopened();
             CancelVerifyJob();
             SessionState.EraseString(StateKey);
             SessionState.EraseBool(CompletedKey);
@@ -366,6 +430,7 @@ namespace VRCLibMan.Editor
         static void OnEditorUpdate()
         {
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) quietSince = -1;
+            FlushUnopened(EditorApplication.timeSinceStartup);
             UpdateVerify();
             UpdateBeforeImport();
             Poll();
@@ -701,25 +766,20 @@ namespace VRCLibMan.Editor
                 try { rejob.Cancel.Dispose(); }
                 catch (ObjectDisposedException) { }
                 if (rejob.Generation != verifyGeneration) return;
-                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                {
-                    StopQueue("導入前保存のあとに Unity の更新・コンパイルが始まったため、安全のため取り込みを停止しました。もう一度お試しください。");
-                    return;
-                }
-                if (ImportWindowOpen())
-                {
-                    StopQueue("別の Import 画面が開いているため、取り込みを停止しました。");
-                    return;
-                }
-                if (rejob.Task.IsCanceled) return;
-                if (rejob.Task.IsFaulted || rejob.Task.Result != VerifyOutcome.Ok)
-                {
-                    StopQueue("導入前保存のあとに「" + rejob.Name + "」の内容または状態が変化したため、安全のため取り込みを停止しました。もう一度取り込み直してください。");
-                    return;
-                }
+                if (StopBeforeOpen(EditorApplication.isCompiling || EditorApplication.isUpdating,
+                    ImportWindowOpen, rejob.Task.IsCanceled || rejob.Task.IsFaulted || rejob.Task.Result != VerifyOutcome.Ok, rejob.Name)) return;
                 beforeImportCompletedIndex = rejob.Index;
                 OpenVerifiedPackage(rejob);
             }
+        }
+
+        internal static bool StopBeforeOpen(bool busy, Func<bool> anotherWindow, bool mismatch, string name)
+        {
+            if (busy) StopQueue("導入前保存のあとに Unity の更新・コンパイルが始まったため、取り込みを停止しました。");
+            else if (anotherWindow()) StopQueue("別の Import 画面が開いているため、取り込みを停止しました。");
+            else if (mismatch) StopQueue("導入前保存のあとに「" + name + "」の内容または状態が変化したため、取り込みを停止しました。");
+            else return false;
+            return true;
         }
 
         static void OpenVerifiedPackage(VerifyJob job)

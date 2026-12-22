@@ -1385,6 +1385,31 @@ namespace VRCLibMan.Editor
             SessionState.EraseBool("BridgeTests.Retired");
             preOpenJson = preOpenJson.Replace("\"historyState\":\"disabled\"",
                 "\"historyState\":\"active\",\"historyTrackingId\":\"test-project\",\"importId\":\"old-id\",\"beforePointId\":\"old-point\"");
+            var originalRetire = ImportQueue.RetireUnopened;
+            var attempts = 0;
+            ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+            {
+                Check(id == "old-id" && tracking == "test-project" && point == "old-point", "retain stopped plan");
+                return System.Threading.Tasks.Task.FromResult(++attempts != 1);
+            };
+            for (var i = 0; i < 3; i++)
+            {
+                SessionState.SetString(QueueKey, preOpenJson);
+                Check(ImportQueue.StopBeforeOpen(i == 0, () => i == 1, i == 2, "test"), "abort before ImportPackage");
+                Check(SessionState.GetString(QueueKey, "") == "", "no queue to replay");
+                ImportQueue.FlushUnopened(100 + i * 20);
+                ImportQueue.FlushUnopened(111 + i * 20);
+                Check(attempts == i + 2, "close once after retry");
+            }
+            foreach (var field in new[] { "opening", "opened" })
+            {
+                SessionState.SetString(QueueKey, preOpenJson.Replace("\"" + field + "\":false", "\"" + field + "\":true"));
+                ImportQueue.StopBeforeOpen(true, () => false, false, "test");
+                ImportQueue.FlushUnopened(200);
+                Check(attempts == 4, "never retire " + field);
+            }
+            ImportQueue.RetireUnopened = originalRetire;
+            SessionState.EraseString(StoppedKey);
             SessionState.SetString(BeforeReloadStateKey, preOpenJson);
             SessionState.SetString(PhaseKey, "Phase6PreOpenReload");
             SetDeadlineSeconds(60);

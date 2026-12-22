@@ -207,6 +207,7 @@ export interface LocalHistoryPointsReply {
 }
 
 export interface LocalHistoryExportPlanView {
+  vpmNotice?: string;
   exportId: string;
   storePath: string;
   pointId: string;
