@@ -1,3 +1,4 @@
+import { BackupWarning, RecoveryDescription, useTimelineRecovery } from "./BackupRecoveryNotice";
 import { useRestoreTargets, type RepairTarget } from "./useRestoreTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, listenProgress } from "../api";
@@ -43,7 +44,7 @@ function WorkingBackups({ points, recoveryId, busy, restore, promote, verify }: 
     return (
       <div className="project-sync-row-head" key={pt.pointId}>
         <div className="project-sync-row-title">
-          {pt === recovery && <span className="badge attention">前回の作業</span>}
+          {pt === recovery && <span className="badge attention">復元候補</span>}
           <time dateTime={pt.capturedAt}>{formatHistoryDate(pt.capturedAt)}</time>
           <span className={pt.status === "missing" ? "badge attention" : "badge"}>
             {historyStatusLabel(pt.status)}
@@ -336,8 +337,7 @@ export function LocalHistoryTimeline({
   );
 
   const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
-  const history = points.filter((pt) => pt.reason !== "working_backup");
-  const backups = points.filter((pt) => pt.reason === "working_backup");
+
   const [showingPrevious, setShowingPrevious] = useState(false);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
   const [showCapacity, setShowCapacity] = useState(false);
@@ -345,6 +345,10 @@ export function LocalHistoryTimeline({
   const [checking, setChecking] = useState<{ done: number; total: number } | null>(null);
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
+  const recovery = useTimelineRecovery(showingPrevious || busy ? null : trackedRecord, points);
+  const checkedPoints = recovery ? points.map((pt) => pt.pointId === recovery.point.pointId ? recovery.point : pt) : points;
+  const history = checkedPoints.filter((pt) => pt.reason !== "working_backup");
+  const backups = checkedPoints.filter((pt) => pt.reason === "working_backup");
   const [activeJobKey, setActiveJobKey] = useState<string | null>(null);
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -1115,6 +1119,7 @@ export function LocalHistoryTimeline({
             自動記録を一時停止しています。これまでに残った履歴の確認と別フォルダへの復元はいつでも行えます。
           </p>
         )}
+        <BackupWarning project={trackedRecord} />
         {trackedRecord?.lastError && (
           <p className="note-strong error-text">{trackedRecord.lastError}</p>
         )}
@@ -1405,11 +1410,22 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
+      {recovery && (
+        <section className="project-sync-card" aria-label="前回の復元候補">
+          <div className="project-sync-row-head">
+            <p><RecoveryDescription candidate={recovery} /></p>
+            <button className="button primary" type="button" disabled={restoreBusy}
+              onClick={() => openRestoreDialog(recovery.point)}>
+              別フォルダへ復元…
+            </button>
+          </div>
+        </section>
+      )}
       {trackedRecord?.storePath && (trackingState === "active" || trackingState === "paused") &&
         backups.length > 0 && (
           <WorkingBackups
             points={backups}
-            recoveryId={trackingState === "active" && trackedRecord.backupRecoveryPending ? trackedRecord.backupRecoveryId : null}
+            recoveryId={recovery?.point.pointId}
             busy={busy || restoreBusy || showingPrevious}
             restore={(pt) => openRestoreDialog(pt)}
             promote={(pt) => void promoteBackup(pt)}
@@ -1473,6 +1489,7 @@ export function LocalHistoryTimeline({
                   <div className="project-sync-row-title">
                     <strong>{formatHistoryDate(pt.capturedAt)}</strong>
                     <span className="badge">{historyReasonLabel(pt.reason)}</span>
+                    {pt === recovery?.point && <span className="badge attention">復元候補</span>}
                     <span className={pt.status === "missing" ? "badge attention" : "badge"}>
                       {historyStatusLabel(pt.status)}
                     </span>

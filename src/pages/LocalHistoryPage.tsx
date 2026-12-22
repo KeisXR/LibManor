@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseFolder, isTauri, listenLocalHistoryChanged } from "../api";
 import { useOptionalShell } from "../App";
 import { HistoryRegistryError } from "../components/HistoryRegistryError";
+import { BackupWarning } from "../components/BackupRecoveryNotice";
 import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
@@ -495,6 +496,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                         </button>
                       </div>
                     </div>
+                    <BackupWarning project={row.tracked} />
                     {row.projectPath && (
                       <p className="meta project-sync-path">{row.projectPath}</p>
                     )}
@@ -547,6 +549,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                         </button>
                       </div>
                     </div>
+                    <BackupWarning project={row.tracked} />
                     {row.projectPath && (
                       <p className="meta project-sync-path">{row.projectPath}</p>
                     )}

@@ -201,6 +201,8 @@ pub struct TrackedProjectRecord {
     /// Only backups acknowledged during the current editor session qualify for crash recovery.
     #[serde(default)]
     pub session_backup_id: Option<String>,
+    #[serde(flatten)]
+    pub backup: EditorBackups,
     #[serde(default)]
     pub backup_recovery_pending: bool,
     #[serde(default)]
@@ -210,16 +212,98 @@ pub struct TrackedProjectRecord {
     pub last_error: Option<String>,
 }
 
+/// Candidate order is the Unity publication order, independent of catalog
+/// edits (including promotion), disk captures and system clock changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EditorBackups {
+    pub editor_session: String,
+    earlier_session_ids: Vec<String>,
+    backup_recovery_ids: Vec<String>,
+    backup_recovery_incomplete: bool,
+    pub backup_revision: u64,
+    pub backup_warning: Option<String>,
+    pub last_backup_at: Option<String>,
+    session_incomplete: bool,
+}
+
 impl TrackedProjectRecord {
+    pub(crate) fn start_editor_session(&mut self, session: &str) -> bool {
+        if self.backup.editor_session == session {
+            return false;
+        }
+        self.backup.editor_session = session.into();
+        self.session_backup_id = None;
+        self.backup.earlier_session_ids.clear();
+        self.backup.session_incomplete = false;
+        self.unity_was_running = true;
+        true
+    }
+
+    pub(crate) fn record_edit(&mut self, id: &str, captured_at: Option<&str>) {
+        self.unity_was_running = true;
+        let earlier = &mut self.backup.earlier_session_ids;
+        if let Some(previous) = self.session_backup_id.replace(id.into()) {
+            earlier.retain(|p| p != id);
+            if previous != id {
+                earlier.insert(0, previous);
+            }
+        }
+        if let Some(at) = captured_at {
+            self.backup.last_backup_at = Some(at.to_owned());
+        }
+        self.backup.session_incomplete = false;
+        self.backup.backup_warning = None;
+        self.backup.backup_revision = self.backup.backup_revision.saturating_add(1);
+    }
+
+    pub(crate) fn backup_problem(&mut self, code: &str, revision: u64) -> bool {
+        // A delayed warning must not undo a successful capture.
+        if revision != self.backup.backup_revision {
+            return false;
+        }
+        let text = match code {
+            "untitled" => {
+                "新規シーンを含むためバックアップを見送りました。Unity でシーンを一度保存してください。"
+            }
+            "asset" => {
+                "未対応のアセットに未保存の変更があります。Unity で内容を確認して保存してください。"
+            }
+            "copy" => {
+                "編集中の変更を安全に複製できませんでした。Prefab の構成変更や未保存のファイルを確認し、Unity で保存してください。"
+            }
+            "capture" => {
+                "記録の完了を確認できませんでした。接続と保存先の空き容量を確認し、Unity からもう一度記録してください。"
+            }
+            _ => return false,
+        };
+        let changed =
+            !self.backup.session_incomplete || self.backup.backup_warning.as_deref() != Some(text);
+        self.backup.session_incomplete = true;
+        self.backup.backup_warning = Some(text.into());
+        changed
+    }
+
     pub(crate) fn end_editor_session(&mut self, stale_lock: bool) {
         self.unity_was_running = false;
-        self.backup_recovery_id = self.session_backup_id.take().filter(|_| stale_lock);
-        self.backup_recovery_pending = self.backup_recovery_id.is_some();
+        self.backup.editor_session.clear();
+        self.dismiss_backup_recovery();
+        if stale_lock && self.session_backup_id.is_some() {
+            self.backup_recovery_id = self.session_backup_id.take();
+            self.backup_recovery_pending = true;
+            self.backup.backup_recovery_ids = std::mem::take(&mut self.backup.earlier_session_ids);
+            self.backup.backup_recovery_incomplete = self.backup.session_incomplete;
+        }
+        self.session_backup_id = None;
+        self.backup.earlier_session_ids.clear();
+        self.backup.session_incomplete = false;
     }
 
     pub(crate) fn dismiss_backup_recovery(&mut self) {
         self.backup_recovery_id = None;
         self.backup_recovery_pending = false;
+        self.backup.backup_recovery_ids.clear();
+        self.backup.backup_recovery_incomplete = false;
     }
 }
 

@@ -2830,6 +2830,7 @@ mod engine {
                 session_backup_id: None,
                 backup_recovery_pending: false,
                 backup_recovery_id: None,
+                backup: Default::default(),
                     last_captured_at: None,
                     last_reason: None,
                     last_error: None,
@@ -3200,6 +3201,7 @@ mod engine {
             session_backup_id: None,
             backup_recovery_pending: false,
             backup_recovery_id: None,
+            backup: Default::default(),
             last_captured_at: None,
             last_reason: None,
             last_error: None,
@@ -4576,8 +4578,8 @@ pub async fn local_history_promote_backup(
                 })
                 .ok_or("バックアップの保存先を再確認してください。")?;
             engine::promote_in_roots(&roots, git, &store, &point_id)?;
+            // Promotion changes classification, never the order of edits.
             if rec.session_backup_id.as_deref() == Some(&point_id) {
-                rec.session_backup_id = None;
                 if rec.last_reason.as_deref() == Some("working_backup") {
                     rec.last_reason = Some("saved_backup".into());
                 }
@@ -4810,6 +4812,14 @@ pub async fn local_history_reachability(
 struct UnityHistoryStatusBody {
     #[serde(default)]
     project: String,
+    #[serde(default)]
+    editor_session: String,
+    #[serde(default)]
+    backup_issue: String,
+    #[serde(default)]
+    issue_tracking_id: String,
+    #[serde(default)]
+    issue_revision: u64,
 }
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -4817,6 +4827,8 @@ struct UnityHistoryStatusBody {
 #[serde(rename_all = "camelCase")]
 struct UnityHistoryBeginBody {
     project: String,
+    #[serde(default)]
+    editor_session: String,
     #[serde(default)]
     display_name: Option<String>,
     #[serde(default)]
@@ -5023,15 +5035,42 @@ pub(crate) fn handle_unity_route(
                         }));
                     }
                 }
-                return Ok(json!({
+                let mut changed = false;
+                if rec.state == ProjectTrackingState::Active && !req.editor_session.is_empty() {
+                    if req.editor_session.len() != 32
+                        || !req.editor_session.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Err((400, "Unity セッションを確認できません。".into()));
+                    }
+                    if !req.backup_issue.is_empty() {
+                        if req.issue_tracking_id == rec.tracking_id
+                            && req.editor_session == rec.backup.editor_session
+                        {
+                            changed = rec.backup_problem(&req.backup_issue, req.issue_revision);
+                        }
+                    } else if engine::unity_lock_state(Path::new(proj_trimmed))
+                        == engine::UnityLockState::Locked
+                    {
+                        changed = rec.start_editor_session(&req.editor_session);
+                    }
+                }
+                let response = json!({
                     "supported": true,
                     "enabled": true,
+                    "backupRevision": rec.backup.backup_revision,
                     "materialSnapshots": true,
                     "workingBackups": true,
                     "projectState": rec.state.as_str(),
                     "trackingId": rec.tracking_id,
                     "storePath": rec.store_path,
-                }));
+                });
+                if changed {
+                    reg.save(&data_dir).map_err(|e| (500, e))?;
+                    if !req.backup_issue.is_empty() {
+                        let _ = app.emit(CHANGED_EVENT, ());
+                    }
+                }
+                return Ok(response);
             }
             return Ok(json!({
                 "supported": true,
@@ -5117,6 +5156,14 @@ pub(crate) fn handle_unity_route(
                             409,
                             "同じ場所に別プロジェクトが配置された可能性があるため、旧履歴への混入を防ぐため記録を中止しました"
                                 .to_string(),
+                        ));
+                    }
+                    if !req.editor_session.is_empty()
+                        && rec.backup.editor_session != req.editor_session
+                    {
+                        return Err((
+                            409,
+                            "Unity セッションが変更されました。再度確認してください。".into(),
                         ));
                     }
                     (rec.clone(), history.project_epoch(&rec.tracking_id))
@@ -5205,6 +5252,8 @@ pub(crate) fn handle_unity_route(
                                     h.project_epoch(&tracking_id) == project_epoch
                                         && r.projects.iter().any(|p| {
                                             p.tracking_id == tracking_id
+                                                && p.backup.editor_session
+                                                    == tracked_rec.backup.editor_session
                                                 && p.project_path == tracked_rec.project_path
                                                 && p.store_path == tracked_rec.store_path
                                                 && p.state == ProjectTrackingState::Active
@@ -5266,30 +5315,46 @@ pub(crate) fn handle_unity_route(
                             }
                         }
                     };
-                    if let Ok(ref res) = outcome {
-                        if res.published {
-                            let h = app_worker.state::<LocalHistoryState>();
-                            let _g = unpoisoned(&h.registry_lock);
-                            if let Ok(mut reg) = ProjectRegistry::load(&data_dir) {
-                                if let Some(m) = reg.find_by_id_mut(&tracking_id).filter(|m| {
-                                    m.state == ProjectTrackingState::Active
-                                        && m.store_path == tracked_rec.store_path
-                                        && m.project_path == tracked_rec.project_path
-                                }) {
+                    let editor_edit = matches!(
+                        reason_str.as_str(),
+                        "working_backup" | "saved_backup" | "manual" | "unsaved_material"
+                    );
+                    let published = outcome.as_ref().ok().filter(|r| r.published);
+                    if published.is_some() || editor_edit {
+                        let h = app_worker.state::<LocalHistoryState>();
+                        let _g = unpoisoned(&h.registry_lock);
+                        if let Ok(mut reg) = ProjectRegistry::load(&data_dir) {
+                            if let Some(m) = reg.find_by_id_mut(&tracking_id).filter(|m| {
+                                m.state == ProjectTrackingState::Active
+                                    && m.store_path == tracked_rec.store_path
+                                    && m.project_path == tracked_rec.project_path
+                                    && m.backup.editor_session == tracked_rec.backup.editor_session
+                                    && h.project_epoch(&tracking_id) == project_epoch
+                            }) {
+                                let changed = if let Some(res) = published {
                                     m.store_path = Some(res.store_path.clone());
-                                    if reason_str == "working_backup" {
-                                        m.unity_was_running = true;
-                                        m.session_backup_id = Some(res.point_id.clone());
+                                    let now = utc_now_iso();
+                                    if editor_edit {
+                                        m.record_edit(
+                                            &res.point_id,
+                                            (!res.reused).then_some(now.as_str()),
+                                        );
                                     }
                                     if !res.reused {
-                                        m.last_captured_at = Some(utc_now_iso());
+                                        m.last_captured_at = Some(now);
                                         m.last_reason = Some(reason_str);
                                     }
-                                    m.last_error = None;
-                                    let _ = reg.save(&data_dir);
+                                    if !editor_edit {
+                                        m.last_error = None;
+                                    }
+                                    true
+                                } else {
+                                    m.backup_problem("capture", tracked_rec.backup.backup_revision)
+                                };
+                                if changed && reg.save(&data_dir).is_ok() {
+                                    let _ = app_worker.emit(CHANGED_EVENT, ());
                                 }
                             }
-                            let _ = app_worker.emit(CHANGED_EVENT, ());
                         }
                     }
                     let mut s = unpoisoned(&handle_worker.inner);
@@ -6078,6 +6143,7 @@ mod tests {
                 session_backup_id: None,
                 backup_recovery_pending: false,
                 backup_recovery_id: None,
+                backup: Default::default(),
                 last_captured_at: None,
                 last_reason: None,
                 last_error: None,
@@ -6099,6 +6165,37 @@ mod tests {
             reopened.dismiss_backup_recovery();
             assert!(!reopened.backup_recovery_pending);
             assert!(reopened.backup_recovery_id.is_none());
+            reopened.start_editor_session("editor1");
+            reopened.record_edit("auto", Some("10:00"));
+            let revision = reopened.backup.backup_revision;
+            reopened.last_error = Some("other".into());
+            assert!(reopened.backup_problem("untitled", revision));
+            assert!(!reopened.backup_problem("untitled", revision));
+            assert_eq!(reopened.backup.last_backup_at.as_deref(), Some("10:00"));
+            reopened.record_edit("manual", Some("10:01"));
+            assert!(reopened.backup.backup_warning.is_none());
+            assert_eq!(reopened.last_error.as_deref(), Some("other"));
+            assert!(!reopened.backup_problem("copy", revision));
+            assert!(!reopened.start_editor_session("editor1"));
+            reopened.end_editor_session(true);
+            reopened.last_reason = Some("on_resume".into());
+            let value = serde_json::to_value(&reopened).unwrap();
+            assert_eq!(value["backupRecoveryId"], "manual");
+            assert_eq!(value["backupRecoveryIds"], serde_json::json!(["auto"]));
+            assert_eq!(value["backupRecoveryIncomplete"], false);
+            reopened.start_editor_session("editor2");
+            reopened.record_edit("auto2", Some("11:00"));
+            assert!(reopened.backup_problem("capture", reopened.backup.backup_revision));
+            reopened.end_editor_session(true);
+            let value = serde_json::to_value(&reopened).unwrap();
+            assert_eq!(value["backupRecoveryId"], "auto2");
+            assert_eq!(value["backupRecoveryIds"], serde_json::json!([]));
+            assert_eq!(value["backupRecoveryIncomplete"], true);
+            reopened.start_editor_session("editor3");
+            reopened.record_edit("old", None);
+            reopened.start_editor_session("editor4");
+            reopened.end_editor_session(true);
+            assert!(!reopened.backup_recovery_pending);
         }
 
         #[test]
@@ -6122,6 +6219,7 @@ mod tests {
                 session_backup_id: None,
                 backup_recovery_pending: false,
                 backup_recovery_id: None,
+                backup: Default::default(),
                 last_captured_at: None,
                 last_reason: None,
                 last_error: None,
@@ -7264,6 +7362,7 @@ mod tests {
                 session_backup_id: None,
                 backup_recovery_pending: false,
                 backup_recovery_id: None,
+                backup: Default::default(),
                 last_captured_at: None,
                 last_reason: None,
                 last_error: None,
@@ -7450,6 +7549,7 @@ mod tests {
                     session_backup_id: None,
                     backup_recovery_pending: false,
                     backup_recovery_id: None,
+                    backup: Default::default(),
                     last_captured_at: None,
                     last_reason: None,
                     last_error: None,

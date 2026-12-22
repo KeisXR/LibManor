@@ -33,6 +33,10 @@ export interface TrackedProjectRecord {
   unityWasRunning: boolean;
   backupRecoveryPending?: boolean;
   backupRecoveryId?: string | null;
+  backupRecoveryIds?: string[];
+  backupRecoveryIncomplete?: boolean;
+  lastBackupAt?: string | null;
+  backupWarning?: string | null;
   lastCapturedAt: string | null;
   lastReason: string | null;
   lastError: string | null;

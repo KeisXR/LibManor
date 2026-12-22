@@ -944,13 +944,150 @@ test("abnormal close prompts only for a verified working backup and links to tha
     root = createRoot(document.getElementById("root"));
     await act(async () => root.render(createElement(BackupRecoveryNotice, { onError: assert.fail })));
     assert.deepEqual(examined, [["D:/damaged", "work"], ["D:/ok", "work"]]);
-    assert.match(document.body.textContent, /「ok」の前回の作業を復元できます/);
+    assert.match(document.body.textContent, /「ok」の自動バックアップ（.*）を復元できます/);
     const link = document.querySelector(".banner a").getAttribute("href");
     assert.deepEqual(parseRoute(link), { page: "local-history", focus: "ok" });
     assert.equal(dismissed, null);
     await act(async () => document.querySelector(".banner button").click());
     assert.deepEqual(dismissed, ["ok", "work"]);
     assert.equal(document.querySelector(".banner"), null);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("crash recovery verifies only session edits, keeps capture order and dismisses the primary request", async () => {
+  setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  const { createElement, act } = await import("react");
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { BackupRecoveryNotice } = await server.ssrLoadModule("/src/components/BackupRecoveryNotice.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { formatHistoryDate } = await server.ssrLoadModule("/src/localHistory.ts");
+    const project = {
+      trackingId: "sample", displayName: "Sample", storePath: "D:/Store", state: "active",
+      backupRecoveryPending: true, backupRecoveryId: "B", backupRecoveryIds: ["B", "A"],
+    };
+    const point = (pointId, reason, minute) => ({
+      pointId, reason, status: "verified", available: true, capturedAt: "2026-12-22T01:0" + minute + ":00Z",
+    });
+    const points = { A: point("A", "working_backup", 0), B: point("B", "saved_backup", 1), disk: point("disk", "on_resume", 2) };
+    const queried = [];
+    api.localHistoryTrackedProjects = async () => ({ projects: [project] });
+    api.localHistoryDescribe = async (_, id) => {
+      queried.push(id);
+      if (!points[id]) throw new Error("missing");
+      return points[id];
+    };
+    let dismissed;
+    api.localHistoryDismissBackupRecovery = async (...args) => {
+      dismissed = args;
+      project.backupRecoveryPending = false;
+    };
+    root = createRoot(document.getElementById("root"));
+    let key = 0;
+    const render = async () => {
+      queried.length = 0;
+      await act(async () => root.render(createElement(BackupRecoveryNotice, { key: ++key, onError: assert.fail })));
+      return document.body.textContent;
+    };
+    assert.match(await render(), /手動で残した履歴/);
+    assert.ok(document.body.textContent.includes(formatHistoryDate(points.B.capturedAt)));
+    assert.deepEqual(queried, ["B"]);
+    points.A.reason = "saved_backup"; // promoted after B was captured
+    await render();
+    assert.deepEqual(queried, ["B"]);
+    points.A.reason = "working_backup";
+    points.B.reason = "manual";
+    assert.match(await render(), /手動で残した履歴/);
+    points.B.reason = "unsaved_material";
+    assert.match(await render(), /未保存のマテリアル/);
+    points.B = { ...points.B, status: "missing", available: false };
+    assert.match(await render(), /直近の記録を確認できませんでした。以前の自動バックアップ/);
+    assert.deepEqual(queried, ["B", "A"]);
+    project.backupRecoveryIds = ["B", "disk", "A"];
+    delete points.B;
+    assert.match(await render(), /以前の自動バックアップ/);
+    assert.deepEqual(queried, ["B", "disk", "A"]);
+    project.backupRecoveryIds = ["B"];
+    assert.equal(await render(), "", "an unrelated old A must not be offered");
+    project.backupRecoveryId = "A";
+    project.backupRecoveryIds = ["A"];
+    project.backupRecoveryIncomplete = true;
+    assert.match(await render(), /以前の自動バックアップ/);
+    project.backupRecoveryId = "B";
+    project.backupRecoveryIds = ["B", "A"];
+    await render();
+    await act(async () => document.querySelector(".banner button").click());
+    assert.deepEqual(dismissed, ["sample", "B"]);
+    assert.equal(document.querySelector(".banner"), null);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
+});
+
+test("the recovery card opens the verified edit, and a backup warning clears independently", async () => {
+  const window = setupDom();
+  window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
+  window.getSelection = () => ({ toString: () => "" });
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  const { createElement, act } = await import("react");
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { ContextMenuProvider } = await server.ssrLoadModule("/src/components/ContextMenu.tsx");
+    const { LocalHistoryTimeline } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { formatHistoryDate } = await server.ssrLoadModule("/src/localHistory.ts");
+    const point = (pointId, generation, reason) => ({
+      pointId, generation, reason, status: "unverified", available: false,
+      capturedAt: "2026-12-22T01:0" + generation + ":00Z",
+    });
+    const points = [point("disk", 3, "on_resume"), point("B", 2, "saved_backup"), point("A", 1, "working_backup")];
+    api.localHistoryPoints = async () => ({ points, incompleteExports: [] });
+    api.localHistoryDiff = async () => ({ highlights: [], products: [], entries: [] });
+    let missing = false;
+    api.localHistoryDescribe = async (_, id) => {
+      const failed = id === "B" && missing;
+      return { ...points.find((pt) => pt.pointId === id), status: failed ? "missing" : "verified", available: !failed };
+    };
+    const project = {
+      trackingId: "sample", displayName: "Sample", storePath: "D:/Store", state: "active",
+      backupRecoveryPending: true, backupRecoveryId: "B", backupRecoveryIds: ["B", "A"],
+      backupWarning: "新規シーンを保存してください。", lastBackupAt: points[2].capturedAt,
+      lastCapturedAt: points[0].capturedAt, lastReason: "on_resume", lastError: "別のエラー",
+    };
+    root = createRoot(document.getElementById("root"));
+    const render = () => act(async () => root.render(createElement(ContextMenuProvider, null,
+      createElement(LocalHistoryTimeline, {
+        projectName: "Sample", projectPath: "D:/Sample", storePath: project.storePath, trackedRecord: { ...project },
+      }))));
+    const card = () => document.querySelector('section[aria-label="前回の復元候補"]');
+    const backups = () => document.querySelector('section[aria-label="作業中のバックアップ"]');
+    await render();
+    assert.match(card().textContent, /手動で残した履歴/);
+    assert.doesNotMatch(backups().textContent, /復元候補/);
+    assert.match(document.body.textContent, /新規シーンを保存してください/);
+    assert.ok(document.body.textContent.includes("最後に成功したバックアップ　" + formatHistoryDate(project.lastBackupAt)));
+    await act(async () => card().querySelector("button").click());
+    assert.match(document.querySelector("#local-history-restore-dialog").textContent, /世代 2/);
+    await act(async () => [...document.querySelectorAll("#local-history-restore-dialog button")]
+      .find((b) => b.textContent === "閉じる").click());
+    missing = true;
+    project.backupWarning = null;
+    await render();
+    assert.match(card().textContent, /以前の自動バックアップ/);
+    assert.match(backups().textContent, /復元候補/);
+    assert.doesNotMatch(document.body.textContent, /新規シーンを保存してください/);
+    assert.match(document.body.textContent, /別のエラー/);
+    project.backupRecoveryPending = false;
+    await render();
+    assert.equal(card(), null);
+    assert.doesNotMatch(backups().textContent, /復元候補/);
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();

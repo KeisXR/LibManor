@@ -30,6 +30,7 @@ namespace VRCLibMan.Editor
         public bool HistoryEnabled;
         public bool SupportsMaterialSnapshots;
         public bool SupportsWorkingBackups;
+        public long BackupRevision;
         public string ProjectState;
         public string TrackingId;
         public string Message;
@@ -47,6 +48,10 @@ namespace VRCLibMan.Editor
         class StatusRequest
         {
             public string project;
+            public string editorSession;
+            public string backupIssue = "";
+            public string issueTrackingId = "";
+            public long issueRevision;
         }
 
         [Serializable]
@@ -55,6 +60,7 @@ namespace VRCLibMan.Editor
             public bool supported;
             public bool materialSnapshots;
             public bool workingBackups;
+            public long backupRevision;
             public bool enabled;
             public string projectState;
             public string trackingId;
@@ -64,6 +70,7 @@ namespace VRCLibMan.Editor
         [Serializable]
         class BeginRequest
         {
+            public string editorSession;
             public string project;
             public string reason;
             public MaterialSnapshot[] materialSnapshots;
@@ -157,8 +164,22 @@ namespace VRCLibMan.Editor
         static ActiveCapture active;
         static Task<HistoryStatusResult> pendingManualStatus;
 
+        // SessionState survives compilation, but never a new editor process.
+        internal static readonly string EditorSession;
+
         static HistoryCoordinator()
         {
+            const string key = "VRCLibMan.History.EditorSession";
+            EditorSession = SessionState.GetString(key, "");
+            if (string.IsNullOrEmpty(EditorSession))
+            {
+                EditorSession = Guid.NewGuid().ToString("N");
+                SessionState.SetString(key, EditorSession);
+                EditorApplication.delayCall += () =>
+                {
+                    if (Bridge.HasToken()) _ = QueryStatusAsync();
+                };
+            }
             var nextGen = SessionState.GetInt(ReloadGenKey, 0) + 1;
             SessionState.SetInt(ReloadGenKey, nextGen);
 
@@ -386,7 +407,7 @@ namespace VRCLibMan.Editor
                     Message = "Unity プロジェクトのフォルダを取得できませんでした。",
                 });
             }
-            var json = JsonUtility.ToJson(new StatusRequest { project = project });
+            var json = JsonUtility.ToJson(new StatusRequest { project = project, editorSession = EditorSession });
             return Task.Run(() =>
             {
                 try
@@ -419,6 +440,7 @@ namespace VRCLibMan.Editor
                             HistoryEnabled = true,
                             SupportsMaterialSnapshots = reply.materialSnapshots,
                             SupportsWorkingBackups = reply.workingBackups,
+                            BackupRevision = reply.backupRevision,
                             ProjectState = "active",
                             TrackingId = reply.trackingId,
                             Message = "",
@@ -504,6 +526,31 @@ namespace VRCLibMan.Editor
 
         /// Unity 側の協調保存（未保存検査 -> StartAssetEditing -> 世代照合 -> StopAssetEditing 解除確認）を開始する。
         /// 無断で AssetDatabase.SaveAssets() は呼ばない。
+        static void ReportSkipped(HistoryStatusResult status, string issue)
+        {
+            if (status?.Kind != HistoryStatusKind.Active || !status.SupportsWorkingBackups ||
+                string.IsNullOrEmpty(status.TrackingId)) return;
+            var payload = JsonUtility.ToJson(new StatusRequest
+            {
+                project = ProjectRoot(),
+                editorSession = EditorSession,
+                issueTrackingId = status.TrackingId,
+                issueRevision = status.BackupRevision,
+                backupIssue = issue,
+            });
+            Task.Run(() => Bridge.TryPostSilent("history-status", payload));
+        }
+
+        static string SkipReason(bool otherAssets)
+        {
+            for (var i = 0; i < EditorSceneManager.sceneCount; ++i)
+            {
+                var scene = EditorSceneManager.GetSceneAt(i);
+                if (scene.isDirty && string.IsNullOrEmpty(scene.path)) return "untitled";
+            }
+            return otherAssets ? "asset" : "copy";
+        }
+
         public static void TryStartCoordinatedCapture(string reason, Action<bool, string, string> onComplete, HistoryStatusResult status = null)
         {
             if (active != null)
@@ -532,6 +579,7 @@ namespace VRCLibMan.Editor
                     EditorApplication.isPlayingOrWillChangePlaymode ||
                     !MaterialSnapshots.TryRead(out materials, true, true))
                 {
+                    ReportSkipped(status, SkipReason(otherAssets));
                     onComplete?.Invoke(false, "", "未保存の変更を安全に複製できません。新規シーンや構成を変更した Prefab は先に保存してください。");
                     return;
                 }
@@ -539,6 +587,7 @@ namespace VRCLibMan.Editor
             else if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets) &&
                 !(reason == "manual" && TryManualSnapshots(status, dirtyScenes, out materials)))
             {
+                if (reason == "manual") ReportSkipped(status, SkipReason(dirtyAssets && !dirtyScenes));
                 var detail = DirtyPrefabStage() ? "編集中の Prefab に未保存の変更"
                     : dirtyScenes && dirtyAssets
                     ? "未保存のシーンとアセット（.mat / Prefab 等）"
@@ -572,6 +621,7 @@ namespace VRCLibMan.Editor
 
             var body = JsonUtility.ToJson(new BeginRequest
             {
+                editorSession = status?.SupportsWorkingBackups == true ? EditorSession : "",
                 project = project,
                 reason = automatic || materials == null ? session.Reason :
                     session.IncludeEditing ? "saved_backup" : "unsaved_material",
