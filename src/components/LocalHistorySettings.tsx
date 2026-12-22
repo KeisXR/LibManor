@@ -78,6 +78,7 @@ export function LocalHistorySettings({
       </SettingRow>
       {status?.supported && (
         <div className="project-sync-card">
+          <p className="meta">以前の Unity 拡張では取り込みを開始できません。Unity を閉じて本体を更新し、同梱版を読み込み直してください。ALCOM で追加した場合は「エディタ拡張のフォルダ」の最新版を適用してから開き直してください。</p>
           <div className="row-actions">
             <button
               className="button secondary"

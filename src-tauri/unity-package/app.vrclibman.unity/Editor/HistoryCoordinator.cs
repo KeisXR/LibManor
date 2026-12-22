@@ -111,7 +111,11 @@ namespace VRCLibMan.Editor
             public string beforePointId;
             public string trackingId;
             public string[] packageNames;
+            public bool notSubmitted;
         }
+
+        [Serializable]
+        class PlanReply { public bool ok; }
 
         [Serializable]
         class ImportMarkRequest
@@ -392,7 +396,7 @@ namespace VRCLibMan.Editor
         }
 
         /// R13: 導入前保存の確定後に、導入予定 ID と復元先時点をアプリ側の永続台帳へ記録する。
-        public static Task<bool> RecordImportPlanAsync(string trackingId, string importId, string beforePointId, string[] packageNames)
+        public static Task<bool> RecordImportPlanAsync(string trackingId, string importId, string beforePointId, string[] packageNames, bool notSubmitted = false)
         {
             var project = ProjectRoot();
             if (string.IsNullOrEmpty(importId) || string.IsNullOrEmpty(project) || string.IsNullOrEmpty(beforePointId))
@@ -406,13 +410,14 @@ namespace VRCLibMan.Editor
                 beforePointId = beforePointId,
                 trackingId = trackingId,
                 packageNames = packageNames ?? new string[0],
+                notSubmitted = notSubmitted,
             });
             return Task.Run(() =>
             {
                 try
                 {
-                    Bridge.Post("history-import-plan", payload);
-                    return true;
+                    var reply = JsonUtility.FromJson<PlanReply>(Bridge.Post("history-import-plan", payload));
+                    return reply != null && reply.ok;
                 }
                 catch (Exception)
                 {

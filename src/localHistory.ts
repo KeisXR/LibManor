@@ -8,6 +8,7 @@ export interface LocalHistoryStatus {
 export interface LocalHistoryRecoveryStatus {
   supported: boolean;
   standaloneMode: boolean;
+  registryError?: string | null;
   dbError: string | null;
   historyRoot: string;
 }

@@ -104,6 +104,8 @@ struct CoordSession {
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
 struct CoordHandle {
+    tracking_id: String,
+    cancelled: Arc<AtomicBool>,
     inner: Mutex<CoordSession>,
     cv: Condvar,
 }
@@ -111,8 +113,6 @@ struct CoordHandle {
 /// 状態遷移の直列化・ストア排他・進行中ジョブ取消・確認済み復元計画・DB 独立復旧・Unity 協調保存を保持する。
 /// 起動時の `setup()` はメモリ登録のみでディスク・Git・DB へ一切触れない。
 pub struct LocalHistoryState {
-    #[cfg(all(windows, feature = "experimental-local-history"))]
-    restored_targets: Mutex<HashMap<String, vpm::Target>>,
     app_data_dir: Mutex<Option<PathBuf>>,
     db_failure_error: Mutex<Option<String>>,
     standalone_recovery: AtomicBool,
@@ -120,6 +120,8 @@ pub struct LocalHistoryState {
     registry_lock: Mutex<()>,
     watcher_running: AtomicBool,
     epoch: AtomicU64,
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    project_epochs: Mutex<HashMap<String, u64>>,
     #[cfg(all(windows, feature = "experimental-local-history"))]
     store_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     active_jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -140,12 +142,12 @@ impl Default for LocalHistoryState {
             watcher_running: AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             #[cfg(all(windows, feature = "experimental-local-history"))]
+            project_epochs: Mutex::new(HashMap::new()),
+            #[cfg(all(windows, feature = "experimental-local-history"))]
             store_locks: Mutex::new(HashMap::new()),
             active_jobs: Mutex::new(HashMap::new()),
             #[cfg(all(windows, feature = "experimental-local-history"))]
             confirmed_plans: Mutex::new(HashMap::new()),
-            #[cfg(all(windows, feature = "experimental-local-history"))]
-            restored_targets: Mutex::new(HashMap::new()),
             #[cfg(all(windows, feature = "experimental-local-history"))]
             unity_sessions: Mutex::new(HashMap::new()),
         }
@@ -192,6 +194,37 @@ impl LocalHistoryState {
             true
         } else {
             false
+        }
+    }
+
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    fn project_epoch(&self, id: &str) -> u64 {
+        unpoisoned(&self.project_epochs)
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    fn cancel_project_jobs(&self, tracking_id: &str) {
+        *unpoisoned(&self.project_epochs)
+            .entry(tracking_id.into())
+            .or_default() += 1;
+        self.cancel_job(&format!("auto:{tracking_id}"));
+        let sessions = unpoisoned(&self.unity_sessions);
+        for handle in sessions.values().filter(|h| h.tracking_id == tracking_id) {
+            handle.cancelled.store(true, Ordering::SeqCst);
+            let mut session = unpoisoned(&handle.inner);
+            if matches!(
+                session.stage,
+                CoordStage::Scanning | CoordStage::AwaitingEnd
+            ) {
+                let message = "このプロジェクトの追跡が停止または変更されました".to_owned();
+                session.end_reply = Some((0, false, Some(message.clone())));
+                session.stage = CoordStage::Error(message);
+                session.updated_at = Instant::now();
+                handle.cv.notify_all();
+            }
         }
     }
 
@@ -287,6 +320,7 @@ pub struct LocalHistoryStatus {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalHistoryRecoveryStatus {
+    pub registry_error: Option<String>,
     pub supported: bool,
     pub standalone_mode: bool,
     pub db_error: Option<String>,
@@ -719,6 +753,7 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                         "on_exit"
                     };
                     let watch_epoch = h.current_epoch();
+                    let project_epoch = h.project_epoch(&rec.tracking_id);
                     // Stability wait (2s) so Unity finishes flushing metadata/lockfile removal.
                     std::thread::sleep(Duration::from_secs(2));
                     if engine::unity_lock_state(&proj) == engine::UnityLockState::Locked {
@@ -814,7 +849,10 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                                 })
                             })
                         };
-                        if !still_active || watch_epoch != h.current_epoch() {
+                        if !still_active
+                            || watch_epoch != h.current_epoch()
+                            || project_epoch != h.project_epoch(&active_rec.tracking_id)
+                        {
                             continue;
                         }
                         let flag = h.register_job(key.clone());
@@ -1343,7 +1381,18 @@ mod engine {
         let validated = validate_store_path_in_roots(roots, store_path)?;
         let registry = match ProjectRegistry::load(data_dir) {
             Ok(r) => r,
-            Err(_) if standalone => return Ok(()), // independent rescue still checks persisted store roots
+            Err(_) if standalone => {
+                let store = Store::open(&validated, base_open_options(git.to_owned(), None, None))
+                    .map_err(format_engine_error)?;
+                let protected = store.known_input_roots().map_err(format_engine_error)?;
+                if protected.is_empty() {
+                    return Err("元プロジェクトを確認できません。元のフォルダを指定してから復元計画を再確認してください。".into());
+                }
+                for path in protected {
+                    normalize_for_overlap(&path)?;
+                }
+                return Ok(());
+            }
             Err(e) => return Err(e),
         };
         let key = path_norm_key(&validated.to_string_lossy());
@@ -1369,6 +1418,20 @@ mod engine {
             last = Some(next);
         }
         Ok(())
+    }
+
+    pub(super) fn confirm_rescue_input(
+        roots: &[PathBuf],
+        git: PathBuf,
+        path: &Path,
+        source: &Path,
+    ) -> Result<(), String> {
+        validate_unity_project_root_with_options(source, true)?;
+        let store = validate_store_path_in_roots(roots, path)?;
+        Store::open(&store, base_open_options(git, None, None))
+            .map_err(format_engine_error)?
+            .register_input_root(source)
+            .map_err(format_engine_error)
     }
 
     pub(super) fn read_hint_roots(hint_dir: &Path) -> Vec<PathBuf> {
@@ -2399,6 +2462,7 @@ mod engine {
             store_path,
             export_id,
         )
+        .map(|_| ())
     }
 
     pub(super) fn resume_export_in_roots(
@@ -2406,11 +2470,21 @@ mod engine {
         git_exe: PathBuf,
         store_path: &Path,
         export_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<PathBuf, String> {
         let validated = validate_store_path_in_roots(allowed_roots, store_path)?;
         let mut store = Store::open(&validated, base_open_options(git_exe, None, None))
             .map_err(format_engine_error)?;
-        store.resume_export(export_id).map_err(format_engine_error)
+        let dest = store
+            .list_incomplete_exports()
+            .map_err(format_engine_error)?
+            .into_iter()
+            .find(|p| p.export_id == export_id)
+            .ok_or("再開する復元先を確認できません")?
+            .destination;
+        store
+            .resume_export(export_id)
+            .map_err(format_engine_error)?;
+        Ok(dest)
     }
 
     #[cfg(test)]
@@ -2913,7 +2987,8 @@ mod engine {
             acknowledged: false,
         };
         if let Some(existing) = ledger.entries.iter().find(|e| e.import_id == import_id) {
-            if existing.store_path == entry.store_path
+            if existing.tracking_id == entry.tracking_id
+                && existing.store_path == entry.store_path
                 && existing.before_point_id == entry.before_point_id
                 && existing.package_names == entry.package_names
             {
@@ -2932,7 +3007,10 @@ mod engine {
         import_id: &str,
         phase: &str,
     ) -> Result<bool, String> {
-        if !matches!(phase, "started" | "completed" | "cancelled" | "failed") {
+        if !matches!(
+            phase,
+            "started" | "completed" | "cancelled" | "failed" | "not_submitted"
+        ) {
             return Err("不正な導入状態です".to_string());
         }
         let mut ledger = ImportLedger::load(data_dir)?;
@@ -2942,12 +3020,15 @@ mod engine {
         if entry.phase == phase {
             return Ok(true);
         }
+        if phase == "not_submitted" && entry.phase != "planned" {
+            return Ok(false);
+        }
         if !matches!(entry.phase.as_str(), "planned" | "started") {
             return Ok(false);
         }
         entry.phase = phase.to_string();
         entry.updated_at = utc_now_iso();
-        if matches!(phase, "completed" | "cancelled") {
+        if matches!(phase, "completed" | "cancelled" | "not_submitted") {
             entry.acknowledged = true;
         }
         ledger.save(data_dir)?;
@@ -3324,9 +3405,6 @@ pub async fn local_history_set_project_state(
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data_dir = resolve_app_data_dir(&app, &history)?;
-        if matches!(action.as_str(), "pause" | "untrack") {
-            history.epoch.fetch_add(1, Ordering::SeqCst);
-        }
         let np = new_path
             .as_deref()
             .map(str::trim)
@@ -3338,7 +3416,7 @@ pub async fn local_history_set_project_state(
             let h = app_for_worker.state::<LocalHistoryState>();
             let _g = unpoisoned(&h.registry_lock);
             if matches!(action_for_worker.as_str(), "pause" | "untrack" | "relink") {
-                h.cancel_job(&format!("auto:{tracking_id}"));
+                h.cancel_project_jobs(&tracking_id);
             }
             engine::set_project_state_in_data_dir(
                 engine::resolve_git_executable_strict(&app_for_worker)
@@ -3466,10 +3544,12 @@ pub async fn local_history_capture(
         engine::validate_unity_project_root(&input)?;
         let conflict = crate::project_sync::project_conflict_note(&app, &input);
         let norm_key = path_norm_key(&input.to_string_lossy());
-        let tracked = {
+        let (tracked, project_epoch) = {
             let _g = unpoisoned(&history.registry_lock);
             let reg = ProjectRegistry::load(&data_dir)?;
-            reg.find_by_path(&norm_key).cloned()
+            let rec = reg.find_by_path(&norm_key).cloned();
+            let version = rec.as_ref().map(|r| history.project_epoch(&r.tracking_id));
+            (rec, version)
         };
         if let Some(ref rec) = tracked {
             if rec.state == ProjectTrackingState::NeedsRelink {
@@ -3537,6 +3617,9 @@ pub async fn local_history_capture(
                 if !enabled(&conn)? {
                     return Err(DISABLED_MSG.to_string());
                 }
+            }
+            if tracked_id.as_ref().map(|id| h.project_epoch(id)) != project_epoch {
+                return Err("待機中にプロジェクトの追跡が変更されました".into());
             }
             let cap = engine::capture_project_with_store(
                 &hist_root,
@@ -3697,7 +3780,7 @@ pub async fn local_history_plan_export(
 ) -> Result<LocalHistoryExportPlanView, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
-    plan_export_common(&app, &history, store_path, point_id, destination).await
+    plan_export_common(false, &app, &history, store_path, point_id, destination).await
 }
 
 #[tauri::command(async)]
@@ -3714,7 +3797,8 @@ pub async fn local_history_export(
 ) -> Result<LocalHistoryExportPlanView, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
-    let result = export_common(
+    export_common(
+        false,
         &app,
         &history,
         store_path,
@@ -3723,20 +3807,39 @@ pub async fn local_history_export(
         export_id,
         job_key,
     )
-    .await?;
+    .await
+}
+
+#[tauri::command(async)]
+pub async fn local_history_restore_targets(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    history: State<'_, LocalHistoryState>,
+    store_path: String,
+) -> Result<Vec<Value>, String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
-    if let Some(target) = vpm::Target::new(Path::new(&result.destination)) {
-        let mut targets = unpoisoned(&history.restored_targets);
-        if targets.len() >= 8 {
-            targets.clear();
-        }
-        targets.insert(result.export_id.clone(), target);
+    {
+        let data = resolve_app_data_dir(&app, &history)?;
+        let roots = allowed_history_roots(&app, &history)?;
+        blocking(move || {
+            let store = engine::validate_store_path_in_roots(&roots, Path::new(&store_path))?;
+            Ok(vpm::pending(&data, &store))
+        })
+        .await
     }
-    Ok(result)
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (app, history, store_path);
+        Err(UNSUPPORTED_MSG.into())
+    }
 }
 
 #[tauri::command(async)]
 pub async fn local_history_restore_dependencies(
+    app: AppHandle,
     view: tauri::Webview,
     state: State<'_, AppState>,
     history: State<'_, LocalHistoryState>,
@@ -3747,15 +3850,12 @@ pub async fn local_history_restore_dependencies(
     ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
-        let target = unpoisoned(&history.restored_targets)
-            .get(&export_id)
-            .cloned()
-            .ok_or("このセッションで復元したフォルダを確認できません。")?;
-        blocking(move || target.repair(confirmed, vpm::resolve)).await
+        let data = resolve_app_data_dir(&app, &history)?;
+        blocking(move || vpm::load(&data, &export_id, None)?.repair(confirmed, vpm::resolve)).await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
-        let _ = (history, export_id, confirmed);
+        let _ = (app, history, export_id, confirmed);
         Err(UNSUPPORTED_MSG.into())
     }
 }
@@ -3771,7 +3871,7 @@ pub async fn local_history_resume_export(
 ) -> Result<(), String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
-    resume_export_common(&app, &history, store_path, export_id).await
+    resume_export_common(false, &app, &history, store_path, export_id).await
 }
 
 #[tauri::command(async)]
@@ -4030,6 +4130,8 @@ struct UnityHistoryEndBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnityHistoryImportPlanBody {
+    #[serde(default)]
+    not_submitted: bool,
     tracking_id: String,
     import_id: String,
     project: String,
@@ -4160,7 +4262,7 @@ pub(crate) fn handle_unity_route(
                 let default_root = resolve_history_root(app, &history).map_err(|e| (500, e))?;
                 // Review #1: Require explicit per-project Active tracking AND matching fingerprint!
                 let norm_key = path_norm_key(&input.to_string_lossy());
-                let tracked_rec = {
+                let (tracked_rec, project_epoch) = {
                     let _g = unpoisoned(&history.registry_lock);
                     let mut reg = ProjectRegistry::load(&data_dir).map_err(|e| (500, e))?;
                     let Some(rec) = reg.find_by_path_mut(&norm_key) else {
@@ -4194,7 +4296,7 @@ pub(crate) fn handle_unity_route(
                                 .to_string(),
                         ));
                     }
-                    rec.clone()
+                    (rec.clone(), history.project_epoch(&rec.tracking_id))
                 };
                 if let Some(conflict) = crate::project_sync::project_conflict_note(app, &input) {
                     return Err((409, conflict));
@@ -4221,7 +4323,11 @@ pub(crate) fn handle_unity_route(
                 let parsed_reason = engine::parse_reason(req.reason.as_deref());
 
                 let session_id = generate_hex_id(12).map_err(|e| (500, e))?;
+                let job_key = format!("unity-coord:{session_id}");
+                let cancel_flag = history.register_job(job_key.clone());
                 let handle = Arc::new(CoordHandle {
+                    tracking_id: tracked_rec.tracking_id.clone(),
+                    cancelled: cancel_flag.clone(),
                     inner: Mutex::new(CoordSession {
                         start_generation: req.generation,
                         stage: CoordStage::Scanning,
@@ -4234,14 +4340,13 @@ pub(crate) fn handle_unity_route(
                     let mut sessions = unpoisoned(&history.unity_sessions);
                     let now = Instant::now();
                     sessions.retain(|_, h| {
-                        now.saturating_duration_since(unpoisoned(&h.inner).updated_at)
-                            < UNITY_SESSION_TTL
+                        let s = unpoisoned(&h.inner);
+                        matches!(s.stage, CoordStage::Scanning | CoordStage::AwaitingEnd)
+                            || now.saturating_duration_since(s.updated_at) < UNITY_SESSION_TTL
                     });
                     sessions.insert(session_id.clone(), handle.clone());
                 }
 
-                let job_key = format!("unity-coord:{session_id}");
-                let cancel_flag = history.register_job(job_key.clone());
                 let app_worker = app.clone();
                 let handle_worker = handle.clone();
                 let display_name = req
@@ -4261,11 +4366,15 @@ pub(crate) fn handle_unity_route(
                                 let _g = unpoisoned(&h.registry_lock);
                                 let reg = ProjectRegistry::load(&data_dir);
                                 reg.is_ok_and(|r| {
-                                    r.projects.iter().any(|p| {
-                                        p.tracking_id == tracking_id
-                                            && p.state == ProjectTrackingState::Active
-                                            && p.fingerprint.matches(&compute_fingerprint(&input))
-                                    })
+                                    h.project_epoch(&tracking_id) == project_epoch
+                                        && r.projects.iter().any(|p| {
+                                            p.tracking_id == tracking_id
+                                                && p.project_path == tracked_rec.project_path
+                                                && p.store_path == tracked_rec.store_path
+                                                && p.state == ProjectTrackingState::Active
+                                                && p.fingerprint
+                                                    .matches(&compute_fingerprint(&input))
+                                        })
                                 })
                             };
                             if !still_active {
@@ -4357,6 +4466,12 @@ pub(crate) fn handle_unity_route(
                     .cloned()
                     .ok_or_else(|| (404, "協調保存セッションが見つかりません".to_string()))?;
                 let mut s = unpoisoned(&handle.inner);
+                if handle.cancelled.load(Ordering::SeqCst)
+                    || !(matches!(s.stage, CoordStage::AwaitingEnd)
+                        || (!req.ok && matches!(s.stage, CoordStage::Scanning)))
+                {
+                    return Ok(json!({"ok": false}));
+                }
                 s.end_reply = Some((req.generation, req.ok, req.reason));
                 s.updated_at = Instant::now();
                 handle.cv.notify_all();
@@ -4393,8 +4508,19 @@ pub(crate) fn handle_unity_route(
                     req.package_names,
                 )
                 .map_err(|e| (500, e))?;
+                // Recording the plan first also handles a reload while the first POST was in flight.
+                let ok = if req.not_submitted {
+                    engine::mark_import_phase_in_data_dir(
+                        &data_dir,
+                        &entry.import_id,
+                        "not_submitted",
+                    )
+                    .map_err(|e| (500, e))?
+                } else {
+                    entry.phase == "planned"
+                };
                 let _ = app.emit(CHANGED_EVENT, ());
-                Ok(json!({ "ok": true, "entry": entry }))
+                Ok(json!({ "ok": ok }))
             }
             Route::HistoryImportMark => {
                 let req: UnityHistoryImportMarkBody = serde_json::from_str(body)
@@ -4435,12 +4561,42 @@ pub fn local_history_recovery_status(
     let root = resolve_history_root(&app, &history)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    let registry_error = ProjectRegistry::load(&resolve_app_data_dir(&app, &history)?).err();
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    let registry_error = None;
     Ok(LocalHistoryRecoveryStatus {
+        registry_error,
         supported: supported(),
         standalone_mode: history.standalone_recovery.load(Ordering::SeqCst),
         db_error: unpoisoned(&history.db_failure_error).clone(),
         history_root: root,
     })
+}
+
+#[tauri::command(async)]
+pub async fn local_history_recovery_confirm_input(
+    view: tauri::Webview,
+    app: AppHandle,
+    history: State<'_, LocalHistoryState>,
+    store_path: String,
+    source: String,
+) -> Result<(), String> {
+    require_recovery_view(&view)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let roots = allowed_history_roots(&app, &history)?;
+        let git = engine::resolve_git_executable_strict(&app)?;
+        blocking(move || {
+            engine::confirm_rescue_input(&roots, git, Path::new(&store_path), Path::new(&source))
+        })
+        .await
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (app, history, store_path, source);
+        Err(UNSUPPORTED_MSG.into())
+    }
 }
 
 #[tauri::command(async)]
@@ -4524,7 +4680,7 @@ pub async fn local_history_recovery_plan_export(
     destination: String,
 ) -> Result<LocalHistoryExportPlanView, String> {
     require_recovery_view(&view)?;
-    plan_export_common(&app, &history, store_path, point_id, destination).await
+    plan_export_common(true, &app, &history, store_path, point_id, destination).await
 }
 
 #[tauri::command(async)]
@@ -4540,6 +4696,7 @@ pub async fn local_history_recovery_export(
 ) -> Result<LocalHistoryExportPlanView, String> {
     require_recovery_view(&view)?;
     export_common(
+        true,
         &app,
         &history,
         store_path,
@@ -4560,7 +4717,7 @@ pub async fn local_history_recovery_resume_export(
     export_id: String,
 ) -> Result<(), String> {
     require_recovery_view(&view)?;
-    resume_export_common(&app, &history, store_path, export_id).await
+    resume_export_common(true, &app, &history, store_path, export_id).await
 }
 
 #[tauri::command(async)]
@@ -4580,6 +4737,7 @@ pub async fn local_history_recovery_cancel_export(
 // ---------------------------------------------------------------------------
 
 async fn plan_export_common(
+    rescue: bool,
     app: &AppHandle,
     history: &LocalHistoryState,
     store_path: String,
@@ -4589,7 +4747,7 @@ async fn plan_export_common(
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data_dir = resolve_app_data_dir(app, history)?;
-        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
+        let standalone = rescue;
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp = PathBuf::from(store_path);
@@ -4623,6 +4781,7 @@ async fn plan_export_common(
 }
 
 async fn export_common(
+    rescue: bool,
     app: &AppHandle,
     history: &LocalHistoryState,
     store_path: String,
@@ -4637,7 +4796,7 @@ async fn export_common(
             "事前に確認した復元計画が見つかりません。もう一度復元計画を確認してください".to_string()
         })?;
         let data_dir = resolve_app_data_dir(app, history)?;
-        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
+        let standalone = rescue;
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp_validated = engine::validate_store_path_in_roots(&roots, Path::new(&store_path))?;
@@ -4674,13 +4833,22 @@ async fn export_common(
                 &confirmed.store_path,
                 standalone,
             )?;
-            engine::export_confirmed_plan_in_roots(
+            let result = engine::export_confirmed_plan_in_roots(
                 &roots,
                 git_exe,
                 confirmed,
                 Some(cancel_flag),
                 Some(progress_cb),
-            )
+            )?;
+            if let Err(e) = vpm::remember(
+                &data_dir,
+                Path::new(&result.store_path),
+                &result.export_id,
+                Path::new(&result.destination),
+            ) {
+                eprintln!("復元は完了しましたが、VPM 再取得先の記録に失敗しました。{e}");
+            }
+            Ok(result)
         })
         .await;
 
@@ -4709,6 +4877,7 @@ async fn export_common(
 }
 
 async fn resume_export_common(
+    rescue: bool,
     app: &AppHandle,
     history: &LocalHistoryState,
     store_path: String,
@@ -4717,7 +4886,7 @@ async fn resume_export_common(
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let data_dir = resolve_app_data_dir(app, history)?;
-        let standalone = history.standalone_recovery.load(Ordering::SeqCst);
+        let standalone = rescue;
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
         let sp = PathBuf::from(store_path);
@@ -4725,7 +4894,11 @@ async fn resume_export_common(
         blocking(move || {
             let _guard = unpoisoned(&lock);
             engine::sync_registered_input(&data_dir, &roots, &git_exe, &sp, standalone)?;
-            engine::resume_export_in_roots(&roots, git_exe, &sp, &export_id)
+            let dest = engine::resume_export_in_roots(&roots, git_exe, &sp, &export_id)?;
+            if let Err(e) = vpm::remember(&data_dir, &sp, &export_id, &dest) {
+                eprintln!("復元は完了しましたが、VPM 再取得先の記録に失敗しました。{e}");
+            }
+            Ok(())
         })
         .await
     }
@@ -4895,12 +5068,17 @@ mod tests {
                         vec![name.into()],
                     )
                 };
+                plan("old", "A").unwrap();
+                assert!(mark_import_phase_in_data_dir(dir, "old", "not_submitted").unwrap());
+                assert_eq!(plan("old", "A").unwrap().phase, "not_submitted");
+                assert!(!mark_import_phase_in_data_dir(dir, "old", "started").unwrap());
                 plan("a", "A").unwrap();
                 mark_import_phase_in_data_dir(dir, "a", "completed").unwrap();
                 assert!(!mark_import_phase_in_data_dir(dir, "a", "started").unwrap());
                 assert!(plan("a", "B").is_err());
                 plan("b", "B").unwrap();
                 mark_import_phase_in_data_dir(dir, "b", "started").unwrap();
+                assert!(!mark_import_phase_in_data_dir(dir, "b", "not_submitted").unwrap());
                 if let Some(phase) = outcome {
                     mark_import_phase_in_data_dir(dir, "b", phase).unwrap();
                 }
@@ -5337,6 +5515,8 @@ mod tests {
 
             // 2. Coordinated capture with Domain Reload mismatch (ok=false, gen+1) MUST abort publish!
             let abort_handle = Arc::new(CoordHandle {
+                tracking_id: "A".into(),
+                cancelled: Arc::default(),
                 inner: Mutex::new(CoordSession {
                     start_generation: 7,
                     stage: CoordStage::Scanning,
@@ -5375,9 +5555,67 @@ mod tests {
             t_reload.join().unwrap();
             assert!(aborted.is_err(), "Domain Reload must block publish");
 
+            // Pause A while the editor holds the end-of-scan barrier. A late success must not publish.
+            let jobs = Arc::new(LocalHistoryState::default());
+            let handle = |id: &str| {
+                Arc::new(CoordHandle {
+                    tracking_id: id.into(),
+                    cancelled: jobs.register_job(format!("unity-coord:{id}")),
+                    inner: Mutex::new(CoordSession {
+                        start_generation: 7,
+                        stage: CoordStage::Scanning,
+                        end_reply: None,
+                        updated_at: Instant::now(),
+                    }),
+                    cv: Condvar::new(),
+                })
+            };
+            let a = handle("A");
+            let b = handle("B");
+            unpoisoned(&jobs.unity_sessions)
+                .extend([("one".into(), a.clone()), ("two".into(), b.clone())]);
+            let background = jobs.clone();
+            let waiting = a.clone();
+            let pause = std::thread::spawn(move || {
+                let g = unpoisoned(&waiting.inner);
+                let (g, timeout) = waiting
+                    .cv
+                    .wait_timeout_while(g, Duration::from_secs(30), |s| {
+                        !matches!(s.stage, CoordStage::AwaitingEnd)
+                    })
+                    .unwrap();
+                assert!(!timeout.timed_out());
+                drop(g);
+                background.cancel_project_jobs("A");
+                unpoisoned(&waiting.inner).end_reply = Some((7, true, None));
+                waiting.cv.notify_all();
+            });
+            let mut coordinator = UnityBridgeCoordinator::new(a.clone(), Duration::from_secs(30));
+            let stopped = capture_project_coordinated(
+                &history_root,
+                None,
+                git_exe.clone(),
+                &project,
+                None,
+                CaptureReason::BeforeImport,
+                false,
+                Some(a.cancelled.clone()),
+                None,
+                &mut coordinator,
+            );
+            pause.join().unwrap();
+            assert!(stopped.is_err());
+            assert!(a.cancelled.load(Ordering::SeqCst));
+            assert!(!b.cancelled.load(Ordering::SeqCst));
+            assert_eq!(jobs.project_epoch("A"), 1);
+            assert_eq!(jobs.project_epoch("B"), 0);
+            assert!(matches!(unpoisoned(&a.inner).stage, CoordStage::Error(_)));
+
             // 3. Coordinated capture with matching generation (ok=true, gen=7) succeeds even with UnityLockfile!
             let run_coord = |reason: CaptureReason| {
                 let handle = Arc::new(CoordHandle {
+                    tracking_id: "B".into(),
+                    cancelled: Arc::default(),
                     inner: Mutex::new(CoordSession {
                         start_generation: 7,
                         stage: CoordStage::Scanning,
@@ -5906,7 +6144,7 @@ mod tests {
             );
             fs::write(moved.join("Assets/avatar.mat"), "edited after move").unwrap();
             let (plan, _) = plan_export_in_roots(
-                &[custom_root],
+                std::slice::from_ref(&custom_root),
                 git_exe.clone(),
                 &sp,
                 &started.capture.point_id,
@@ -5919,6 +6157,77 @@ mod tests {
                     .iter()
                     .any(|d| d.path == "Assets/avatar.mat")
             );
+            // The settings rescue route remains usable without a registry or a working DB.
+            let registry_path = data_dir.join("history_projects.json");
+            let saved = fs::read(&registry_path).unwrap();
+            fs::write(&registry_path, "{truncated").unwrap();
+            let roots = std::slice::from_ref(&custom_root);
+            assert!(sync_registered_input(&data_dir, roots, &git_exe, &sp, false).is_err());
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            assert!(
+                plan_export_in_roots(
+                    roots,
+                    git_exe.clone(),
+                    &sp,
+                    &started.capture.point_id,
+                    &moved.join("Assets/Rescue"),
+                    None
+                )
+                .is_err()
+            );
+            let destination = tmp.path().join("external");
+            let (_, plan) = plan_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &destination,
+                None,
+            )
+            .unwrap();
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            export_confirmed_plan_in_roots(roots, git_exe.clone(), plan, None, None).unwrap();
+            assert_eq!(
+                fs::read(destination.join("Assets/avatar.mat")).unwrap(),
+                b"mat: A-v1"
+            );
+            assert_eq!(
+                fs::read(moved.join("Assets/avatar.mat")).unwrap(),
+                b"edited after move"
+            );
+            let dest2 = tmp.path().join("resumed");
+            let (_, second) = plan_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &started.capture.point_id,
+                &dest2,
+                None,
+            )
+            .unwrap();
+            let id = second.export_id.clone();
+            assert!(
+                export_confirmed_plan_in_roots(
+                    roots,
+                    git_exe.clone(),
+                    second,
+                    Some(Arc::new(AtomicBool::new(true))),
+                    None
+                )
+                .is_err()
+            );
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            let resumed = resume_export_in_roots(roots, git_exe.clone(), &sp, &id).unwrap();
+            assert_eq!(
+                fs::read(resumed.join("Assets/avatar.mat")).unwrap(),
+                b"mat: A-v1"
+            );
+            assert_eq!(fs::read(&registry_path).unwrap(), b"{truncated");
+            fs::remove_file(sp.join("local_hints.json")).unwrap();
+            assert!(sync_registered_input(&data_dir, roots, &git_exe, &sp, true).is_err());
+            confirm_rescue_input(roots, git_exe.clone(), &sp, &moved).unwrap();
+            sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
+            fs::write(registry_path, saved).unwrap();
             // Untrack removes tracking without deleting history store files.
             set_project_state_in_data_dir(
                 None,

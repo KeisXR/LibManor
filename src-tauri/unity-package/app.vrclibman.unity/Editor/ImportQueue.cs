@@ -91,6 +91,9 @@ namespace VRCLibMan.Editor
         static VerifyJob beforeImportPendingJob;
         static VerifyJob postCaptureReverifyJob;
         static bool beforeImportRunning;
+        static Task<bool> retirePlan;
+        internal static Func<string, string, string, string[], Task<bool>> RetireUnopened =
+            (tracking, id, point, names) => HistoryCoordinator.RecordImportPlanAsync(tracking, id, point, names, true);
         static int beforeImportCompletedIndex = -1;
 
         static ImportQueue()
@@ -429,6 +432,7 @@ namespace VRCLibMan.Editor
         static void CancelVerifyJob()
         {
             verifyGeneration++;
+            retirePlan = null;
             beforeImportCheckTask = null;
             beforeImportLedgerTask = null;
             beforeImportPendingJob = null;
@@ -457,6 +461,29 @@ namespace VRCLibMan.Editor
             if (EditorApplication.isCompiling || EditorApplication.isUpdating || !string.IsNullOrEmpty(desktopResult)) return;
             var state = Load(out _);
             if (state == null || state.opened || state.opening) return;
+            // A reload after recording a plan must not reuse its ID for a fresh capture.
+            // opening/opened never enter this branch, even if completion was lost.
+            if (!string.IsNullOrEmpty(state.beforePointId))
+            {
+                if (beforeImportLedgerTask != null || postCaptureReverifyJob != null) return;
+                if (retirePlan == null)
+                {
+                    retirePlan = RetireUnopened(state.historyTrackingId, state.importId, state.beforePointId,
+                        new[] { state.names[state.index] });
+                    return;
+                }
+                if (!retirePlan.IsCompleted) return;
+                var retired = retirePlan;
+                retirePlan = null;
+                if (retired.IsCanceled || retired.IsFaulted || !retired.Result)
+                {
+                    StopQueue("再読み込み前の取り込み予定を確認できません。改変履歴で導入状況を確認してください。");
+                    return;
+                }
+                state.importId = Guid.NewGuid().ToString("N");
+                state.beforePointId = "";
+                Save(state);
+            }
             var index = state.index;
             var path = state.paths[index];
             var name = state.names[index];

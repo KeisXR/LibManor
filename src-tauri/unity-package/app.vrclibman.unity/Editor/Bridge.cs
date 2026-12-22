@@ -29,7 +29,7 @@ namespace VRCLibMan.Editor
         const string NewIdentifier = "app.libmanor.desktop";
         const string TokenFile = "unity-token";
         const int TimeoutMs = 180000;
-        internal const int ImportProtocol = 4;
+        internal const int ImportProtocol = 5;
 
         // A committed library owns the integration even when the user has turned it off.
         // Never try a second token after a missing file or a failed server proof.

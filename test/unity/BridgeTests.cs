@@ -48,6 +48,16 @@ namespace VRCLibMan.Editor
             if (string.IsNullOrEmpty(phase)) return;
             if (!Application.isBatchMode || Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER") != "app.vrclibman.bridge.test")
                 return;
+            if (phase == "Phase6PreOpenReload")
+            {
+                ImportQueue.RetireUnopened = (tracking, id, point, names) =>
+                {
+                    Check(tracking == "test-project" && id == "old-id" && point == "old-point", "retire exact pre-reload plan");
+                    Check(names.SequenceEqual(new[] { "TamperedAfterReload.unitypackage" }), "only current package retired");
+                    SessionState.SetBool("BridgeTests.Retired", true);
+                    return System.Threading.Tasks.Task.FromResult(true);
+                };
+            }
             if (phase == "Phase3WaitReload")
             {
                 AssetDatabase.importPackageCompleted += name =>
@@ -1372,6 +1382,9 @@ namespace VRCLibMan.Editor
 
             SessionState.SetString(PreDomainKey, CurrentDomainId);
             SessionState.SetString(BeforeReloadKey, "");
+            SessionState.EraseBool("BridgeTests.Retired");
+            preOpenJson = preOpenJson.Replace("\"historyState\":\"disabled\"",
+                "\"historyState\":\"active\",\"historyTrackingId\":\"test-project\",\"importId\":\"old-id\",\"beforePointId\":\"old-point\"");
             SessionState.SetString(BeforeReloadStateKey, preOpenJson);
             SessionState.SetString(PhaseKey, "Phase6PreOpenReload");
             SetDeadlineSeconds(60);
@@ -1404,6 +1417,7 @@ namespace VRCLibMan.Editor
                     Check(SessionState.GetString(QueueKey, "") == "", "Phase 6 QueueKey erased");
                     Check(stopMsg.Contains("TamperedAfterReload.unitypackage") && stopMsg.Contains("一致しない"),
                         "Phase 6 resumed verification after reload and stopped on SHA-256 mismatch");
+                    Check(SessionState.GetBool("BridgeTests.Retired", false), "unopened plan retired before fresh verification");
                     Check(!ImportQueue.ConsumeCompleted(), "Phase 6 did not mark Completed");
                     Log("Phase 6 passed (post-reload resume + SHA-256 mismatch stop): checks=" + Checks);
                     StartPhase7WindowWaitTimeoutStop();

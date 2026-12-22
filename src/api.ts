@@ -973,6 +973,8 @@ export const api = {
       exportId,
       ...(jobKey ? { jobKey } : {}),
     }),
+  localHistoryRestoreTargets: (storePath: string) =>
+    call<{ exportId: string; destination: string }[]>("local_history_restore_targets", { storePath }),
   localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null) =>
     call<string[]>("local_history_restore_dependencies", { exportId, confirmed }),
   localHistoryResumeExport: (storePath: string, exportId: string) =>
@@ -980,6 +982,8 @@ export const api = {
   localHistoryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_cancel_export", { storePath, exportId }),
   /** DB 非依存・機能オフ時でも到達可能な独立復旧経路。 */
+  localHistoryRecoveryConfirmInput: (storePath: string, source: string) =>
+    call<void>("local_history_recovery_confirm_input", { storePath, source }),
   localHistoryRecoveryStatus: () => call<LocalHistoryRecoveryStatus>("local_history_recovery_status"),
   localHistoryRecoveryStores: () => call<LocalHistoryStoresReply>("local_history_recovery_stores"),
   localHistoryRecoveryPoints: (storePath: string, verify = false) =>

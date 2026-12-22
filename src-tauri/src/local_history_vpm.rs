@@ -1,13 +1,95 @@
-//! Optional VPM repair for a copy just exported in this app session.
+//! Optional VPM repair for a verified export, including after a restart.
 //! The resolver receives only a temporary project with the selected locked versions.
 use super::{Path, PathBuf, Value, compute_fingerprint, engine, json};
 use crate::local_history_registry::ProjectFingerprint;
-use std::{
-    collections::BTreeMap,
-    fs,
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs};
+use vrc_get_vpm::{
+    UnityProject,
+    environment::{PackageCollection, PackageInstaller, Settings},
+    io::{DefaultEnvironmentIo, DefaultProjectIo},
 };
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    store: PathBuf,
+    destination: PathBuf,
+    identity: ProjectFingerprint,
+    manifest_hash: [u8; 32],
+}
+
+fn receipt_file(data: &Path, id: &str) -> Result<PathBuf, String> {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("復元 ID が不正です。".into());
+    }
+    Ok(data.join("history-restores").join(format!("{id}.json")))
+}
+
+// Export completion is independent of package availability. Store only enough
+// metadata to revalidate the destination, never a copy of the manifest.
+pub(super) fn remember(data: &Path, store: &Path, id: &str, dest: &Path) -> Result<(), String> {
+    let Some(target) = Target::new(dest) else {
+        return Ok(());
+    };
+    if !target.missing().is_ok_and(|m| !m.is_empty()) {
+        return Ok(());
+    }
+    let file = receipt_file(data, id)?;
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let receipt = Receipt {
+        store: store.into(),
+        destination: dest.into(),
+        identity: target.identity,
+        manifest_hash: Sha256::digest(target.manifest).into(),
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, &receipt).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist_noclobber(file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn load(data: &Path, id: &str, store: Option<&Path>) -> Result<Target, String> {
+    let file = receipt_file(data, id)?;
+    let receipt: Receipt =
+        serde_json::from_reader(fs::File::open(file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if store.is_some_and(|s| s != receipt.store) {
+        return Err("保存先が異なります。".into());
+    }
+    let target = Target::new(&receipt.destination)
+        .ok_or("復元先を確認できません。Unity を閉じて再試行してください。")?;
+    let hash: [u8; 32] = Sha256::digest(&target.manifest).into();
+    if target.identity != receipt.identity || hash != receipt.manifest_hash {
+        return Err("復元先または VPM マニフェストが変更されました。".into());
+    }
+    Ok(target)
+}
+
+pub(super) fn pending(data: &Path, store: &Path) -> Vec<Value> {
+    let mut list = Vec::new();
+    for entry in fs::read_dir(data.join("history-restores"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(target) = load(data, id, Some(store)) else {
+            continue;
+        };
+        if target.missing().is_ok_and(|m| !m.is_empty()) {
+            list.push(json!({"exportId":id,"destination":target.root}));
+        }
+    }
+    list
+}
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -159,35 +241,76 @@ impl Target {
         if self.missing()? != missing {
             return Err("取得中に復元先が変更されました。再確認してください。".into());
         }
-        for id in missing.keys() {
-            // On Windows a directory rename cannot replace another directory.
-            fs::rename(packages.join(id), self.root.join("Packages").join(id))
-                .map_err(|e| format!("{id} を追加できません。{e}"))?;
+        self.publish(&packages, &missing, |src, dst| fs::rename(src, dst))
+    }
+
+    fn publish(
+        &self,
+        packages: &Path,
+        missing: &BTreeMap<String, String>,
+        move_dir: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<Vec<String>, String> {
+        let mut added = Vec::new();
+        for (id, version) in missing {
+            let dest = self.root.join("Packages").join(id);
+            if let Err(e) = move_dir(&packages.join(id), &dest) {
+                let done = if added.is_empty() {
+                    "なし".into()
+                } else {
+                    added.join("、")
+                };
+                let left = missing
+                    .keys()
+                    .skip(added.len())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、");
+                return Err(format!(
+                    "{id} を追加できません。{e}　追加済み　{done}　未追加　{left}。再試行では不足分のみ確認します。"
+                ));
+            }
+            added.push(format!("{id} {version}"));
         }
-        Ok(labels)
+        Ok(added)
     }
 }
 
 pub(super) fn resolve(stage: &Path) -> Result<(), String> {
-    let exe = std::env::var_os("USERPROFILE").map(PathBuf::from)
-        .map(|d| d.join(".cargo/bin/vrc-get.exe")).filter(|p| p.is_absolute() && p.is_file())
-        .ok_or("vrc-get が見つかりません。ユーザーフォルダの .cargo/bin にインストールして再試行してください。")?;
-    let status = Command::new(exe)
-        .current_dir(stage)
-        .args(["resolve", "--project"])
-        .arg(stage)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("vrc-get を実行できません。{e}"))?;
-    if !status.success() {
-        return Err(
-            "取得に失敗しました。接続と VPM リポジトリの登録を確認して再試行してください。".into(),
-        );
-    }
-    Ok(())
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("VPM 設定フォルダを確認できません。")?;
+    let client = reqwest::Client::builder()
+        .user_agent("LibManor")
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|_| "通信を準備できません。")?;
+    resolve_in(stage, &base.join("VRChatCreatorCompanion"), Some(&client))
+}
+
+fn resolve_in(stage: &Path, config: &Path, http: Option<&reqwest::Client>) -> Result<(), String> {
+    // Called on the blocking worker. Do not save or deduplicate user settings.
+    tauri::async_runtime::block_on(async {
+        let io = DefaultEnvironmentIo::new(config.into());
+        let settings = Settings::load(&io)
+            .await
+            .map_err(|_| "VPM 設定を読めません。")?;
+        let collection = PackageCollection::load(&settings, &io, http)
+            .await
+            .map_err(|_| "VPM リポジトリを読み込めません。")?;
+        let mut project = UnityProject::load(DefaultProjectIo::new(stage.into()))
+            .await
+            .map_err(|_| "取得用の一時プロジェクトを準備できません。")?;
+        let changes = project
+            .resolve_request(&collection)
+            .await
+            .map_err(|_| "必要な版が見つかりません。登録済みリポジトリを確認してください。")?;
+        let installer = PackageInstaller::new(&io, http);
+        project
+            .apply_pending_changes(&installer, changes)
+            .await
+            .map_err(|_| "取得に失敗しました。接続を確認して再試行してください。".to_string())
+    })
 }
 
 #[cfg(test)]
@@ -196,9 +319,6 @@ mod tests {
 
     #[test]
     fn offline_resolver_uses_isolated_settings_and_a_local_fixture() {
-        let Some(exe) = std::env::var_os("LIBMANOR_TEST_VRC_GET") else {
-            return;
-        };
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let root = home.join("restored");
@@ -234,29 +354,58 @@ mod tests {
             json!({"userPackageFolders":[fixture]}).to_string(),
         )
         .unwrap();
-        let target = Target::new(&root).unwrap();
+        let id = "a".repeat(32);
+        let store = home.join("store");
+        remember(home, &store, &id, &root).unwrap();
+        assert_eq!(pending(home, &store).len(), 1);
+        let target = load(home, &id, Some(&store)).unwrap();
         let labels = target.repair(None, |_| panic!()).unwrap();
         target
-            .repair(Some(labels), |stage| {
-                let result = Command::new(&exe)
-                    .current_dir(stage)
-                    .env("USERPROFILE", home)
-                    .env("LOCALAPPDATA", home)
-                    .env("APPDATA", home)
-                    .env("HOME", home)
-                    .args(["resolve", "--offline", "--project"])
-                    .arg(stage)
-                    .output()
-                    .unwrap();
-                assert!(
-                    result.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
-                Ok(())
-            })
+            .repair(Some(labels), |stage| resolve_in(stage, &vcc, None))
             .unwrap();
+        assert!(pending(home, &store).is_empty());
+        assert!(load(home, "../bad", None).is_err());
         assert!(root.join("Packages/com.example.qa/package.json").is_file());
+    }
+
+    #[test]
+    fn interrupted_publication_reports_completed_and_retries_only_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("copy");
+        let stage = tmp.path().join("stage");
+        for dir in ["Assets", "ProjectSettings", "Packages"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let manifest = root.join("Packages/vpm-manifest.json");
+        fs::write(
+            &manifest,
+            br#"{"locked":{"com.a":{"version":"1.0.0"},"com.b":{"version":"2.0.0"}}}"#,
+        )
+        .unwrap();
+        for id in ["com.a", "com.b"] {
+            fs::create_dir_all(stage.join(id)).unwrap();
+        }
+        let id = "e".repeat(32);
+        remember(tmp.path(), tmp.path(), &id, &root).unwrap();
+        let target = load(tmp.path(), &id, None).unwrap();
+        let error = target
+            .publish(&stage, &target.missing().unwrap(), |a, b| {
+                if a.ends_with("com.b") {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                fs::rename(a, b)
+            })
+            .unwrap_err();
+        assert!(error.contains("追加済み　com.a 1.0.0") && error.contains("未追加　com.b"));
+        let reopened = load(tmp.path(), &id, None).unwrap();
+        let missing = reopened.missing().unwrap();
+        assert_eq!(missing.keys().collect::<Vec<_>>(), ["com.b"]);
+        reopened
+            .publish(&stage, &missing, |a, b| fs::rename(a, b))
+            .unwrap();
+        assert!(reopened.missing().unwrap().is_empty());
+        fs::write(manifest, b"{}").unwrap();
+        assert!(load(tmp.path(), &id, None).is_err());
     }
 
     #[test]

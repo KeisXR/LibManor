@@ -20,7 +20,7 @@ crate-type = ["rlib"]
 default = []
 # Off-by-default Windows experimental local history engine (B+ FastCDC+LZ4).
 # Normal builds (`default = []`), macOS, Linux, and CI do NOT compile or link this crate.
-experimental-local-history = ["dep:libmanor-history"]
+experimental-local-history = ["dep:libmanor-history", "dep:vrc-get-vpm"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -89,7 +89,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
 # Optional Windows-only experimental local history engine (enabled via `--features experimental-local-history`).
 # Pinned to the matching engine revision. The experimental build needs read access to that repository.
-libmanor-history = { git = "https://github.com/KeisXR/libmanor-history", rev = "eb9ade0fca86e5487387606243f16caf2880be79", optional = true }
+vrc-get-vpm = { version = "=0.0.17", default-features = false, optional = true }
+libmanor-history = { git = "https://github.com/KeisXR/libmanor-history", rev = "b23b0d45747267f7dcb1f485413d5d9b4ef43cc9", optional = true }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

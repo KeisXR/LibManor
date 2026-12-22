@@ -23,7 +23,7 @@ const AUTO_THUMB_KEY: &str = "unity_bridge_auto_thumb";
 const TOKEN_KEY: &str = "unity_bridge_token";
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
 const PACKAGE_BODY_LIMIT: usize = 256 * 1024;
-pub(crate) const IMPORT_PROTOCOL: u32 = 4;
+pub(crate) const IMPORT_PROTOCOL: u32 = 5;
 /// プロジェクトのサムネイル送信（Base64 JSON）の上限。1200×900 の PNG を余裕を持って受ける。
 pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
@@ -766,7 +766,9 @@ struct CancelBody {
 
 fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
     if protocol != IMPORT_PROTOCOL {
-        return Err(bad_request("アプリ本体と Unity 拡張の版をそろえてください"));
+        return Err(bad_request(
+            "Unity を閉じて本体の「設定 → Unity」で拡張を更新し、プロジェクトを開き直してください",
+        ));
     }
     if !crate::mcp_api::token_ok(id) {
         return Err(bad_request("操作の識別子を読めません"));
@@ -1666,6 +1668,13 @@ mod tests {
         assert_eq!(Route::Check.body_limit(), 256 * 1024);
         assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);
         assert!(check_protocol(IMPORT_PROTOCOL, CODE).is_ok());
+        // v4 clients ignore the required history decision. Reject before registry.take.
+        assert!(
+            check_protocol(4, CODE)
+                .unwrap_err()
+                .1
+                .contains("拡張を更新")
+        );
         assert!(check_protocol(IMPORT_PROTOCOL - 1, CODE).is_err());
         assert!(check_protocol(IMPORT_PROTOCOL, "").is_err());
         assert_eq!(ok("/unity/prepare?x=1"), Ok(Route::Prepare));

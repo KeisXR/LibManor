@@ -122,6 +122,26 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
     }
   }, [selectedStorePath, loadPoints]);
 
+  async function confirmInput() {
+    if (!selectedStorePath || busy || !isTauri()) return;
+    setBusy(true);
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const source = await open({ directory: true, multiple: false, title: "元の Unity プロジェクトを選択" });
+      if (typeof source !== "string") return;
+      if (!await confirmAction("次のフォルダを元のプロジェクトとして保護し、この中への復元を禁止します。\n" +
+        source + "\n\n履歴の保存先　" + selectedStorePath + "\n追跡は開始しません。続けますか？")) return;
+      await api.localHistoryRecoveryConfirmInput(selectedStorePath, source);
+      setError(null);
+      setPlanned(null);
+      setNotice("元のプロジェクトを保護しました。救出先を選び、復元計画を再確認してください。");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function pickDestination() {
     if (!isTauri()) {
       setNotice("ブラウザ見本では OS フォルダ選択を開けません。復元先パスを直接入力してください。");
@@ -272,6 +292,14 @@ export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean 
         </button>
       </div>
 
+      {status?.registryError && (
+        <div className="project-sync-card">
+          <p className="note-strong error-text" role="alert">{status.registryError}</p>
+          <p>保存済みの元フォルダ情報を使って救出できます。移動後や元フォルダが未登録の場合は、履歴を選んで元のプロジェクトを指定してください。</p>
+          <button className="button secondary" type="button" disabled={busy || !selectedStorePath}
+            onClick={() => void confirmInput()}>元のプロジェクトを指定して保護…</button>
+        </div>
+      )}
       {status?.dbError && (
         <p className="note-strong error-text" role="alert">
           本体データベース（library.sqlite）を開けませんでした（元のファイルは変更・削除していません）: {status.dbError}

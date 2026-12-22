@@ -156,6 +156,7 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
         return {
           supported: true,
           standaloneMode: true,
+          registryError: "追跡設定を確認できません。",
           dbError: "database disk image is malformed",
           historyRoot: "C:\\Temp\\local-history",
         };
@@ -220,6 +221,8 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
     assert.equal(document.title, "LibManor 履歴の独立復旧");
     assert.equal(icon.href, "/libmanor.svg");
     assert.ok(document.body.textContent.includes("LibManor 履歴の独立復旧モード"));
+    assert.ok(document.body.textContent.includes("追跡設定を確認できません"));
+    assert.ok(document.body.textContent.includes("元のプロジェクトを指定して保護"));
     assert.equal(
       invoked.some((entry) => ["library_stats", "get_settings", "setup_status"].includes(entry.cmd)),
       false,
@@ -290,6 +293,9 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   const repairCalls = [];
   mockIPC(
     (cmd, args) => {
+      if (cmd === "local_history_restore_targets") {
+        return [{ exportId: "resumed", destination: "D:\\Restore\\Previous" }];
+      }
       if (cmd === "local_history_restore_dependencies") {
         repairCalls.push(args);
         if (args.confirmed && repairCalls.length === 2) throw new Error("接続エラー");
@@ -446,6 +452,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("管理を解除"));
     assert.ok(document.body.textContent.includes("パッケージ導入の完了を確認できませんでした（要確認）"));
     assert.ok(document.body.textContent.includes("Outfit.unitypackage"));
+    assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
     const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
     await act(async () => button("導入前の時点を別フォルダへ救出").click());
     assert.ok(document.body.textContent.includes("世代 17"));
@@ -471,6 +478,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.deepEqual(repairCalls.map((c) => c.confirmed), [null, ["com.example.test 1.0.0"], null, ["com.example.test 1.0.0"]]);
     assert.ok(repairCalls.every((c) => c.exportId === "exp_1"));
     assert.ok(document.body.textContent.includes("復元先に追加しました"));
+    assert.ok(document.body.textContent.includes("Previous"));
   } finally {
     if (root) {
       const { act } = await import("react");
