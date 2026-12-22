@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, chooseProjectThumbnail, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
+import { api, chooseProjectThumbnail, listenLocalHistoryChanged, onUnityIndexChanged, openBoothLink, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { useAssetSets } from "../assetSets";
 import { copyWithFeedback } from "../clipboard";
 import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { ProjectAvatars } from "../components/ProjectAvatars";
+import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
+import {
+  normalizeHistoryPathKey,
+  type ImportLedgerEntry,
+  type LocalHistoryStoreSummary,
+  type TrackedProjectRecord,
+} from "../localHistory";
 import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { mediaSrc } from "../media";
@@ -58,7 +65,66 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => readBridgeHintDismissed(id));
+  const [localHistoryEnabled, setLocalHistoryEnabled] = useState(false);
+  const [historyStore, setHistoryStore] = useState<LocalHistoryStoreSummary | null>(null);
+  const [historyTracked, setHistoryTracked] = useState<TrackedProjectRecord | null>(null);
+  const [historyUnresolvedImports, setHistoryUnresolvedImports] = useState<ImportLedgerEntry[]>([]);
   const autoScanned = useRef<string | null>(null);
+
+  const historyRequest = useRef(0);
+  const loadHistoryForProject = useCallback(async (projectPath: string) => {
+    const request = ++historyRequest.current;
+    try {
+      const st = await api.localHistoryStatus();
+      if (request !== historyRequest.current) return;
+      if (!st.supported || !st.enabled) {
+        setLocalHistoryEnabled(false);
+        setHistoryStore(null);
+        setHistoryTracked(null);
+        setHistoryUnresolvedImports([]);
+        return;
+      }
+      const trackedReply = await api.localHistoryTrackedProjects();
+      if (request !== historyRequest.current) return;
+      const targetKey = normalizeHistoryPathKey(projectPath);
+      const trackedRec = trackedReply.projects.find((p) => normalizeHistoryPathKey(p.projectPath) === targetKey) ?? null;
+      // A tracked project already has its own store. Never inspect unrelated repositories here.
+      const matched = trackedRec?.storePath ? null : (await api.localHistoryStores()).stores.find(
+        (s) => normalizeHistoryPathKey(s.sourcePath) === targetKey,
+      ) ?? null;
+      if (request !== historyRequest.current) return;
+      setLocalHistoryEnabled(true);
+      setHistoryTracked(trackedRec);
+      setHistoryStore(matched);
+      setHistoryUnresolvedImports(
+        trackedReply.unresolvedImports.filter(
+          (e) =>
+            (trackedRec && e.trackingId === trackedRec.trackingId) ||
+            normalizeHistoryPathKey(e.projectPath) === targetKey,
+        ),
+      );
+    } catch {
+      if (request !== historyRequest.current) return;
+      setLocalHistoryEnabled(false);
+      setHistoryStore(null);
+      setHistoryTracked(null);
+      setHistoryUnresolvedImports([]);
+    }
+  }, []);
+
+  const historyPath = project?.path;
+  useEffect(() => {
+    setLocalHistoryEnabled(false);
+    if (!historyPath) return;
+    void loadHistoryForProject(historyPath);
+    let alive = true;
+    const stop = listenLocalHistoryChanged(() => { if (alive) void loadHistoryForProject(historyPath); });
+    return () => {
+      alive = false;
+      ++historyRequest.current;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, [historyPath, loadHistoryForProject]);
 
   useEffect(() => {
     setBridgeHintDismissed(readBridgeHintDismissed(id));
@@ -355,9 +421,33 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
             管理
             {project.bridgeNeedsRepair && <span className="warn-text">拡張の参照切れ</span>}
           </a>
+          {localHistoryEnabled && (
+            <a href={projectDetailHref(id, "history")} className={view === "history" ? "tab active" : "tab"} aria-current={view === "history" ? "page" : undefined}>
+              改変履歴
+              {historyStore && historyStore.livePoints > 0 && (
+                <span className="tab-count">{historyStore.livePoints}</span>
+              )}
+              {historyUnresolvedImports.length > 0 && (
+                <span className="warn-text">要確認</span>
+              )}
+            </a>
+          )}
         </nav>
       )}
       {error && <p className="note note-strong">{error}</p>}
+
+      {project && view === "history" && localHistoryEnabled && (
+        <LocalHistoryTimeline
+          key={project.path}
+          projectName={project.name}
+          projectPath={project.path}
+          storePath={historyStore?.storePath ?? historyTracked?.storePath ?? null}
+          trackedRecord={historyTracked}
+          unresolvedImports={historyUnresolvedImports}
+          unityRunning={project.running === "open"}
+          onStoresChanged={() => void loadHistoryForProject(project.path)}
+        />
+      )}
 
       {project && view === "manage" && (
         <div className="project-management">

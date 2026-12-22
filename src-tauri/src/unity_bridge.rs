@@ -59,6 +59,18 @@ pub(crate) enum Route {
     ProjectThumb,
     /// アプリのメイン画面で該当商品またはプロジェクト詳細を前面に開く。
     Open,
+    /// ローカル履歴（試験的）の有効状態確認。
+    HistoryStatus,
+    /// Unity エディタ拡張からの協調保存開始（StartAssetEditing 済み）。
+    HistoryBegin,
+    /// 協調保存の進行・終了待ち状態の照会。
+    HistoryPoll,
+    /// Unity エディタ拡張からの協調保存終了応答（StopAssetEditing 完了＋Reload 世代照合）。
+    HistoryEnd,
+    /// R13: 導入前保存確定後にパッケージ投入予定を導入 ID 付きで永続記録する。
+    HistoryImportPlan,
+    /// R13: パッケージ導入の開始・完了・キャンセル・失敗を永続記録する。
+    HistoryImportMark,
 }
 
 /// 問い合わせの答え。サムネイルだけ画像、開く操作は画面ルートで返す。
@@ -85,6 +97,12 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
         "/unity/open" => Some(Route::Open),
+        "/unity/history-status" => Some(Route::HistoryStatus),
+        "/unity/history-begin" => Some(Route::HistoryBegin),
+        "/unity/history-poll" => Some(Route::HistoryPoll),
+        "/unity/history-end" => Some(Route::HistoryEnd),
+        "/unity/history-import-plan" => Some(Route::HistoryImportPlan),
+        "/unity/history-import-mark" => Some(Route::HistoryImportMark),
         _ => None,
     }
 }
@@ -107,6 +125,12 @@ impl Route {
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
             Route::Open => "open",
+            Route::HistoryStatus => "history-status",
+            Route::HistoryBegin => "history-begin",
+            Route::HistoryPoll => "history-poll",
+            Route::HistoryEnd => "history-end",
+            Route::HistoryImportPlan => "history-import-plan",
+            Route::HistoryImportMark => "history-import-mark",
         }
     }
 
@@ -1259,6 +1283,12 @@ pub(crate) fn handle(
 fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16, String)> {
     match route {
         Route::Thumb | Route::Open => Err(bad_request("この操作には対応していません")),
+        Route::HistoryStatus
+        | Route::HistoryBegin
+        | Route::HistoryPoll
+        | Route::HistoryEnd
+        | Route::HistoryImportPlan
+        | Route::HistoryImportMark => crate::local_history::handle_unity_route(app, route, body),
         Route::Project => {
             let body: ProjectBody = serde_json::from_str(body)
                 .map_err(|_| bad_request("プロジェクトのフォルダを読めません"))?;

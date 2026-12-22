@@ -5,7 +5,7 @@ import "./libmanorShell.css";
 import "./assetSets.css";
 import { installIpcRecovery } from "./ipcRecovery";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
-import { isLibManor, loadProductName } from "./desktopProduct";
+import { isLibManor, loadProductName, productName, syncDocumentIcon } from "./desktopProduct";
 
 installIpcRecovery(window);
 
@@ -19,6 +19,30 @@ if (browserParams.get("libraryMigration") === "1") {
     root.render(
       <React.StrictMode>
         <LibraryMigration />
+      </React.StrictMode>,
+    );
+  });
+} else if (browserParams.get("localHistoryRecovery") === "1") {
+  document.title = "LibManor 履歴の独立復旧";
+  void Promise.all([
+    import("./components/LocalHistoryRecovery"),
+    import("./components/ContextMenu"),
+    loadProductName(),
+  ]).then(([{ LocalHistoryRecovery }, { ContextMenuProvider }]) => {
+    if (isLibManor()) {
+      document.documentElement.dataset.product = "libmanor";
+      syncDocumentIcon("/libmanor.svg");
+    } else {
+      syncDocumentIcon("/vrclibman.svg");
+    }
+    document.title = `${productName} 履歴の独立復旧`;
+    root.render(
+      <React.StrictMode>
+        <AppErrorBoundary>
+          <ContextMenuProvider>
+            <LocalHistoryRecovery />
+          </ContextMenuProvider>
+        </AppErrorBoundary>
       </React.StrictMode>,
     );
   });

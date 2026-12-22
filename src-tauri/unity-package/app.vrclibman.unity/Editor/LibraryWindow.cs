@@ -774,7 +774,7 @@ namespace VRCLibMan.Editor
                     return;
                 }
                 // Import 画面を 1 件ずつ出す。各件の直前に SHA-256 を照合し、取り込むかどうかは本人が決める。
-                if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs))
+                if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs, HistoryCoordinator.LastKnownActive))
                 {
                     error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてから、もう一度お試しください。";
                     return;

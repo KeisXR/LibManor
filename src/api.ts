@@ -1,5 +1,5 @@
 import type { AssetSet, AvatarPortrait, AvatarSetDraft, AvatarSetSelection, SavedAvatarList, SetAction, SetDiff, SetMutation } from "./assetSetTypes";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { readWithTimeout } from "./ipcRecovery";
 import { createPanelReporter } from "./panelReporter";
 import type {
@@ -87,6 +87,23 @@ import type {
   ProductInstallPlace,
   ProjectSuggestions,
 } from "./types";
+import type {
+  HistoryFolderSize,
+  LocalHistoryCapacityView,
+  LocalHistoryCaptureResult,
+  LocalHistoryDiffReply,
+  LocalHistoryExportPlanView,
+  LocalHistoryInitPreview,
+  LocalHistoryPointView,
+  LocalHistoryPointsReply,
+  LocalHistoryRecoveryStatus,
+  LocalHistoryStartResult,
+  LocalHistoryStatus,
+  LocalHistoryStoresReply,
+  LocalHistoryStoreSummary,
+  LocalHistoryTrackedReply,
+  TrackedProjectRecord,
+} from "./localHistory";
 import type {
   ProjectSyncEnvironment,
   ProjectSyncPairOutcome,
@@ -862,7 +879,138 @@ export const api = {
     call<string>("classification_feedback", { scope }),
   saveClassificationFeedback: (scope: ClassificationFeedbackScope, path: string) =>
     call<void>("save_classification_feedback", { scope, path }),
+  /** ローカル履歴（Windows 向け・既定オフの試験統合 + 独立復旧）。 */
+  localHistoryStatus: () => call<LocalHistoryStatus>("local_history_status"),
+  setLocalHistoryEnabled: (enabled: boolean) =>
+    call<LocalHistoryStatus>("local_history_set_enabled", { enabled }),
+  localHistoryTrackedProjects: () =>
+    call<LocalHistoryTrackedReply>("local_history_tracked_projects"),
+  localHistoryPreviewInit: (projectPath: string, customRoot: string | null = null) =>
+    call<LocalHistoryInitPreview>("local_history_preview_init", {
+      projectPath,
+      ...(customRoot ? { customRoot } : {}),
+    }),
+  localHistoryStartProject: (
+    projectPath: string,
+    displayName: string | null = null,
+    customRoot: string | null = null,
+    mode: "new" | "relink" = "new",
+    relinkStorePath: string | null = null,
+    jobKey: string | null = null,
+  ) =>
+    call<LocalHistoryStartResult>("local_history_start_project", {
+      projectPath,
+      displayName,
+      ...(customRoot ? { customRoot } : {}),
+      mode,
+      ...(relinkStorePath ? { relinkStorePath } : {}),
+      ...(jobKey ? { jobKey } : {}),
+    }),
+  localHistorySetProjectState: (
+    trackingId: string,
+    action: "pause" | "resume" | "untrack" | "relink",
+    newPath: string | null = null,
+  ) =>
+    call<TrackedProjectRecord>("local_history_set_project_state", {
+      trackingId,
+      action,
+      ...(newPath ? { newPath } : {}),
+    }),
+  localHistoryAckImportAlert: (importId: string) =>
+    call<boolean>("local_history_ack_import_alert", { importId }),
+  localHistoryCancelJob: (jobKey: string) =>
+    call<boolean>("local_history_cancel_job", { jobKey }),
+  localHistoryStores: (onStore?: (update: [number, number, LocalHistoryStoreSummary | null]) => void) =>
+    call<LocalHistoryStoresReply>("local_history_stores", {
+      updates: isTauri() ? new Channel(onStore) : undefined,
+    }),
+  localHistoryCapture: (
+    projectPath: string,
+    displayName: string | null = null,
+    reason: string = "manual",
+    jobKey: string | null = null,
+  ) =>
+    call<LocalHistoryCaptureResult>("local_history_capture", {
+      projectPath,
+      displayName,
+      reason,
+      ...(jobKey ? { jobKey } : {}),
+    }),
+  localHistoryPoints: (
+    storePath: string,
+    verify = false,
+    onPoint?: (update: [number, number, LocalHistoryPointView]) => void,
+  ) => call<LocalHistoryPointsReply>("local_history_points", {
+    storePath, verify, updates: isTauri() ? new Channel(onPoint) : undefined,
+  }),
+  localHistoryDescribe: (storePath: string, pointId: string) =>
+    call<LocalHistoryPointView>("local_history_describe", { storePath, pointId }),
+  localHistoryProtect: (storePath: string, pointId: string, isProtected: boolean) =>
+    call<LocalHistoryPointView>("local_history_protect", { storePath, pointId, protected: isProtected }),
+  localHistoryLogicalDelete: (storePath: string, pointId: string) =>
+    call<void>("local_history_logical_delete", { storePath, pointId }),
+  localHistoryDiff: (storePath: string, fromPointId: string, toPointId: string) =>
+    call<LocalHistoryDiffReply>("local_history_diff", { storePath, fromPointId, toPointId }),
+  localHistoryFolderSize: (storePath: string) =>
+    call<HistoryFolderSize>("local_history_folder_size", { storePath }),
+  localHistoryProjectSize: (storePath: string) =>
+    call<number | null>("local_history_project_size", { storePath }),
+  localHistoryReachability: (storePath: string) =>
+    call<LocalHistoryCapacityView>("local_history_reachability", { storePath }),
+  localHistoryPlanExport: (storePath: string, pointId: string, destination: string) =>
+    call<LocalHistoryExportPlanView>("local_history_plan_export", { storePath, pointId, destination }),
+  localHistoryExport: (
+    storePath: string,
+    pointId: string,
+    destination: string,
+    exportId: string,
+    jobKey: string | null = null,
+  ) =>
+    call<LocalHistoryExportPlanView>("local_history_export", {
+      storePath,
+      pointId,
+      destination,
+      exportId,
+      ...(jobKey ? { jobKey } : {}),
+    }),
+  localHistoryResumeExport: (storePath: string, exportId: string) =>
+    call<void>("local_history_resume_export", { storePath, exportId }),
+  localHistoryCancelExport: (storePath: string, exportId: string) =>
+    call<void>("local_history_cancel_export", { storePath, exportId }),
+  /** DB 非依存・機能オフ時でも到達可能な独立復旧経路。 */
+  localHistoryRecoveryStatus: () => call<LocalHistoryRecoveryStatus>("local_history_recovery_status"),
+  localHistoryRecoveryStores: () => call<LocalHistoryStoresReply>("local_history_recovery_stores"),
+  localHistoryRecoveryPoints: (storePath: string, verify = false) =>
+    call<LocalHistoryPointsReply>("local_history_recovery_points", { storePath, verify }),
+  localHistoryRecoveryDescribe: (storePath: string, pointId: string) =>
+    call<LocalHistoryPointView>("local_history_recovery_describe", { storePath, pointId }),
+  localHistoryRecoveryPlanExport: (storePath: string, pointId: string, destination: string) =>
+    call<LocalHistoryExportPlanView>("local_history_recovery_plan_export", { storePath, pointId, destination }),
+  localHistoryRecoveryExport: (
+    storePath: string,
+    pointId: string,
+    destination: string,
+    exportId: string,
+    jobKey: string | null = null,
+  ) =>
+    call<LocalHistoryExportPlanView>("local_history_recovery_export", {
+      storePath,
+      pointId,
+      destination,
+      exportId,
+      ...(jobKey ? { jobKey } : {}),
+    }),
+  localHistoryRecoveryResumeExport: (storePath: string, exportId: string) =>
+    call<void>("local_history_recovery_resume_export", { storePath, exportId }),
+  localHistoryRecoveryCancelExport: (storePath: string, exportId: string) =>
+    call<void>("local_history_recovery_cancel_export", { storePath, exportId }),
 };
+
+export async function listenLocalHistoryChanged(onChanged: () => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("local-history-changed", () => onChanged());
+}
 
 export async function copyClassificationFeedback(scope: ClassificationFeedbackScope): Promise<void> {
   const json = await api.classificationFeedback(scope);

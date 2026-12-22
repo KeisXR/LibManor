@@ -22,6 +22,7 @@ import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectSyncPage } from "./pages/ProjectSyncPage";
+import { LocalHistoryPage } from "./pages/LocalHistoryPage";
 import { ProjectSyncCloseNotice } from "./components/projectSync/ProjectSyncCloseNotice";
 import { useProjectSyncRoute } from "./projectSyncBackground";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
@@ -86,7 +87,7 @@ import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
 
 export type { NoticeAction, NotifyOptions } from "./notice";
 
-type Page = "avatars" | "avatar" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
+type Page = "avatars" | "avatar" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "local-history" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
 
 interface Route {
   avatarId?: string;
@@ -213,7 +214,7 @@ function readRoute(hash: string): Route {
   if (parts[0] === "browser") return { page: "import" };
   if (parts[0] === "projects" && parts[1]) {
     const project: Route = { page: "projects", id: decodePart(parts[1]) };
-    if (parts[2] === "assets" || parts[2] === "manage") project.projectView = parts[2];
+    if (parts[2] === "assets" || parts[2] === "manage" || parts[2] === "history") project.projectView = parts[2];
     if (parts[2] === "avatar" && parts[3]) project.projectAvatarKey = decodePart(parts[3]);
     return project;
   }
@@ -228,6 +229,9 @@ function readRoute(hash: string): Route {
     // `#/project-sync/item/<パス>` はその行を示す（知らせから開くとき）。
     if (parts[1] === "item" && parts[2]) return { page: "project-sync", focus: decodePart(parts[2]) };
     return { page: "project-sync" };
+  }
+  if (parts[0] === "local-history") {
+    return { page: "local-history" };
   }
   if (parts[0] === "search" || parts[0] === "settings" || parts[0] === "projects") {
     return { page: parts[0] };
@@ -457,6 +461,20 @@ export default function App() {
   const [projectSyncRepeat, setProjectSyncRepeat] = useState(0);
   const repeatProjectSyncRoute = useCallback(() => setProjectSyncRepeat((value) => value + 1), []);
   useProjectSyncRoute(projectSyncEnabled === true, repeatProjectSyncRoute);
+
+  // 「ローカル履歴（試験的）」（Windows 向け・既定オフ）。オンのときだけサイドバーに出す。
+  const [localHistoryEnabled, setLocalHistoryEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.localHistoryStatus().then(
+      (value) => { if (!cancelled) setLocalHistoryEnabled(value.supported && value.enabled); },
+      () => { if (!cancelled) setLocalHistoryEnabled(false); },
+    );
+    return () => { cancelled = true; };
+  }, [revision]);
+  useEffect(() => {
+    if (localHistoryEnabled === false && route.page === "local-history") window.location.hash = "#/";
+  }, [localHistoryEnabled, route.page]);
 
   useEffect(() => {
     let cancelled = false;
@@ -734,6 +752,7 @@ export default function App() {
     { href: "#/sets", label: "マイセット", icon: "sets", active: route.page === "sets", group: 1 },
     { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 2 },
     ...(projectSyncEnabled ? [{ href: "#/project-sync", label: "プロジェクト同期", icon: "project-sync" as const, active: route.page === "project-sync", group: 2 as const }] : []),
+    ...(localHistoryEnabled ? [{ href: "#/local-history", label: "改変履歴", icon: "local-history" as const, active: route.page === "local-history", group: 2 as const }] : []),
     { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases", group: 2 },
     { href: pendingAssetUpdates > 0 ? "#/asset-update-log" : "#/classification-log", label: "ログ", icon: "log", active: route.page === "classification-log" || route.page === "asset-update-log", group: 2 },
     { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 3 },
@@ -759,6 +778,7 @@ export default function App() {
             ? <ProjectDetailPage key={route.id} id={route.id} view={route.projectView} avatarKey={route.projectAvatarKey} />
             : <ProjectsPage />)}
           {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
+          {route.page === "local-history" && localHistoryEnabled === true && <LocalHistoryPage />}
           {route.page === "search" && <SearchPage />}
           {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
           {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
@@ -774,7 +794,7 @@ export default function App() {
         </AppErrorBoundary>
       </main>
     ),
-    [hash, route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled, projectSyncRepeat],
+    [hash, route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled, projectSyncRepeat, localHistoryEnabled],
   );
 
   const cancelProgressJob = useCallback(

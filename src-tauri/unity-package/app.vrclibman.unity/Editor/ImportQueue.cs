@@ -48,6 +48,10 @@ namespace VRCLibMan.Editor
             // index の Import 画面を開いたか。
             public bool opened;
             public bool completed;
+            // T03 / R13: 導入前保存が必須だったか・導入台帳 ID・導入前時点 ID（再読み込み後も保持）。
+            public bool requireBeforeImport;
+            public string importId;
+            public string beforePointId;
         }
 
         enum VerifyOutcome
@@ -81,6 +85,12 @@ namespace VRCLibMan.Editor
         static double lastPoll;
         static int verifyGeneration;
         static VerifyJob verifyJob;
+        static Task<HistoryStatusResult> beforeImportCheckTask;
+        static Task<bool> beforeImportLedgerTask;
+        static VerifyJob beforeImportPendingJob;
+        static VerifyJob postCaptureReverifyJob;
+        static bool beforeImportRunning;
+        static int beforeImportCompletedIndex = -1;
 
         static ImportQueue()
         {
@@ -110,7 +120,7 @@ namespace VRCLibMan.Editor
         }
 
         /// 有効期限の違う別操作を待機列に混ぜない。再読み込みや時計の巻き戻しで延長しない。
-        public static bool Enqueue(PreparedItem[] items, long expiresAtMs)
+        public static bool Enqueue(PreparedItem[] items, long expiresAtMs, bool requireBeforeImport = false)
         {
             if (items == null || items.Length == 0 || !ValidExpiry(expiresAtMs)) return false;
             if (Load(out var stoppedInvalid) != null || stoppedInvalid) return false;
@@ -123,6 +133,9 @@ namespace VRCLibMan.Editor
                 sha256s = new string[items.Length],
                 expiresAtMs = expiresAtMs,
                 expiresAtTicks = ticks + remainingMs * Stopwatch.Frequency / 1000,
+                requireBeforeImport = requireBeforeImport,
+                importId = Guid.NewGuid().ToString("N"),
+                beforePointId = "",
             };
             for (var i = 0; i < items.Length; i++)
             {
@@ -307,9 +320,15 @@ namespace VRCLibMan.Editor
                 !MatchesPackage(packageName, state.paths[state.index])) return;
             if (outcome != "completed")
             {
+                if (!string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
+                    HistoryCoordinator.MarkImportPhaseSilent(state.importId, outcome);
                 StopQueue("「" + state.names[state.index] + "」の取り込み" +
                     (outcome == "cancelled" ? "をキャンセルした" : "に失敗した") + "ため、残りの取り込みを停止しました。");
                 return;
+            }
+            if (state.index + 1 >= state.paths.Length && !string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
+            {
+                HistoryCoordinator.MarkImportPhaseSilent(state.importId, "completed");
             }
             state.completed = true;
             state.opened = true;
@@ -334,6 +353,7 @@ namespace VRCLibMan.Editor
         {
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) quietSince = -1;
             UpdateVerify();
+            UpdateBeforeImport();
             Poll();
         }
 
@@ -363,7 +383,8 @@ namespace VRCLibMan.Editor
             if (state == null || state.opening || busy) return;
             if (!state.opened)
             {
-                if (verifyJob == null && !windowOpen) BeginVerifyCurrent();
+                if (verifyJob == null && beforeImportCheckTask == null && beforeImportLedgerTask == null &&
+                    postCaptureReverifyJob == null && !beforeImportRunning && !windowOpen) BeginVerifyCurrent();
                 return;
             }
             if (windowOpen)
@@ -395,8 +416,19 @@ namespace VRCLibMan.Editor
         static void CancelVerifyJob()
         {
             verifyGeneration++;
-            var job = verifyJob;
-            verifyJob = null;
+            beforeImportCheckTask = null;
+            beforeImportLedgerTask = null;
+            beforeImportPendingJob = null;
+            beforeImportRunning = false;
+            beforeImportCompletedIndex = -1;
+            DisposeJob(ref verifyJob);
+            DisposeJob(ref postCaptureReverifyJob);
+        }
+
+        static void DisposeJob(ref VerifyJob slot)
+        {
+            var job = slot;
+            slot = null;
             if (job == null) return;
             try { job.Cancel.Cancel(); }
             catch (ObjectDisposedException) { }
@@ -466,31 +498,23 @@ namespace VRCLibMan.Editor
                         StopQueue("別の Import 画面が開いています。閉じてから、もう一度取り込み直してください。");
                         return;
                     }
-                    issuing = true;
-                    try
+                    if (beforeImportCompletedIndex != job.Index)
                     {
-                        state.opening = true;
-                        Save(state);
-                        if (!StillValid(state))
+                        if (!Bridge.HasToken())
                         {
-                            StopQueue(Expired);
+                            if (state.requireBeforeImport)
+                            {
+                                StopQueue("ローカル履歴の接続トークンが確認できないため、安全のため取り込みを停止しました。");
+                                return;
+                            }
+                            OpenVerifiedPackage(job);
                             return;
                         }
-                        AssetDatabase.ImportPackage(job.Path, true);
-                        if (job.Generation != verifyGeneration) return;
-                        state = Load(out _);
-                        if (state == null || state.completed) return;
-                        windowSeen = ImportWindowOpen();
-                        openedAt = EditorApplication.timeSinceStartup;
-                        state.opening = false;
-                        state.opened = true;
-                        Save(state);
+                        beforeImportPendingJob = job;
+                        beforeImportCheckTask = HistoryCoordinator.QueryStatusAsync();
+                        return;
                     }
-                    catch (Exception)
-                    {
-                        StopQueue("Import 画面を開けなかったため、取り込みを停止しました。Unity のコンソールを確認してください。");
-                    }
-                    finally { issuing = false; }
+                    OpenVerifiedPackage(job);
                     break;
                 case VerifyOutcome.Mismatch:
                     StopQueue("「" + job.Name + "」の内容が検査時と一致しないため、安全のため取り込みを停止しました。もう一度取り込み直してください。");
@@ -504,6 +528,213 @@ namespace VRCLibMan.Editor
                 case VerifyOutcome.Cancelled:
                     break;
             }
+        }
+
+        static void UpdateBeforeImport()
+        {
+            // 1. 導入前保存の要否確認
+            if (beforeImportCheckTask != null && beforeImportCheckTask.IsCompleted)
+            {
+                var task = beforeImportCheckTask;
+                var job = beforeImportPendingJob;
+                beforeImportCheckTask = null;
+                if (job == null || job.Generation != verifyGeneration)
+                {
+                    beforeImportPendingJob = null;
+                    return;
+                }
+                var state = Load(out _);
+                if (state == null || state.opened || state.index != job.Index)
+                {
+                    beforeImportPendingJob = null;
+                    return;
+                }
+                var status = (!task.IsFaulted && !task.IsCanceled)
+                    ? task.Result
+                    : new HistoryStatusResult
+                    {
+                        Kind = HistoryStatusKind.Unknown,
+                        ProjectState = "unknown",
+                        Message = task.Exception?.GetBaseException()?.Message ?? "状態確認に失敗しました。",
+                    };
+
+                // Review #2: 通信失敗・トークン消失・再紐付け待ち等（Unknown）は明示オフと区別し、保護対象なら必ず投入を停止する。
+                if (status == null || status.Kind == HistoryStatusKind.Unknown)
+                {
+                    beforeImportPendingJob = null;
+                    if (state.requireBeforeImport || Bridge.HasToken())
+                    {
+                        StopQueue("ローカル履歴の状態を確認できなかったため、安全のため取り込みを停止しました: " +
+                            (status != null && !string.IsNullOrEmpty(status.Message) ? status.Message : "応答がありません。"));
+                        return;
+                    }
+                    beforeImportCompletedIndex = job.Index;
+                    OpenVerifiedPackage(job);
+                    return;
+                }
+
+                if (status.Kind == HistoryStatusKind.Inactive)
+                {
+                    beforeImportPendingJob = null;
+                    if (state.requireBeforeImport)
+                    {
+                        StopQueue("取り込み開始時に有効だったローカル履歴が停止または対象外になったため、安全のため取り込みを停止しました。");
+                        return;
+                    }
+                    beforeImportCompletedIndex = job.Index;
+                    OpenVerifiedPackage(job);
+                    return;
+                }
+
+                // Active: この取り込みに導入前保存を必須として SessionState へ固定する。
+                state.requireBeforeImport = true;
+                if (string.IsNullOrEmpty(state.importId)) state.importId = Guid.NewGuid().ToString("N");
+                Save(state);
+
+                beforeImportRunning = true;
+                HistoryCoordinator.TryStartCoordinatedCapture("before_import", (ok, pointId, message) =>
+                {
+                    beforeImportRunning = false;
+                    if (job.Generation != verifyGeneration)
+                    {
+                        beforeImportPendingJob = null;
+                        return;
+                    }
+                    if (!ok || string.IsNullOrEmpty(pointId))
+                    {
+                        beforeImportPendingJob = null;
+                        // T03 / R13: 導入前保存に失敗した場合は ImportPackage を一切呼ばずに停止する。
+                        StopQueue("導入前のローカル履歴保存に失敗したため取り込みを中止しました: " + message);
+                        return;
+                    }
+                    var latest = Load(out _);
+                    if (latest == null || latest.opened || latest.index != job.Index)
+                    {
+                        beforeImportPendingJob = null;
+                        return;
+                    }
+                    latest.beforePointId = pointId;
+                    Save(latest);
+                    // R13: 導入予定 ID と導入前時点を永続台帳へ記録してから最終再検証へ進む。
+                    beforeImportLedgerTask = HistoryCoordinator.RecordImportPlanAsync(
+                        latest.importId,
+                        pointId,
+                        latest.names);
+                });
+                return;
+            }
+
+            // 2. R13 永続台帳への導入予定記録の完了待ち -> 投入直前の実ファイル SHA-256 再照合を開始する（Review #3）。
+            if (beforeImportLedgerTask != null && beforeImportLedgerTask.IsCompleted)
+            {
+                var ledgerTask = beforeImportLedgerTask;
+                var job = beforeImportPendingJob;
+                beforeImportLedgerTask = null;
+                beforeImportPendingJob = null;
+                if (job == null || job.Generation != verifyGeneration) return;
+                if (ledgerTask.IsFaulted || ledgerTask.IsCanceled || !ledgerTask.Result)
+                {
+                    StopQueue("導入予定の記録を確定できなかったため、安全のため取り込みを中止しました。もう一度お試しください。");
+                    return;
+                }
+                var state = Load(out _);
+                if (state == null || state.opened || state.index != job.Index ||
+                    state.paths[state.index] != job.Path || state.sha256s[state.index] != job.ExpectedSha256)
+                {
+                    return;
+                }
+                var cts = new CancellationTokenSource();
+                var token = cts.Token;
+                postCaptureReverifyJob = new VerifyJob
+                {
+                    Generation = job.Generation,
+                    Index = job.Index,
+                    Path = job.Path,
+                    Name = job.Name,
+                    ExpectedSha256 = job.ExpectedSha256,
+                    Cancel = cts,
+                    Task = Task.Run(() => VerifyFileSha256(job.Path, job.ExpectedSha256, token)),
+                };
+                return;
+            }
+
+            // 3. 導入前保存のあとの実ファイル SHA-256 再照合・別 Import 画面・世代・有効期限の最終確認
+            if (postCaptureReverifyJob != null && postCaptureReverifyJob.Task.IsCompleted)
+            {
+                var rejob = postCaptureReverifyJob;
+                postCaptureReverifyJob = null;
+                try { rejob.Cancel.Dispose(); }
+                catch (ObjectDisposedException) { }
+                if (rejob.Generation != verifyGeneration) return;
+                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+                {
+                    StopQueue("導入前保存のあとに Unity の更新・コンパイルが始まったため、安全のため取り込みを停止しました。もう一度お試しください。");
+                    return;
+                }
+                if (ImportWindowOpen())
+                {
+                    StopQueue("別の Import 画面が開いているため、取り込みを停止しました。");
+                    return;
+                }
+                if (rejob.Task.IsCanceled) return;
+                if (rejob.Task.IsFaulted || rejob.Task.Result != VerifyOutcome.Ok)
+                {
+                    StopQueue("導入前保存のあとに「" + rejob.Name + "」の内容または状態が変化したため、安全のため取り込みを停止しました。もう一度取り込み直してください。");
+                    return;
+                }
+                beforeImportCompletedIndex = rejob.Index;
+                OpenVerifiedPackage(rejob);
+            }
+        }
+
+        static void OpenVerifiedPackage(VerifyJob job)
+        {
+            var state = Load(out _);
+            if (state == null || state.opened || state.index != job.Index ||
+                state.paths[state.index] != job.Path || state.sha256s[state.index] != job.ExpectedSha256)
+            {
+                return;
+            }
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            if (ImportWindowOpen())
+            {
+                StopQueue("別の Import 画面が開いています。閉じてから、もう一度取り込み直してください。");
+                return;
+            }
+            issuing = true;
+            try
+            {
+                state.opening = true;
+                Save(state);
+                if (!StillValid(state))
+                {
+                    StopQueue(Expired);
+                    return;
+                }
+                if (!string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
+                {
+                    HistoryCoordinator.MarkImportPhaseSilent(state.importId, "started");
+                }
+                // 本体の確認必須方針どおり、必ず対話確認ダイアログ付き（interactive: true）で開く。
+                AssetDatabase.ImportPackage(job.Path, true);
+                if (job.Generation != verifyGeneration) return;
+                state = Load(out _);
+                if (state == null || state.completed) return;
+                windowSeen = ImportWindowOpen();
+                openedAt = EditorApplication.timeSinceStartup;
+                state.opening = false;
+                state.opened = true;
+                Save(state);
+            }
+            catch (Exception)
+            {
+                if (state != null && !string.IsNullOrEmpty(state.importId) && !string.IsNullOrEmpty(state.beforePointId))
+                {
+                    HistoryCoordinator.MarkImportPhaseSilent(state.importId, "failed");
+                }
+                StopQueue("Import 画面を開けなかったため、取り込みを停止しました。Unity のコンソールを確認してください。");
+            }
+            finally { issuing = false; }
         }
 
         static VerifyOutcome VerifyFileSha256(string path, string expectedSha256, CancellationToken ct)

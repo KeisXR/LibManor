@@ -1,0 +1,480 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, isTauri, listenProgress } from "../api";
+import { confirmAction } from "../confirm";
+import { contextMenuProps, useContextMenu } from "./ContextMenu";
+import { productName } from "../desktopProduct";
+import type {
+  LocalHistoryExportPlanView,
+  LocalHistoryIncompleteExportView,
+  LocalHistoryPointView,
+  LocalHistoryRecoveryStatus,
+  LocalHistoryStoreSummary,
+  LocalHistoryUnreadableStore,
+} from "../localHistory";
+import type { JobProgress } from "../types";
+import { ProgressTrack, errorText } from "../ui";
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function pointStatusText(status: LocalHistoryPointView["status"]): string {
+  switch (status) {
+    case "verified":
+      return "確認済み（復元可）";
+    case "missing":
+      return "原本不足・破損（復元不可）";
+    default:
+      return "確認中（未検証）";
+  }
+}
+
+/**
+ * 本体 DB（library.sqlite）が開けない場合、またはローカル履歴オフ後でも
+ * 保存済みの健全な時点を別フォルダへ救出するための独立復旧画面。
+ */
+export function LocalHistoryRecovery({ embedded = false }: { embedded?: boolean }) {
+  const menu = useContextMenu();
+  const [status, setStatus] = useState<LocalHistoryRecoveryStatus | null>(null);
+  const [stores, setStores] = useState<LocalHistoryStoreSummary[]>([]);
+  const [unreadableStores, setUnreadableStores] = useState<LocalHistoryUnreadableStore[]>([]);
+  const [selectedStorePath, setSelectedStorePath] = useState("");
+  const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
+  const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
+  const [destinationPath, setDestinationPath] = useState("");
+  const [planned, setPlanned] = useState<LocalHistoryExportPlanView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [activeJobKey, setActiveJobKey] = useState<string | null>(null);
+  const [progress, setProgress] = useState<JobProgress | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pointsReqRef = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    let stop: (() => void) | null = null;
+    void listenProgress((next) => {
+      if (!alive || next.job !== "local-history-export") return;
+      setProgress(next);
+    })
+      .then((unlisten) => {
+        if (!alive) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, []);
+
+  const loadStores = useCallback(async () => {
+    setError(null);
+    try {
+      const st = await api.localHistoryRecoveryStatus();
+      setStatus(st);
+      if (!st.supported) return;
+      const reply = await api.localHistoryRecoveryStores();
+      setStores(reply.stores);
+      setUnreadableStores(reply.unreadableStores);
+      setSelectedStorePath((prev) => {
+        if (prev && reply.stores.some((s) => s.storePath === prev)) return prev;
+        return reply.stores[0]?.storePath ?? "";
+      });
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+
+  const loadPoints = useCallback(async (storePath: string, verify: boolean) => {
+    const reqId = ++pointsReqRef.current;
+    setPlanned(null);
+    if (!storePath) {
+      setPoints([]);
+      setIncompleteExports([]);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const reply = await api.localHistoryRecoveryPoints(storePath, verify);
+      if (pointsReqRef.current !== reqId) return;
+      setPoints(reply.points);
+      setIncompleteExports(reply.incompleteExports);
+    } catch (err) {
+      if (pointsReqRef.current !== reqId) return;
+      setError(errorText(err));
+    } finally {
+      if (pointsReqRef.current === reqId) setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStores();
+  }, [loadStores]);
+
+  useEffect(() => {
+    if (selectedStorePath) {
+      void loadPoints(selectedStorePath, false);
+    }
+  }, [selectedStorePath, loadPoints]);
+
+  async function pickDestination() {
+    if (!isTauri()) {
+      setNotice("ブラウザ見本では OS フォルダ選択を開けません。復元先パスを直接入力してください。");
+      return;
+    }
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "救出先の新規または空フォルダを選択（元プロジェクトとは別）",
+    });
+    if (typeof picked === "string") {
+      setDestinationPath(picked);
+      setPlanned(null);
+    }
+  }
+
+  async function handleVerifyPoint(pointId: string) {
+    if (!selectedStorePath) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.localHistoryRecoveryDescribe(selectedStorePath, pointId);
+      setPoints((prev) => prev.map((p) => (p.pointId === pointId ? updated : p)));
+      setNotice(`時点 ${pointId.slice(0, 8)} の確認結果: ${pointStatusText(updated.status)}`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePlanExport(pointId: string) {
+    if (!selectedStorePath) return;
+    const dest = destinationPath.trim();
+    if (!dest) {
+      setError("先に救出先の空フォルダを指定してください");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const plan = await api.localHistoryRecoveryPlanExport(selectedStorePath, pointId, dest);
+      setPlanned(plan);
+      if (plan.missingCount > 0) {
+        setError(`原本不足・破損が ${plan.missingCount} 件あるため、この時点は復元できません。健全な別時点を選んでください`);
+      } else {
+        setNotice(`復元計画を確認しました（必要容量 ${formatBytes(plan.requiredBytes)} / 欠損 0 件）。「確認済み計画で復元」を押して実行してください。`);
+      }
+    } catch (err) {
+      setPlanned(null);
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExecuteExport() {
+    if (!planned || planned.missingCount > 0) return;
+    if (
+      planned.storePath !== selectedStorePath ||
+      planned.destination.toLowerCase() !== destinationPath.trim().toLowerCase()
+    ) {
+      setPlanned(null);
+      setError("復元先または対象が変更されたため、もう一度復元計画を確認してください");
+      return;
+    }
+    const ok = await confirmAction(
+      `時点 ${planned.pointId.slice(0, 8)}（必要容量 ${formatBytes(planned.requiredBytes)}）を次の空フォルダへ救出します。\n${planned.destination}\n\n元のプロジェクトフォルダおよび本体 DB は変更しません。続けますか？`,
+    );
+    if (!ok) return;
+    const jobKey = `recovery-export:${planned.exportId}`;
+    setBusy(true);
+    setActiveJobKey(jobKey);
+    setError(null);
+    try {
+      await api.localHistoryRecoveryExport(
+        planned.storePath,
+        planned.pointId,
+        planned.destination,
+        planned.exportId,
+        jobKey,
+      );
+      setNotice(`別フォルダへ救出しました: ${planned.destination}`);
+      setPlanned(null);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+      setActiveJobKey(null);
+    }
+  }
+
+  async function handleCancelActive() {
+    if (!activeJobKey) return;
+    await api.localHistoryCancelJob(activeJobKey);
+  }
+
+  async function handleResumeExport(exportId: string) {
+    if (!selectedStorePath) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.localHistoryRecoveryResumeExport(selectedStorePath, exportId);
+      setNotice("中断していた復元を完了しました");
+      await loadPoints(selectedStorePath, false);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelExport(exportId: string) {
+    if (!selectedStorePath) return;
+    const ok = await confirmAction("中断中の復元ステージを安全に取り消しますか？");
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.localHistoryRecoveryCancelExport(selectedStorePath, exportId);
+      setNotice("中断中の復元を取り消しました");
+      await loadPoints(selectedStorePath, false);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const body = (
+    <section
+      className={embedded ? "project-sync-card" : "import-page local-history-page local-history-recovery-body"}
+      aria-busy={busy || undefined}
+      id="local-history-recovery-panel"
+    >
+      <div className="page-head">
+        <div>
+          <h1>{status?.standaloneMode ? `${productName} 履歴の独立復旧モード` : "保存済み履歴の独立救出"}</h1>
+          <p className="meta">
+            本体 DB（library.sqlite）を初期化・削除せず、保存済みの健全な時点を確認して新規の別フォルダへ救出します。
+            {status?.historyRoot ? ` 保存先: ${status.historyRoot}` : ""}
+          </p>
+        </div>
+        <button className="button secondary" type="button" disabled={busy} onClick={() => void loadStores()}>
+          一覧を更新
+        </button>
+      </div>
+
+      {status?.dbError && (
+        <p className="note-strong error-text" role="alert">
+          本体データベース（library.sqlite）を開けませんでした（元のファイルは変更・削除していません）: {status.dbError}
+        </p>
+      )}
+      {error && (
+        <p className="note-strong error-text" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="meta" role="status">
+          {notice}
+        </p>
+      )}
+      {busy && progress && (
+        <div className="project-sync-card">
+          <ProgressTrack
+            current={progress.current}
+            total={progress.total}
+            label={progress.message}
+            state={progress.state}
+          />
+          {activeJobKey && (
+            <div className="row-actions">
+              <button className="button secondary" type="button" onClick={() => void handleCancelActive()}>
+                処理を中断
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="settings-sections">
+        <section className="settings-section">
+          <h2>保存済み履歴ストア</h2>
+          {stores.length === 0 ? (
+            <p className="meta">読み込める履歴ストアがありません。</p>
+          ) : (
+            <div className="project-sync-card">
+              <div className="row-actions">
+                {stores.map((s) => (
+                  <button
+                    key={s.storeId}
+                    type="button"
+                    className={s.storePath === selectedStorePath ? "button primary" : "button secondary"}
+                    onClick={() => {
+                      setSelectedStorePath(s.storePath);
+                      setPlanned(null);
+                    }}
+                  >
+                    {s.displayName}（{s.livePoints} 件）
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {unreadableStores.length > 0 && (
+            <div className="project-sync-card" role="alert">
+              <p className="note-strong error-text">読み込めないストアが {unreadableStores.length} 件あります（他ストアの救出は継続できます）:</p>
+              {unreadableStores.map((u) => (
+                <p key={u.storePath} className="meta">
+                  {u.storePath}: {u.error}
+                </p>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {selectedStorePath && (
+          <section className="settings-section">
+            <h2>救出先の空フォルダ</h2>
+            <div className="project-sync-card">
+              <label className="field">
+                <span>復元先フォルダ（元のプロジェクトとは別の新規または空フォルダ）</span>
+                <input
+                  type="text"
+                  value={destinationPath}
+                  onChange={(e) => {
+                    setDestinationPath(e.target.value);
+                    setPlanned(null);
+                  }}
+                  placeholder="例: C:\Temp\RestoredProject"
+                  aria-label="救出先フォルダパス"
+                />
+              </label>
+              <div className="row-actions">
+                <button className="button secondary" type="button" disabled={busy} onClick={() => void pickDestination()}>
+                  フォルダを選択…
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {planned && (
+          <section className="settings-section">
+            <h2>確認済みの復元計画</h2>
+            <div className="project-sync-card">
+              <p className="meta">
+                時点 <code>{planned.pointId.slice(0, 8)}</code> / 必要容量: {formatBytes(planned.requiredBytes)} / 欠損: {planned.missingCount} 件 / 復元先: {planned.destination}
+              </p>
+              <div className="row-actions">
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={busy || planned.missingCount > 0}
+                  onClick={() => void handleExecuteExport()}
+                >
+                  確認済み計画で復元
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {incompleteExports.length > 0 && (
+          <section className="settings-section">
+            <h2>中断中の復元</h2>
+            <ul className="project-sync-list">
+              {incompleteExports.map((ex) => (
+                <li key={ex.exportId} className="project-sync-row">
+                  <p className="meta">
+                    時点 {ex.pointId.slice(0, 8)} → {ex.destination}（{ex.status}）
+                  </p>
+                  <div className="row-actions">
+                    <button className="button secondary" type="button" disabled={busy} onClick={() => void handleResumeExport(ex.exportId)}>
+                      続きから復元
+                    </button>
+                    <button className="button secondary" type="button" disabled={busy} onClick={() => void handleCancelExport(ex.exportId)}>
+                      取り消す
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {selectedStorePath && (
+          <section className="settings-section">
+            <div className="page-head">
+              <h2>保存時点の一覧</h2>
+              <button className="button secondary" type="button" disabled={busy} onClick={() => void loadPoints(selectedStorePath, true)}>
+                全時点を検証
+              </button>
+            </div>
+            {points.length === 0 ? (
+              <p className="meta">保存済みの時点がありません。</p>
+            ) : (
+              <ul className="project-sync-list">
+                {points.map((pt) => (
+                  <li
+                    key={pt.pointId}
+                    className="project-sync-row"
+                    tabIndex={0}
+                    {...contextMenuProps(
+                      menu,
+                      () => [
+                        {
+                          label: "この時点を検証",
+                          disabled: busy,
+                          onSelect: () => void handleVerifyPoint(pt.pointId),
+                        },
+                        {
+                          label: "別フォルダへの復元を計画",
+                          disabled: busy || pt.status === "missing",
+                          onSelect: () => void handlePlanExport(pt.pointId),
+                        },
+                      ],
+                      { label: `世代 ${pt.generation} の操作` },
+                    )}
+                  >
+                    <div className="project-sync-row-head">
+                      <div className="project-sync-row-title">
+                        <strong>世代 {pt.generation}</strong>
+                        <code>{pt.pointId.slice(0, 8)}</code>
+                        <span className="meta">{pt.capturedAt}</span>
+                        <span className="badge">{pointStatusText(pt.status)}</span>
+                      </div>
+                    </div>
+                    <div className="row-actions">
+                      <button className="button secondary" type="button" disabled={busy} onClick={() => void handleVerifyPoint(pt.pointId)}>
+                        この時点を検証
+                      </button>
+                      <button
+                        className="button primary"
+                        type="button"
+                        disabled={busy || pt.status === "missing"}
+                        onClick={() => void handlePlanExport(pt.pointId)}
+                      >
+                        別フォルダへの復元を計画
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+    </section>
+  );
+
+  return embedded ? body : <div className="local-history-recovery-standalone">{body}</div>;
+}

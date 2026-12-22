@@ -41,6 +41,8 @@ mod integration;
 mod library_files;
 mod library_migration;
 mod library_walk;
+mod local_history;
+mod local_history_registry;
 mod local_import;
 mod matching;
 mod mcp_api;
@@ -151,6 +153,19 @@ fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
     format_product_text(text, product_name())
 }
 
+pub(crate) fn dev_isolated_data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var_os("VRCLIBMAN_DEV_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = context();
@@ -158,7 +173,7 @@ pub fn run() {
     project_sync::process_start();
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
-    {
+    if dev_isolated_data_dir().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if app.try_state::<AppState>().is_some() || app.get_window("main").is_some() {
                 presence::show_main_later(app);
@@ -198,11 +213,15 @@ pub fn run() {
         })
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
-            if library_migration::intercept(app)? {
+            let isolated_dev = dev_isolated_data_dir();
+            if isolated_dev.is_none() && library_migration::intercept(app)? {
                 return Ok(());
             }
             updater::initialize(app.handle());
-            let directory = app.path().app_data_dir()?;
+            let directory = match isolated_dev.clone() {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&directory)?;
             let thumbs = directory.join("thumbs");
             let previews = directory.join("previews");
@@ -212,8 +231,16 @@ pub fn run() {
             std::fs::create_dir_all(&previews)?;
             std::fs::create_dir_all(&hero_images)?;
             std::fs::create_dir_all(&project_thumbs)?;
-            let connection = db::open(&directory.join("library.sqlite"))
-                .map_err(std::io::Error::other)?;
+            local_history::setup(app, directory.clone());
+            let connection = match db::open(&directory.join("library.sqlite")) {
+                Ok(connection) => connection,
+                Err(err) => {
+                    if local_history::enter_db_failure_recovery(app, &directory, &err)? {
+                        return Ok(());
+                    }
+                    return Err(std::io::Error::other(err).into());
+                }
+            };
             // The model classifiers are gone. Their settings go now; a saved cloud API key is
             // removed off the main thread because macOS may ask for Keychain access.
             if retired_classifier::retire_settings(&connection).unwrap_or(false) {
@@ -271,7 +298,7 @@ pub fn run() {
                 eprintln!("URL の関連付けを登録できませんでした。アプリを起動してから拡張機能で送信するか、JSON を読み込んでください。");
             }
             #[cfg(all(debug_assertions, windows))]
-            {
+            if isolated_dev.is_none() {
                 app.deep_link()
                     .register_all()
                     .map_err(|err| std::io::Error::other(err.to_string()))?;
@@ -318,6 +345,7 @@ pub fn run() {
             crate::remote_sync::start(app.handle());
             crate::asset_updates::start(app.handle());
             crate::unity_index_jobs::start(app.handle());
+            crate::local_history::maybe_start_watcher(app.handle());
             {
                 // 同梱した拡張を、拡張を使う設定か展開済みのときだけ、決まったフォルダへ用意・更新する。
                 let handle = app.handle().clone();
@@ -590,6 +618,36 @@ pub fn run() {
             project_sync::notify::project_sync_take_route,
             project_sync::background::project_sync_close_window,
             project_sync::progress::project_sync_progress,
+            local_history::local_history_status,
+            local_history::local_history_set_enabled,
+            local_history::local_history_tracked_projects,
+            local_history::local_history_preview_init,
+            local_history::local_history_start_project,
+            local_history::local_history_set_project_state,
+            local_history::local_history_ack_import_alert,
+            local_history::local_history_stores,
+            local_history::local_history_capture,
+            local_history::local_history_cancel_job,
+            local_history::local_history_points,
+            local_history::local_history_describe,
+            local_history::local_history_protect,
+            local_history::local_history_logical_delete,
+            local_history::local_history_diff,
+            local_history::local_history_folder_size,
+            local_history::local_history_project_size,
+            local_history::local_history_reachability,
+            local_history::local_history_plan_export,
+            local_history::local_history_export,
+            local_history::local_history_resume_export,
+            local_history::local_history_cancel_export,
+            local_history::local_history_recovery_status,
+            local_history::local_history_recovery_stores,
+            local_history::local_history_recovery_points,
+            local_history::local_history_recovery_describe,
+            local_history::local_history_recovery_plan_export,
+            local_history::local_history_recovery_export,
+            local_history::local_history_recovery_resume_export,
+            local_history::local_history_recovery_cancel_export,
         ])
         .build(context)
         .expect("error while running tauri application")

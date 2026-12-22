@@ -131,7 +131,7 @@ export function resolveProjectThumb(
 }
 
 /** プロジェクトの詳細（中身）の画面。 */
-export type ProjectView = "assets" | "manage";
+export type ProjectView = "assets" | "manage" | "history";
 
 export function projectDetailHref(projectId: string, view?: ProjectView): string {
   return `#/projects/${encodeURIComponent(projectId)}${view ? "/" + view : ""}`;
@@ -215,7 +215,7 @@ export function projectSections(contents: ProjectContents): ProjectSections {
 }
 
 /** 商品をアプリの中で開く先。購入履歴と同じ形（Rust の `library_link`）。 */
-export function projectProductHref(product: ProjectProduct): string | null {
+export function projectProductHref(product: Pick<ProjectProduct, "link" | "boothId">): string | null {
   const link = product.link;
   if (!link) return null;
   if (link.kind === "avatar") return link.avatarId ? `#/avatar/${encodeURIComponent(link.avatarId)}` : null;

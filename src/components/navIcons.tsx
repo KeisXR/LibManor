@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 
-export type NavIconName = "avatars" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "search" | "purchases" | "log" | "import" | "settings";
+export type NavIconName = "avatars" | "assets" | "worlds" | "sets" | "projects" | "project-sync" | "local-history" | "search" | "purchases" | "log" | "import" | "settings";
 
 function Icon({ children, className = "nav-icon" }: { children: ReactNode; className?: string }) {
   return (
@@ -53,6 +53,14 @@ const PATHS: Record<NavIconName, ReactNode> = {
     <>
       <path d="M3.4 8.2A5.6 5.6 0 0 1 13.6 5.4M13.9 2.6v2.9H11" />
       <path d="M14.6 9.8A5.6 5.6 0 0 1 4.4 12.6M4.1 15.4v-2.9H7" />
+    </>
+  ),
+  // A counter-clockwise arrow around a clock hand: local project history snapshots (off by default).
+  "local-history": (
+    <>
+      <path d="M3.5 9a5.5 5.5 0 1 0 1.6-3.9L3.2 7" />
+      <path d="M3.2 4v3h3" />
+      <path d="M9 6.2V9l2 1.2" />
     </>
   ),
   // A magnifier: search the whole library.

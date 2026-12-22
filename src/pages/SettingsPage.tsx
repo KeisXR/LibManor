@@ -18,6 +18,7 @@ import { UnitySettings } from "../components/UnitySettings";
 import { UnityBridgeSettings } from "../components/UnityBridgeSettings";
 import { AgentSettings } from "../components/AgentSettings";
 import { ProjectSyncSettings } from "../components/ProjectSyncSettings";
+import { LocalHistorySettings } from "../components/LocalHistorySettings";
 import { SettingsNav } from "../components/SettingsNav";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
@@ -724,6 +725,8 @@ export function SettingsPage() {
               <UnityBridgeSettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">プロジェクト同期</h3>
               <ProjectSyncSettings onFail={fail} onChanged={refresh} />
+              <h3 className="settings-subhead">ローカル履歴</h3>
+              <LocalHistorySettings onFail={fail} onChanged={refresh} />
             </section>
 
             <section
