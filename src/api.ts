@@ -984,8 +984,8 @@ export const api = {
     call<void>("local_history_retry_registration", { storePath, exportId }),
   localHistoryRestoreDependencies: (exportId: string, confirmed: string[] | null, editorVersion: string) =>
     call<string[]>("local_history_restore_dependencies", { exportId, confirmed, editorVersion }),
-  localHistoryResumeExport: (storePath: string, exportId: string) =>
-    call<string>("local_history_resume_export", { storePath, exportId }),
+  localHistoryResumeExport: (storePath: string, exportId: string, jobKey: string) =>
+    call<string>("local_history_resume_export", { storePath, exportId, jobKey }),
   localHistoryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_cancel_export", { storePath, exportId }),
   /** DB 非依存・機能オフ時でも到達可能な独立復旧経路。 */
@@ -1023,8 +1023,8 @@ export const api = {
       exportId,
       ...(jobKey ? { jobKey } : {}),
     }),
-  localHistoryRecoveryResumeExport: (storePath: string, exportId: string) =>
-    call<string>("local_history_recovery_resume_export", { storePath, exportId }),
+  localHistoryRecoveryResumeExport: (storePath: string, exportId: string, jobKey: string) =>
+    call<string>("local_history_recovery_resume_export", { storePath, exportId, jobKey }),
   localHistoryRecoveryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_recovery_cancel_export", { storePath, exportId }),
 };

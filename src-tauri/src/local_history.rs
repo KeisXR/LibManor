@@ -2588,31 +2588,20 @@ mod engine {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn resume_export_in_store(
-        history_root: &Path,
-        git_exe: PathBuf,
-        store_path: &Path,
-        export_id: &str,
-    ) -> Result<(), String> {
-        resume_export_in_roots(
-            &[history_root.to_path_buf()],
-            git_exe,
-            store_path,
-            export_id,
-        )
-        .map(|_| ())
-    }
-
     pub(super) fn resume_export_in_roots(
         allowed_roots: &[PathBuf],
         git_exe: PathBuf,
         store_path: &Path,
         export_id: &str,
+        cancel_flag: Arc<AtomicBool>,
+        progress: libmanor_history::ProgressCallback,
     ) -> Result<PathBuf, String> {
         let validated = validate_store_path_in_roots(allowed_roots, store_path)?;
-        let mut store = Store::open(&validated, base_open_options(git_exe, None, None))
-            .map_err(format_engine_error)?;
+        let mut store = Store::open(
+            &validated,
+            base_open_options(git_exe, Some(cancel_flag), Some(progress)),
+        )
+        .map_err(format_engine_error)?;
         let dest = store
             .list_incomplete_exports()
             .map_err(format_engine_error)?
@@ -4479,10 +4468,11 @@ pub async fn local_history_resume_export(
     history: State<'_, LocalHistoryState>,
     store_path: String,
     export_id: String,
+    job_key: Option<String>,
 ) -> Result<String, String> {
     require_main_view(&view)?;
     ensure_enabled(&state)?;
-    resume_export_common(false, &app, &history, store_path, export_id).await
+    resume_export_common(false, &app, &history, store_path, export_id, job_key).await
 }
 
 #[tauri::command(async)]
@@ -5677,9 +5667,10 @@ pub async fn local_history_recovery_resume_export(
     history: State<'_, LocalHistoryState>,
     store_path: String,
     export_id: String,
+    job_key: Option<String>,
 ) -> Result<String, String> {
     require_recovery_view(&view)?;
-    resume_export_common(true, &app, &history, store_path, export_id).await
+    resume_export_common(true, &app, &history, store_path, export_id, job_key).await
 }
 
 #[tauri::command(async)]
@@ -5742,6 +5733,30 @@ async fn plan_export_common(
     }
 }
 
+#[cfg(all(windows, feature = "experimental-local-history"))]
+async fn run_export_job<T: Send + 'static>(
+    app: &AppHandle,
+    history: &LocalHistoryState,
+    key: String,
+    work: impl FnOnce(Arc<AtomicBool>, libmanor_history::ProgressCallback) -> Result<T, String>
+    + Send
+    + 'static,
+) -> Result<T, String> {
+    let cancel_flag = history.register_job(key.clone());
+    let (pg_holder, progress_cb) =
+        engine::make_tauri_progress(app.clone(), "local-history-export", "別フォルダへの復元");
+
+    let res = blocking(move || work(cancel_flag, progress_cb)).await;
+    history.finish_job(&key);
+    if let Some(pg) = unpoisoned(&pg_holder).take() {
+        match &res {
+            Ok(_) => pg.done("別フォルダへの復元が完了しました"),
+            Err(msg) => pg.fail(msg.clone()),
+        }
+    }
+    res
+}
+
 async fn export_common(
     rescue: bool,
     app: &AppHandle,
@@ -5782,11 +5797,7 @@ async fn export_common(
         }
         let lock = history.lock_for(&sp_validated);
         let key = job_key.unwrap_or_else(|| format!("export:{eid}"));
-        let cancel_flag = history.register_job(key.clone());
-        let (pg_holder, progress_cb) =
-            engine::make_tauri_progress(app.clone(), "local-history-export", "別フォルダへの復元");
-
-        let res = blocking(move || {
+        run_export_job(app, history, key, move |cancel_flag, progress_cb| {
             let _guard = unpoisoned(&lock);
             engine::sync_registered_input(
                 &data_dir,
@@ -5810,16 +5821,7 @@ async fn export_common(
             );
             Ok(result)
         })
-        .await;
-
-        history.finish_job(&key);
-        if let Some(pg) = unpoisoned(&pg_holder).take() {
-            match &res {
-                Ok(_) => pg.done("別フォルダへの復元が完了しました"),
-                Err(msg) => pg.fail(msg.clone()),
-            }
-        }
-        res
+        .await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
@@ -5842,6 +5844,7 @@ async fn resume_export_common(
     history: &LocalHistoryState,
     store_path: String,
     export_id: String,
+    job_key: Option<String>,
 ) -> Result<String, String> {
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
@@ -5849,19 +5852,27 @@ async fn resume_export_common(
         let standalone = rescue;
         let roots = allowed_history_roots(app, history)?;
         let git_exe = engine::resolve_git_executable_strict(app)?;
-        let sp = PathBuf::from(store_path);
+        let sp = engine::validate_store_path_in_roots(&roots, Path::new(&store_path))?;
         let lock = history.lock_for(&sp);
-        blocking(move || {
+        let key = job_key.unwrap_or_else(|| format!("export:{export_id}"));
+        run_export_job(app, history, key, move |cancel_flag, progress_cb| {
             let _guard = unpoisoned(&lock);
             engine::sync_registered_input(&data_dir, &roots, &git_exe, &sp, standalone)?;
-            let dest = engine::resume_export_in_roots(&roots, git_exe, &sp, &export_id)?;
+            let dest = engine::resume_export_in_roots(
+                &roots,
+                git_exe,
+                &sp,
+                &export_id,
+                cancel_flag,
+                progress_cb,
+            )?;
             Ok(vpm::remember(&data_dir, &sp, &export_id, &dest))
         })
         .await
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
-        let _ = (app, history, store_path, export_id);
+        let _ = (app, history, store_path, export_id, job_key);
         Err(UNSUPPORTED_MSG.to_string())
     }
 }
@@ -7746,7 +7757,40 @@ mod tests {
                 .is_err()
             );
             sync_registered_input(&data_dir, roots, &git_exe, &sp, true).unwrap();
-            let resumed = resume_export_in_roots(roots, git_exe.clone(), &sp, &id).unwrap();
+            // Interrupt a resumed export from its first progress event, then resume
+            // the same stage to completion with a fresh job.
+            let jobs = Arc::new(LocalHistoryState::default());
+            let key = format!("export:{id}");
+            let cancel = jobs.register_job(key.clone());
+            let signal = jobs.clone();
+            let cancel_key = key.clone();
+            let interrupted = resume_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &id,
+                cancel.clone(),
+                Arc::new(move |update| {
+                    if update.stage == "export" && update.total > 0 {
+                        assert!(signal.cancel_job(&cancel_key));
+                    }
+                }),
+            );
+            assert!(cancel.load(Ordering::SeqCst));
+            assert!(interrupted.is_err());
+            assert!(!dest2.exists());
+            jobs.finish_job(&key);
+            assert!(!jobs.cancel_job(&key));
+            let resumed = resume_export_in_roots(
+                roots,
+                git_exe.clone(),
+                &sp,
+                &id,
+                jobs.register_job(key.clone()),
+                Arc::new(|_| {}),
+            )
+            .unwrap();
+            jobs.finish_job(&key);
             assert_eq!(
                 fs::read(resumed.join("Assets/avatar.mat")).unwrap(),
                 b"mat: A-v1"

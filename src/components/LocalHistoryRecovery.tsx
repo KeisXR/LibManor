@@ -311,6 +311,7 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
     if (!ok) return;
     const jobKey = `recovery-export:${planned.exportId}`;
     setBusy(true);
+    setProgress(null);
     setActiveJobKey(jobKey);
     setError(null);
     try {
@@ -339,16 +340,22 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
 
   async function handleResumeExport(exportId: string) {
     if (!selectedStorePath) return;
+    const jobKey = `recovery-export:${exportId}`;
     setBusy(true);
+    setProgress(null);
+    setActiveJobKey(jobKey);
     setError(null);
     try {
-      const note = await api.localHistoryRecoveryResumeExport(selectedStorePath, exportId);
+      const note = await api.localHistoryRecoveryResumeExport(selectedStorePath, exportId, jobKey);
       repairs.refresh();
       setNotice("中断していた復元を完了しました。" + (note ?? ""));
+      setActiveJobKey(null);
       await loadPoints(selectedStorePath, false);
     } catch (err) {
       setError(errorText(err));
     } finally {
+      setActiveJobKey(null);
+      setProgress(null);
       setBusy(false);
     }
   }
@@ -429,21 +436,23 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
           {notice}
         </p>
       )}
-      {busy && progress && (
+      {busy && activeJobKey && (
         <div className="project-sync-card">
+          <p className="meta">
+            {progress?.message || "復元を準備中…"}
+            {progress && progress.total > 0 && `　${progress.current.toLocaleString()} / ${progress.total.toLocaleString()}`}
+          </p>
           <ProgressTrack
-            current={progress.current}
-            total={progress.total}
-            label={progress.message}
-            state={progress.state}
+            current={progress?.current ?? 0}
+            total={progress?.total ?? 0}
+            label={progress?.message || "復元を準備中…"}
+            state={progress?.state}
           />
-          {activeJobKey && (
-            <div className="row-actions">
-              <button className="button secondary" type="button" onClick={() => void handleCancelActive()}>
-                処理を中断
-              </button>
-            </div>
-          )}
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={() => void handleCancelActive()}>
+              処理を中断
+            </button>
+          </div>
         </div>
       )}
 

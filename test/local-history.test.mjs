@@ -1093,3 +1093,74 @@ test("the recovery card opens the verified edit, and a backup warning clears ind
     await server.close();
   }
 });
+
+for (const recovery of [false, true]) {
+  test(`${recovery ? "independent rescue" : "timeline"} reports progress and allows interrupting a resumed export`, async () => {
+    const window = setupDom();
+    window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
+    window.getSelection = () => ({ toString: () => "" });
+    const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+    const { createElement, act } = await import("react");
+    let root;
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const { ContextMenuProvider } = await server.ssrLoadModule("/src/components/ContextMenu.tsx");
+      const { LocalHistoryRecovery } = await server.ssrLoadModule("/src/components/LocalHistoryRecovery.tsx");
+      const { LocalHistoryTimeline } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");
+      const { api } = await server.ssrLoadModule("/src/api.ts");
+      const { emitPreviewProgress } = await server.ssrLoadModule("/src/preview/api.ts");
+      const storePath = "D:/Store";
+      const point = { pointId: "point1", generation: 1, status: "verified", reason: "manual", capturedAt: "2026-12-22T01:00:00Z" };
+      const stage = { exportId: "resume1", pointId: point.pointId, destination: "D:/Out", status: "incomplete" };
+      let completed = false;
+      api.localHistoryRecoveryStatus = async () => ({ supported: true });
+      api.localHistoryRecoveryStores = async () => ({
+        stores: [{ storeId: "A", storePath, displayName: "Sample", livePoints: 1 }], unreadableStores: [],
+      });
+      api.localHistoryRecoveryPoints = api.localHistoryPoints = async () => ({
+        points: [point], incompleteExports: completed ? [] : [stage],
+      });
+      const requests = [], cancellations = [];
+      let interrupt;
+      api[recovery ? "localHistoryRecoveryResumeExport" : "localHistoryResumeExport"] = async (...args) => {
+        requests.push(args);
+        if (requests.length === 1) return new Promise((_, reject) => { interrupt = reject; });
+        completed = true;
+        return "";
+      };
+      api.localHistoryCancelJob = async (key) => {
+        cancellations.push(key);
+        interrupt(new Error("復元を中断しました"));
+        return true;
+      };
+      root = createRoot(document.getElementById("root"));
+      const view = recovery ? createElement(LocalHistoryRecovery) : createElement(LocalHistoryTimeline, {
+        projectName: "Sample", projectPath: "D:/Sample", storePath,
+        trackedRecord: { trackingId: "sample", state: "active", storePath },
+      });
+      await act(async () => root.render(createElement(ContextMenuProvider, null, view)));
+      const button = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+      await act(async () => button("続きから復元").click());
+      const key = recovery ? "recovery-export:resume1" : "export:resume1";
+      assert.deepEqual(requests, [[storePath, stage.exportId, key]]);
+      assert.ok(button("処理を中断"));
+      assert.ok(button("取り消す").disabled);
+      await act(async () => emitPreviewProgress({
+        job: "local-history-export", message: "復元しています", current: 3, total: 12, state: "running",
+      }));
+      assert.match(document.body.textContent, /復元しています　3 \/ 12/);
+      assert.equal(document.querySelector('[role="progressbar"][aria-label="復元しています"]')?.getAttribute("aria-valuenow"), "25");
+      await act(async () => button("処理を中断").click());
+      assert.deepEqual(cancellations, [key]);
+      assert.equal(button("処理を中断"), undefined);
+      assert.doesNotMatch(document.body.textContent, /復元しています/);
+      await act(async () => button("続きから復元").click());
+      assert.equal(requests.length, 2);
+      assert.equal(button("続きから復元"), undefined);
+      assert.equal(button("処理を中断"), undefined);
+    } finally {
+      if (root) await act(async () => root.unmount());
+      await server.close();
+    }
+  });
+}

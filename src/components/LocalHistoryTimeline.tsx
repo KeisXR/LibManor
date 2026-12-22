@@ -851,6 +851,7 @@ export function LocalHistoryTimeline({
     if (!ok) return;
     const jobKey = `export:${restorePlan.exportId}`;
     setRestoreBusy(true);
+    setProgress(null);
     setActiveJobKey(jobKey);
     setRestoreError(null);
     try {
@@ -914,16 +915,24 @@ export function LocalHistoryTimeline({
 
   async function handleResumeExport(exportId: string) {
     if (!effectiveStorePath) return;
+    const jobKey = `export:${exportId}`;
     setBusy(true);
+    setProgress(null);
+    setActiveJobKey(jobKey);
+    setTask("復元を再開中…");
     try {
-      const notice = await api.localHistoryResumeExport(effectiveStorePath, exportId);
+      const notice = await api.localHistoryResumeExport(effectiveStorePath, exportId, jobKey);
       repairs.refresh();
       reportNotice("中断していた復元を完了しました。" + (notice ?? ""));
+      setActiveJobKey(null);
       await loadPoints(effectiveStorePath, false);
     } catch (err) {
       reportError(errorText(err));
     } finally {
+      setActiveJobKey(null);
+      setProgress(null);
       setBusy(false);
+      setTask("");
     }
   }
 
