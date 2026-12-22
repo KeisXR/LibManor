@@ -604,7 +604,7 @@ test("history renders a verified point before the last reply, updates same-store
     const { api } = await server.ssrLoadModule("/src/api.ts");
     const point = (generation, status = "unverified") => ({
       generation, pointId: "id" + generation, status, protected: false,
-      reason: "manual", capturedAt: "2026-12-22T01:00:00Z",
+      reason: generation === 2 ? "unsaved_material" : "manual", capturedAt: "2026-12-22T01:00:00Z",
     });
     let finish;
     let reads = 0;
@@ -625,6 +625,8 @@ test("history renders a verified point before the last reply, updates same-store
         trackedRecord: { trackingId: "sample", state: "active", lastCapturedAt, storePath: "D:/Store" },
       }))));
     await render("2026-12-22T01:00:00Z");
+    assert.match(document.body.textContent, /未保存のマテリアル/);
+    assert.match(document.body.textContent, /シーンや Prefab は最後に保存した状態/);
     assert.match(document.body.textContent, /マテリアルを変更　Coat（_Color）/);
     assert.equal(document.querySelector('a[href="#/assets/item/42"]')?.textContent, "Test Outfit");
     assert.match(document.body.textContent, /112 ファイルの GUID が一致/);

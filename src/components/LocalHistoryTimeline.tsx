@@ -1410,6 +1410,9 @@ export function LocalHistoryTimeline({
                     </button>
                   </div>
                 </div>
+                {pt.reason === "unsaved_material" && (
+                  <p className="meta">編集中のマテリアルを記録しました。シーンや Prefab は最後に保存した状態です。</p>
+                )}
                 {prevPoint && effectiveStorePath && expanded && !showingPrevious && (
                   <HistoryChanges key={prevPoint.pointId + pt.pointId} store={effectiveStorePath} older={prevPoint} newer={pt} />
                 )}
@@ -1457,6 +1460,9 @@ export function LocalHistoryTimeline({
             <strong>{formatHistoryDate(restoreTarget.capturedAt)}</strong>
             {restoreTarget.generation > 0 ? `（世代 ${restoreTarget.generation}）` : ""}を取り出します。
           </p>
+          {restoreTarget.reason === "unsaved_material" && (
+            <p>復元先には記録時のマテリアルの編集内容が入ります。未保存のシーンや Prefab の変更は含まれません。</p>
+          )}
           <p className="meta project-sync-path">履歴の保存先　{restoreTarget.storePath}</p>
           <p className="meta">
             元のプロジェクトフォルダは変更しません。新規または空のフォルダを選んでください。

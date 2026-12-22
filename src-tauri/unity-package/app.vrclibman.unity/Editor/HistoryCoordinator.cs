@@ -2,7 +2,7 @@
 // 既存の認証済みブリッジ（127.0.0.1:17321 /unity/history-*）を使い、新規ポートや別トークンは増やさない。
 // - 通信失敗・トークン消失・再紐付け待ちを「明示オフ」と区別する（HistoryStatusKind.Unknown）。
 // - 未保存シーンおよび未保存アセット（.mat / Prefab 等）を無断保存しない。
-//   手動メニューでは有効判定の後にのみ 3 択ダイアログ（保存して記録 / 後で記録 / 中止）を出し、
+//   対応する .mat は複製を履歴にだけ記録し、それ以外の手動記録では保存の可否を確認する。
 //   自動の導入前保存（before_import）では未保存があると一切保存せず安全に停止する。
 // - StartAssetEditing -> SessionState 世代記録 -> 非同期走査 -> StopAssetEditing 解除確認 ->
 //   世代・コンパイル・再編集の厳格照合 -> 公開確認の順を徹底する。
@@ -28,6 +28,7 @@ namespace VRCLibMan.Editor
     {
         public HistoryStatusKind Kind;
         public bool HistoryEnabled;
+        public bool SupportsMaterialSnapshots;
         public string ProjectState;
         public string TrackingId;
         public string Message;
@@ -51,6 +52,7 @@ namespace VRCLibMan.Editor
         class StatusReply
         {
             public bool supported;
+            public bool materialSnapshots;
             public bool enabled;
             public string projectState;
             public string trackingId;
@@ -62,12 +64,15 @@ namespace VRCLibMan.Editor
         {
             public string project;
             public string reason;
+            public MaterialSnapshot[] materialSnapshots;
+            public string snapshotTrackingId;
             public long generation;
         }
 
         [Serializable]
         class BeginReply
         {
+            public int materialSnapshotCount;
             public string sessionId;
             public string state;
         }
@@ -130,6 +135,9 @@ namespace VRCLibMan.Editor
         sealed class ActiveCapture
         {
             public string Reason;
+            public MaterialSnapshot[] Materials;
+            public string MaterialKey;
+            public string TrackingId;
             public long StartGeneration;
             public string SessionId;
             public bool EditingHeld;
@@ -214,7 +222,7 @@ namespace VRCLibMan.Editor
             return stage != null && stage.scene.IsValid() && stage.scene.isDirty;
         }
 
-        public static bool HasUnsavedChanges(out bool dirtyScenes, out bool dirtyAssets)
+        public static bool HasUnsavedChanges(out bool dirtyScenes, out bool dirtyAssets, bool ignoreMaterials = false)
         {
             // A Prefab Stage uses a preview scene that sceneCount may not enumerate.
             dirtyScenes = DirtyPrefabStage();
@@ -241,6 +249,7 @@ namespace VRCLibMan.Editor
                 if (!IsHistoryAsset(assetPath)) continue;
                 if (assetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) continue;
                 if (IsCompiledShader(obj, assetPath)) continue;
+                if (ignoreMaterials && obj is Material) continue;
                 dirtyAssets = true;
                 break;
             }
@@ -285,7 +294,9 @@ namespace VRCLibMan.Editor
                 EditorUtility.DisplayDialog(Bridge.ProductName, "編集中の Prefab に未保存の変更があります。Prefab モードで保存してから、もう一度記録してください。", "OK");
                 return;
             }
-            if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets))
+            if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets) &&
+                !(status.SupportsMaterialSnapshots && !dirtyScenes &&
+                  !HasUnsavedChanges(out _, out _, true) && MaterialSnapshots.TryRead(out _)))
             {
                 var detail = dirtyScenes && dirtyAssets
                     ? "未保存のシーンとアセット（.mat / Prefab 等）があります。"
@@ -337,7 +348,7 @@ namespace VRCLibMan.Editor
                     Debug.LogWarning(Bridge.ProductName + ": " + message);
                     EditorUtility.DisplayDialog(Bridge.ProductName, message, "OK");
                 }
-            });
+            }, status);
         }
 
         /// アプリ側のローカル履歴状態と「このプロジェクト」の追跡状態を確認する。
@@ -394,6 +405,7 @@ namespace VRCLibMan.Editor
                         {
                             Kind = HistoryStatusKind.Active,
                             HistoryEnabled = true,
+                            SupportsMaterialSnapshots = reply.materialSnapshots,
                             ProjectState = "active",
                             TrackingId = reply.trackingId,
                             Message = "",
@@ -479,7 +491,7 @@ namespace VRCLibMan.Editor
 
         /// Unity 側の協調保存（未保存検査 -> StartAssetEditing -> 世代照合 -> StopAssetEditing 解除確認）を開始する。
         /// 無断で AssetDatabase.SaveAssets() は呼ばない。
-        public static void TryStartCoordinatedCapture(string reason, Action<bool, string, string> onComplete)
+        public static void TryStartCoordinatedCapture(string reason, Action<bool, string, string> onComplete, HistoryStatusResult status = null)
         {
             if (active != null)
             {
@@ -496,7 +508,23 @@ namespace VRCLibMan.Editor
                 onComplete?.Invoke(false, "", "Unity のコンパイルまたは更新が進行中です。完了してからもう一度お試しください。");
                 return;
             }
-            if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets))
+            // Background points include only dirty materials on top of the disk project.
+            // Never allow an import to overwrite dirty work, even after taking a snapshot.
+            var automatic = reason == "unsaved_material";
+            var supportsMaterials = status?.Kind == HistoryStatusKind.Active && status.SupportsMaterialSnapshots &&
+                !string.IsNullOrEmpty(status.TrackingId);
+            MaterialSnapshot[] materials = null;
+            if (automatic)
+            {
+                if (!supportsMaterials || !MaterialSnapshots.TryRead(out materials))
+                {
+                    onComplete?.Invoke(false, "", "既存の単独のテキスト形式 .mat が対象です（最大64件、合計1 MiB）。参照先と保存状態を確認してください。");
+                    return;
+                }
+            }
+            else if (HasUnsavedChanges(out var dirtyScenes, out var dirtyAssets) &&
+                !(reason == "manual" && supportsMaterials && !dirtyScenes &&
+                  !HasUnsavedChanges(out _, out _, true) && MaterialSnapshots.TryRead(out materials)))
             {
                 var detail = DirtyPrefabStage() ? "編集中の Prefab に未保存の変更"
                     : dirtyScenes && dirtyAssets
@@ -519,16 +547,31 @@ namespace VRCLibMan.Editor
             var session = new ActiveCapture
             {
                 Reason = string.IsNullOrEmpty(reason) ? "manual" : reason,
+                Materials = materials,
+                MaterialKey = materials != null ? MaterialSnapshots.Fingerprint() : null,
+                TrackingId = status?.TrackingId,
                 StartGeneration = startGen,
                 StartedAt = EditorApplication.timeSinceStartup,
                 LastPollAt = EditorApplication.timeSinceStartup,
                 OnComplete = onComplete,
             };
 
+            var body = JsonUtility.ToJson(new BeginRequest
+            {
+                project = project,
+                reason = materials != null ? "unsaved_material" : session.Reason,
+                materialSnapshots = materials,
+                snapshotTrackingId = materials != null ? status.TrackingId : "",
+                generation = startGen,
+            });
+
             try
             {
-                AssetDatabase.StartAssetEditing();
-                session.EditingHeld = true;
+                if (!automatic)
+                {
+                    AssetDatabase.StartAssetEditing();
+                    session.EditingHeld = true;
+                }
             }
             catch (Exception ex)
             {
@@ -536,12 +579,6 @@ namespace VRCLibMan.Editor
                 return;
             }
 
-            var body = JsonUtility.ToJson(new BeginRequest
-            {
-                project = project,
-                reason = session.Reason,
-                generation = startGen,
-            });
             session.InFlightKind = "begin";
             session.InFlight = Task.Run(() => Bridge.Post("history-begin", body));
             active = session;
@@ -625,7 +662,11 @@ namespace VRCLibMan.Editor
             }
 
             var session = active;
-            if (session == null) return;
+            if (session == null)
+            {
+                if (pendingManualStatus == null) MaterialSnapshots.Tick();
+                return;
+            }
 
             var now = EditorApplication.timeSinceStartup;
             if (now - session.StartedAt > CaptureTimeoutSeconds)
@@ -659,6 +700,11 @@ namespace VRCLibMan.Editor
                         return;
                     }
                     session.SessionId = reply.sessionId;
+                    if (reply.materialSnapshotCount != (session.Materials?.Length ?? 0))
+                    {
+                        Finish(session, false, "", "未保存のマテリアルの受信を確認できませんでした。");
+                        return;
+                    }
                     SessionState.SetString(ActiveSessionKey, reply.sessionId);
                     session.LastPollAt = 0;
                     return;
@@ -678,7 +724,11 @@ namespace VRCLibMan.Editor
                         // 先に StopAssetEditing を確実に解除し、解除失敗・再コンパイル・再編集・世代ずれのいずれでも ok=false とする。
                         var releasedOk = ReleaseAssetEditing(session);
                         var endGen = CurrentReloadGeneration();
-                        var reedited = HasUnsavedChanges(out _, out _);
+                        var reedited = session.Materials == null
+                            ? HasUnsavedChanges(out _, out _)
+                            : EditorApplication.isPlayingOrWillChangePlaymode ||
+                              (session.Reason != "unsaved_material" && HasUnsavedChanges(out _, out _, true)) ||
+                              !MaterialSnapshots.Matches(session.Materials);
                         var stillClean = releasedOk
                             && !EditorApplication.isCompiling
                             && !EditorApplication.isUpdating
@@ -712,7 +762,11 @@ namespace VRCLibMan.Editor
                         {
                             var pid = res.pointId ?? "";
                             var shortId = pid.Length >= 8 ? pid.Substring(0, 8) : pid;
-                            Finish(session, true, pid, "ローカル履歴へ保存しました（時点 " + shortId + "）。");
+                            if (session.Materials != null)
+                                MaterialSnapshots.Remember(session.MaterialKey, session.TrackingId);
+                            var detail = session.Materials == null ? "ローカル履歴へ保存しました"
+                                : "未保存のマテリアル " + session.Materials.Length + " 件を元のファイルに書き込まず履歴に記録しました";
+                            Finish(session, true, pid, detail + "（時点 " + shortId + "）。");
                         }
                         else
                         {

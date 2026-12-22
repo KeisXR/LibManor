@@ -379,6 +379,12 @@ namespace VRCLibMan.Editor
                 mat.renderQueue = 3103;
                 EditorUtility.SetDirty(mat);
                 Check(HistoryCoordinator.HasUnsavedChanges(out _, out var dirty) && dirty, "embedded material dirty");
+                Check(MaterialSnapshots.TryRead(out var copies) && copies.Length == 1 &&
+                    copies[0].path == path && copies[0].yaml.Contains("m_CustomRenderQueue: 3103") &&
+                    copies[0].yaml.Contains("--- !u!21 &2100000"), "embedded material serialized with original id");
+                Check(MaterialSnapshots.Matches(copies), "unchanged dirty edit matches");
+                mat.renderQueue = 3104;
+                Check(!MaterialSnapshots.Matches(copies), "second edit invalidates capture");
                 Check(EditorUtility.IsDirty(mat) && Sha256File(path) == before, "unsaved embedded material not written");
             }
             finally { AssetDatabase.DeleteAsset(path); }

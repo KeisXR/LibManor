@@ -307,6 +307,8 @@ pub(super) fn summarize(
                                 .take(6)
                                 .map(|key| match *key {
                                     "_MainTex" => "メインテクスチャ",
+                                    "_MainTexHSVG" => "色調補正（色相・彩度・明度・ガンマ）",
+                                    "_MainColorAdjustMask" => "色調補正マスク",
                                     "_Color" => "メインカラー",
                                     "_BaseColor" => "ベースカラー",
                                     "_Glossiness" => "滑らかさ",
@@ -442,6 +444,27 @@ mod tests {
         );
         assert!(unity::scene("Demo", &b, a)[0].contains("「Avatar」からプレハブ「Hat」を削除"));
         assert!(unity::scene("Demo", "unreadable", &b).is_empty());
+    }
+
+    #[test]
+    fn liltoon_tone_adjustment_keeps_material_name() {
+        let path = "Assets/Body.mat";
+        let entries = [DiffEntry {
+            path: path.into(),
+            change: "changed".into(),
+            content_changed: true,
+            kind_changed: false,
+        }];
+        let before = "Material:\n  m_SavedProperties:\n    m_Colors:\n    - _MainTexHSVG: {r: 0, g: 1, b: 1, a: 1}\n";
+        let versions = Versions::from([(
+            path.into(),
+            [Some(before.into()), Some(before.replace("r: 0", "r: 0.28"))],
+        )]);
+        let detail = summarize(&entries, &versions, &BTreeSet::new()).join("\n");
+        assert!(
+            detail.contains("Body") && detail.contains("色調補正"),
+            "{detail}"
+        );
     }
 
     #[test]

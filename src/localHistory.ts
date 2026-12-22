@@ -115,6 +115,8 @@ export function historyReasonLabel(reason: string): string {
   switch (reason) {
     case "initial":
       return "初回保存";
+    case "unsaved_material":
+      return "未保存のマテリアル";
     case "before_import":
       return "導入前";
     case "on_exit":

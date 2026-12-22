@@ -137,6 +137,8 @@ impl Route {
     pub(crate) fn body_limit(self) -> usize {
         match self {
             Route::ProjectThumb | Route::AvatarPortrait => PROJECT_THUMB_BODY_LIMIT,
+            // UTF-8 material YAML plus JSON escaping. The decoded sum is capped at 1 MiB.
+            Route::HistoryBegin => 2 * 1024 * 1024,
             Route::Check | Route::Inspect | Route::AvatarPortraits => PACKAGE_BODY_LIMIT,
             _ => BODY_LIMIT,
         }
@@ -1667,6 +1669,8 @@ mod tests {
         assert_eq!(Route::Inspect.body_limit(), 256 * 1024);
         assert_eq!(Route::Check.body_limit(), 256 * 1024);
         assert_eq!(Route::Cancel.body_limit(), BODY_LIMIT);
+        assert_eq!(Route::HistoryBegin.body_limit(), 2 * 1024 * 1024);
+        assert_eq!(Route::HistoryEnd.body_limit(), BODY_LIMIT);
         assert!(check_protocol(IMPORT_PROTOCOL, CODE).is_ok());
         // v4 clients ignore the required history decision. Reject before registry.take.
         assert!(

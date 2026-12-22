@@ -1627,15 +1627,23 @@ mod engine {
     pub(super) struct UnityBridgeCoordinator {
         handle: Arc<CoordHandle>,
         timeout: Duration,
+        pub(super) materials: Vec<libmanor_history::CaptureOverlay>,
     }
 
     impl UnityBridgeCoordinator {
         pub(super) fn new(handle: Arc<CoordHandle>, timeout: Duration) -> Self {
-            Self { handle, timeout }
+            Self {
+                handle,
+                timeout,
+                materials: Vec::new(),
+            }
         }
     }
 
     impl CaptureCoordinator for UnityBridgeCoordinator {
+        fn overlays(&self) -> &[libmanor_history::CaptureOverlay] {
+            &self.materials
+        }
         fn begin_generation(&mut self) -> libmanor_history::Result<Option<u64>> {
             let guard = unpoisoned(&self.handle.inner);
             Ok(Some(guard.start_generation))
@@ -4679,6 +4687,65 @@ struct UnityHistoryBeginBody {
     #[serde(default)]
     reason: Option<String>,
     generation: u64,
+    #[serde(default)]
+    material_snapshots: Option<Vec<MaterialSnapshot>>,
+    #[serde(default)]
+    snapshot_tracking_id: Option<String>,
+}
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MaterialSnapshot {
+    path: String,
+    original_sha256: String,
+    yaml: String,
+}
+
+// No writable location is supplied by Unity. The engine matches the path and
+// original digest against the real input walk before applying any replacement.
+#[cfg(all(windows, feature = "experimental-local-history"))]
+fn material_overlays(
+    items: Vec<MaterialSnapshot>,
+) -> Result<Vec<libmanor_history::CaptureOverlay>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    let mut out = Vec::new();
+    if items.len() > 64 {
+        return Err("未保存のマテリアルは一度に64件までです。".into());
+    }
+    for item in items {
+        let path = &item.path;
+        total += item.yaml.len();
+        if !(path.starts_with("Assets/") || path.starts_with("Packages/"))
+            || !path.to_ascii_lowercase().ends_with(".mat")
+            || path.contains(['\\', ':', '\0'])
+            || path
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git"))
+            || !seen.insert(path.to_lowercase())
+            || item.original_sha256.len() != 64
+            || !item
+                .original_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || total > 1024 * 1024
+            || !item.yaml.starts_with(
+                "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n",
+            )
+            || item.yaml.contains('\0')
+            || item.yaml.matches("\n---").count() != 1
+            || !item.yaml.contains("\n  m_Shader: ")
+        {
+            return Err("未保存のマテリアルの内容・形式・サイズを確認できません。".into());
+        }
+        out.push(libmanor_history::CaptureOverlay {
+            rel: item.path,
+            original_sha256: item.original_sha256,
+            bytes: item.yaml.into_bytes(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -4782,6 +4849,7 @@ pub(crate) fn handle_unity_route(
                 return Ok(json!({
                     "supported": true,
                     "enabled": true,
+                    "materialSnapshots": true,
                     "projectState": rec.state.as_str(),
                     "trackingId": rec.tracking_id,
                     "storePath": rec.store_path,
@@ -4896,8 +4964,26 @@ pub(crate) fn handle_unity_route(
                     .clone()
                     .unwrap_or_else(|| hist_root.join(&tracked_rec.tracking_id));
                 let lock = history.lock_for(&lock_key);
+                let materials = material_overlays(req.material_snapshots.unwrap_or_default())
+                    .map_err(|msg| (400, msg))?;
+                let snapshot_count = materials.len();
+                let has_materials = snapshot_count != 0;
+                if has_materials
+                    && (req.snapshot_tracking_id.as_deref()
+                        != Some(tracked_rec.tracking_id.as_str())
+                        || req.reason.as_deref() != Some("unsaved_material"))
+                {
+                    return Err((409, "未保存のマテリアルの追跡先が一致しません。".into()));
+                }
+                if !has_materials && req.reason.as_deref() == Some("unsaved_material") {
+                    return Err((400, "未保存のマテリアルがありません。".into()));
+                }
                 let reason_str = req.reason.clone().unwrap_or_else(|| "manual".to_string());
-                let parsed_reason = engine::parse_reason(req.reason.as_deref());
+                let parsed_reason = if reason_str == "unsaved_material" {
+                    libmanor_history::CaptureReason::UnsavedMaterial
+                } else {
+                    engine::parse_reason(req.reason.as_deref())
+                };
 
                 let session_id = generate_hex_id(12).map_err(|e| (500, e))?;
                 let job_key = format!("unity-coord:{session_id}");
@@ -4963,6 +5049,7 @@ pub(crate) fn handle_unity_route(
                                     handle_worker.clone(),
                                     UNITY_COORD_TIMEOUT,
                                 );
+                                coord.materials = materials;
                                 let (slot, cb) = engine::make_tauri_progress(
                                     app_worker.clone(),
                                     &format!(
@@ -4976,6 +5063,8 @@ pub(crate) fn handle_unity_route(
                                     ),
                                     if reason_str == "before_import" {
                                         "導入前の自動保存"
+                                    } else if has_materials {
+                                        "未保存のマテリアルを履歴に記録"
                                     } else {
                                         "Unity からの手動保存"
                                     },
@@ -5027,6 +5116,7 @@ pub(crate) fn handle_unity_route(
 
                 Ok(json!({
                     "sessionId": session_id,
+                    "materialSnapshotCount": snapshot_count,
                     "state": "scanning",
                 }))
             }
@@ -5576,6 +5666,40 @@ mod tests {
         use super::super::*;
         use libmanor_history::CaptureReason;
         use std::fs;
+
+        #[test]
+        fn dirty_material_protocol_is_bounded_and_mat_only() {
+            let item = |p: &str| MaterialSnapshot {
+                path: p.into(),
+                original_sha256: "a".repeat(64),
+                yaml: concat!(
+                    "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n",
+                    "--- !u!21 &2100000\nMaterial:\n  m_Shader: {fileID: 0}\n"
+                )
+                .into(),
+            };
+            for path in ["Assets/body.mat", "Packages/org.test/服.mat"] {
+                assert_eq!(material_overlays(vec![item(path)]).unwrap().len(), 1);
+            }
+            for path in [
+                "../bad.mat",
+                "Assets/../ProjectSettings/file.mat",
+                "Assets/b.cs",
+                "Assets/a.mat.meta",
+                "Assets\\a.mat",
+                "Assets/.git/file.mat",
+                "C:/a.mat",
+            ] {
+                assert!(material_overlays(vec![item(path)]).is_err());
+            }
+            assert!(material_overlays(vec![item("Assets/a.mat"), item("Assets/A.mat")]).is_err());
+            let mut bad = item("Assets/a.mat");
+            bad.yaml.push_str("\n--- !u!114 &1\nMonoBehaviour:\n");
+            assert!(material_overlays(vec![bad]).is_err());
+            let mut huge = item("Assets/a.mat");
+            huge.yaml.push_str(&" ".repeat(1024 * 1024));
+            assert!(material_overlays(vec![huge]).is_err());
+        }
 
         #[test]
         fn broken_history_metadata_cannot_be_replaced_by_empty_defaults() {
