@@ -30,7 +30,7 @@ npm run tauri build
 
 ## データの保存先と既知の注意点
 
-- **アプリデータ**: `$XDG_DATA_HOME/app.vrclibman.desktop`（未設定時は `~/.local/share/app.vrclibman.desktop`）
+- **アプリデータ**: `$XDG_DATA_HOME/app.libmanor.desktop`（未設定時は `~/.local/share/app.libmanor.desktop`）
 - **常駐とトレイ**: `libayatana-appindicator` と D-Bus の `org.kde.StatusNotifierWatcher` を使います。GNOME では AppIndicator 対応拡張が必要になる場合があります。トレイを利用できない環境ではメインウィンドウを表示し、ウィンドウを閉じるとアプリも終了します。
 - **ログイン時起動**: `$XDG_CONFIG_HOME/autostart/VRCLibMan.desktop`（未設定時は `~/.config/autostart`）に実行パスを登録します。
 - **AppImage と更新**: 通常のビルドではアプリ内更新は無効です。また Linux 版の配布物がないため、公開リリースからの自動更新は行われません。

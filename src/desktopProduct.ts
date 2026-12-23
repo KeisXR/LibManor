@@ -1,9 +1,9 @@
 import { getName } from "@tauri-apps/api/app";
 import { isTauri } from "./api";
 
-// Read the bundled product once, before the application shell mounts. The preview
-// and older desktop builds keep the legacy product name.
-export let productName = "VRCLibMan";
+// The browser demo follows the default desktop build. Tauri supplies the
+// actual product (including legacy and Preview) before the shell mounts.
+export let productName = "LibManor";
 export const isLibManor = () => productName === "LibManor" || productName === "LibManor Preview";
 export const unityProductName = () => (isLibManor() ? "LibManor" : "VRCLibMan");
 export const repositoryUrl = () => `https://github.com/KeisXR/${isLibManor() ? "LibManor" : "VRCLibMan"}`;

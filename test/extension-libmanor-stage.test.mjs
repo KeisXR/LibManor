@@ -18,11 +18,11 @@ test("Preview has its own installation, data, wake URL and no live update endpoi
   assert.equal(config.app.windows[0].title, config.productName);
   assert.equal(config.mainBinaryName, "LibManorPreview");
   assert.equal(config.identifier, "app.libmanor.preview");
-  assert.equal(config.bundle.windows.nsis.installerHooks, null);
+  assert.equal(config.bundle.windows.nsis.installerHooks, undefined);
   assert.equal(config.bundle.createUpdaterArtifacts, false);
   assert.deepEqual(config.plugins.updater, { pubkey: "", endpoints: [] });
   assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["libmanor-preview"]);
-  assert.equal(config.bundle.resources["../extension/"], null);
+  assert.equal(config.bundle.resources["../dist-artifacts/bundled-extension/"], null);
   assert.equal(config.bundle.resources["../dist-artifacts/preview-extension/"], "extension/");
   assert.match(config.build.beforeBuildCommand, /--channel preview --dest dist-artifacts\/preview-extension/);
   const work = mkdtempSync(join(tmpdir(), "libmanor-preview-"));
@@ -308,10 +308,12 @@ test("stage-extension rejects unknown channels, missing icons, and overlapping d
 test("release workflow passes LIBMANOR_CHANNEL to both extension zip and bundled Tauri build", () => {
   const workflow = readFileSync(join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
   assert.match(workflow, /stage-extension\.mjs --channel "\$\{LIBMANOR_CHANNEL\}" --dest "\$\{stage\}"/);
-  const cfg = readJson(join(REPO_ROOT, "src-tauri/tauri.libmanor.conf.json"));
-  for (const command of [cfg.build.beforeBuildCommand, cfg.build.beforeDevCommand]) {
-    assert.ok(command.startsWith("node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && "));
-  }
-  assert.equal(cfg.bundle.resources["../extension/"], null);
+  const cfg = readJson(join(REPO_ROOT, "src-tauri/tauri.conf.json"));
+  const { scripts } = readJson(join(REPO_ROOT, "package.json"));
+  assert.equal(cfg.build.beforeBuildCommand, "npm run build");
+  assert.match(scripts.build, /^npm run stage:libmanor && /);
+  assert.match(cfg.build.beforeDevCommand, /^npm run stage:libmanor && /);
+  assert.match(scripts["stage:libmanor"], /stage-extension\.mjs --channel libmanor --dest dist-artifacts\/bundled-extension && /);
+  assert.equal(cfg.bundle.resources["../extension/"], undefined);
   assert.equal(cfg.bundle.resources["../dist-artifacts/bundled-extension/"], "extension/");
 });

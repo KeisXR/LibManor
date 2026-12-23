@@ -2,7 +2,7 @@
 
 このページは開発・配布担当者向けです。インストールやコピー元の選び方は [利用者向けの引き継ぎガイド](libmanor-migration-guide.md) を参照してください。
 
-2026-12-18 時点の `feat/libmanor-migration` での実装と検証範囲。`844a9d16` から作業を開始し、現行公開タグの `v1.2.0`（`807dbf2`、DB v19）まで取り込んだ。配布先の切り替えと移行版の採番はまだ行っていない。通常版の手順は [配布とアプリ内更新](updater.md) を参照。
+通常の開発と検証は LibManor を使う。[ビルドの分離](#ビルドの分離)と[配布とアプリ内更新](updater.md)を参照。以下の移行試験の記述は 2026-12-18 時点の記録を含む。
 
 ## しばらく起動しなかった人の更新経路
 
@@ -36,17 +36,20 @@ B < M ≤ N を満たす別々の安定版を使う。最初は M = N とし、�
 
 ## ビルドの分離
 
-| `LIBMANOR_CHANNEL`（配布 CI） | Tauri の追加設定 | 製品と保存先 |
-| --- | --- | --- |
-| 未指定、`legacy` | なし | VRCLibMan、`app.vrclibman.desktop` |
-| `bridge` | [tauri.bridge.conf.json](../src-tauri/tauri.bridge.conf.json) | 旧製品の名前、ID、通常更新先を維持し、移行機能を有効化 |
-| `libmanor` | [tauri.libmanor.conf.json](../src-tauri/tauri.libmanor.conf.json) | LibManor、`app.libmanor.desktop`。旧 NSIS のレジストリ削除フックを外す |
+`npm run tauri dev` と `npm run tauri build` は [tauri.conf.json](../src-tauri/tauri.conf.json) の LibManor を使う。旧版と中継版は次の設定を `--config` で指定する。配布 CI の `LIBMANOR_CHANNEL` は別に指定し、公開先との照合を維持する。
 
-ローカルの確認ビルドは追加設定を明示する。署名鍵を使わずにビルドした B は移行先のインストーラを起動しない。生成物のインストールや起動には隔離した OS ユーザーまたは VM を使う。
+| `LIBMANOR_CHANNEL`（配布 CI） | ローカルの追加設定 | 製品と保存先 |
+| --- | --- | --- |
+| `legacy` | [tauri.legacy.conf.json](../src-tauri/tauri.legacy.conf.json) | VRCLibMan、`app.vrclibman.desktop` |
+| `bridge` | [tauri.bridge.conf.json](../src-tauri/tauri.bridge.conf.json) | 旧製品の名前、ID、通常更新先を維持し、移行機能を有効化 |
+| `libmanor` | なし（既定） | LibManor、`app.libmanor.desktop`。旧 NSIS のレジストリ削除フックを外す |
+
+従来の `--config src-tauri/tauri.libmanor.conf.json` も互換用に残している。署名鍵を使わずにビルドした B は移行先のインストーラを起動しない。生成物のインストールや起動には隔離した OS ユーザーまたは VM を使う。
 
 ```sh
+npm run tauri dev -- --config src-tauri/tauri.legacy.conf.json
 npm run tauri build -- --debug --config src-tauri/tauri.bridge.conf.json --bundles nsis --ci
-npm run tauri build -- --debug --config src-tauri/tauri.libmanor.conf.json --bundles nsis --ci
+npm run tauri build -- --debug --bundles nsis --ci
 ```
 
 CI は [configure-updater.mjs](../scripts/configure-updater.mjs) が配布設定と更新署名設定を合わせる。B は `KeisXR/VRCLibMan`、新系列は `KeisXR/LibManor` を想定する。改名後にチャンネルが未設定のままなら停止する。中継版を旧名で準備してから改名する順序が前提。改名後に B の修正版を作る経路は別途整備が必要。

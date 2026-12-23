@@ -56,7 +56,7 @@ test("the extension wakes the app, never reads cookies and carries the app's ver
   assert.equal(manifest.permissions.includes("cookies"), false);
   assert.equal(manifest.version, packageJson.version, "the extension shares the app's version number");
   assert.match(agents, /拡張の版はアプリの版と同じ番号/);
-  assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["vrclibman"]);
+  assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["libmanor", "vrclibman"]);
   assert.equal(manifest.name, "VRCLibMan");
   for (const size of ["16", "32", "48", "128"]) assert.equal(manifest.icons[size], `icons/icon-${size}.png`);
 });
@@ -75,7 +75,7 @@ test("the manifest key fixes the extension ID the app accepts, and the app ships
   const der = Buffer.from(manifest.key, "base64");
   const id = createHash("sha256").update(der).digest("hex").slice(0, 32).replace(/[0-9a-f]/g, (digit) => "abcdefghijklmnop"[parseInt(digit, 16)]);
   assert.equal(rust.match(/OFFICIAL_EXTENSION_ID: &str = "([a-p]{32})"/)[1], id);
-  assert.equal(config.bundle.resources["../extension/"], "extension/");
+  assert.equal(config.bundle.resources["../dist-artifacts/bundled-extension/"], "extension/");
   const packaging = readFileSync("src-tauri/src/extension_package.rs", "utf8");
   assert.match(packaging, /"package\.json"/, "development files stay out of the managed folder");
 });

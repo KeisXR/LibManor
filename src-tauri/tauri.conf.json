@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VRCLibMan",
-  "mainBinaryName": "VRCLibMan",
+  "productName": "LibManor",
+  "mainBinaryName": "LibManor",
   "version": "2.2.0",
-  "identifier": "app.vrclibman.desktop",
+  "identifier": "app.libmanor.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run stage:libmanor && npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VRCLibMan",
+        "title": "LibManor",
         "width": 1180,
         "height": 800,
         "minWidth": 920,
@@ -34,7 +34,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "VRCLibMan",
+    "publisher": "LibManor",
     "license": "MPL-2.0",
     "category": "Utility",
     "shortDescription": "手元の VRChat / Booth アセットを整理する",
@@ -42,17 +42,11 @@
     "resources": {
       "../LICENSE": "LICENSE",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
-      "../extension/": "extension/",
       "agent-skill/": "agent-skill/",
-      "unity-package/": "unity-package/"
+      "../dist-artifacts/bundled-extension/": "extension/",
+      "../dist-artifacts/libmanor-unity/": "unity-package/"
     },
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
-    ],
+    "icon": ["icons/libmanor/32x32.png", "icons/libmanor/128x128.png", "icons/libmanor/128x128@2x.png", "icons/libmanor/icon.icns", "icons/libmanor/icon.ico"],
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
@@ -61,8 +55,7 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["Japanese", "English"],
-        "displayLanguageSelector": false,
-        "installerHooks": "windows/hooks.nsh"
+        "displayLanguageSelector": false
       }
     }
   },
@@ -70,12 +63,14 @@
     "updater": {
       "pubkey": "",
       "requireSignedVersion": true,
-      "endpoints": ["https://github.com/KeisXR/VRCLibMan/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
+      "endpoints": ["https://github.com/KeisXR/LibManor/releases/latest/download/libmanor-latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
     },
     "deep-link": {
       "desktop": {
-        "schemes": ["vrclibman"]
+        "schemes": ["libmanor", "vrclibman"]
       }
     }
   }
