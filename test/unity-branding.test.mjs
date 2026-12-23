@@ -8,7 +8,7 @@ import { createReleaseNotes } from "../scripts/create-release-notes.mjs";
 import { stageUnity } from "../scripts/stage-unity.mjs";
 
 const read = path => readFileSync(path, "utf8");
-const stable = JSON.parse(read("src-tauri/tauri.libmanor.conf.json"));
+const stable = JSON.parse(read("src-tauri/tauri.conf.json"));
 const source = "src-tauri/unity-package/app.vrclibman.unity";
 
 test("Unity menu labels follow the desktop channel without renaming stored project data", t => {
@@ -23,11 +23,12 @@ test("Unity menu labels follow the desktop channel without renaming stored proje
     assert.equal(manifest.displayName, "LibManor");
     assert.equal(manifest.author.url, "https://github.com/KeisXR/LibManor");
     assert.doesNotMatch(JSON.stringify(manifest), /VRCLibMan/);
-    assert.equal(config.bundle.resources["unity-package/"], null);
+    assert.equal(config.bundle.resources["unity-package/"], undefined);
     assert.equal(config.bundle.resources["../dist-artifacts/" + channel + "-unity/"], "unity-package/");
-    for (const cmd of [config.build.beforeBuildCommand, config.build.beforeDevCommand]) {
-      assert.ok(cmd.includes("node scripts/stage-unity.mjs " + channel + " &&"));
-    }
+    const commands = channel === "libmanor"
+      ? [JSON.parse(read("package.json")).scripts["stage:libmanor"]]
+      : [config.build.beforeBuildCommand, config.build.beforeDevCommand];
+    for (const cmd of commands) assert.ok(cmd.includes("node scripts/stage-unity.mjs " + channel));
     for (const file of readdirSync(source, { recursive: true })) {
       if (file === "package.json" || file === "Editor") continue;
       const expected = read(join(source, file));

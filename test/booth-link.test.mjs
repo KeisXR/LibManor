@@ -82,7 +82,7 @@ test("product links follow boothLinkTarget and fall back to the system browser",
     assert.match(settingsPage, /openExternal\(catalog\.sourceUrl\)/);
     assert.match(settingsPage, /openExternal\(catalog\.termsUrl\)/);
     const { repositoryUrl } = await server.ssrLoadModule("/src/desktopProduct.ts");
-    assert.equal(repositoryUrl(), "https://github.com/KeisXR/VRCLibMan");
+    assert.equal(repositoryUrl(), "https://github.com/KeisXR/LibManor");
     assert.ok(updater.includes('openExternal(`${repositoryUrl()}/releases`)'));
     assert.doesNotMatch(updater, /openBoothLink/);
   } finally {

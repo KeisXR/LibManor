@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 export function previewConfig() {
-  const config = JSON.parse(readFileSync(resolve(root, "src-tauri/tauri.libmanor.conf.json"), "utf8"));
+  const config = JSON.parse(readFileSync(resolve(root, "src-tauri/tauri.conf.json"), "utf8"));
   config.identifier = "app.libmanor.preview";
   config.productName = "LibManor Preview";
   config.mainBinaryName = "LibManorPreview";
@@ -24,7 +24,7 @@ export function previewConfig() {
     "../dist-artifacts/preview-extension/": "extension/",
   };
   const stage = "node scripts/stage-extension.mjs --channel preview --dest dist-artifacts/preview-extension && node scripts/stage-unity.mjs preview";
-  config.build.beforeBuildCommand = stage + " && npm run build";
+  config.build.beforeBuildCommand = stage + " && npm run build:frontend";
   config.build.beforeDevCommand = stage + " && npm run dev";
   return config;
 }

@@ -14,7 +14,7 @@ mkdirSync(outputDir); // refuse to upload leftovers from another run
 execFileSync(process.execPath, [
   generator, version, process.env.GITHUB_REPOSITORY,
   join(stage, "assets.json"), join(stage, "signatures"), join(stage, "notes.md"),
-  currentJsonPath, ...(productName ? ["--product", productName] : []),
+  currentJsonPath, ...(productName === "LibManor" ? ["--product", productName] : []),
 ], { stdio: "inherit" });
 
 if (productName === "LibManor") {
