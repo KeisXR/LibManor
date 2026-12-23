@@ -59,7 +59,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 Rust のコードは `cargo fmt` で整形します。CI は `cargo fmt --check` で整形のずれを失敗にします。`cargo clippy` は Linux のジョブで警告を表示するだけで、失敗にはしません（ほかの OS 向けの関数が Linux では未使用として出るため）。
 
-Rust のコンパイル前に `npm run build` が必要です。Tauri がフロントエンドの成果物を参照します。CI の Mac ライブラリテストはランナーの CPU 向けにビルドして実行します。配布版の実機確認の代わりにはなりません。
+Cargo を直接実行する前に `npm run build` で画面と同梱する拡張・Unity パッケージを生成します。Tauri がフロントエンドの成果物を参照します。CI の Mac ライブラリテストはランナーの CPU 向けにビルドして実行します。配布版の実機確認の代わりにはなりません。
 
 ## Linux でのビルド（セルフビルド）
 
@@ -109,7 +109,10 @@ npm run tauri build
 
 ## 開発実行と画面見本
 
-- `npm run tauri dev` は SQLite やファイル操作を含む実アプリを起動します。インストール版とアプリ識別子が同じため、同じ端末の保存データを使います。
+`npm run tauri dev` と `npm run tauri build` は、追加設定なしで **LibManor**（`app.libmanor.desktop`）を選びます。旧版・中継版・Preview の指定は[ビルドの分離](libmanor-implementation.md#ビルドの分離)を参照してください。
+
+- 開発版は通常、インストール版と同じ保存データを使います。単一起動の制御で既存の窓が前面に出ることがあるので、起動ログに出た実行ファイルと対象のプロセス、画面の製品名を照合してください。版番号は旧版構成でも同じです。
+- 既存の DB に触れずに画面を確認するときは、開発版の起動時だけ環境変数 `VRCLIBMAN_DEV_DATA_DIR` に空の一時ディレクトリの絶対パスを指定できます。単一起動の制御と初回移行をスキップします。連携ポートやダウンロード先は共有するため、連携の検証時は他の版を終了してください。
 - `npm run dev` はブラウザ用の見本データを表示します。Rust の分類規則と実ファイル操作は動きません。`src/preview/api.ts` の見本実装は、Rust の変更に自動では追従しません。
 - JSON 読み込み後の自動分類はデスクトップで初期オン、ブラウザ見本で初期オフです。見本の表示だけで、配布版の初期値や動作を判断しないでください。
 - 通常の開発ビルドは、更新用公開鍵を渡さなければアプリ内更新が無効です。設定方法は [配布とアプリ内更新](updater.md) にあります。
@@ -169,7 +172,7 @@ rm -rf "$native_case"
 
 商品・分類・対応表・設定・ブックマーク・購入履歴はアプリデータ内の `library.sqlite` に保存します。[BOOTH アカウントごとの所有情報](builtin-browser.md#複数-booth-アカウントとタブなし巡回db-版-19) も同じ DB を使います。[マイセット](asset-sets.md) は `settings` 内の `asset-set.v1:*` に保存します。管理画像は `thumbs`、`previews`、`hero_images`（セットの表紙は `hero_images/sets`）、`project_thumbs` に分かれます。
 
-以下は LibManor の保存先です。既定の VRCLibMan ビルドと LibManor Preview は別のアプリ ID を使います。[保存先の一覧](../how-to-use.md#データの保存とバックアップ) と [ビルドの分け方・移行時の照合](libmanor-implementation.md) を確認してください。
+以下は LibManor の保存先です。旧版の VRCLibMan と LibManor Preview は別のアプリ ID を使います。[保存先の一覧](../how-to-use.md#データの保存とバックアップ) と [ビルドの分け方・移行時の照合](libmanor-implementation.md) を確認してください。
 
 | データ | Windows | macOS |
 | --- | --- | --- |
@@ -182,7 +185,7 @@ rm -rf "$native_case"
 
 ### 拡張からの商品情報
 
-拡張は開いた商品ページと購入ライブラリを読み、`vrclibman.booth-export` version 1 の商品 JSON をアプリへ渡します。長い読み込みはサービスワーカーではなく offscreen 文書（`extension/offscreen.js` と `extension/walker.js`）で動きます。拡張はアプリのリソース（`tauri.conf.json` の `../extension/`）として同梱し、`extension_package.rs` がアプリのローカルデータの `browser-extension` へ写します。`tauri dev` でリソースが無いときはソースの `extension/` を使います。`manifest.json` の `key` で拡張の ID を固定しているので、どのフォルダから読み込んでも同じ ID になります。サービスワーカーには DOM が無く、ポップアップは閉じると止まるためです。公開商品ページの説明が短い場合は、Cookie を付けない公開 HTML / JSON で補います。BOOTH のカテゴリとタグは商品ページの HTML では空の欄として返り、ページのスクリプトが埋めるので、カテゴリの無い商品は公開 JSON から読みます。HTML が 401 / 403 の場合は JSON へフォールバックしません。
+拡張は開いた商品ページと購入ライブラリを読み、`vrclibman.booth-export` version 1 の商品 JSON をアプリへ渡します。長い読み込みはサービスワーカーではなく offscreen 文書（`extension/offscreen.js` と `extension/walker.js`）で動きます。LibManor は `npm run stage:libmanor` で `extension/` から生成した `dist-artifacts/bundled-extension/` を同梱し、`extension_package.rs` がアプリのローカルデータの `browser-extension` へ写します。`tauri dev` でもこの生成先を参照します。`manifest.json` の `key` で拡張の ID を固定しているので、どのフォルダから読み込んでも同じ ID になります。サービスワーカーには DOM が無く、ポップアップは閉じると止まるためです。公開商品ページの説明が短い場合は、Cookie を付けない公開 HTML / JSON で補います。BOOTH のカテゴリとタグは商品ページの HTML では空の欄として返り、ページのスクリプトが埋めるので、カテゴリの無い商品は公開 JSON から読みます。HTML が 401 / 403 の場合は JSON へフォールバックしません。
 
 BOOTH へのアクセス速度は「通常（推奨）」（既定、1000ms）と「高速」（750ms）の 2 段階から選び、旧設定の 500ms・250ms や未設定・未知の値は 1000ms へ移行します。設定画面・変更通知・購入履歴の案内には具体的な秒数を表示しません。ページも説明の補完も並列にしません。429 / 503 は Retry-After を尊重して最大 1 回再試行し、指定待機が 60 秒を超えるときは停止します。公開商品情報の取得には別途 3 秒以上の待機時間を維持します。
 
@@ -199,9 +202,9 @@ BOOTH へのアクセス速度は「通常（推奨）」（既定、1000ms）�
 #### 拡張の振り分け・保存領域・通知の内部仕様
 
 - **記録が無いダウンロードのフォールバック振り分け**: 通常はクリック記録で対象商品を特定しますが、記録が無い場合は「ダウンロードが BOOTH（`https://booth.pm/downloadables/<番号>` 等）から開始されている」かつ「開始 URL・転送先 URL・リンク元の BOOTH ページのいずれかのパス（`?` 以降を除く）に商品 ID がある」両条件を満たすときだけ `Downloads/VRCLibMan/<商品ID>/` へ振り分けます。別サーバーへのリダイレクトでリンク元がオリジンのみになる場合は転送先 URL に商品 ID があるときだけ対象にします。
-- **ダウンロード起点の分類と起動 URL**: ダウンロードリンク押下時、起動用 URL（`vrclibman://import`）には商品本文・パス・ペアリングコードを入れません。商品情報は Origin 固定＋Bearer 認証の `POST /import-download` へ 1 件だけ送り、起動待ちでは `/health` のみ確認し、応答不明時に自動再送はしません。
+- **ダウンロード起点の分類と起動 URL**: ダウンロードリンク押下時、起動用 URL（`libmanor://import`、旧版は `vrclibman://import`）には商品本文・パス・ペアリングコードを入れません。商品情報は Origin 固定＋Bearer 認証の `POST /import-download` へ 1 件だけ送り、起動待ちでは `/health` のみ確認し、応答不明時に自動再送はしません。
 - **拡張の保存領域と受信キャッシュ**: 取得追跡中の商品情報・ファイル ID・バリエーション、未送信通知（保存パス含む）、購入完了の注文番号（最近 200 件）、最近の取り込み件数（20 件）、サイドパネルで最後に選んだ表示範囲・所持アバターと対応商品の絞り込み設定を `chrome.storage.local`（`TRUSTED_CONTEXTS`）に保存します。接続先の異なる通知は接続鍵由来の印（`key:` と SHA-256 の先頭 32 文字。鍵本体は保存しない）で見分け、再発行などで接続先が変わった通知は保留します。読み込み進捗やページから読んだ一時メモはブラウザ終了で消える `chrome.storage.session` に置き、サイドパネルの一覧と画像は保存しません。アプリ側は受信記録および回収済みファイルの移動対応をそれぞれ最近 2000 件保持し、重複通知や競合を防ぎます。
-- **アプリが前面にないときの OS 通知（`src-tauri/src/arrival_notice.rs`）**: ウィンドウがどれも前面にない間に届いたファイル追加（R-18 は商品名を出さず件数のみ）・商品情報追加/更新・分類待ち到着を 2.5 秒まとめて 1 通の OS 通知で知らせます（通知には保存パス・説明・ペアリングコードを含めません）。Windows は `windows` crate で `activationType="protocol"`（`vrclibman://open`）のトーストを直接出し、アクションセンターや終了後からも開けるようにしています（スタートメニューに `app.vrclibman.desktop` を持つインストール版のみアプリ名とアイコンが表示されます）。macOS / Linux は通知プラグインのクリック通知でウィンドウを開きます。
+- **アプリが前面にないときの OS 通知（`src-tauri/src/arrival_notice.rs`）**: ウィンドウがどれも前面にない間に届いたファイル追加（R-18 は商品名を出さず件数のみ）・商品情報追加/更新・分類待ち到着を 2.5 秒まとめて 1 通の OS 通知で知らせます（通知には保存パス・説明・ペアリングコードを含めません）。Windows は `windows` crate で `activationType="protocol"`（`vrclibman://open`）のトーストを直接出し、アクションセンターや終了後からも開けるようにしています（スタートメニューに `app.libmanor.desktop`（旧版は `app.vrclibman.desktop`）を持つインストール版のみアプリ名とアイコンが表示されます）。macOS / Linux は通知プラグインのクリック通知でウィンドウを開きます。
 
 ### 内蔵ブラウザとファイル取得
 

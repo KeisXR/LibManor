@@ -757,6 +757,73 @@ fn settings_patches_merge_current_values_and_validate_before_writing() {
 }
 
 #[test]
+fn startup_update_check_defaults_on_and_preserves_opt_out() {
+    let connection = Connection::open_in_memory().unwrap();
+    migrate(&connection).unwrap();
+    initialize_startup_update_check(&connection, crate::library_migration::NEW_ID).unwrap();
+    assert!(settings(&connection).unwrap().check_update_on_startup);
+    assert!(!settings(&connection).unwrap().startup_update_notice);
+    update_settings(
+        &connection,
+        &SettingsPatch {
+            check_update_on_startup: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    initialize_startup_update_check(&connection, crate::library_migration::NEW_ID).unwrap();
+    assert!(!settings(&connection).unwrap().check_update_on_startup);
+    assert!(!settings(&connection).unwrap().startup_update_notice);
+}
+
+#[test]
+fn startup_update_check_migrates_only_legacy_off_and_notifies_once() {
+    let connection = open_memory().unwrap();
+    let start = || {
+        initialize_startup_update_check(&connection, crate::library_migration::NEW_ID).unwrap();
+        settings(&connection).unwrap()
+    };
+    let save = |patch| update_settings(&connection, &patch).unwrap();
+    set_setting(&connection, "check_update_on_startup", "0").unwrap();
+    save(SettingsPatch {
+        ui_rail_collapsed: Some(true),
+        ..Default::default()
+    });
+    for id in [
+        crate::library_migration::OLD_ID,
+        crate::library_migration::PREVIEW_ID,
+    ] {
+        initialize_startup_update_check(&connection, id).unwrap();
+        assert!(!settings(&connection).unwrap().check_update_on_startup);
+    }
+    let migrated = start();
+    assert!(migrated.check_update_on_startup && migrated.startup_update_notice);
+    assert!(migrated.ui_rail_collapsed);
+    let acknowledge = || {
+        save(SettingsPatch {
+            startup_update_notice: Some(false),
+            ..Default::default()
+        })
+    };
+    acknowledge();
+    let saved = start();
+    assert!(saved.check_update_on_startup && !saved.startup_update_notice);
+    save(SettingsPatch {
+        check_update_on_startup: Some(false),
+        ..Default::default()
+    });
+    acknowledge();
+    let saved = start();
+    assert!(!saved.check_update_on_startup && !saved.startup_update_notice);
+    assert_eq!(
+        setting(&connection, STARTUP_UPDATE_SOURCE)
+            .unwrap()
+            .as_deref(),
+        Some("user")
+    );
+}
+
+#[test]
 fn booth_link_target_defaults_to_the_system_browser_and_roundtrips() {
     let connection = open_memory().unwrap();
     assert_eq!(settings(&connection).unwrap().booth_link_target, "external");

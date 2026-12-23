@@ -182,7 +182,7 @@ const extensionLink: ExtensionLink = {
 };
 
 const extensionPackage: ExtensionPackage = {
-  path: "C:\\Users\\example\\AppData\\Local\\app.vrclibman.desktop\\browser-extension",
+  path: "C:\\Users\\example\\AppData\\Local\\app.libmanor.desktop\\browser-extension",
   bundledVersion: extensionManifest.version,
   installedVersion: null,
   upToDate: false,
@@ -216,7 +216,8 @@ const store: Store = {
     avatarHero: "small",
     rightPanelTabs: '{"tabs":["preview"],"active":0}',
     sidebarAvatars: [],
-    checkUpdateOnStartup: false,
+    checkUpdateOnStartup: true,
+    startupUpdateNotice: false,
     uiUpdateDismissedVersion: "",
   },
   setupComplete: false,
@@ -2124,15 +2125,15 @@ const previewMcp = {
     allowUnityImport: false,
     includeAdult: false,
   },
-  command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe",
+  command: "C:\\Users\\you\\AppData\\Local\\LibManor\\LibManor.exe",
 };
 const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: extensionManifest.version };
 
 /** AI エージェントの見本。実際のファイルには書かない。 */
 const previewAgents: AgentClient[] = [
-  { id: "claude-code", label: "Claude Code", installed: true, verified: true, automatic: true, config: "none", skill: "none", configPath: "C:/Users/you/.claude.json", manual: "claude mcp add --scope user vrclibman -- \"C:/Program Files/VRCLibMan/VRCLibMan.exe\" --mcp", note: "" },
-  { id: "claude-desktop", label: "Claude Desktop", installed: true, verified: true, automatic: true, config: "none", skill: "unsupported", configPath: "C:/Users/you/AppData/Roaming/Claude/claude_desktop_config.json", manual: "{ \"mcpServers\": { \"vrclibman\": { \"command\": \"C:/Program Files/VRCLibMan/VRCLibMan.exe\", \"args\": [\"--mcp\"] } } }", note: "" },
-  { id: "codex", label: "Codex", installed: true, verified: true, automatic: true, config: "current", skill: "outdated", configPath: "C:/Users/you/.codex/config.toml", manual: "[mcp_servers.vrclibman]\ncommand = 'C:/Program Files/VRCLibMan/VRCLibMan.exe'\nargs = [\"--mcp\"]", note: "" },
+  { id: "claude-code", label: "Claude Code", installed: true, verified: true, automatic: true, config: "none", skill: "none", configPath: "C:/Users/you/.claude.json", manual: "claude mcp add --scope user vrclibman -- \"C:/Users/you/AppData/Local/LibManor/LibManor.exe\" --mcp", note: "" },
+  { id: "claude-desktop", label: "Claude Desktop", installed: true, verified: true, automatic: true, config: "none", skill: "unsupported", configPath: "C:/Users/you/AppData/Roaming/Claude/claude_desktop_config.json", manual: "{ \"mcpServers\": { \"vrclibman\": { \"command\": \"C:/Users/you/AppData/Local/LibManor/LibManor.exe\", \"args\": [\"--mcp\"] } } }", note: "" },
+  { id: "codex", label: "Codex", installed: true, verified: true, automatic: true, config: "current", skill: "outdated", configPath: "C:/Users/you/.codex/config.toml", manual: "[mcp_servers.vrclibman]\ncommand = 'C:/Users/you/AppData/Local/LibManor/LibManor.exe'\nargs = [\"--mcp\"]", note: "" },
   { id: "cursor", label: "Cursor", installed: false, verified: false, automatic: true, config: "none", skill: "none", configPath: "C:/Users/you/.cursor/mcp.json", manual: "{ \"mcpServers\": {} }", note: "" },
   { id: "cherry-studio", label: "Cherry Studio", installed: false, verified: false, automatic: false, config: "manual", skill: "unsupported", configPath: "", manual: "{ \"mcpServers\": {} }", note: "Cherry Studio の設定から追加してください。" },
 ];
@@ -2776,7 +2777,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return { ...previewUnityBridge } as T;
     case "set_unity_bridge":
       previewUnityBridge.enabled = Boolean(args.enabled);
-      previewUnityBridge.folder = previewUnityBridge.enabled ? "C:\\Users\\you\\AppData\\Local\\app.vrclibman.desktop\\unity-package\\app.vrclibman.unity" : "";
+      previewUnityBridge.folder = previewUnityBridge.enabled ? "C:\\Users\\you\\AppData\\Local\\app.libmanor.desktop\\unity-package\\app.vrclibman.unity" : "";
       return { ...previewUnityBridge } as T;
     case "set_unity_bridge_auto_thumb":
       previewUnityBridge.autoThumb = Boolean(args.enabled);

@@ -71,11 +71,11 @@ export function useAppUpdater(): UpdaterValue {
 }
 
 export function useStartupUpdateCheck(enabled: boolean) {
-  const { check } = useAppUpdater();
+  const { status, check } = useAppUpdater();
   const checked = useRef(false);
   useEffect(() => {
-    if (!enabled || !isTauri() || checked.current) return;
+    if (!enabled || !isTauri() || checked.current || status?.phase !== "idle") return;
     checked.current = true;
     void check(false);
-  }, [enabled, check]);
+  }, [enabled, status?.phase, check]);
 }

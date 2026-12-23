@@ -13,7 +13,7 @@ export function releaseProfile(env) {
     (channel === "bridge" && repo !== "KeisXR/VRCLibMan")
   ))
     throw new Error("配布先リポジトリと LIBMANOR_CHANNEL が一致しません");
-  if (channel === "legacy") return {};
+  // The feed generator also uses productName to select the published feeds.
   return JSON.parse(readFileSync(
     new URL(`../src-tauri/tauri.${channel}.conf.json`, import.meta.url), "utf8",
   ));

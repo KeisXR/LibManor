@@ -414,7 +414,7 @@ test("E-4: the first-run setup does not put the first focus on 「セットア�
     });
     const focused = document.activeElement;
     assert.equal(focused?.tagName, "H1", "the first focus is the heading");
-    assert.equal(focused.textContent, "VRCLibMan へようこそ");
+    assert.equal(focused.textContent, "LibManor へようこそ");
     const close = [...document.querySelectorAll("button")].find((button) => button.textContent === "セットアップを閉じる");
     assert.ok(close, "the close button is still there");
     assert.notEqual(focused, close);

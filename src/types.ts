@@ -356,6 +356,7 @@ export interface Settings {
   /** サイドバーの「よく使うアバター」に入れたアバターの id。追加した順。 */
   sidebarAvatars: string[];
   checkUpdateOnStartup: boolean;
+  startupUpdateNotice: boolean;
   uiUpdateDismissedVersion: string;
 }
 

@@ -50,27 +50,36 @@ function fixture(t) {
   return { root, pinsDir, currentJsonPath, outputDir, b, m };
 }
 
-test("only explicit channels opt in and signing preserves the new settings", () => {
+test("local builds default to LibManor and signing preserves each channel", () => {
   const keys = {
     TAURI_UPDATER_PUBLIC_KEY: text("src-tauri/test-fixtures/updater/public-key.txt").trim(),
     TAURI_SIGNING_PRIVATE_KEY: "not-a-key",
   };
   const base = json("src-tauri/tauri.conf.json");
-  assert.deepEqual(releaseProfile({}), {});
-  assert.equal(base.identifier, "app.vrclibman.desktop");
+  assert.equal(base.productName, "LibManor");
+  assert.equal(base.identifier, "app.libmanor.desktop");
+  assert.equal(base.mainBinaryName, base.productName);
+  assert.equal(base.app.windows[0].title, base.productName);
+  assert.equal(base.bundle.windows.nsis.installerHooks, undefined);
   assert.equal(base.plugins.updater.requireSignedVersion, true);
-  assert.match(base.plugins.updater.endpoints[0], /VRCLibMan\/releases\/latest\/download\/latest\.json$/);
-  const b = updaterConfig({ ...keys, LIBMANOR_CHANNEL: "bridge", GITHUB_REPOSITORY: oldRepo });
-  assert.equal(b.plugins["libmanor-bridge"], true);
-  assert.equal(b.identifier, undefined);
-  assert.equal(b.plugins.updater.endpoints, undefined);
+  assert.match(base.plugins.updater.endpoints[0], /LibManor\/releases\/latest\/download\/libmanor-latest\.json$/);
+  assert.deepEqual(releaseProfile(env), { productName: base.productName });
+
+  const legacy = releaseProfile({ LIBMANOR_CHANNEL: "legacy", GITHUB_REPOSITORY: oldRepo });
+  assert.equal(legacy.identifier, "app.vrclibman.desktop");
+  assert.equal(legacy.productName, "VRCLibMan");
+  assert.equal(legacy.bundle.windows.nsis.installerHooks, "windows/hooks.nsh");
+  assert.match(legacy.plugins.updater.endpoints[0], /VRCLibMan\/releases\/latest\/download\/latest\.json$/);
+  assert.deepEqual(legacy.plugins["deep-link"].desktop.schemes, ["vrclibman"]);
+  assert.deepEqual(legacy.bundle.resources, {
+    "../dist-artifacts/bundled-extension/": null, "../dist-artifacts/libmanor-unity/": null,
+    "../extension/": "extension/", "unity-package/": "unity-package/",
+  });
+  const b = releaseProfile({ LIBMANOR_CHANNEL: "bridge", GITHUB_REPOSITORY: oldRepo });
+  assert.deepEqual(b, { ...legacy, plugins: { ...legacy.plugins, "libmanor-bridge": true } });
   const n = updaterConfig({ ...keys, ...env });
-  assert.equal(n.identifier, "app.libmanor.desktop");
-  assert.equal(n.mainBinaryName, "LibManor");
-  assert.equal(n.bundle.windows.nsis.installerHooks, null);
-  assert.deepEqual(n.app.windows, base.app.windows.map(w => ({ ...w, title: "LibManor" })));
+  assert.equal(n.productName, base.productName);
   assert.equal(n.plugins.updater.pubkey, keys.TAURI_UPDATER_PUBLIC_KEY);
-  assert.match(n.plugins.updater.endpoints[0], /LibManor\/releases\/latest\/download\/libmanor-latest\.json$/);
   assert.ok(!JSON.stringify(n).includes(keys.TAURI_SIGNING_PRIVATE_KEY));
   for (const channel of ["legacy", "bridge", "typo"])
     assert.throws(() => releaseProfile({ ...env, LIBMANOR_CHANNEL: channel }));

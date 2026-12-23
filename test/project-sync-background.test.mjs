@@ -204,7 +204,7 @@ test("the tab shows the standing note with a link to the startup settings", asyn
   };
   await wait(() => document.getElementById("project-sync-close-note"));
   const note = document.getElementById("project-sync-close-note");
-  assert.match(note.textContent, /ウィンドウを閉じると VRCLibMan が終了し、同期も止まります/);
+  assert.match(note.textContent, /ウィンドウを閉じると LibManor が終了し、同期も止まります/);
   assert.match(note.textContent, /「バックグラウンドで動作」をオンにしてください/);
   const link = note.querySelector("a");
   assert.equal(link.textContent, "起動と常駐の設定を開く");
