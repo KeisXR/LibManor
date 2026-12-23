@@ -4,6 +4,24 @@ use super::*;
 use crate::model::ImportConfirmation;
 
 const IMPORT_CONFIRMATION: &str = "import_confirmation";
+pub(super) const STARTUP_UPDATE_SOURCE: &str = "check_update_on_startup_source";
+const STARTUP_UPDATE: &str = "check_update_on_startup";
+
+pub(crate) fn initialize_startup_update_check(
+    connection: &Connection,
+    app_id: &str,
+) -> Result<(), String> {
+    let libmanor = app_id == crate::library_migration::NEW_ID;
+    match setting(connection, STARTUP_UPDATE)?.as_deref() {
+        None => set_setting(connection, STARTUP_UPDATE, if libmanor { "1" } else { "0" }),
+        // 旧版は未操作も手動オフも 0。操作記録がない場合だけ一度オンにして案内する。
+        Some("0") if libmanor && setting(connection, STARTUP_UPDATE_SOURCE)?.is_none() => {
+            set_setting(connection, STARTUP_UPDATE, "1")?;
+            set_setting(connection, STARTUP_UPDATE_SOURCE, "pending_notice")
+        }
+        _ => Ok(()),
+    }
+}
 
 pub(crate) fn import_confirmation(connection: &Connection) -> Result<ImportConfirmation, String> {
     Ok(match setting(connection, IMPORT_CONFIRMATION)?.as_deref() {
@@ -81,8 +99,9 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
             &setting(connection, "right_panel_tabs")?.unwrap_or_default(),
         ),
         sidebar_avatars: sidebar_avatars(connection)?,
-        check_update_on_startup: setting(connection, "check_update_on_startup")?.as_deref()
-            == Some("1"),
+        check_update_on_startup: setting(connection, STARTUP_UPDATE)?.as_deref() == Some("1"),
+        startup_update_notice: setting(connection, STARTUP_UPDATE_SOURCE)?.as_deref()
+            == Some("pending_notice"),
         ui_update_dismissed_version: setting(connection, "ui_update_dismissed_version")?
             .unwrap_or_default(),
     })
@@ -337,9 +356,17 @@ pub(super) fn save_settings_values(
         SIDEBAR_AVATARS_KEY,
         &crate::model::sidebar_avatars_json(&input.sidebar_avatars),
     )?;
+    // 他の設定を保存するときも全項目を書き直す。スイッチを操作した場合だけ選択を記録する。
+    if patch.is_some_and(|p| p.check_update_on_startup.is_some()) {
+        set_setting(connection, STARTUP_UPDATE_SOURCE, "user")?;
+    } else if patch.is_some_and(|p| p.startup_update_notice == Some(false))
+        && setting(connection, STARTUP_UPDATE_SOURCE)?.as_deref() == Some("pending_notice")
+    {
+        set_setting(connection, STARTUP_UPDATE_SOURCE, "notified")?;
+    }
     set_setting(
         connection,
-        "check_update_on_startup",
+        STARTUP_UPDATE,
         if input.check_update_on_startup {
             "1"
         } else {

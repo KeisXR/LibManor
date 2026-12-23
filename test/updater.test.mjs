@@ -225,6 +225,9 @@ test("startup checks once across pending changes, failures and StrictMode; manua
     assert.equal(checks, 0, "disabled startup does not check");
     await act(async () => { render("disabled", true); await tick(); });
     assert.equal(checks, 1, "settings loaded after mount can enable the startup check");
+    appUpdater.status = async () => ({ ...idle, phase: "unavailable" });
+    await act(async () => { render("unavailable", true); await tick(); });
+    assert.equal(checks, 1, "builds without an updater skip the startup check");
   } finally {
     await act(() => root.unmount());
     clearMocks();

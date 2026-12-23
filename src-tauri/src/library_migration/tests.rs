@@ -186,6 +186,27 @@ fn preview_is_a_separate_copy_without_background_jobs_or_credentials() {
 }
 
 #[test]
+fn startup_update_check_keeps_an_explicit_opt_out_through_preview() {
+    let (root, mut trial, old) = fixture();
+    trial.new = root.path().join(PREVIEW_ID);
+    crate::db::update_settings(
+        &old,
+        &crate::model::SettingsPatch {
+            check_update_on_startup: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    storage::transfer(&trial, |_, _| {}).unwrap();
+    let promotion = Paths::at(root.path()).resolve(false).unwrap().unwrap();
+    storage::transfer(&promotion, |_, _| {}).unwrap();
+    let db = crate::db::open(&promotion.new.join(DB)).unwrap();
+    crate::db::initialize_startup_update_check(&db, NEW_ID).unwrap();
+    let settings = crate::db::settings(&db).unwrap();
+    assert!(!settings.check_update_on_startup && !settings.startup_update_notice);
+}
+
+#[test]
 fn promotion_replaces_the_trial_receipt_and_tracks_only_preview_changes() {
     let (root, mut trial, old) = fixture();
     trial.new = root.path().join(PREVIEW_ID);
@@ -219,6 +240,9 @@ fn promotion_replaces_the_trial_receipt_and_tracks_only_preview_changes() {
         b"preview image"
     );
     let db = crate::db::open(&promotion.new.join(DB)).unwrap();
+    crate::db::initialize_startup_update_check(&db, NEW_ID).unwrap();
+    let settings = crate::db::settings(&db).unwrap();
+    assert!(settings.check_update_on_startup && settings.startup_update_notice);
     for key in ["extension_key", "only_in_old"] {
         assert_eq!(crate::db::setting(&db, key).unwrap(), None);
     }
