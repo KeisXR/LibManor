@@ -5,12 +5,14 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { installer } from "./installer.mjs";
+
 const config = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(config, "../..");
 const source = join(root, "src-tauri");
 const [command, ...args] = process.argv.slice(2);
-if (!["test", "build", "run", "check", "metadata", "clippy"].includes(command)) {
-  throw new Error("Usage: node scripts/local-history/cargo.mjs <test|build|run|check|metadata|clippy> [args]");
+if (!["test", "build", "run", "check", "metadata", "clippy", "installer"].includes(command)) {
+  throw new Error("Usage: node scripts/local-history/cargo.mjs <test|build|run|check|metadata|clippy|installer> [args]");
 }
 
 // Resolve the normal cache location even on machines without a global target-dir.
@@ -35,9 +37,17 @@ try {
   const cargoArgs = localCrate
     ? [command, "--features", "experimental-local-history", ...args]
     : [command, "--locked", "--features", "experimental-local-history", ...args];
-  const result = spawnSync("cargo", cargoArgs, {
+  if (command === "installer" && localCrate) {
+    // Resolve the local patch in the disposable lock only. The bundler still uses --locked.
+    execFileSync("cargo", ["tree", "--offline", "--depth", "0", "--features", "experimental-local-history"],
+      { cwd: stage, stdio: "inherit" });
+  }
+  const run = command === "installer"
+    ? installer(stage, root, args)
+    : { exe: "cargo", args: cargoArgs, env: process.env };
+  const result = spawnSync(run.exe, run.args, {
     cwd: stage, stdio: "inherit",
-    env: { ...process.env, CARGO_TARGET_DIR: target_directory },
+    env: { ...run.env, CARGO_TARGET_DIR: target_directory },
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

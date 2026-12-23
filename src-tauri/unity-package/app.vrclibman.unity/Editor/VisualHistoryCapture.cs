@@ -642,7 +642,26 @@ namespace VRCLibMan.Editor
                         actualEvalMode = EvalModeSavedAssets;
                         return clone;
                     }
-                    processMethod.Invoke(null, new object[] { clone });
+                    // NDMF はプラグイン例外をログに記録して正常復帰する場合がある。
+                    // 一部だけ適用されたクローンを post_build として記録しない。
+                    bool evaluationFailed = false;
+                    void CheckEvaluation(string message, string stackTrace, LogType type)
+                    {
+                        if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
+                            evaluationFailed = true;
+                    }
+
+                    Application.logMessageReceived += CheckEvaluation;
+                    try
+                    {
+                        processMethod.Invoke(null, new object[] { clone });
+                    }
+                    finally
+                    {
+                        Application.logMessageReceived -= CheckEvaluation;
+                    }
+                    if (evaluationFailed)
+                        throw new InvalidOperationException("NDMF reported errors during preview evaluation.");
                 }
 
                 if (clone == null)

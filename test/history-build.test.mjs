@@ -20,3 +20,9 @@ test("the separate Windows history build pins the same engine in its manifest an
   assert.ok(lock.includes("git+" + url + "?rev=" + rev + "#" + rev + '"'));
   assert.doesNotMatch(additions, /test-hooks/);
 });
+
+test("the local history lock follows the desktop package version", () => {
+  const appVersion = JSON.parse(read("package.json")).version;
+  const history = read("scripts/local-history/Cargo.lock");
+  assert.equal(history.match(/^name = "tauri-app"\r?\nversion = "([^"]+)"/m)?.[1], appVersion);
+});

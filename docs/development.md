@@ -19,6 +19,19 @@ node scripts/local-history/cargo.mjs build --release
 
 このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
 
+### Windows x64 の履歴入り Preview インストーラー
+
+ローカル検証専用。通常版とは別の `app.libmanor.preview` を使用する。通常の署名・更新・公開処理には接続しない。信頼できる Git for Windows x64 のインストール先を指定する。固定リビジョンの確認時は `VRCLIBMAN_LOCAL_HISTORY_CRATE` を設定しない。
+
+```powershell
+node scripts/local-history/cargo.mjs installer "C:\Program Files\Git"
+```
+
+出力は共有 Cargo ターゲットの `release/bundle/nsis/` にある。インストーラーの Git と DLL 5 個は `git/manifest.json` に記録し、ライセンスを `git/licenses/` に同梱する。展開後に `node scripts/stage-local-history-git.mjs --verify <展開先>/git` で照合できる。配布前には署名、対応ソースとビルド手順の提供、取得方法の案内を確認する。この試験版は再配布しない。
+
+クリーン環境では、ネットワーク無効・Git 未導入の使い捨て Windows Sandbox に、インストーラーを `setup.exe`、同じエンジンの `t01_bundled_git_probe.exe` を `probe.exe` として、`scripts/local-history/sandbox-check.ps1` とともに読み取り専用で `C:\Input` に配置する。空の `C:\Results` だけを書き込み可能にする。ゲスト内でスクリプトを実行し、終了コード 0 と `verification.log` の PASS を確認する。Application Control が拒否した場合は未合格とし、保護設定を変更しない。このプローブではアプリ画面の操作は検証しない。別途 Preview からの保存・再起動・別フォルダ復元を確認する。
+
+
 通常の PR は公開依存だけで検証します。試験版の GitHub Actions は main 取り込み後に Windows local history を手動実行します。管理者が事前に環境 `local-history` を main 限定・承認必須で設定し、対象エンジンの Contents 読み取りだけを許可した環境シークレット `HISTORY_ENGINE_READ_TOKEN` を登録してください。試験版のソース・ビルドログ・キャッシュは公開しません。
 
 ## ビルドとテスト
