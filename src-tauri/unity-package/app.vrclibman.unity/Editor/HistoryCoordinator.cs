@@ -96,6 +96,8 @@ namespace VRCLibMan.Editor
         class CaptureResultPayload
         {
             public string pointId;
+            public string contentId;
+            public string opId;
             public bool published;
             public bool reused;
             public string publishStatus;
@@ -145,11 +147,14 @@ namespace VRCLibMan.Editor
         sealed class ActiveCapture
         {
             public string Reason;
+            public string EffectiveReason;
             public MaterialSnapshot[] Materials;
             public string EditKey;
             public bool IncludeEditing;
             public string TrackingId;
             public long StartGeneration;
+            public int MutationGenAtEnd;
+            public long ReloadGenAtEnd;
             public string SessionId;
             public bool EditingHeld;
             public bool EndSent;
@@ -202,6 +207,8 @@ namespace VRCLibMan.Editor
                 Debug.LogWarning(Bridge.ProductName + ": ローカル履歴の保存中にスクリプト再読み込み（Domain Reload）が発生しました。改変履歴で記録結果を確認してください。");
             }
         }
+
+        public static long ReloadGen => CurrentReloadGeneration();
 
         public static long CurrentReloadGeneration()
         {
@@ -606,12 +613,18 @@ namespace VRCLibMan.Editor
             }
 
             var startGen = CurrentReloadGeneration();
+            var normalizedReason = string.IsNullOrEmpty(reason) ? "manual" : reason;
+            var includeEditing = materials != null && status.SupportsWorkingBackups;
+            var effectiveReason = automatic || materials == null
+                ? normalizedReason
+                : includeEditing ? "saved_backup" : "unsaved_material";
             var session = new ActiveCapture
             {
-                Reason = string.IsNullOrEmpty(reason) ? "manual" : reason,
+                Reason = normalizedReason,
+                EffectiveReason = effectiveReason,
                 Materials = materials,
                 EditKey = materials != null ? WorkingBackups.Fingerprint() : null,
-                IncludeEditing = materials != null && status.SupportsWorkingBackups,
+                IncludeEditing = includeEditing,
                 TrackingId = status?.TrackingId,
                 StartGeneration = startGen,
                 StartedAt = EditorApplication.timeSinceStartup,
@@ -623,8 +636,7 @@ namespace VRCLibMan.Editor
             {
                 editorSession = status?.SupportsWorkingBackups == true ? EditorSession : "",
                 project = project,
-                reason = automatic || materials == null ? session.Reason :
-                    session.IncludeEditing ? "saved_backup" : "unsaved_material",
+                reason = effectiveReason,
                 materialSnapshots = materials,
                 snapshotTrackingId = materials != null ? status.TrackingId : "",
                 generation = startGen,
@@ -787,6 +799,9 @@ namespace VRCLibMan.Editor
                     if (reply.state == "awaiting_end" && !session.EndSent)
                     {
                         session.EndSent = true;
+                        // StopAssetEditing 解除と history-end 送信時点の世代を記録し、
+                        // poll:done 到達までの間に編集やリロードが入ったら時点紐付けを破棄できるようにする。
+                        var mutationGenAtEnd = VisualHistorySync.CurrentMutationGen();
                         // 先に StopAssetEditing を確実に解除し、解除失敗・再コンパイル・再編集・世代ずれのいずれでも ok=false とする。
                         var releasedOk = ReleaseAssetEditing(session);
                         var endGen = CurrentReloadGeneration();
@@ -817,6 +832,8 @@ namespace VRCLibMan.Editor
                             reason = failReason,
                         });
                         session.EndApproved = stillClean;
+                        session.MutationGenAtEnd = mutationGenAtEnd;
+                        session.ReloadGenAtEnd = endGen;
                         session.InFlightKind = "end";
                         session.InFlight = Task.Run(() => Bridge.Post("history-end", endJson));
                         return;
@@ -827,6 +844,9 @@ namespace VRCLibMan.Editor
                         if (session.EndApproved && res != null && res.published && !string.IsNullOrEmpty(res.pointId))
                         {
                             var pid = res.pointId ?? "";
+                            var contentId = string.IsNullOrEmpty(res.contentId) ? null : res.contentId;
+                            var opId = string.IsNullOrEmpty(res.opId) ? null : res.opId;
+                            var captureReason = string.IsNullOrEmpty(session.EffectiveReason) ? session.Reason : session.EffectiveReason;
                             var shortId = pid.Length >= 8 ? pid.Substring(0, 8) : pid;
                             if (session.Materials != null)
                                 WorkingBackups.Remember(session.EditKey, session.TrackingId);
@@ -834,7 +854,37 @@ namespace VRCLibMan.Editor
                                 ? res.reused ? "前回のバックアップから変更はありません" : "作業中のバックアップを作成しました"
                                 : session.Materials == null ? "ローカル履歴へ保存しました"
                                 : "未保存の変更 " + session.Materials.Length + " 件を元のファイルに書き込まず履歴に記録しました";
+                            var hasOverlays = (session.Materials != null && session.Materials.Length > 0) ||
+                                string.Equals(captureReason, "unsaved_material", StringComparison.Ordinal);
                             Finish(session, true, pid, detail + "（時点 " + shortId + "）。");
+                            try
+                            {
+                                if (string.Equals(captureReason, "before_import", StringComparison.Ordinal))
+                                {
+                                    if (!hasOverlays &&
+                                        !string.IsNullOrEmpty(contentId) &&
+                                        VisualHistorySync.CurrentMutationGen() == session.MutationGenAtEnd &&
+                                        CurrentReloadGeneration() == session.ReloadGenAtEnd)
+                                    {
+                                        VisualHistorySync.TryCapturePointImmediate(pid, contentId, opId, captureReason);
+                                    }
+                                }
+                                else
+                                {
+                                    VisualHistorySync.RequestCaptureForPoint(
+                                        pid,
+                                        contentId,
+                                        opId,
+                                        captureReason,
+                                        hasOverlays,
+                                        session.MutationGenAtEnd,
+                                        session.ReloadGenAtEnd);
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                // ビジュアル撮影要求の失敗で HistoryCoordinator や ImportQueue の結果を阻害しない。
+                            }
                         }
                         else
                         {

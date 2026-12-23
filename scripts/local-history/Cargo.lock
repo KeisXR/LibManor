@@ -806,7 +806,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2495,7 +2495,7 @@ dependencies = [
 [[package]]
 name = "libmanor-history"
 version = "0.1.0"
-source = "git+https://github.com/KeisXR/libmanor-history?rev=dda5bf8e80f53771466b0150b6c765811d748b22#dda5bf8e80f53771466b0150b6c765811d748b22"
+source = "git+https://github.com/KeisXR/libmanor-history?rev=f358786aa5421a3c59fd526a152f5a47dff7ec1e#f358786aa5421a3c59fd526a152f5a47dff7ec1e"
 dependencies = [
  "fs2",
  "getrandom 0.3.4",

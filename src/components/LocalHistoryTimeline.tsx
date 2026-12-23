@@ -1,7 +1,14 @@
 import { BackupWarning, RecoveryDescription, useTimelineRecovery } from "./BackupRecoveryNotice";
 import { useRestoreTargets, type RepairTarget } from "./useRestoreTargets";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, chooseFolder, isTauri, listenProgress } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  api,
+  chooseFolder,
+  chooseHistoryMoveDestination,
+  chooseHistoryPhoto,
+  isTauri,
+  listenProgress,
+} from "../api";
 import { useOptionalShell } from "../App";
 import { confirmAction } from "../confirm";
 import { productName } from "../desktopProduct";
@@ -21,11 +28,38 @@ import {
   type LocalHistoryPointView,
   type TrackedProjectRecord,
 } from "../localHistory";
+import "../localHistoryVisuals.css";
+import {
+  isVisualItemDirectlyRestorable,
+  normalizeVisualCompareReply,
+  normalizeVisualSettings,
+  normalizeVisualStorageBreakdown,
+  normalizeVisualTimelineReply,
+  pickRepresentativeAvatarId,
+  type VisualAngle,
+  type VisualCompareReply,
+  type VisualPointStatus,
+  type VisualSettings,
+  type VisualStorageBreakdown,
+  type VisualTimelineFilter,
+  type VisualTimelineItem,
+  type VisualTimelineReply,
+} from "../localHistoryVisuals";
 import type { ProgressBoard } from "../progress";
 import type { JobProgress } from "../types";
 import { projectProductHref } from "../unityProjects";
 import { ProgressTrack, errorText } from "../ui";
 import { contextMenuProps, useContextMenu } from "./ContextMenu";
+import { HistoryAlbumView } from "./localHistory/HistoryAlbumView";
+import { HistoryCompareView } from "./localHistory/HistoryCompareView";
+import {
+  NearestRestorableDialog,
+  RestoreVisualComparison,
+  StarWorkingBackupDialog,
+  type NearestRestorableCandidate,
+} from "./localHistory/RestoreVisualHeader";
+import { VisualSettingsPanel } from "./localHistory/VisualSettingsPanel";
+import { VisualTimelineView } from "./localHistory/VisualTimelineView";
 import { ProjectSyncDialog } from "./projectSync/ProjectSyncDialog";
 
 function WorkingBackups({ points, recoveryId, busy, restore, promote, verify }: {
@@ -285,6 +319,96 @@ function dependencyStatusLabel(status: string): string {
   }
 }
 
+type HistoryViewMode = "visual" | "compare" | "album" | "list";
+
+function pickVisualForPoint(
+  pointId: string,
+  visualItems: VisualTimelineItem[],
+  preferredAvatarId?: string | null,
+): VisualTimelineItem | null {
+  const matches = visualItems.filter((item) => item.pointId === pointId);
+  if (matches.length === 0) return null;
+  const sameAvatar = preferredAvatarId
+    ? matches.filter((item) => item.avatarId === preferredAvatarId)
+    : matches;
+  const pool = sameAvatar.length > 0 ? sameAvatar : matches;
+  return pool.find((item) => item.kind === "auto_capture") ?? pool[0] ?? null;
+}
+
+function buildNearestCandidate(
+  point: LocalHistoryPointView,
+  visualItems: VisualTimelineItem[],
+  preferredAvatarId?: string | null,
+): NearestRestorableCandidate {
+  const visual = pickVisualForPoint(point.pointId, visualItems, preferredAvatarId);
+  return {
+    pointId: point.pointId,
+    visualId: visual?.visualId ?? null,
+    capturedAt: point.capturedAt,
+    reason: point.reason,
+    generation: point.generation,
+    restoreState:
+      visual?.restoreState ?? (point.reason === "working_backup" ? "working_backup" : "restorable"),
+    fullBodyCachePath: visual?.fullBodyThumbPath ?? visual?.fullBodyPath ?? null,
+    faceCloseupCachePath: visual?.faceCloseupThumbPath ?? visual?.faceCloseupPath ?? null,
+    thumbPath: visual?.fullBodyThumbPath ?? visual?.fullBodyPath ?? null,
+  };
+}
+
+function findNearestRestorableCandidates(
+  source: VisualTimelineItem,
+  points: LocalHistoryPointView[],
+  visualItems: VisualTimelineItem[],
+): {
+  previousCandidate: NearestRestorableCandidate | null;
+  nextCandidate: NearestRestorableCandidate | null;
+} {
+  const livePoints = points.filter((pt) => pt.status !== "missing");
+  const liveById = new Map(livePoints.map((pt) => [pt.pointId, pt]));
+
+  let previousPoint: LocalHistoryPointView | null = source.nearbyBeforePointId
+    ? liveById.get(source.nearbyBeforePointId) ?? null
+    : null;
+  let nextPoint: LocalHistoryPointView | null = source.nearbyAfterPointId
+    ? liveById.get(source.nearbyAfterPointId) ?? null
+    : null;
+
+  if (!previousPoint || !nextPoint) {
+    const sourceTs = Date.parse(source.capturedAt);
+    if (!Number.isNaN(sourceTs)) {
+      let bestPrevDiff = Number.POSITIVE_INFINITY;
+      let bestNextDiff = Number.POSITIVE_INFINITY;
+      for (const pt of livePoints) {
+        if (source.pointId && pt.pointId === source.pointId) continue;
+        const ts = Date.parse(pt.capturedAt);
+        if (Number.isNaN(ts)) continue;
+        if (ts <= sourceTs) {
+          const diff = sourceTs - ts;
+          if (!previousPoint && diff < bestPrevDiff) {
+            bestPrevDiff = diff;
+            previousPoint = pt;
+          }
+        } else {
+          const diff = ts - sourceTs;
+          if (!nextPoint && diff < bestNextDiff) {
+            bestNextDiff = diff;
+            nextPoint = pt;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    previousCandidate: previousPoint
+      ? buildNearestCandidate(previousPoint, visualItems, source.avatarId)
+      : null,
+    nextCandidate: nextPoint
+      ? buildNearestCandidate(nextPoint, visualItems, source.avatarId)
+      : null,
+  };
+}
+
 // Do not carry validated state, restore plans or pending jobs across views.
 const lastLists = new Map<string, LocalHistoryPointView[]>();
 
@@ -356,6 +480,10 @@ export function LocalHistoryTimeline({
 
   // モーダル復元ダイアログの状態
   const [restoreTarget, setRestoreTarget] = useState<(LocalHistoryPointView & { storePath: string }) | null>(null);
+  const [restoreVisualTarget, setRestoreVisualTarget] = useState<VisualTimelineItem | null>(null);
+  const [nearestRestoreSource, setNearestRestoreSource] = useState<VisualTimelineItem | null>(null);
+  const [pendingStarBackup, setPendingStarBackup] = useState<VisualTimelineItem | null>(null);
+  const [movingStore, setMovingStore] = useState(false);
   const [restoreDest, setRestoreDest] = useState("");
   const [restorePlan, setRestorePlan] = useState<LocalHistoryExportPlanView | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -363,6 +491,22 @@ export function LocalHistoryTimeline({
   const repairs = useRestoreTargets([...unresolvedImports.map((e) => e.storePath), effectiveStorePath]);
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairErrors, setRepairErrors] = useState<Record<string, string>>({});
+
+  // ビジュアル改変履歴・2 時点比較・アルバム・設定の状態
+  const [visualTimeline, setVisualTimeline] = useState<VisualTimelineReply | null>(null);
+  const [visualSettings, setVisualSettings] = useState<VisualSettings | null>(null);
+  const [visualStorage, setVisualStorage] = useState<VisualStorageBreakdown | null>(null);
+  const [visualBusy, setVisualBusy] = useState(false);
+  const [showVisualSettings, setShowVisualSettings] = useState(false);
+  const [userViewMode, setUserViewMode] = useState<HistoryViewMode | null>(null);
+  const [selectedAvatarId, setSelectedAvatarId] = useState<string | null>(null);
+  const [visualAngle, setVisualAngle] = useState<VisualAngle>("full_body");
+  const [collapseSameLook, setCollapseSameLook] = useState(true);
+  const [visualFilter, setVisualFilter] = useState<VisualTimelineFilter>("all");
+  const [compareSelection, setCompareSelection] = useState<[string | null, string | null]>([null, null]);
+  const [compareReply, setCompareReply] = useState<VisualCompareReply | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
 
   function clearRepairError(id: string) {
     setRepairErrors((previous) => {
@@ -374,7 +518,15 @@ export function LocalHistoryTimeline({
 
   const pointsCount = useRef(0);
   pointsCount.current = points.length;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const restoreBusyRef = useRef(restoreBusy);
+  restoreBusyRef.current = restoreBusy;
+  const checkingRef = useRef(checking);
+  checkingRef.current = checking;
   const pointsReqRef = useRef(0);
+  const visualsReqRef = useRef(0);
+  const compareReqSeqRef = useRef(0);
   const loaded = useRef<string | null>(null);
   const previewReqRef = useRef(0);
 
@@ -444,8 +596,30 @@ export function LocalHistoryTimeline({
   }, [projectPath, customHistoryRoot, loadInitPreview]);
 
   const loadPoints = useCallback(
-    async (targetStorePath: string | null, verify: boolean) => {
+    async (targetStorePath: string | null, verify: boolean, silent = false) => {
       const reqId = ++pointsReqRef.current;
+      if (silent) {
+        if (!targetStorePath) return;
+        try {
+          const reply = await api.localHistoryPoints(targetStorePath, false);
+          if (pointsReqRef.current !== reqId) return;
+          setPoints((prev) => {
+            const verifiedById = new Map(
+              prev.filter((p) => p.status === "verified").map((p) => [p.pointId, p]),
+            );
+            return reply.points.map((pt) => {
+              const prevVerified = verifiedById.get(pt.pointId);
+              return prevVerified && pt.status === "unverified"
+                ? { ...pt, status: prevVerified.status, available: prevVerified.available }
+                : pt;
+            });
+          });
+          setIncompleteExports(reply.incompleteExports);
+        } catch {
+          // バックグラウンド更新の失敗で表示中のモーダルや一覧を壊さない。
+        }
+        return;
+      }
       setShowCapacity(false);
       if (!verify) setDiffId(null);
       setChecking(null);
@@ -509,6 +683,53 @@ export function LocalHistoryTimeline({
     [reportError, trackedRecord?.trackingId],
   );
 
+  const loadVisuals = useCallback(async (targetStorePath: string | null) => {
+    const reqId = ++visualsReqRef.current;
+    if (!targetStorePath) {
+      setVisualTimeline(null);
+      setVisualSettings(null);
+      setVisualStorage(null);
+      return;
+    }
+    const rawList = await api.localHistoryVisualList(targetStorePath).catch(() => null);
+    if (visualsReqRef.current !== reqId) return;
+
+    const normalizedList = normalizeVisualTimelineReply(rawList, targetStorePath);
+    let normalizedSettings = normalizedList?.settings ?? null;
+    let normalizedStorage = normalizedList?.storage ?? null;
+
+    if (normalizedSettings === null || normalizedStorage === null) {
+      const [rawSettings, rawStorage] = await Promise.all([
+        normalizedSettings === null
+          ? api.localHistoryVisualSettings(targetStorePath).catch(() => null)
+          : Promise.resolve(null),
+        normalizedStorage === null
+          ? api.localHistoryVisualStorage(targetStorePath).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (visualsReqRef.current !== reqId) return;
+      if (normalizedSettings === null) {
+        normalizedSettings = normalizeVisualSettings(rawSettings);
+      }
+      if (normalizedStorage === null) {
+        normalizedStorage = normalizeVisualStorageBreakdown(rawStorage);
+      }
+    }
+
+    setVisualTimeline(normalizedList);
+    setVisualSettings(normalizedSettings);
+    setVisualStorage(normalizedStorage);
+    if (normalizedList) {
+      setSelectedAvatarId((prev) => {
+        if (prev && normalizedList.avatars.some((avatar) => avatar.avatarId === prev)) return prev;
+        return (
+          normalizedList.selectedAvatarId ??
+          pickRepresentativeAvatarId(normalizedList.avatars, normalizedList.items)
+        );
+      });
+    }
+  }, []);
+
   useEffect(() => {
     const previous = effectiveStorePath && trackedRecord?.trackingId
       ? lastLists.get(JSON.stringify([trackedRecord.trackingId, effectiveStorePath]))
@@ -519,13 +740,82 @@ export function LocalHistoryTimeline({
     setBusy(false);
     setChecking(null);
     setRestoreTarget(null);
+    setRestoreVisualTarget(null);
+    setNearestRestoreSource(null);
+    setPendingStarBackup(null);
     setRestoreDest("");
     setRestorePlan(null);
     setRestoreError(null);
     setLocalError(null);
     setLocalNotice(null);
-    return () => { loaded.current = null; ++pointsReqRef.current; };
+    setVisualTimeline(null);
+    setVisualSettings(null);
+    setVisualStorage(null);
+    setShowVisualSettings(false);
+    setUserViewMode(null);
+    setSelectedAvatarId(null);
+    setCompareSelection([null, null]);
+    setCompareReply(null);
+    setCompareError(null);
+    return () => {
+      loaded.current = null;
+      ++pointsReqRef.current;
+      ++visualsReqRef.current;
+      ++compareReqSeqRef.current;
+    };
   }, [effectiveStorePath, trackedRecord?.trackingId]);
+
+  // local-history-changed イベントを受信したとき、開いているモーダルや比較選択を壊さずに最新化する。
+  useEffect(() => {
+    if (!effectiveStorePath) return;
+    let alive = true;
+    let stop: (() => void) | null = null;
+    void api
+      .listenLocalHistoryChanged(() => {
+        if (!alive) return;
+        void loadVisuals(effectiveStorePath);
+        if (!busyRef.current && !restoreBusyRef.current && !checkingRef.current) {
+          void loadPoints(effectiveStorePath, false, true);
+        }
+      })
+      .then((unlisten) => {
+        if (!alive) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, [effectiveStorePath, loadPoints, loadVisuals]);
+
+  // 復元モーダルを開いたとき、サムネイルのみ表示中のビジュアル項目はオンデマンドで高解像度キャッシュを取得する。
+  useEffect(() => {
+    if (!restoreTarget || !restoreVisualTarget || restoreVisualTarget.fullBodyPath) return;
+    const store = restoreTarget.storePath;
+    const visualId = restoreVisualTarget.visualId;
+    let alive = true;
+    void api
+      .localHistoryVisualEnsureFullCache(store, visualId)
+      .then((res) => {
+        if (!alive || !res) return;
+        const upgradedFullBody = res.fullBodyPath ?? res.manualPath ?? null;
+        const upgradedFace = res.facePath ?? null;
+        if (!upgradedFullBody && !upgradedFace) return;
+        setRestoreVisualTarget((prev) => {
+          if (!prev || prev.visualId !== visualId) return prev;
+          return {
+            ...prev,
+            fullBodyPath: upgradedFullBody ?? prev.fullBodyPath,
+            faceCloseupPath: upgradedFace ?? prev.faceCloseupPath,
+          };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [restoreTarget, restoreVisualTarget?.visualId, restoreVisualTarget?.fullBodyPath]);
 
   // A capture changes the catalog even when the project and store paths stay the same.
   const capturedAt = trackedRecord?.lastCapturedAt;
@@ -534,7 +824,137 @@ export function LocalHistoryTimeline({
     if (busy || restoreBusy || loaded.current === revision) return;
     loaded.current = revision;
     void loadPoints(effectiveStorePath, false);
-  }, [effectiveStorePath, capturedAt, busy, restoreBusy, loadPoints]);
+    void loadVisuals(effectiveStorePath);
+  }, [effectiveStorePath, capturedAt, busy, restoreBusy, loadPoints, loadVisuals]);
+
+  const pointStatusById = useMemo(() => {
+    const map = new Map<string, VisualPointStatus>();
+    for (const pt of checkedPoints) {
+      if (pt.status === "unverified" || pt.status === "verified" || pt.status === "missing") {
+        map.set(pt.pointId, pt.status);
+      }
+    }
+    return map;
+  }, [checkedPoints]);
+
+  const visualItems = useMemo(() => {
+    const rawItems = visualTimeline?.items ?? [];
+    if (pointStatusById.size === 0) return rawItems;
+    return rawItems.map((item) => {
+      if (!item.pointId) return item;
+      const liveStatus = pointStatusById.get(item.pointId);
+      if (!liveStatus || liveStatus === item.pointStatus) return item;
+      return { ...item, pointStatus: liveStatus };
+    });
+  }, [visualTimeline, pointStatusById]);
+
+  const resolvedCompareReply = useMemo(() => {
+    if (!compareReply || pointStatusById.size === 0) return compareReply;
+    const applyStatus = (side: VisualTimelineItem): VisualTimelineItem => {
+      if (!side.pointId) return side;
+      const liveStatus = pointStatusById.get(side.pointId);
+      if (!liveStatus || liveStatus === side.pointStatus) return side;
+      return { ...side, pointStatus: liveStatus };
+    };
+    const left = applyStatus(compareReply.left);
+    const right = applyStatus(compareReply.right);
+    if (left === compareReply.left && right === compareReply.right) return compareReply;
+    return { ...compareReply, left, right };
+  }, [compareReply, pointStatusById]);
+
+  const visualAvatars = useMemo(() => visualTimeline?.avatars ?? [], [visualTimeline]);
+  const hasVisualItems = visualItems.length > 0;
+  const visualsAvailable = visualTimeline !== null || visualSettings !== null;
+  const activeViewMode: HistoryViewMode = userViewMode ?? (hasVisualItems ? "visual" : "list");
+
+  const effectiveAvatarId = useMemo(() => {
+    if (selectedAvatarId && visualAvatars.some((avatar) => avatar.avatarId === selectedAvatarId)) {
+      return selectedAvatarId;
+    }
+    return selectedAvatarId ?? pickRepresentativeAvatarId(visualAvatars, visualItems);
+  }, [selectedAvatarId, visualAvatars, visualItems]);
+
+  const activeAvatar = useMemo(
+    () => visualAvatars.find((avatar) => avatar.avatarId === effectiveAvatarId) ?? null,
+    [visualAvatars, effectiveAvatarId],
+  );
+
+  const scopedVisualItems = useMemo(() => {
+    if (!effectiveAvatarId) return visualItems;
+    return visualItems.filter((item) => item.avatarId === effectiveAvatarId);
+  }, [effectiveAvatarId, visualItems]);
+
+  const defaultComparePair = useMemo<[string | null, string | null]>(() => {
+    if (scopedVisualItems.length === 0) return [null, null];
+    const autoCaptured = scopedVisualItems.filter(
+      (item) => !item.uncapturedPoint && item.kind === "auto_capture",
+    );
+    const anyCaptured = scopedVisualItems.filter((item) => !item.uncapturedPoint);
+    const pool =
+      autoCaptured.length >= 2
+        ? autoCaptured
+        : anyCaptured.length >= 2
+          ? anyCaptured
+          : scopedVisualItems;
+    const chronological = [...pool].sort(
+      (a, b) => (Date.parse(a.capturedAt) || 0) - (Date.parse(b.capturedAt) || 0),
+    );
+    if (chronological.length === 1) return [chronological[0].visualId, chronological[0].visualId];
+    return [
+      chronological[chronological.length - 2].visualId,
+      chronological[chronological.length - 1].visualId,
+    ];
+  }, [scopedVisualItems]);
+
+  const effectiveCompareLeftId = compareSelection[0] ?? defaultComparePair[0];
+  const effectiveCompareRightId = compareSelection[1] ?? defaultComparePair[1];
+
+  useEffect(() => {
+    if (
+      activeViewMode !== "compare" ||
+      !effectiveStorePath ||
+      !effectiveCompareLeftId ||
+      !effectiveCompareRightId
+    ) {
+      setCompareLoading(false);
+      return;
+    }
+    const reqId = ++compareReqSeqRef.current;
+    setCompareLoading(true);
+    setCompareError(null);
+    void api
+      .localHistoryVisualCompare(
+        effectiveStorePath,
+        effectiveCompareLeftId,
+        effectiveCompareRightId,
+        effectiveAvatarId,
+      )
+      .then((raw) => {
+        if (compareReqSeqRef.current !== reqId) return;
+        setCompareReply(normalizeVisualCompareReply(raw, effectiveStorePath));
+      })
+      .catch((err) => {
+        if (compareReqSeqRef.current !== reqId) return;
+        setCompareReply(null);
+        setCompareError(errorText(err));
+      })
+      .finally(() => {
+        if (compareReqSeqRef.current === reqId) {
+          setCompareLoading(false);
+        }
+      });
+    return () => {
+      if (compareReqSeqRef.current === reqId) {
+        ++compareReqSeqRef.current;
+      }
+    };
+  }, [
+    activeViewMode,
+    effectiveStorePath,
+    effectiveCompareLeftId,
+    effectiveCompareRightId,
+    effectiveAvatarId,
+  ]);
 
   async function handleChooseCustomRoot() {
     if (!isTauri()) {
@@ -719,6 +1139,7 @@ export function LocalHistoryTimeline({
       reportNotice("バックアップを改変履歴に残しました。自動整理の対象から外れます。");
       onStoresChanged?.();
       await loadPoints(store, false);
+      void loadVisuals(store);
     } catch (err) {
       if (request === pointsReqRef.current) reportError(errorText(err));
     } finally {
@@ -742,6 +1163,7 @@ export function LocalHistoryTimeline({
           ? `世代 ${pt.generation} を保護しました`
           : `世代 ${pt.generation} の保護を解除しました`,
       );
+      void loadVisuals(effectiveStorePath);
     } catch (err) {
       reportError(errorText(err));
     } finally {
@@ -764,6 +1186,7 @@ export function LocalHistoryTimeline({
       reportNotice(`世代 ${pt.generation} を履歴の一覧から削除しました。保存したデータは残っています。`);
       onStoresChanged?.();
       await loadPoints(effectiveStorePath, false);
+      void loadVisuals(effectiveStorePath);
     } catch (err) {
       reportError(errorText(err));
     } finally {
@@ -771,12 +1194,322 @@ export function LocalHistoryTimeline({
     }
   }
 
-  function openRestoreDialog(pt: LocalHistoryPointView, source = effectiveStorePath) {
+  function openRestoreDialog(
+    pt: LocalHistoryPointView,
+    source = effectiveStorePath,
+    visualOverride?: VisualTimelineItem | null,
+  ) {
     if (!source) return;
     setRestoreTarget({ ...pt, storePath: source });
+    setRestoreVisualTarget(
+      visualOverride !== undefined
+        ? visualOverride
+        : pickVisualForPoint(pt.pointId, visualItems, effectiveAvatarId),
+    );
     setRestoreDest("");
     setRestorePlan(null);
     setRestoreError(null);
+  }
+
+  async function handleRestoreFromVisual(item: VisualTimelineItem) {
+    if (!effectiveStorePath) return;
+    if (isVisualItemDirectlyRestorable(item) && item.pointId) {
+      const livePoint = checkedPoints.find(
+        (pt) => pt.pointId === item.pointId && pt.status !== "missing",
+      );
+      if (livePoint) {
+        openRestoreDialog(livePoint, effectiveStorePath, item);
+        return;
+      }
+      try {
+        const described = await api.localHistoryDescribe(effectiveStorePath, item.pointId);
+        if (described && described.status !== "missing" && described.available !== false) {
+          openRestoreDialog(described, effectiveStorePath, item);
+          return;
+        }
+      } catch {
+        // 復元点の直接確認に失敗した場合は近傍復元点ピッカーへフォールバックする。
+      }
+    }
+    setNearestRestoreSource(item);
+  }
+
+  async function handleSelectNearestCandidate(
+    candidate: NearestRestorableCandidate | VisualTimelineItem,
+  ) {
+    setNearestRestoreSource(null);
+    if (!effectiveStorePath || !candidate.pointId) return;
+    const byVisualId = candidate.visualId
+      ? visualItems.find((item) => item.visualId === candidate.visualId) ?? null
+      : null;
+    const matchedVisual =
+      byVisualId ?? pickVisualForPoint(candidate.pointId, visualItems, effectiveAvatarId);
+    const livePoint = checkedPoints.find(
+      (pt) => pt.pointId === candidate.pointId && pt.status !== "missing",
+    );
+    if (livePoint) {
+      openRestoreDialog(livePoint, effectiveStorePath, matchedVisual);
+      return;
+    }
+    try {
+      const described = await api.localHistoryDescribe(effectiveStorePath, candidate.pointId);
+      openRestoreDialog(described, effectiveStorePath, matchedVisual);
+    } catch (err) {
+      reportError(errorText(err));
+    }
+  }
+
+  function handleComparePick(visualId: string) {
+    setCompareSelection((prev) => {
+      if (prev[0] === visualId) return [prev[1], null];
+      if (prev[1] === visualId) return [prev[0], null];
+      if (!prev[0]) return [visualId, null];
+      if (!prev[1]) {
+        setUserViewMode("compare");
+        return [prev[0], visualId];
+      }
+      setUserViewMode("compare");
+      return [prev[1], visualId];
+    });
+  }
+
+  function handleComparePair(leftId: string, rightId: string) {
+    setCompareSelection([leftId, rightId]);
+    setUserViewMode("compare");
+  }
+
+  async function handleStarVisual(
+    item: VisualTimelineItem,
+    starred: boolean,
+    promoteWorkingBackup?: boolean,
+  ) {
+    if (!effectiveStorePath || visualBusy || item.uncapturedPoint) return;
+    if (
+      starred &&
+      !item.starred &&
+      item.restoreState === "working_backup" &&
+      promoteWorkingBackup === undefined
+    ) {
+      setPendingStarBackup(item);
+      return;
+    }
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualSetStar(
+        effectiveStorePath,
+        item.visualId,
+        starred,
+        promoteWorkingBackup,
+        item.note ?? null,
+      );
+      if (promoteWorkingBackup) {
+        reportNotice("お気に入りに登録し、永続履歴へ昇格しました。自動整理の対象から外れます。");
+        onStoresChanged?.();
+        await Promise.all([loadPoints(effectiveStorePath, false), loadVisuals(effectiveStorePath)]);
+      } else {
+        reportNotice(starred ? "お気に入りに登録しました" : "お気に入りを解除しました");
+        await loadVisuals(effectiveStorePath);
+      }
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleProtectPointById(pointId: string, nextProtected: boolean) {
+    if (!effectiveStorePath) return;
+    const existing = checkedPoints.find((pt) => pt.pointId === pointId);
+    if (existing) {
+      await handleToggleProtect({ ...existing, protected: !nextProtected });
+      return;
+    }
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const updated = await api.localHistoryProtect(effectiveStorePath, pointId, nextProtected);
+      setPoints((prev) =>
+        prev.map((p) => (p.pointId === pointId ? { ...p, protected: updated.protected } : p)),
+      );
+      reportNotice(updated.protected ? "この時点を保護しました" : "この時点の保護を解除しました");
+      await loadVisuals(effectiveStorePath);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAttachManualPhoto(avatarId: string, targetPointId?: string) {
+    if (!effectiveStorePath || visualBusy) return;
+    if (!isTauri()) {
+      reportError("ブラウザ見本では写真ファイルを選択できません。");
+      return;
+    }
+    let filePath: string | null = null;
+    try {
+      filePath = await chooseHistoryPhoto();
+    } catch (err) {
+      reportError(errorText(err));
+      return;
+    }
+    if (!filePath) return;
+    const resolvedAvatarId = avatarId || selectedAvatarId || visualAvatars[0]?.avatarId || "";
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualAttachPhoto(
+        effectiveStorePath,
+        resolvedAvatarId,
+        filePath,
+        targetPointId ?? null,
+        null,
+        null,
+      );
+      reportNotice("お気に入り写真を追加しました");
+      await loadVisuals(effectiveStorePath);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleSetCover(avatarId: string, visualId: string) {
+    if (!effectiveStorePath || visualBusy) return;
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualUpdateAvatar(effectiveStorePath, avatarId, {
+        coverVisualId: visualId,
+      });
+      reportNotice("アルバムの表紙を更新しました");
+      await loadVisuals(effectiveStorePath);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleResetFraming(avatarId: string) {
+    if (!effectiveStorePath || visualBusy) return;
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualUpdateAvatar(effectiveStorePath, avatarId, {
+        resetFraming: true,
+      });
+      reportNotice("次回の自動撮影で基準構図を再調整するよう予約しました");
+      await loadVisuals(effectiveStorePath);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleSetPrimaryAvatar(avatarId: string, isPrimary: boolean) {
+    if (!effectiveStorePath || visualBusy) return;
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualUpdateAvatar(effectiveStorePath, avatarId, {
+        setPrimary: isPrimary,
+      });
+      if (isPrimary) {
+        setSelectedAvatarId(avatarId);
+      }
+      reportNotice(isPrimary ? "代表アバターに設定しました" : "代表アバターの固定を解除しました");
+      await loadVisuals(effectiveStorePath);
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleSaveVisualSettings(next: VisualSettings) {
+    if (!effectiveStorePath) return;
+    const rawUpdated = await api.localHistoryVisualSettings(effectiveStorePath, next);
+    const updated = normalizeVisualSettings(rawUpdated);
+    if (updated) setVisualSettings(updated);
+    await loadVisuals(effectiveStorePath);
+  }
+
+  async function handleClearVisualCache() {
+    if (!effectiveStorePath) return;
+    await api.localHistoryVisualClearCache(effectiveStorePath);
+    const rawStorage = await api.localHistoryVisualStorage(effectiveStorePath).catch(() => null);
+    const normalizedStorage = normalizeVisualStorageBreakdown(rawStorage);
+    if (normalizedStorage) {
+      setVisualStorage(normalizedStorage);
+    }
+  }
+
+  async function handleRequestRecapture(
+    avatarId: string,
+    evalMode?: "saved_assets" | "post_build",
+  ) {
+    if (!effectiveStorePath || visualBusy) return;
+    setVisualBusy(true);
+    setLocalError(null);
+    try {
+      await api.localHistoryVisualRequestRecapture(
+        effectiveStorePath,
+        avatarId,
+        evalMode ?? null,
+      );
+      reportNotice("Unity に再撮影を予約しました（起動中なら自動で撮影されます）");
+    } catch (err) {
+      reportError(errorText(err));
+      throw err;
+    } finally {
+      setVisualBusy(false);
+    }
+  }
+
+  async function handleMoveStore() {
+    if (!effectiveStorePath || movingStore || busy) return;
+    if (!isTauri()) {
+      reportError("ブラウザ見本では保存先フォルダの移動を開けません。");
+      return;
+    }
+    let dest: string | null = null;
+    try {
+      dest = await chooseHistoryMoveDestination();
+    } catch (err) {
+      reportError(errorText(err));
+      return;
+    }
+    if (!dest) return;
+    setMovingStore(true);
+    setLocalError(null);
+    setLocalNotice(null);
+    try {
+      const res = await api.localHistoryMoveStore(effectiveStorePath, dest);
+      const summary = `履歴の保存先を移動しました（${res.newStorePath} / 復元点 ${res.verifiedPoints} 件・画像 ${res.verifiedVisualBlobs} 件を検証済み）`;
+      const warning = res.warning?.trim() || null;
+      reportNotice(warning ? `${summary}\n注意: ${warning}` : summary, true);
+      onStoresChanged?.();
+      await Promise.all([
+        loadPoints(res.newStorePath, false),
+        loadVisuals(res.newStorePath),
+      ]);
+      if (warning) {
+        setLocalError((prev) => prev || warning);
+      }
+    } catch (err) {
+      reportError(errorText(err));
+    } finally {
+      setMovingStore(false);
+    }
+  }
+
+  function handleOpenPointDetail(pointId: string) {
+    setDiffId(pointId);
+    setUserViewMode("list");
   }
 
   async function openImportRestore(entry: ImportLedgerEntry) {
@@ -865,6 +1598,7 @@ export function LocalHistoryTimeline({
       const dest = restorePlan.destination;
       repairs.refresh();
       setRestoreTarget(null);
+      setRestoreVisualTarget(null);
       setRestorePlan(null);
       setRestoreDest("");
       reportNotice("別フォルダへ復元しました　" + dest + "　" + (result.vpmNotice ?? ""), true);
@@ -953,6 +1687,28 @@ export function LocalHistoryTimeline({
       setBusy(false);
     }
   }
+
+  const currentVisualForRestore = useMemo(() => {
+    if (!restoreVisualTarget) return null;
+    const sameAvatar = visualItems.filter((item) => item.avatarId === restoreVisualTarget.avatarId);
+    const capturedAuto = sameAvatar.filter(
+      (item) => !item.uncapturedPoint && item.kind === "auto_capture",
+    );
+    const capturedAny = sameAvatar.filter((item) => !item.uncapturedPoint);
+    const pool =
+      capturedAuto.length > 0 ? capturedAuto : capturedAny.length > 0 ? capturedAny : sameAvatar;
+    if (pool.length === 0) return null;
+    return pool.reduce((latest, candidate) =>
+      (Date.parse(candidate.capturedAt) || 0) > (Date.parse(latest.capturedAt) || 0) ? candidate : latest,
+    );
+  }, [restoreVisualTarget, visualItems]);
+
+  const nearestCandidates = useMemo(() => {
+    if (!nearestRestoreSource) {
+      return { previousCandidate: null, nextCandidate: null };
+    }
+    return findNearestRestorableCandidates(nearestRestoreSource, checkedPoints, visualItems);
+  }, [nearestRestoreSource, checkedPoints, visualItems]);
 
   const diffAddedCount = restorePlan?.workspaceDiff.filter((d) => d.change === "added").length ?? 0;
   const diffChangedCount = restorePlan?.workspaceDiff.filter((d) => d.change === "changed").length ?? 0;
@@ -1098,6 +1854,17 @@ export function LocalHistoryTimeline({
                 >
                   履歴の使用容量
                 </button>
+                {visualSettings && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    disabled={busy}
+                    aria-expanded={showVisualSettings}
+                    onClick={() => setShowVisualSettings((open) => !open)}
+                  >
+                    自動撮影の設定
+                  </button>
+                )}
                 <button
                   className="button secondary"
                   type="button"
@@ -1396,6 +2163,25 @@ export function LocalHistoryTimeline({
         />
       )}
 
+      {(showCapacity || showVisualSettings) && effectiveStorePath && visualSettings && (
+        <VisualSettingsPanel
+          key={`visual-settings:${effectiveStorePath}`}
+          settings={visualSettings}
+          storage={visualStorage}
+          avatars={visualAvatars}
+          busy={busy || visualBusy}
+          movingStore={movingStore}
+          defaultOpen
+          onSaveSettings={handleSaveVisualSettings}
+          onClearCache={handleClearVisualCache}
+          onResetFraming={handleResetFraming}
+          onSetPrimaryAvatar={handleSetPrimaryAvatar}
+          onRequestRecapture={handleRequestRecapture}
+          onMoveStore={handleMoveStore}
+          onClose={showVisualSettings ? () => setShowVisualSettings(false) : undefined}
+        />
+      )}
+
       {incompleteExports.length > 0 && (
         <div className="project-sync-card">
           <h3>中断中の復元</h3>
@@ -1430,7 +2216,141 @@ export function LocalHistoryTimeline({
           </div>
         </section>
       )}
-      {trackedRecord?.storePath && (trackingState === "active" || trackingState === "paused") &&
+      {effectiveStorePath && (
+        <div className="tabs" role="tablist" aria-label="改変履歴の表示切替">
+          {hasVisualItems && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeViewMode === "visual"}
+              className={`tab${activeViewMode === "visual" ? " active" : ""}`}
+              onClick={() => setUserViewMode("visual")}
+            >
+              <span>タイムライン</span>
+              <span className="tab-count">{visualItems.length}</span>
+            </button>
+          )}
+          {hasVisualItems && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeViewMode === "compare"}
+              className={`tab${activeViewMode === "compare" ? " active" : ""}`}
+              onClick={() => setUserViewMode("compare")}
+            >
+              <span>2時点比較</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeViewMode === "album"}
+            className={`tab${activeViewMode === "album" ? " active" : ""}`}
+            onClick={() => setUserViewMode("album")}
+          >
+            <span>アルバム</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeViewMode === "list"}
+            className={`tab${activeViewMode === "list" ? " active" : ""}`}
+            onClick={() => setUserViewMode("list")}
+          >
+            <span>一覧表示</span>
+            <span className={`tab-count${history.length === 0 ? " tab-zero" : ""}`}>{history.length}</span>
+          </button>
+        </div>
+      )}
+
+      {effectiveStorePath && !hasVisualItems && visualsAvailable && activeViewMode === "list" && (
+        <div className="row-actions" style={{ marginBottom: "var(--space-2)" }}>
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy || visualBusy}
+            onClick={() =>
+              void handleAttachManualPhoto(selectedAvatarId || visualAvatars[0]?.avatarId || "")
+            }
+          >
+            お気に入り写真を追加…
+          </button>
+        </div>
+      )}
+
+      {activeViewMode === "visual" && hasVisualItems && (
+        <VisualTimelineView
+          avatars={visualAvatars}
+          items={visualItems}
+          selectedAvatarId={effectiveAvatarId}
+          onSelectAvatar={setSelectedAvatarId}
+          angle={visualAngle}
+          onChangeAngle={setVisualAngle}
+          collapseSameLook={collapseSameLook}
+          onToggleCollapseSameLook={setCollapseSameLook}
+          filter={visualFilter}
+          onChangeFilter={setVisualFilter}
+          onComparePick={handleComparePick}
+          compareSelection={compareSelection}
+          onRestoreFromVisual={(item) => void handleRestoreFromVisual(item)}
+          onStarVisual={(item, starred) => void handleStarVisual(item, starred)}
+          onProtectPoint={(pointId, nextProtected) =>
+            void handleProtectPointById(pointId, nextProtected)
+          }
+          onAttachManualPhoto={(avatarId, targetPointId) =>
+            void handleAttachManualPhoto(avatarId, targetPointId)
+          }
+          onResetFraming={(avatarId) => void handleResetFraming(avatarId)}
+          onSetPrimaryAvatar={(avatarId, isPrimary) =>
+            void handleSetPrimaryAvatar(avatarId, isPrimary)
+          }
+          onRequestRecapture={(avatarId) =>
+            void handleRequestRecapture(avatarId).catch(() => undefined)
+          }
+          onOpenDetail={handleOpenPointDetail}
+          delegateWorkingBackupStarDialog
+          busy={busy || visualBusy || restoreBusy}
+        />
+      )}
+
+      {activeViewMode === "compare" && hasVisualItems && (
+        <HistoryCompareView
+          items={scopedVisualItems}
+          leftId={effectiveCompareLeftId}
+          rightId={effectiveCompareRightId}
+          onChangeLeft={(visualId) => setCompareSelection([visualId, effectiveCompareRightId])}
+          onChangeRight={(visualId) => setCompareSelection([effectiveCompareLeftId, visualId])}
+          onSelectPair={(leftId, rightId) => setCompareSelection([leftId, rightId])}
+          compareReply={resolvedCompareReply}
+          loading={compareLoading}
+          error={compareError}
+          angle={visualAngle === "face_closeup" ? "face_closeup" : "full_body"}
+          onChangeAngle={(nextAngle) => setVisualAngle(nextAngle)}
+          onRestorePoint={(item) => void handleRestoreFromVisual(item)}
+          onClose={() => setUserViewMode("visual")}
+          avatarName={activeAvatar?.displayName ?? projectName}
+        />
+      )}
+
+      {activeViewMode === "album" && (
+        <HistoryAlbumView
+          avatars={visualAvatars}
+          items={visualItems}
+          selectedAvatarId={effectiveAvatarId}
+          onSelectAvatar={setSelectedAvatarId}
+          angle={visualAngle}
+          onChangeAngle={setVisualAngle}
+          onAttachManualPhoto={(avatarId) => void handleAttachManualPhoto(avatarId)}
+          onSetCover={(avatarId, visualId) => void handleSetCover(avatarId, visualId)}
+          onToggleStar={(item, starred) => void handleStarVisual(item, starred)}
+          onComparePair={handleComparePair}
+          onRestoreFromVisual={(item) => void handleRestoreFromVisual(item)}
+          delegateWorkingBackupStarDialog
+          busy={busy || visualBusy || restoreBusy}
+        />
+      )}
+
+      {activeViewMode === "list" && trackedRecord?.storePath && (trackingState === "active" || trackingState === "paused") &&
         backups.length > 0 && (
           <WorkingBackups
             points={backups}
@@ -1441,14 +2361,14 @@ export function LocalHistoryTimeline({
             verify={(pt) => void handleVerifyPoint(pt.pointId)}
           />
         )}
-      {showingPrevious && (
+      {activeViewMode === "list" && showingPrevious && (
         <p className="meta" role="status">前回の一覧を表示中です。最新の一覧を取得してから復元や検証ができます。</p>
       )}
-      {effectiveStorePath && !busy && !localError && points.length === 0 ? (
+      {activeViewMode === "list" && effectiveStorePath && !busy && !localError && points.length === 0 ? (
         <div className="project-sync-card">
           <p className="meta">まだ保存された時点がありません。</p>
         </div>
-      ) : history.length > 0 ? (
+      ) : activeViewMode === "list" && history.length > 0 ? (
         <ul className="project-sync-list">
           {history.map((pt, idx) => {
             const prevPoint = history[idx + 1] ?? null;
@@ -1554,16 +2474,23 @@ export function LocalHistoryTimeline({
           id="local-history-restore-dialog"
           titleId="local-history-restore-title"
           title="別フォルダへ復元"
+          size={restoreVisualTarget ? "wide" : "default"}
           busy={restoreBusy}
           canClose={!restoreBusy}
-          onClose={() => setRestoreTarget(null)}
+          onClose={() => {
+            setRestoreTarget(null);
+            setRestoreVisualTarget(null);
+          }}
           footer={
             <div className="row-actions">
               <button
                 className="button secondary"
                 type="button"
                 disabled={restoreBusy}
-                onClick={() => setRestoreTarget(null)}
+                onClick={() => {
+                  setRestoreTarget(null);
+                  setRestoreVisualTarget(null);
+                }}
               >
                 閉じる
               </button>
@@ -1578,6 +2505,16 @@ export function LocalHistoryTimeline({
             </div>
           }
         >
+          {restoreVisualTarget && (
+            <RestoreVisualComparison
+              targetItem={restoreVisualTarget}
+              currentItem={currentVisualForRestore}
+              targetDate={restoreTarget.capturedAt}
+              targetReason={restoreTarget.reason}
+              targetGeneration={restoreTarget.generation}
+              initialAngle={visualAngle === "face_closeup" ? "face_closeup" : "full_body"}
+            />
+          )}
           <p>
             <strong>{projectName}</strong> の{" "}
             <strong>{formatHistoryDate(restoreTarget.capturedAt)}</strong>
@@ -1726,6 +2663,29 @@ export function LocalHistoryTimeline({
             </p>
           )}
         </ProjectSyncDialog>
+      )}
+
+      {nearestRestoreSource && (
+        <NearestRestorableDialog
+          sourceItem={nearestRestoreSource}
+          previousCandidate={nearestCandidates.previousCandidate}
+          nextCandidate={nearestCandidates.nextCandidate}
+          onSelectCandidate={(candidate) => void handleSelectNearestCandidate(candidate)}
+          onCancel={() => setNearestRestoreSource(null)}
+        />
+      )}
+
+      {pendingStarBackup && (
+        <StarWorkingBackupDialog
+          item={pendingStarBackup}
+          busy={busy || visualBusy}
+          onCancel={() => setPendingStarBackup(null)}
+          onChoose={(promoteWorkingBackup) => {
+            const target = pendingStarBackup;
+            setPendingStarBackup(null);
+            void handleStarVisual(target, true, promoteWorkingBackup);
+          }}
+        />
       )}
     </div>
   );

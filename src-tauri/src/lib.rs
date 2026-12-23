@@ -43,6 +43,8 @@ mod library_migration;
 mod library_walk;
 mod local_history;
 mod local_history_registry;
+mod local_history_visual_diff;
+mod local_history_visuals;
 mod local_import;
 mod matching;
 mod mcp_api;
@@ -227,10 +229,21 @@ pub fn run() {
             let previews = directory.join("previews");
             let hero_images = directory.join("hero_images");
             let project_thumbs = directory.join("project_thumbs");
+            let local_history_visual_cache = directory.join("local_history_visual_cache");
             std::fs::create_dir_all(&thumbs)?;
             std::fs::create_dir_all(&previews)?;
             std::fs::create_dir_all(&hero_images)?;
             std::fs::create_dir_all(&project_thumbs)?;
+            std::fs::create_dir_all(&local_history_visual_cache)?;
+            #[cfg(debug_assertions)]
+            if isolated_dev.is_some() {
+                let scope = app.asset_protocol_scope();
+                let _ = scope.allow_directory(&thumbs, true);
+                let _ = scope.allow_directory(&previews, true);
+                let _ = scope.allow_directory(&hero_images, true);
+                let _ = scope.allow_directory(&project_thumbs, true);
+                let _ = scope.allow_directory(&local_history_visual_cache, true);
+            }
             local_history::setup(app, directory.clone());
             let connection = match db::open(&directory.join("library.sqlite")) {
                 Ok(connection) => connection,
@@ -639,6 +652,7 @@ pub fn run() {
             local_history::local_history_folder_size,
             local_history::local_history_project_size,
             local_history::local_history_reachability,
+            local_history::local_history_move_store,
             local_history::local_history_plan_export,
             local_history::local_history_export,
             local_history::local_history_restore_targets,
@@ -656,6 +670,16 @@ pub fn run() {
             local_history::local_history_recovery_export,
             local_history::local_history_recovery_resume_export,
             local_history::local_history_recovery_cancel_export,
+            local_history::local_history_visual_list,
+            local_history::local_history_visual_compare,
+            local_history::local_history_visual_set_star,
+            local_history::local_history_visual_attach_photo,
+            local_history::local_history_visual_update_avatar,
+            local_history::local_history_visual_request_recapture,
+            local_history::local_history_visual_ensure_full_cache,
+            local_history::local_history_visual_settings,
+            local_history::local_history_visual_storage,
+            local_history::local_history_visual_clear_cache,
         ])
         .build(context)
         .expect("error while running tauri application")

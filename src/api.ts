@@ -104,6 +104,17 @@ import type {
   LocalHistoryTrackedReply,
   TrackedProjectRecord,
 } from "./localHistory";
+import {
+  toVisualSettingsWirePatch,
+  type VisualAvatarSummary,
+  type VisualCacheClearResult,
+  type VisualCompareReply,
+  type VisualSettings,
+  type VisualStorageBreakdown,
+  type VisualTimelineItem,
+  type VisualTimelineReply,
+  type VisualUpdateAvatarOptions,
+} from "./localHistoryVisuals";
 import type {
   ProjectSyncEnvironment,
   ProjectSyncPairOutcome,
@@ -1027,7 +1038,117 @@ export const api = {
     call<string>("local_history_recovery_resume_export", { storePath, exportId, jobKey }),
   localHistoryRecoveryCancelExport: (storePath: string, exportId: string) =>
     call<void>("local_history_recovery_cancel_export", { storePath, exportId }),
+  /** ローカル履歴ビジュアル（タイムライン・2 時点比較・お気に入り写真・設定・容量）。 */
+  localHistoryVisualList: (
+    storePath: string,
+    avatarId: string | null = null,
+    filter: string | null = null,
+  ) =>
+    call<VisualTimelineReply>("local_history_visual_list", {
+      storePath,
+      avatarId: avatarId ?? null,
+      filter: filter ?? null,
+    }),
+  localHistoryVisualCompare: (
+    storePath: string,
+    leftId: string,
+    rightId: string,
+    avatarId: string | null = null,
+  ) =>
+    call<VisualCompareReply>("local_history_visual_compare", {
+      storePath,
+      leftId,
+      rightId,
+      avatarId: avatarId ?? null,
+    }),
+  localHistoryVisualSetStar: (
+    storePath: string,
+    visualId: string,
+    starred: boolean,
+    promoteWorkingBackup?: boolean,
+    note: string | null = null,
+  ) =>
+    call<VisualTimelineItem>("local_history_visual_set_star", {
+      storePath,
+      visualId,
+      starred,
+      promoteWorkingBackup: promoteWorkingBackup ?? null,
+      note: note ?? null,
+    }),
+  localHistoryVisualAttachPhoto: (
+    storePath: string,
+    avatarId: string,
+    filePath: string,
+    targetPointId: string | null = null,
+    note: string | null = null,
+    takenAt: string | null = null,
+  ) =>
+    call<VisualTimelineItem>("local_history_visual_attach_photo", {
+      storePath,
+      avatarId,
+      targetPointId: targetPointId ?? null,
+      filePath,
+      note: note ?? null,
+      takenAt: takenAt ?? null,
+    }),
+  localHistoryVisualUpdateAvatar: (
+    storePath: string,
+    avatarId: string,
+    opts: VisualUpdateAvatarOptions,
+  ) =>
+    call<VisualAvatarSummary>("local_history_visual_update_avatar", {
+      storePath,
+      avatarId,
+      ...opts,
+    }),
+  localHistoryVisualSettings: (
+    storePath: string,
+    patch: Partial<VisualSettings> | null = null,
+  ) =>
+    call<VisualSettings>("local_history_visual_settings", {
+      storePath,
+      patch: patch ? toVisualSettingsWirePatch(patch) : null,
+    }),
+  localHistoryVisualStorage: (storePath: string) =>
+    call<VisualStorageBreakdown>("local_history_visual_storage", { storePath }),
+  localHistoryVisualClearCache: (storePath: string) =>
+    call<VisualCacheClearResult>("local_history_visual_clear_cache", { storePath }),
+  localHistoryVisualRequestRecapture: (
+    storePath: string,
+    avatarId: string,
+    evalMode?: "saved_assets" | "post_build" | null,
+  ) =>
+    call<unknown>("local_history_visual_request_recapture", {
+      storePath,
+      avatarId,
+      evalMode: evalMode ?? null,
+    }),
+  localHistoryVisualEnsureFullCache: (storePath: string, visualId: string) =>
+    call<VisualFullCachePaths>("local_history_visual_ensure_full_cache", {
+      storePath,
+      visualId,
+    }),
+  localHistoryMoveStore: (storePath: string, newParentDir: string) =>
+    call<LocalHistoryMoveStoreResult>("local_history_move_store", {
+      storePath,
+      newParentDir,
+    }),
+  listenLocalHistoryChanged: (onChanged: () => void) => listenLocalHistoryChanged(onChanged),
 };
+
+export interface VisualFullCachePaths {
+  fullBodyPath?: string | null;
+  facePath?: string | null;
+  manualPath?: string | null;
+}
+
+export interface LocalHistoryMoveStoreResult {
+  oldStorePath: string;
+  newStorePath: string;
+  verifiedPoints: number;
+  verifiedVisualBlobs: number;
+  warning?: string | null;
+}
 
 export async function listenLocalHistoryChanged(onChanged: () => void): Promise<() => void> {
   if (!isTauri()) return () => undefined;
@@ -1140,6 +1261,35 @@ export async function chooseProjectThumbnail(): Promise<string | null> {
     multiple: false,
     title: "プロジェクトのサムネイルを選ぶ",
     filters: [{ name: "画像", extensions: ["png", "jpg", "jpeg", "webp"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** 改変アルバムに追加するお気に入り写真を選ぶ。読み込みと検証は Rust 側で行う。 */
+export async function chooseHistoryPhoto(): Promise<string | null> {
+  if (!isTauri()) {
+    throw new Error("写真の選択はデスクトップアプリで使えます");
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "お気に入り写真を選ぶ",
+    filters: [{ name: "画像", extensions: ["png", "jpg", "jpeg", "webp"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** 改変履歴の移動先フォルダを選ぶ（L07）。 */
+export async function chooseHistoryMoveDestination(): Promise<string | null> {
+  if (!isTauri()) {
+    throw new Error("フォルダ選択はデスクトップアプリで使えます");
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "履歴の移動先フォルダを選択",
   });
   return typeof selected === "string" ? selected : null;
 }

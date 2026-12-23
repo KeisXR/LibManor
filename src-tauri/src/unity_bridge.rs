@@ -26,6 +26,8 @@ const PACKAGE_BODY_LIMIT: usize = 256 * 1024;
 pub(crate) const IMPORT_PROTOCOL: u32 = 5;
 /// プロジェクトのサムネイル送信（Base64 JSON）の上限。1200×900 の PNG を余裕を持って受ける。
 pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
+/// ビジュアル改変履歴の自動撮影送信（全身＋顔アップ Base64 PNG ＋スナップショット JSON）の上限。
+pub(crate) const VISUAL_CAPTURE_BODY_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
 /// アプリのローカルデータに写すエディタ拡張のフォルダ（ALCOM のユーザーパッケージに足す）。
 pub(crate) const PACKAGE_FOLDER: &str = "unity-package";
@@ -71,6 +73,10 @@ pub(crate) enum Route {
     HistoryImportPlan,
     /// R13: パッケージ導入の開始・完了・キャンセル・失敗を永続記録する。
     HistoryImportMark,
+    /// ビジュアル改変履歴のプロジェクト設定・アバター基準構図アンカーの照会。
+    VisualConfig,
+    /// ビジュアル改変履歴の隔離自動撮影結果（全身＋顔アップ・構図・スナップショット）の受信。
+    VisualCapture,
 }
 
 /// 問い合わせの答え。サムネイルだけ画像、開く操作は画面ルートで返す。
@@ -103,6 +109,8 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/history-end" => Some(Route::HistoryEnd),
         "/unity/history-import-plan" => Some(Route::HistoryImportPlan),
         "/unity/history-import-mark" => Some(Route::HistoryImportMark),
+        "/unity/visual-config" => Some(Route::VisualConfig),
+        "/unity/visual-capture" => Some(Route::VisualCapture),
         _ => None,
     }
 }
@@ -131,12 +139,15 @@ impl Route {
             Route::HistoryEnd => "history-end",
             Route::HistoryImportPlan => "history-import-plan",
             Route::HistoryImportMark => "history-import-mark",
+            Route::VisualConfig => "visual-config",
+            Route::VisualCapture => "visual-capture",
         }
     }
 
     pub(crate) fn body_limit(self) -> usize {
         match self {
             Route::ProjectThumb | Route::AvatarPortrait => PROJECT_THUMB_BODY_LIMIT,
+            Route::VisualCapture => VISUAL_CAPTURE_BODY_LIMIT,
             // UTF-8 editor YAML plus JSON escaping. The decoded sum is capped at 32 MiB.
             Route::HistoryBegin => 64 * 1024 * 1024,
             Route::Check | Route::Inspect | Route::AvatarPortraits => PACKAGE_BODY_LIMIT,
@@ -1297,7 +1308,9 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
         | Route::HistoryPoll
         | Route::HistoryEnd
         | Route::HistoryImportPlan
-        | Route::HistoryImportMark => crate::local_history::handle_unity_route(app, route, body),
+        | Route::HistoryImportMark
+        | Route::VisualConfig
+        | Route::VisualCapture => crate::local_history::handle_unity_route(app, route, body),
         Route::Project => {
             let body: ProjectBody = serde_json::from_str(body)
                 .map_err(|_| bad_request("プロジェクトのフォルダを読めません"))?;

@@ -26,11 +26,16 @@ try {
   });
   const manifest = readFileSync(join(source, "Cargo.toml"), "utf8");
   const additions = readFileSync(join(config, "history.toml"), "utf8");
-  writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" + additions);
+  const localCrate = process.env.VRCLIBMAN_LOCAL_HISTORY_CRATE?.trim();
+  const patchBlock = localCrate
+    ? `\n[patch."https://github.com/KeisXR/libmanor-history"]\nlibmanor-history = { path = ${JSON.stringify(resolve(localCrate).replace(/\\/g, "/"))} }\n`
+    : "";
+  writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" + additions + patchBlock);
   cpSync(join(config, "Cargo.lock"), join(stage, "Cargo.lock"));
-  const result = spawnSync("cargo", [
-    command, "--locked", "--features", "experimental-local-history", ...args,
-  ], {
+  const cargoArgs = localCrate
+    ? [command, "--features", "experimental-local-history", ...args]
+    : [command, "--locked", "--features", "experimental-local-history", ...args];
+  const result = spawnSync("cargo", cargoArgs, {
     cwd: stage, stdio: "inherit",
     env: { ...process.env, CARGO_TARGET_DIR: target_directory },
   });

@@ -40,6 +40,71 @@ fn persist(file: &Path, receipt: &Receipt) -> Result<(), String> {
     Ok(())
 }
 
+fn overwrite_atomic(file: &Path, receipt: &Receipt) -> Result<(), String> {
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, receipt).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// L07: ストア移動後に `history-restores` / `history-restore-retries` および失敗キュー内の `store` パスを書き換える。
+pub(super) fn rewrite_store_path(
+    data: &Path,
+    old_store: &Path,
+    new_store: &Path,
+) -> Result<usize, String> {
+    let old_key = crate::local_history_registry::path_norm_key(&old_store.to_string_lossy());
+    let data_key = crate::local_history_registry::path_norm_key(&data.to_string_lossy());
+    let mut updated = 0usize;
+
+    for dir_name in ["history-restores", "history-restore-retries"] {
+        let dir = data.join(dir_name);
+        let entries = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("VPM 復元レシート一覧を読めません: {e}")),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("VPM 復元レシートの走査に失敗しました: {e}"))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if engine::is_link_or_reparse(&path)? {
+                continue;
+            }
+            let raw = fs::read(&path)
+                .map_err(|e| format!("VPM 復元レシートを読み取れません: {e}"))?;
+            let Ok(mut receipt) = serde_json::from_slice::<Receipt>(&raw) else {
+                continue;
+            };
+            if crate::local_history_registry::path_norm_key(&receipt.store.to_string_lossy())
+                == old_key
+            {
+                receipt.store = new_store.to_path_buf();
+                overwrite_atomic(&path, &receipt)?;
+                updated += 1;
+            }
+        }
+    }
+
+    let mut failed = super::unpoisoned(&FAILED);
+    for ((root, _id), receipt) in failed.iter_mut() {
+        if crate::local_history_registry::path_norm_key(&root.to_string_lossy()) == data_key
+            && crate::local_history_registry::path_norm_key(&receipt.store.to_string_lossy())
+                == old_key
+        {
+            receipt.store = new_store.to_path_buf();
+            updated += 1;
+        }
+    }
+
+    Ok(updated)
+}
+
 fn retry_file(data: &Path, id: &str) -> PathBuf {
     data.join("history-restore-retries")
         .join(format!("{id}.json"))
@@ -609,6 +674,39 @@ mod tests {
         assert!(reopened.missing().unwrap().is_empty());
         fs::write(manifest, b"{}").unwrap();
         assert!(load(tmp.path(), &id, None).is_err());
+    }
+
+    #[test]
+    fn rewrite_store_path_updates_receipts_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let root = data.join("restored");
+        for dir in ["Assets", "ProjectSettings", "Packages"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join("ProjectSettings/ProjectVersion.txt"),
+            "m_EditorVersion: 2022.3.22f1\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Packages/vpm-manifest.json"),
+            br#"{"locked":{"com.a":{"version":"1.0.0"}}}"#,
+        )
+        .unwrap();
+        let old_store = data.join("stores_old/store_1");
+        let new_store = data.join("stores_new/store_1");
+        let id = "b".repeat(32);
+        remember(data, &old_store, &id, &root);
+        assert_eq!(pending(data, &old_store).len(), 1);
+        assert!(pending(data, &new_store).is_empty());
+
+        let moved = rewrite_store_path(data, &old_store, &new_store).unwrap();
+        assert_eq!(moved, 1);
+        assert!(pending(data, &old_store).is_empty());
+        assert_eq!(pending(data, &new_store).len(), 1);
+        assert!(load(data, &id, Some(&new_store)).is_ok());
+        assert!(load(data, &id, Some(&old_store)).is_err());
     }
 
     #[test]

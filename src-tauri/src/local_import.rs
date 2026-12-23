@@ -1405,7 +1405,9 @@ fn busy_slot(path: &str) -> Option<BusySlot> {
         "/unity/thumb"
         | "/unity/project-thumb"
         | "/unity/avatar-portrait"
-        | "/unity/avatar-portraits" => Some(BusySlot {
+        | "/unity/avatar-portraits"
+        | "/unity/visual-config"
+        | "/unity/visual-capture" => Some(BusySlot {
             flag: &UNITY_THUMB_BUSY,
             thread: "vrclibman-unity",
             message: "アプリが前の操作を続けています。終わってからもう一度お試しください",

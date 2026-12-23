@@ -4,7 +4,7 @@ experimental-local-history = ["dep:libmanor-history", "dep:vrc-get-vpm"]
 
 [target.'cfg(windows)'.dependencies.libmanor-history]
 git = "https://github.com/KeisXR/libmanor-history"
-rev = "dda5bf8e80f53771466b0150b6c765811d748b22"
+rev = "f358786aa5421a3c59fd526a152f5a47dff7ec1e"
 optional = true
 
 [target.'cfg(windows)'.dependencies.vrc-get-vpm]
