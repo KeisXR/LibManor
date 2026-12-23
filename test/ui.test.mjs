@@ -1680,6 +1680,24 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await api.updateSettings({ builtinBrowser: false, routeDownloads: false });
       await refresh();
     });
+    await t.test("the startup update notice appears once and can restore the opt-out", async () => {
+      const restart = async (key) => {
+        await act(async () => root.render(createElement(App, { key })));
+        await wait(() => document.querySelector("#main-sidebar-nav"));
+      };
+      assert.equal((await api.settings()).checkUpdateOnStartup, true);
+      assert.equal(button("オフに戻す"), undefined);
+      await api.updateSettings({ startupUpdateNotice: true });
+      await restart("migrated");
+      await wait(() => button("オフに戻す"));
+      await wait(async () => !(await api.settings()).startupUpdateNotice);
+      assert.equal((await api.settings()).checkUpdateOnStartup, true);
+      await click(button("オフに戻す"));
+      await wait(async () => !(await api.settings()).checkUpdateOnStartup);
+      await restart("opted-out");
+      assert.equal(button("オフに戻す"), undefined);
+      assert.equal((await api.settings()).checkUpdateOnStartup, false);
+    });
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();

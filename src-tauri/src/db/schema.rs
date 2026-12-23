@@ -522,7 +522,6 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
         ("avatar_hero", crate::model::DEFAULT_AVATAR_HERO),
         ("right_panel_tabs", crate::model::DEFAULT_RIGHT_PANEL_TABS),
         ("sidebar_avatars", "[]"),
-        ("check_update_on_startup", "0"),
         ("ui_update_dismissed_version", ""),
         (crate::purchases::SHOW_PRICES_KEY, "0"),
         (
@@ -537,6 +536,7 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
             )
             .sql()?;
     }
+    initialize_startup_update_check(connection, &crate::bundled_identity().0)?;
     // 旧設定の 500ms・250ms や不明な値は「通常（1000ms）」へ移行する。750ms は維持する。
     let normalized_interval = booth_page_interval_ms(connection)?.to_string();
     if setting(connection, "booth_page_interval_ms")?.as_deref()

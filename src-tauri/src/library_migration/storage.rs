@@ -530,6 +530,12 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
             [ORIGIN],
         )
         .map_err(|_| INVALID)?;
+        // Preview 用に自動でオフにした分だけ、正式版で通常の移行対象に戻す。
+        copy.execute(
+            "DELETE FROM settings WHERE key='check_update_on_startup_source' AND value='preview'",
+            [],
+        )
+        .map_err(|_| INVALID)?;
     } else if db::setting(&copy, ORIGIN).map_err(|_| INVALID)?.is_some() {
         return Err(CONFLICT);
     }
@@ -547,15 +553,26 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
         copy.execute(
             "DELETE FROM settings WHERE key IN (
                 'remote_auto_sync','project_sync_enabled','local_history_enabled','background_mode','launch_at_login',
-                'route_downloads','check_update_on_startup','unity_bridge_enabled',
+                'route_downloads','unity_bridge_enabled',
                 'unity_bridge_token','extension_key','extension_origin','extension_token'
             ) OR key GLOB 'mcp_*'",
             [],
         )
         .map_err(|_| INVALID)?;
+        // 手動オフは正式版への引き継ぎ後も尊重する。
+        let opted_out = db::setting(&copy, "check_update_on_startup")
+            .map_err(|_| INVALID)?
+            .as_deref()
+            == Some("0")
+            && db::setting(&copy, "check_update_on_startup_source")
+                .map_err(|_| INVALID)?
+                .as_deref()
+                == Some("user");
         copy.execute(
-            "INSERT OR REPLACE INTO settings(key,value) VALUES ('browser_auto_register','0')",
-            [],
+            "INSERT OR REPLACE INTO settings(key,value) VALUES
+                ('browser_auto_register','0'), ('check_update_on_startup','0'),
+                ('check_update_on_startup_source',?)",
+            [if opted_out { "user" } else { "preview" }],
         )
         .map_err(|_| INVALID)?;
     }

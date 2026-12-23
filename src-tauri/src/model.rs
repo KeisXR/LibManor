@@ -359,6 +359,7 @@ pub struct Settings {
     /// Avatar ids the user put in the sidebar ("よく使うアバター"), in the order they were added.
     pub sidebar_avatars: Vec<String>,
     pub check_update_on_startup: bool,
+    pub startup_update_notice: bool,
     pub ui_update_dismissed_version: String,
 }
 
@@ -447,6 +448,7 @@ pub struct SettingsPatch {
     pub right_panel_tabs: Option<String>,
     pub sidebar_avatars: Option<Vec<String>>,
     pub check_update_on_startup: Option<bool>,
+    pub startup_update_notice: Option<bool>,
     pub ui_update_dismissed_version: Option<String>,
 }
 

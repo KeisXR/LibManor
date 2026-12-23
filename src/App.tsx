@@ -288,6 +288,8 @@ export default function App() {
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
   const setupBlocking = setupComplete === false;
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
+  const updateNoticeAction = useRef<NoticeAction | null>(null);
+  const updateNoticeShown = useRef(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
   const [routeRepeat, setRouteRepeat] = useState(0);
@@ -410,6 +412,17 @@ export default function App() {
     };
   }, [refresh]);
 
+  // ほかの通知の後ろで待機している間は、まだ表示済みにしない。
+  useEffect(() => {
+    if (!notice || notice.action !== updateNoticeAction.current) return;
+    if (!checkUpdateOnStartup) {
+      dismissNotice(notice.id);
+    } else if (!updateNoticeShown.current && setupComplete) {
+      updateNoticeShown.current = true;
+      void api.updateSettings({ startupUpdateNotice: false }).catch((err) => fail(errorText(err)));
+    }
+  }, [notice, checkUpdateOnStartup, setupComplete, dismissNotice, fail]);
+
   useEffect(() => {
     let cancelled = false;
     const settings = api.settings();
@@ -425,6 +438,19 @@ export default function App() {
         if (!cancelled) {
           setBuiltinBrowser(value.builtinBrowser);
           setCheckUpdateOnStartup(value.checkUpdateOnStartup);
+          if (value.checkUpdateOnStartup && value.startupUpdateNotice && !updateNoticeAction.current) {
+            updateNoticeAction.current = {
+              label: "オフに戻す",
+              run: () => {
+                void api.updateSettings({ checkUpdateOnStartup: false }).then(() => {
+                  setCheckUpdateOnStartup(false);
+                  refresh();
+                  notify("起動時のアップデート確認をオフに戻しました。");
+                }, (err) => fail(`オフに戻せませんでした。${errorText(err)}`));
+              },
+            };
+            notify("起動時に GitHub でアップデートを確認する設定をオンにしました。", updateNoticeAction.current, { persist: true });
+          }
         }
       },
       () => {
@@ -442,7 +468,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [revision, notify]);
+  }, [revision, notify, refresh, fail]);
 
   // 「プロジェクト同期」（既定オフ）。オンのときだけサイドバーに出す。null はまだ読んでいない。
   const [projectSyncEnabled, setProjectSyncEnabled] = useState<boolean | null>(null);
