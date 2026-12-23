@@ -94,6 +94,7 @@ import type {
   LocalHistoryDiffReply,
   LocalHistoryExportPlanView,
   LocalHistoryInitPreview,
+  LocalHistoryUnityExtension,
   LocalHistoryPointView,
   LocalHistoryPointsReply,
   LocalHistoryRecoveryStatus,
@@ -897,6 +898,8 @@ export const api = {
   localHistoryRepairRegistry: () => call<string>("local_history_repair_registry"),
   localHistoryTrackedProjects: () =>
     call<LocalHistoryTrackedReply>("local_history_tracked_projects"),
+  localHistoryUnityExtension: (projectPath: string) =>
+    call<LocalHistoryUnityExtension>("local_history_unity_extension", { projectPath }),
   localHistoryPreviewInit: (projectPath: string, customRoot: string | null = null) =>
     call<LocalHistoryInitPreview>("local_history_preview_init", {
       projectPath,

@@ -37,7 +37,7 @@ export interface VisualTimelineViewProps {
   onStarVisual: (item: VisualTimelineItem, starred: boolean, promoteWorkingBackup?: boolean) => void;
   onProtectPoint: (pointId: string, nextProtected: boolean) => void;
   onAttachManualPhoto: (avatarId: string, targetPointId?: string) => void;
-  onResetFraming: (avatarId: string) => void;
+  onResetFraming?: (avatarId: string) => void;
   onSetPrimaryAvatar?: (avatarId: string, isPrimary: boolean) => void;
   onRequestRecapture?: (avatarId: string) => void;
   onOpenDetail: (pointId: string) => void;
@@ -476,7 +476,7 @@ export function VisualTimelineView({
         </div>
       </div>
 
-      {showOverflowAdvisory && effectiveAvatarId && (
+      {showOverflowAdvisory && effectiveAvatarId && onResetFraming && (
         <div className="lhv-overflow-banner" role="status">
           <div className="lhv-overflow-banner-text">
             <strong>衣装やアクセサリーが基準構図からはみ出しています</strong>

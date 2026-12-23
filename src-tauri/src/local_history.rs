@@ -574,6 +574,27 @@ pub struct LocalHistoryStartResult {
     pub capture: LocalHistoryCaptureResult,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionState {
+    Missing,
+    Older,
+    Current,
+    Newer,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalHistoryUnityExtension {
+    pub enabled: bool,
+    pub status: ExtensionState,
+    pub version: Option<String>,
+    pub bundled_version: &'static str,
+    pub supports_history: bool,
+    pub supports_visuals: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalHistoryInitPreview {
@@ -586,7 +607,6 @@ pub struct LocalHistoryInitPreview {
     pub estimated_files: usize,
     pub destination_free_bytes: Option<u64>,
     pub unity_running: bool,
-    pub unity_bridge_enabled: bool,
     pub has_git_dir: bool,
     pub project_sync_conflict: Option<String>,
     pub unexpanded_lfs_error: Option<String>,
@@ -613,7 +633,21 @@ pub struct LocalHistoryProductChange {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct UnityMigration {
+    pub from_version: String,
+    pub to_version: String,
+    pub updates: Vec<String>,
+    pub asset_files: usize,
+    pub package_files: usize,
+    pub settings_files: usize,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LocalHistoryDiffReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<UnityMigration>,
     pub from_point_id: String,
     pub to_point_id: String,
     pub entries: Vec<LocalHistoryDiffEntry>,
@@ -1048,7 +1082,7 @@ pub(crate) fn maybe_start_watcher(app: &AppHandle) {
                                     m.store_path = Some(r.store_path.clone());
                                     m.last_captured_at = Some(utc_now_iso());
                                     m.last_reason = Some(reason_str.to_string());
-                                    m.last_error = None;
+                                    m.last_error = r.message.clone();
                                 }
                                 Ok(ref r) => {
                                     m.last_error = r.message.clone().or_else(|| {
@@ -1084,6 +1118,10 @@ async fn blocking<T: Send + 'static>(
 // ---------------------------------------------------------------------------
 // Windows experimental engine implementation
 // ---------------------------------------------------------------------------
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+#[path = "local_history_extension.rs"]
+mod extension;
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
 #[path = "local_history_changes.rs"]
@@ -1944,6 +1982,39 @@ mod engine {
         )
     }
 
+    // Only new durable captures may change protection. A diff (including an
+    // older migration opened for the first time) must always be read-only.
+    fn protect_before_migration(
+        store: &mut Store,
+        published: &str,
+    ) -> libmanor_history::Result<()> {
+        let points = store.list_unverified()?;
+        let mut durable = points.iter().rev().filter(|p| p.reason != "working_backup");
+        if durable.next().is_none_or(|p| p.point_id != published) {
+            return Ok(());
+        }
+        let Some(previous) = durable.next().filter(|p| !p.protected) else {
+            return Ok(());
+        };
+        // The index only skips unnecessary work. Require both saved files as
+        // proof before protecting a point, including when the index is stale.
+        let path = changes::PROJECT_VERSION;
+        if let (Ok(a), Ok(b)) = (
+            store.index_lookup(&previous.point_id, path),
+            store.index_lookup(published, path),
+        ) && a == b
+            && a.is_some()
+        {
+            return Ok(());
+        }
+        let (_, text) =
+            store.diff_with_text(&previous.point_id, published, |p| (p == path).then_some(0))?;
+        if changes::migration_versions(&text).is_some() {
+            store.protect(&previous.point_id, true)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn capture_project_impl(
         initial: Option<(&str, &Mutex<()>)>,
@@ -2090,6 +2161,19 @@ mod engine {
             }
             None => store.capture(project_path, reason),
         };
+        // Never turn an already published save into a failed capture.
+        let protection_warning = outcome.as_ref().ok().and_then(|result| {
+            if !result.published
+                || result.reused
+                || result.post_process_pending
+                || matches!(reason, CaptureReason::WorkingBackup | CaptureReason::Initial)
+            {
+                return None;
+            }
+            protect_before_migration(&mut store, &result.point_id).err().map(|_| {
+                "履歴は保存しましたが、Unity 移行前の履歴の保護を確認できませんでした。前回の履歴の保護状態を確認してください。".to_string()
+            })
+        });
         match outcome {
             Ok(outcome) => Ok(LocalHistoryCaptureResult {
                 store_path: strip_win_verbatim(store_path)
@@ -2108,7 +2192,7 @@ mod engine {
                 post_process_pending: outcome.post_process_pending,
                 retryable: false,
                 error_code: None,
-                message: None,
+                message: protection_warning,
                 next_actions: Vec::new(),
                 excluded: outcome.excluded,
             }),
@@ -2373,6 +2457,7 @@ mod engine {
             })
             .unwrap_or_default();
         Ok(LocalHistoryDiffReply {
+            migration: changes::migration(&raw, &text),
             highlights: changes::summarize(&raw, &text, &matches.paths),
             products: matches.products,
             from_point_id: from_point_id.to_string(),
@@ -4473,7 +4558,6 @@ mod engine {
         default_root: &Path,
         project_path: &Path,
         custom_root: Option<&Path>,
-        unity_bridge_enabled: bool,
         project_sync_conflict: Option<String>,
     ) -> Result<LocalHistoryInitPreview, String> {
         validate_unity_project_root_with_options(project_path, true)?;
@@ -4531,7 +4615,6 @@ mod engine {
             estimated_files,
             destination_free_bytes,
             unity_running,
-            unity_bridge_enabled,
             has_git_dir,
             project_sync_conflict,
             unexpanded_lfs_error,
@@ -5238,6 +5321,38 @@ pub async fn local_history_tracked_projects(
     }
 }
 
+// Separate from the full project scan so an existing history can also flag a
+// stale extension without estimating the size of Assets again.
+#[tauri::command(async)]
+pub async fn local_history_unity_extension(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_path: String,
+) -> Result<LocalHistoryUnityExtension, String> {
+    require_main_view(&view)?;
+    ensure_enabled(&state)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let enabled = {
+            let conn = database(&state)?;
+            crate::unity_bridge::enabled(&conn)?
+        };
+        let local = app.path().local_data_dir().ok();
+        let project = PathBuf::from(project_path.trim());
+        blocking(move || {
+            engine::validate_unity_project_root_with_options(&project, true)?;
+            Ok(extension::inspect(&project, local.as_deref(), enabled))
+        })
+        .await
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (&app, &project_path);
+        Err(UNSUPPORTED_MSG.to_string())
+    }
+}
+
 #[tauri::command(async)]
 pub async fn local_history_preview_init(
     view: tauri::Webview,
@@ -5248,16 +5363,7 @@ pub async fn local_history_preview_init(
     custom_root: Option<String>,
 ) -> Result<LocalHistoryInitPreview, String> {
     require_main_view(&view)?;
-    let unity_bridge_enabled = {
-        let conn = database(&state)?;
-        if !supported() {
-            return Err(UNSUPPORTED_MSG.to_string());
-        }
-        if !enabled(&conn)? {
-            return Err(DISABLED_MSG.to_string());
-        }
-        crate::unity_bridge::enabled(&conn).unwrap_or(false)
-    };
+    ensure_enabled(&state)?;
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         let default_root = resolve_history_root(&app, &history)?;
@@ -5277,7 +5383,6 @@ pub async fn local_history_preview_init(
                 &default_root,
                 &proj,
                 custom.as_deref(),
-                unity_bridge_enabled,
                 conflict,
             )
         })
@@ -5285,13 +5390,7 @@ pub async fn local_history_preview_init(
     }
     #[cfg(not(all(windows, feature = "experimental-local-history")))]
     {
-        let _ = (
-            &app,
-            &history,
-            &project_path,
-            &custom_root,
-            unity_bridge_enabled,
-        );
+        let _ = (&app, &history, &project_path, &custom_root);
         Err(UNSUPPORTED_MSG.to_string())
     }
 }
@@ -5695,7 +5794,7 @@ pub async fn local_history_capture(
                         m.store_path = Some(cap.store_path.clone());
                         m.last_captured_at = Some(utc_now_iso());
                         m.last_reason = Some(reason_str);
-                        m.last_error = None;
+                        m.last_error = cap.message.clone();
                         let _ = reg.save(&data_dir_worker);
                     }
                 }
@@ -7226,8 +7325,8 @@ pub(crate) fn handle_unity_route(
                                         m.last_captured_at = Some(now);
                                         m.last_reason = Some(reason_str);
                                     }
-                                    if !editor_edit {
-                                        m.last_error = None;
+                                    if !editor_edit || res.message.is_some() {
+                                        m.last_error = res.message.clone();
                                     }
                                     true
                                 } else {
@@ -10811,6 +10910,83 @@ mod tests {
         }
 
         #[test]
+        fn unity6_migration_protects_the_previous_checkpoint_and_preserves_asset_edits() {
+            let git = test_git_exe();
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("history");
+            let project = tmp.path().join("UnityMigration");
+            make_unity_project(&project, "12345678123456781234567812345678", "v1");
+            let capture = |version: &str, reason| {
+                fs::write(
+                    project.join("ProjectSettings/ProjectVersion.txt"),
+                    format!("m_EditorVersion: {version}\n"),
+                )
+                .unwrap();
+                capture_project_in_root(
+                    &root,
+                    None,
+                    git.clone(),
+                    &project,
+                    None,
+                    reason,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let first = capture("2022.3.20f1", CaptureReason::Manual);
+            let previous = capture("2022.3.22f1", CaptureReason::Manual);
+            let dir = Path::new(&previous.store_path);
+            let diff = |from: &str, to: &str| {
+                diff_points_in_store(&root, git.clone(), dir, from, to).unwrap()
+            };
+            assert!(
+                diff(&first.point_id, &previous.point_id)
+                    .migration
+                    .is_none()
+            );
+            fs::write(project.join("Assets/avatar.mat"), "v2").unwrap();
+            // An intermediate working backup is separate from the durable timeline.
+            capture("6000.0.67f1", CaptureReason::WorkingBackup);
+            let migrated = capture("6000.0.67f1", CaptureReason::OnExit);
+            assert!(migrated.published && migrated.message.is_none());
+            let reply = diff(&previous.point_id, &migrated.point_id);
+            let migration = reply.migration.unwrap();
+            assert_eq!((migration.asset_files, migration.settings_files), (1, 1));
+            assert!(reply.highlights.iter().any(|s| s.contains("avatar")));
+            assert!(
+                diff(&migrated.point_id, &previous.point_id)
+                    .migration
+                    .is_none()
+            );
+            let points = list_points_in_store(&root, git.clone(), dir, false)
+                .unwrap()
+                .points;
+            let protected: Vec<_> = points
+                .iter()
+                .filter(|p| p.protected)
+                .map(|p| p.point_id.as_str())
+                .collect();
+            assert_eq!(protected, [previous.point_id.as_str()]);
+
+            // Viewing an old migration must never undo an explicit unprotect.
+            protect_point_in_store(&root, git.clone(), dir, &previous.point_id, false).unwrap();
+            assert!(
+                diff(&previous.point_id, &migrated.point_id)
+                    .migration
+                    .is_some()
+            );
+            assert!(
+                list_points_in_store(&root, git, dir, false)
+                    .unwrap()
+                    .points
+                    .iter()
+                    .all(|p| !p.protected)
+            );
+        }
+
+        #[test]
         fn protect_logical_delete_diff_reachability_and_unity_coordinated_capture_work() {
             let git_exe = test_git_exe();
             let tmp = tempfile::tempdir().unwrap();
@@ -11506,7 +11682,6 @@ mod tests {
                 &default_root,
                 &proj_a,
                 None,
-                true,
                 None,
             )
             .unwrap();
@@ -12005,7 +12180,7 @@ mod tests {
             export(&first.capture.point_id, &limited);
             fs::rename(&moved, &project).unwrap();
             let preview =
-                preview_init_for_project(&git, roots, &root, &project, None, true, None).unwrap();
+                preview_init_for_project(&git, roots, &root, &project, None, None).unwrap();
             assert_eq!(
                 preview.existing_store_path,
                 Some(first.capture.store_path.clone())

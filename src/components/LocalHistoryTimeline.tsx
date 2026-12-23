@@ -1,3 +1,4 @@
+import { HistoryExtensionNotice, useHistoryExtension } from "./localHistory/HistoryExtensionNotice";
 import { BackupWarning, RecoveryDescription, useTimelineRecovery } from "./BackupRecoveryNotice";
 import { useRestoreTargets, type RepairTarget } from "./useRestoreTargets";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -253,7 +254,9 @@ function HistoryCapacity({ store, count, backups, onClose }: { store: string; co
   );
 }
 
-function HistoryChanges({ store, older, newer }: {
+function HistoryChanges({ store, older, newer, busy, onProtect }: {
+  busy: boolean;
+  onProtect: () => void;
   store: string; older: LocalHistoryPointView; newer: LocalHistoryPointView;
 }) {
   const [reply, setReply] = useState<LocalHistoryDiffReply | null>(null);
@@ -270,9 +273,25 @@ function HistoryChanges({ store, older, newer }: {
   if (error) return <p className="meta error-text" role="alert">{error}</p>;
   if (!reply) return <HistoryProgress label="前回からの変更を確認中…" />;
   const highlights = reply.highlights ?? [];
+  const migration = reply.migration;
   return (
     <div className="project-sync-path">
       <p className="meta">{formatHistoryDate(older.capturedAt)} からの変更</p>
+      {migration && (
+        <div className="project-sync-notice">
+          <strong>Unity 6 へ移行</strong>　{migration.fromVersion} → {migration.toVersion}
+          {migration.updates.map((line) => <p key={line}>{line}</p>)}
+          <p>{migration.assetFiles ? `Assets の変更　${migration.assetFiles} ファイル` : "Assets に変更なし"}</p>
+          <details>
+            <summary>パッケージ {migration.packageFiles} 件・プロジェクト設定 {migration.settingsFiles} 件</summary>
+            {migration.details.slice(0, limit).map((line, index) => <p key={index}>{line}</p>)}
+            {migration.details.length > limit && <button type="button" className="button secondary" onClick={() => setLimit(limit + 100)}>さらに表示</button>}
+          </details>
+          {older.protected ? <span className="badge">移行前の履歴は保護済み</span> : (
+            <button type="button" className="button secondary" disabled={busy} onClick={onProtect}>移行前の履歴を保護</button>
+          )}
+        </div>
+      )}
       {reply.products?.map((product) => {
         const href = projectProductHref(product);
         return (
@@ -451,6 +470,10 @@ export function LocalHistoryTimeline({
   const menu = useContextMenu();
 
   const trackingState = trackedRecord?.state ?? "untracked";
+  const extensionCheck = useHistoryExtension(projectPath);
+  const extension = extensionCheck.extension;
+  const extensionReady = extension?.status === "current" && extension.enabled && extension.supportsHistory;
+  const cameraUnavailable = extension && (!extension.enabled || !extension.supportsVisuals);
   const [initPreview, setInitPreview] = useState<LocalHistoryInitPreview | null>(null);
   const effectiveStorePath = trackedRecord?.storePath ?? storePath ??
     (trackingState === "untracked" ? initPreview?.existingStorePath : null) ?? null;
@@ -1076,7 +1099,7 @@ export function LocalHistoryTimeline({
           true,
         );
       } else {
-        reportNotice(`「${projectName}」の今の状態を区切りとして残しました`);
+        reportNotice(res.message || `「${projectName}」の今の状態を区切りとして残しました`, Boolean(res.message));
       }
       onCaptured?.(res.storePath);
       onStoresChanged?.();
@@ -1813,7 +1836,9 @@ export function LocalHistoryTimeline({
                     disabled={busy || unityRunning}
                     title={
                       unityRunning
-                        ? `Unity の「Tools > ${productName} > 今の状態を履歴に残す」から記録できます`
+                        ? extensionReady
+                          ? `Unity の「Tools > ${productName} > 今の状態を履歴に残す」から記録できます`
+                          : "Unity を閉じてから記録してください"
                         : "自動記録とは別に、今の状態を区切りとして残します"
                     }
                     onClick={() => void handleManualCheckpoint()}
@@ -1880,7 +1905,10 @@ export function LocalHistoryTimeline({
         {projectPath && <p className="meta project-sync-path">{projectPath}</p>}
         {trackingState === "active" && (
           <p className="meta">
-            Unity 拡張からの導入前と Unity の終了後に改変履歴を残します。作業中の変更は、対応する Unity 拡張で編集が止まってから約 30 秒後にバックアップします（最短 5 分間隔）。
+            Unity 終了後に改変履歴を残します。
+            {extensionReady && (
+              <>拡張からの導入前にも保存し、作業中は編集が止まってから約 30 秒後にバックアップします（最短 5 分間隔）。</>
+            )}
             {trackedRecord?.lastCapturedAt && (
               <>
                 {" "}
@@ -1895,13 +1923,19 @@ export function LocalHistoryTimeline({
             自動記録を一時停止しています。これまでに残った履歴の確認と別フォルダへの復元はいつでも行えます。
           </p>
         )}
+        {trackedRecord && (trackingState === "active" || trackingState === "paused") && (
+          <HistoryExtensionNotice check={extensionCheck} trackingId={trackedRecord.trackingId} />
+        )}
         <BackupWarning project={trackedRecord} />
         {trackedRecord?.lastError && (
           <p className="note-strong error-text">{trackedRecord.lastError}</p>
         )}
         {unityRunning && trackingState === "active" && (
           <p className="meta">
-            Unity が起動中です。区切りを残すときは Unity のメニュー「Tools &gt; {productName} &gt; 今の状態を履歴に残す」を使うか、Unity を閉じてください（終了後にも自動で残ります）。
+            Unity が起動中です。終了後に自動で履歴を残します。
+            {extensionReady && (
+              <>今すぐ残すには Unity のメニュー「Tools &gt; {productName} &gt; 今の状態を履歴に残す」を使ってください。</>
+            )}
           </p>
         )}
         {!projectPath && (
@@ -1941,7 +1975,7 @@ export function LocalHistoryTimeline({
                 <button
                   className="button secondary"
                   type="button"
-                  disabled={busy || unityRunning}
+                  disabled={busy || unityRunning || extensionCheck.checking}
                   onClick={() => void handleStartTracking("new")}
                 >
                   このフォルダで新しい履歴を開始
@@ -1952,6 +1986,7 @@ export function LocalHistoryTimeline({
           <p className="meta">
             旧履歴からデータを取り出したい場合は、下のタイムラインから「別フォルダへ復元…」を使えます。
           </p>
+          {projectPath && <HistoryExtensionNotice check={extensionCheck} trackingId={trackedRecord.trackingId} />}
         </div>
       )}
 
@@ -1969,8 +2004,9 @@ export function LocalHistoryTimeline({
             </p>
           )}
           <p className="meta">
-            最初に一度だけ開始すると、以降は Unity 拡張からのパッケージ導入前と Unity 終了後に自動で履歴を残します。元のプロジェクトフォルダには一切書き込みません。
+            最初に今の状態を保存し、以降は Unity 終了後に自動で履歴を残します。元のプロジェクトフォルダには書き込みません。
           </p>
+          <HistoryExtensionNotice check={extensionCheck} />
 
           {initPreviewError && (
             <p className="note-strong error-text" role="alert">
@@ -1994,12 +2030,6 @@ export function LocalHistoryTimeline({
                 {initPreview.destinationFreeBytes != null && (
                   <>（空き容量: {formatHistoryBytes(initPreview.destinationFreeBytes)}）</>
                 )}
-              </p>
-              <p className="meta">
-                <strong>Unity 拡張:</strong>{" "}
-                {initPreview.unityBridgeEnabled
-                  ? "有効（Unity 拡張の取り込みキュー経由の導入前保存に対応）"
-                  : "オフ（Unity 終了後の自動記録のみ動作。導入前保存には設定で Unity 連携をオンにしてください）"}
               </p>
               {initPreview.unityRunning && (
                 <p className="note-strong error-text">
@@ -2036,6 +2066,7 @@ export function LocalHistoryTimeline({
               type="button"
               disabled={
                 busy ||
+                extensionCheck.checking ||
                 !initPreview ||
                 Boolean(initPreview?.unityRunning) ||
                 Boolean(initPreview?.projectSyncConflict) ||
@@ -2053,6 +2084,7 @@ export function LocalHistoryTimeline({
                 type="button"
                 disabled={
                   busy ||
+                  extensionCheck.checking ||
                   Boolean(initPreview.unityRunning) ||
                   Boolean(initPreview.projectSyncConflict) ||
                   Boolean(initPreview.unexpandedLfsError)
@@ -2174,9 +2206,9 @@ export function LocalHistoryTimeline({
           defaultOpen
           onSaveSettings={handleSaveVisualSettings}
           onClearCache={handleClearVisualCache}
-          onResetFraming={handleResetFraming}
+          onResetFraming={cameraUnavailable ? undefined : handleResetFraming}
           onSetPrimaryAvatar={handleSetPrimaryAvatar}
-          onRequestRecapture={handleRequestRecapture}
+          onRequestRecapture={cameraUnavailable ? undefined : handleRequestRecapture}
           onMoveStore={handleMoveStore}
           onClose={showVisualSettings ? () => setShowVisualSettings(false) : undefined}
         />
@@ -2300,11 +2332,11 @@ export function LocalHistoryTimeline({
           onAttachManualPhoto={(avatarId, targetPointId) =>
             void handleAttachManualPhoto(avatarId, targetPointId)
           }
-          onResetFraming={(avatarId) => void handleResetFraming(avatarId)}
+          onResetFraming={cameraUnavailable ? undefined : (avatarId) => void handleResetFraming(avatarId)}
           onSetPrimaryAvatar={(avatarId, isPrimary) =>
             void handleSetPrimaryAvatar(avatarId, isPrimary)
           }
-          onRequestRecapture={(avatarId) =>
+          onRequestRecapture={cameraUnavailable ? undefined : (avatarId) =>
             void handleRequestRecapture(avatarId).catch(() => undefined)
           }
           onOpenDetail={handleOpenPointDetail}
@@ -2457,7 +2489,8 @@ export function LocalHistoryTimeline({
                   <p className="meta">編集中のマテリアルを記録しました。シーンや Prefab は最後に保存した状態です。</p>
                 )}
                 {prevPoint && effectiveStorePath && expanded && !showingPrevious && (
-                  <HistoryChanges key={prevPoint.pointId + pt.pointId} store={effectiveStorePath} older={prevPoint} newer={pt} />
+                  <HistoryChanges key={prevPoint.pointId + pt.pointId} store={effectiveStorePath} older={prevPoint} newer={pt}
+                    busy={busy} onProtect={() => void handleToggleProtect(prevPoint)} />
                 )}
                 <p className="meta">
                   世代 {pt.generation} ・ <code>{pt.pointId.slice(0, 8)}</code>（右クリックで検証・一覧から削除）

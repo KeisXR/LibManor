@@ -64,6 +64,15 @@ export interface LocalHistoryStartResult {
   capture: LocalHistoryCaptureResult;
 }
 
+export interface LocalHistoryUnityExtension {
+  enabled: boolean;
+  status: "missing" | "older" | "current" | "newer" | "unknown";
+  version: string | null;
+  bundledVersion: string;
+  supportsHistory: boolean;
+  supportsVisuals: boolean;
+}
+
 export interface LocalHistoryInitPreview {
   projectPath: string;
   displayName: string;
@@ -74,7 +83,6 @@ export interface LocalHistoryInitPreview {
   estimatedFiles: number;
   destinationFreeBytes: number | null;
   unityRunning: boolean;
-  unityBridgeEnabled: boolean;
   hasGitDir: boolean;
   projectSyncConflict: string | null;
   unexpandedLfsError: string | null;
@@ -244,6 +252,15 @@ export interface LocalHistoryDiffEntry {
 }
 
 export interface LocalHistoryDiffReply {
+  migration?: {
+    fromVersion: string;
+    toVersion: string;
+    assetFiles: number;
+    packageFiles: number;
+    settingsFiles: number;
+    updates: string[];
+    details: string[];
+  };
   fromPointId: string;
   toPointId: string;
   entries: LocalHistoryDiffEntry[];

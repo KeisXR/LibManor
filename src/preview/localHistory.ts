@@ -1,5 +1,7 @@
+import extensionManifest from "../../extension/manifest.json";
 import type {
   LocalHistoryInitPreview,
+  LocalHistoryUnityExtension,
   LocalHistoryRecoveryStatus,
   LocalHistoryStatus,
   LocalHistoryStoresReply,
@@ -112,6 +114,12 @@ export function previewLocalHistoryDispatch(
         } satisfies LocalHistoryTrackedReply,
       };
     }
+    case "local_history_unity_extension": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      return {
+        value: { enabled: true, status: "missing", version: null, supportsHistory: false, supportsVisuals: false, bundledVersion: extensionManifest.version } satisfies LocalHistoryUnityExtension,
+      };
+    }
     case "local_history_preview_init": {
       if (!enabled) throw new Error(DISABLED_ERR);
       const projectPath = String(args.projectPath ?? "");
@@ -127,7 +135,6 @@ export function previewLocalHistoryDispatch(
           estimatedFiles: 420,
           destinationFreeBytes: 80 * 1024 * 1024 * 1024,
           unityRunning: false,
-          unityBridgeEnabled: true,
           hasGitDir: false,
           projectSyncConflict: null,
           unexpandedLfsError: null,

@@ -635,6 +635,7 @@ pub fn run() {
             local_history::local_history_set_enabled,
             local_history::local_history_tracked_projects,
             local_history::local_history_repair_registry,
+            local_history::local_history_unity_extension,
             local_history::local_history_preview_init,
             local_history::local_history_start_project,
             local_history::local_history_set_project_state,
