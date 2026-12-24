@@ -286,6 +286,8 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
     runs-on: ${{ matrix.platform }}
+    env:
+      HISTORY_WINDOWS: ${{ matrix.name == 'windows-x64' && vars.LIBMANOR_CHANNEL == 'libmanor' }}
     # The job-level ref guard runs before this environment exposes the updater signing key.
     # Keep the environment limited to main and v* tags as defense in depth (docs/updater.md).
     environment: release-signing
@@ -321,6 +323,8 @@ jobs:
       # Tag builds (refs/tags/v*) only restore from the main cache; saving a
       # tag-scoped cache at the end is never reused and pressures the 10 GB quota.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # The history build uses a separate Cargo.lock in a temporary workspace.
+        if: env.HISTORY_WINDOWS != 'true'
         with:
           workspaces: "./src-tauri -> target"
           key: release-${{ matrix.name }}
@@ -335,7 +339,48 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: node scripts/configure-updater.mjs "${{ runner.temp }}/updater.conf.json"
 
+      - name: build and inspect the Windows LibManor installer
+        id: windows
+        if: env.HISTORY_WINDOWS == 'true'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/local-history/cargo.mjs standard --updater-config "$env:RUNNER_TEMP/updater.conf.json"
+          if ($LASTEXITCODE) { throw 'Windows history build failed. Reproduce locally with the pinned engine.' }
+          Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+          $target = (cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --offline --format-version=1 | ConvertFrom-Json).target_directory
+          $version = (Get-Content package.json -Encoding UTF8 -Raw | ConvertFrom-Json).version
+          $setup = Join-Path $target "release/bundle/nsis/LibManor_${version}_x64-setup.exe"
+          node scripts/local-history/verify-installer.mjs "$setup"
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath "$setup.sig")) { throw 'Invalid Windows bundle or missing updater signature' }
+          "paths=$(ConvertTo-Json -Compress -InputObject @($setup, "$setup.sig"))" >> $env:GITHUB_OUTPUT
+
+      - name: retain matching Git sources for dry-run verification
+        if: env.HISTORY_WINDOWS == 'true' && env.IS_RELEASE != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-git-sources
+          path: dist-artifacts/history/LibManor-git-sources.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: attach verified installer, signature and Git sources to the draft
+        if: env.HISTORY_WINDOWS == 'true' && env.IS_RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          ARTIFACT_PATHS: ${{ steps.windows.outputs.paths }}
+        run: |
+          $draft = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID" | ConvertFrom-Json
+          if (!$draft.draft -or $draft.tag_name -cne $env:GITHUB_REF_NAME) { throw 'Expected matching draft' }
+          $paths = $env:ARTIFACT_PATHS | ConvertFrom-Json
+          gh release upload "$env:GITHUB_REF_NAME" @paths dist-artifacts/history/LibManor-git-sources.zip --repo "$env:GITHUB_REPOSITORY" --clobber
+
       - id: tauri
+        if: env.HISTORY_WINDOWS != 'true'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -354,7 +399,7 @@ jobs:
       - name: stage signed updater files for dry-run verification
         if: env.IS_RELEASE != 'true'
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          ARTIFACT_PATHS: ${{ steps.windows.outputs.paths || steps.tauri.outputs.artifactPaths }}
         run: node scripts/stage-updater-artifacts.mjs --product "${{ env.PRODUCT_NAME }}" "${{ matrix.name }}" dist-artifacts/updater "${{ runner.temp }}/updater.conf.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -367,8 +412,60 @@ jobs:
       - name: list the built files
         shell: bash
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          ARTIFACT_PATHS: ${{ steps.windows.outputs.paths || steps.tauri.outputs.artifactPaths }}
         run: echo "${ARTIFACT_PATHS}"
+
+  windows-install-check:
+    name: test Windows installation (${{ matrix.baseline }})
+    needs: [verify, build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.LIBMANOR_CHANNEL == 'libmanor'
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [clean, '2.2.0']
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: updater-windows-x64
+          path: updater
+      - name: install and check the bundled Git and Unity extension
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.app_version }}
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          $setup = (Resolve-Path -LiteralPath "updater/LibManor_$($env:APP_VERSION)_x64-setup.exe").Path
+          $dest = Join-Path $env:RUNNER_TEMP 'HistoryInstall'
+          if (Test-Path -LiteralPath $dest) { throw 'Expected a new installation directory' }
+          $unity = Join-Path $dest 'unity-package/app.vrclibman.unity'
+          function Install-LibManorTestBundle([string]$installer) {
+            $proc = Start-Process -FilePath $installer -ArgumentList "/S /D=$dest" -WindowStyle Hidden -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Installer failed ($($proc.ExitCode))" }
+          }
+          if ($env:BASELINE -eq '2.2.0') {
+            $previous = Join-Path $env:RUNNER_TEMP 'LibManor_2.2.0_x64-setup.exe'
+            Invoke-WebRequest -Uri 'https://github.com/KeisXR/LibManor/releases/download/v2.2.0/LibManor_2.2.0_x64-setup.exe' -OutFile $previous
+            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '249d7027fc1bd891fe51103c03aef8d92807f9520f763fefdfb6fb7b8b8b392c') {
+              throw 'Unexpected 2.2.0 installer'
+            }
+            Install-LibManorTestBundle $previous
+            $old = Get-Content -LiteralPath "$unity/package.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+            if ($old.version -ne '2.2.0' -or (Test-Path -LiteralPath "$dest/git/git.exe")) { throw 'Unexpected baseline' }
+          }
+          Install-LibManorTestBundle $setup
+          $package = Get-Content -LiteralPath "$unity/package.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+          if ($package.version -ne $env:APP_VERSION) { throw 'Unity package version mismatch' }
+          foreach ($file in 'LibManor.exe','git/NOTICE.txt','git/licenses/Git-GPLv2.txt','unity-package/app.vrclibman.unity/Editor/VisualHistorySync.cs') {
+            if (!(Test-Path -LiteralPath (Join-Path $dest $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          if (Get-Command git.exe -ErrorAction SilentlyContinue) { throw 'Unexpected Git on PATH' }
+          & "$dest/git/git.exe" --version
+          if ($LASTEXITCODE) { throw 'Bundled Git failed' }
 
   updater-manifest:
     name: publish complete updater manifest

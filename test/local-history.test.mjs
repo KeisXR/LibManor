@@ -322,6 +322,8 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
   const repairCalls = [];
   let registered = false;
   let initial = "needs_relink";
+  let finishCheck;
+  let extension = new Promise((resolve) => { finishCheck = resolve; });
   let listed = true;
   let validVersion = false;
   mockIPC(
@@ -360,6 +362,10 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
         rescueCalls.push(args);
         return { pointId: args.pointId, available: true, capturedAt: "2025-04-01T10:00:00Z", generation: 17 };
       }
+      if (cmd === "local_history_unity_extension") {
+        if (!extension) throw new Error("check unavailable");
+        return extension;
+      }
       if (cmd === "local_history_preview_init") {
         return {
           projectPath: "D:\\Projects\\AvatarA",
@@ -371,7 +377,6 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
           estimatedFiles: 42,
           destinationFreeBytes: 50 * 1024 * 1024 * 1024,
           unityRunning: false,
-          unityBridgeEnabled: true,
           hasGitDir: false,
           projectSyncConflict: null,
           unexpandedLfsError: null,
@@ -457,7 +462,39 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("導入前保存の保証範囲外となる操作について"));
     assert.ok(document.body.textContent.includes("保存先フォルダを変更…"));
 
-    const start = () => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("この PC で履歴を残す")).click());
+    const startButton = () => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("この PC で履歴を残す"));
+    assert.ok(startButton().disabled);
+    assert.match(document.body.textContent, /Unity 拡張を確認中/);
+    await act(async () => finishCheck({ enabled: true, status: "missing", version: null, bundledVersion: "2.2.0" }));
+    assert.ok(!startButton().disabled);
+    const checkAgain = () => act(async () =>
+      [...document.querySelectorAll("button")].find((b) => b.textContent === "拡張を再確認").click());
+    assert.match(document.body.textContent, /Unity 拡張は未導入/);
+    assert.match(document.body.textContent, /このままでも開始できます/);
+    assert.match(document.body.textContent, /アバターの自動撮影/);
+    extension = null;
+    await checkAgain();
+    assert.match(document.body.textContent, /導入状況を確認できません/);
+    extension = { enabled: false, status: "current", supportsHistory: true, supportsVisuals: true, version: "2.2.0", bundledVersion: "2.2.0" };
+    await checkAgain();
+    assert.match(document.body.textContent, /Unity 連携オフ/);
+    assert.match(document.body.textContent, /Unity 拡張 2.2.0 を導入済み/);
+    extension = { ...extension, enabled: true, supportsVisuals: false };
+    await checkAgain();
+    assert.match(document.body.textContent, /2.2.0 は自動撮影に未対応/);
+    assert.match(document.body.textContent, /パッケージ全体を適用/);
+    assert.equal(startButton().disabled, false);
+    extension = { ...extension, supportsHistory: false };
+    await checkAgain();
+    assert.match(document.body.textContent, /履歴連携を確認できません/);
+    extension = { ...extension, status: "newer", version: "2.10.0" };
+    await checkAgain();
+    assert.match(document.body.textContent, /本体の更新を確認/);
+    extension = { ...extension, status: "older", version: "2.1.0" };
+    await checkAgain();
+    assert.match(document.body.textContent, /古いバージョンです（導入済み 2.1.0 ／ 同梱版 2.2.0）/);
+    assert.match(document.body.textContent, /拡張の更新手順を見る/);
+    const start = () => act(async () => startButton().click());
     await start();
     assert.ok(!document.body.textContent.includes("自動記録を開始しました"));
     assert.ok(document.body.textContent.includes("初回の履歴は保存しました。自動記録は保留中です"));
@@ -522,6 +559,10 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.ok(document.body.textContent.includes("Outfit.unitypackage"));
     assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
     const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
+    assert.doesNotMatch(document.body.textContent, /このままでも開始できます/);
+    assert.match(document.body.textContent, /古いバージョンです/);
+    await act(async () => button("この版の警告を閉じる").click());
+    assert.doesNotMatch(document.body.textContent, /古いバージョンです/);
     assert.ok(document.body.textContent.includes("ProjectVersion.txt が必要です"));
     assert.ok(!button("不足パッケージを確認して取得"));
     validVersion = true;
@@ -613,7 +654,15 @@ test("history renders a verified point before the last reply, updates same-store
       update([1, 2, point(2, "verified")]);
       return new Promise((resolve) => { finish = () => resolve({ points: [point(2, "verified"), point(1, "missing")], incompleteExports: [] }); });
     };
+    api.localHistoryUnityExtension = async () => ({
+      enabled: true, status: "current", supportsHistory: true, supportsVisuals: false,
+      version: "2.2.0", bundledVersion: "2.2.0",
+    });
     api.localHistoryDiff = async (_, from, to) => ({
+      migration: {
+        fromVersion: "2022.3.22f1", toVersion: "6000.0.67f1", packageFiles: 340, settingsFiles: 3,
+        assetFiles: 1, updates: ["VRChat SDK　3.10.7 → 3.11.0-beta.3"], details: ["パッケージ変更の詳細"],
+      },
       highlights: ["マテリアルを変更　Coat（_Color）", from + "→" + to],
       products: [{boothId: "42", title: "Test Outfit", change: "added", matched: 112, link: { kind: "asset" }}],
       entries: [{ path: "Assets/Coat.mat", change: "changed" }],
@@ -625,6 +674,11 @@ test("history renders a verified point before the last reply, updates same-store
         trackedRecord: { trackingId: "sample", state: "active", lastCapturedAt, storePath: "D:/Store" },
       }))));
     await render("2026-12-22T01:00:00Z");
+    assert.match(document.body.textContent, /2.2.0 は自動撮影に未対応/);
+    assert.match(document.body.textContent, /Unity 6 へ移行　2022.3.22f1 → 6000.0.67f1/);
+    assert.match(document.body.textContent, /VRChat SDK　3.10.7 → 3.11.0-beta.3/);
+    assert.match(document.body.textContent, /Assets の変更　1 ファイル/);
+    assert.match(document.body.textContent, /パッケージ 340 件・プロジェクト設定 3 件/);
     assert.match(document.body.textContent, /未保存のマテリアル/);
     assert.match(document.body.textContent, /シーンや Prefab は最後に保存した状態/);
     assert.match(document.body.textContent, /マテリアルを変更　Coat（_Color）/);
@@ -632,6 +686,14 @@ test("history renders a verified point before the last reply, updates same-store
     assert.match(document.body.textContent, /112 ファイルの GUID が一致/);
     assert.equal(document.querySelector("details summary")?.parentElement.hasAttribute("open"), false);
     const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
+    let protectedPoint;
+    api.localHistoryProtect = async (store, id, value) => {
+      protectedPoint = [store, id, value];
+      return { protected: value };
+    };
+    await act(async () => button("移行前の履歴を保護").click());
+    assert.deepEqual(protectedPoint, ["D:/Store", "id1", true]);
+    assert.match(document.body.textContent, /移行前の履歴は保護済み/);
     let analyses = 0;
     const mib = 1024 * 1024;
     let finishProjectSize;
@@ -692,6 +754,12 @@ test("history renders a verified point before the last reply, updates same-store
     await render("2026-12-22T01:01:00Z");
     assert.match(document.body.textContent, /id2→id3/);
     assert.equal(reads, 2);
+    api.localHistoryCapture = async () => ({
+      published: true, publishStatus: "published_pending_post_process", storePath: "D:/Store",
+      message: "移行前の保護を確認できません。「移行前の履歴を保護」を選んでください。",
+    });
+    await act(async () => button("今の状態を残す（区切り）").click());
+    assert.match(document.body.textContent, /後処理が残っています。移行前の保護を確認できません/);
     await act(async () => root.render(null));
     let resolve;
     api.localHistoryPoints = () => new Promise((done) => { resolve = done; });
@@ -700,7 +768,10 @@ test("history renders a verified point before the last reply, updates same-store
     assert.match(document.body.textContent, /id3/);
     assert.doesNotMatch(document.body.textContent, /復元可/);
     assert.ok(button("別フォルダへ復元…").disabled);
-    await act(async () => resolve({ points: [point(4)], incompleteExports: [] }));
+    await act(async () => resolve({
+      points: [point(4)], incompleteExports: [], protectionWarning: "移行前の履歴の保護を再確認してください。",
+    }));
+    assert.match(document.querySelector(".warn-text[role=alert]")?.textContent ?? "", /移行前の履歴の保護を再確認/);
     assert.doesNotMatch(document.body.textContent, /前回の一覧を表示中|id3/);
     assert.match(document.body.textContent, /id4/);
     const { projectHistoryJobs } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");

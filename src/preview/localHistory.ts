@@ -1,14 +1,50 @@
+import extensionManifest from "../../extension/manifest.json";
 import type {
   LocalHistoryInitPreview,
+  LocalHistoryUnityExtension,
   LocalHistoryRecoveryStatus,
   LocalHistoryStatus,
   LocalHistoryStoresReply,
   LocalHistoryTrackedReply,
   TrackedProjectRecord,
 } from "../localHistory";
+import type {
+  VisualCacheClearResult,
+  VisualSettings,
+  VisualStorageBreakdown,
+  VisualTimelineReply,
+} from "../localHistoryVisuals";
+
+const DEFAULT_PREVIEW_VISUAL_SETTINGS: VisualSettings = {
+  enabled: true,
+  captureInactiveAvatars: false,
+  debounceSeconds: 3,
+  minIntervalSeconds: 30,
+  evalMode: "saved_assets",
+  warnBytes: 500 * 1024 * 1024,
+  maxBytes: 1024 * 1024 * 1024,
+  maxCaptureDurationMs: 500,
+  keepProtectedAndStarred: true,
+};
+
+const EMPTY_PREVIEW_VISUAL_STORAGE: VisualStorageBreakdown = {
+  historyBodyBytes: 0,
+  autoCaptureBytes: 0,
+  manualPhotoBytes: 0,
+  cacheBytes: 0,
+  totalVisualBytes: 0,
+  recordCount: 0,
+  autoCaptureCount: 0,
+  manualPhotoCount: 0,
+  reclaimableVisualOnlyBytes: 0,
+  reclaimableVisualOnlyCount: 0,
+  overWarnLimit: false,
+  overMaxLimit: false,
+};
 
 let enabled = false;
 let trackedProjects: TrackedProjectRecord[] = [];
+let previewVisualSettings: VisualSettings = { ...DEFAULT_PREVIEW_VISUAL_SETTINGS };
 
 const DISABLED_ERR =
   "ローカル履歴はオフです。設定の「Unity」→「ローカル履歴（試験的）」をオンにしてください";
@@ -16,6 +52,7 @@ const DISABLED_ERR =
 export function resetPreviewLocalHistory() {
   enabled = false;
   trackedProjects = [];
+  previewVisualSettings = { ...DEFAULT_PREVIEW_VISUAL_SETTINGS };
 }
 
 export function previewLocalHistoryDispatch(
@@ -77,6 +114,12 @@ export function previewLocalHistoryDispatch(
         } satisfies LocalHistoryTrackedReply,
       };
     }
+    case "local_history_unity_extension": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      return {
+        value: { enabled: true, status: "missing", version: null, supportsHistory: false, supportsVisuals: false, bundledVersion: extensionManifest.version } satisfies LocalHistoryUnityExtension,
+      };
+    }
     case "local_history_preview_init": {
       if (!enabled) throw new Error(DISABLED_ERR);
       const projectPath = String(args.projectPath ?? "");
@@ -92,7 +135,6 @@ export function previewLocalHistoryDispatch(
           estimatedFiles: 420,
           destinationFreeBytes: 80 * 1024 * 1024 * 1024,
           unityRunning: false,
-          unityBridgeEnabled: true,
           hasGitDir: false,
           projectSyncConflict: null,
           unexpandedLfsError: null,
@@ -137,7 +179,8 @@ export function previewLocalHistoryDispatch(
     case "local_history_plan_export":
     case "local_history_export":
     case "local_history_resume_export":
-    case "local_history_cancel_export": {
+    case "local_history_cancel_export":
+    case "local_history_move_store": {
       if (!enabled) {
         throw new Error(DISABLED_ERR);
       }
@@ -150,6 +193,91 @@ export function previewLocalHistoryDispatch(
         };
       }
       throw new Error("ブラウザ見本ではローカル履歴の実ファイル操作は実行できません");
+    }
+    case "local_history_visual_list": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      const storePath = String(args.storePath ?? "");
+      return {
+        value: {
+          storePath,
+          storeId: null,
+          avatars: [],
+          items: [],
+          selectedAvatarId: typeof args.avatarId === "string" ? args.avatarId : null,
+          settings: { ...previewVisualSettings },
+          storage: { ...EMPTY_PREVIEW_VISUAL_STORAGE },
+          warnings: [],
+        } satisfies VisualTimelineReply,
+      };
+    }
+    case "local_history_visual_settings": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      const patch = args.patch && typeof args.patch === "object"
+        ? (args.patch as Partial<VisualSettings> & {
+            autoCaptureEnabled?: boolean;
+            limitBytes?: number;
+            maxFreezeMs?: number;
+          })
+        : null;
+      if (patch) {
+        previewVisualSettings = {
+          ...previewVisualSettings,
+          ...(typeof (patch.enabled ?? patch.autoCaptureEnabled) === "boolean"
+            ? { enabled: Boolean(patch.enabled ?? patch.autoCaptureEnabled) }
+            : {}),
+          ...(typeof patch.captureInactiveAvatars === "boolean"
+            ? { captureInactiveAvatars: patch.captureInactiveAvatars }
+            : {}),
+          ...(typeof patch.debounceSeconds === "number" ? { debounceSeconds: patch.debounceSeconds } : {}),
+          ...(typeof patch.minIntervalSeconds === "number"
+            ? { minIntervalSeconds: patch.minIntervalSeconds }
+            : {}),
+          ...(patch.evalMode ? { evalMode: patch.evalMode } : {}),
+          ...(typeof patch.warnBytes === "number" ? { warnBytes: patch.warnBytes } : {}),
+          ...(typeof (patch.maxBytes ?? patch.limitBytes) === "number"
+            ? { maxBytes: Number(patch.maxBytes ?? patch.limitBytes) }
+            : {}),
+          ...(typeof (patch.maxCaptureDurationMs ?? patch.maxFreezeMs) === "number"
+            ? { maxCaptureDurationMs: Number(patch.maxCaptureDurationMs ?? patch.maxFreezeMs) }
+            : {}),
+          ...(typeof patch.keepProtectedAndStarred === "boolean"
+            ? { keepProtectedAndStarred: patch.keepProtectedAndStarred }
+            : {}),
+        };
+      }
+      return { value: { ...previewVisualSettings } satisfies VisualSettings };
+    }
+    case "local_history_visual_storage": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      return { value: { ...EMPTY_PREVIEW_VISUAL_STORAGE } satisfies VisualStorageBreakdown };
+    }
+    case "local_history_visual_clear_cache": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      return {
+        value: {
+          removedThumbBytes: 0,
+          removedMirrorBytes: 0,
+          removedFiles: 0,
+        } satisfies VisualCacheClearResult,
+      };
+    }
+    case "local_history_visual_ensure_full_cache": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      return {
+        value: {
+          fullBodyPath: null,
+          facePath: null,
+          manualPath: null,
+        },
+      };
+    }
+    case "local_history_visual_compare":
+    case "local_history_visual_set_star":
+    case "local_history_visual_attach_photo":
+    case "local_history_visual_update_avatar":
+    case "local_history_visual_request_recapture": {
+      if (!enabled) throw new Error(DISABLED_ERR);
+      throw new Error("ブラウザ見本ではビジュアル履歴の実ファイル操作は実行できません");
     }
     default:
       return null;

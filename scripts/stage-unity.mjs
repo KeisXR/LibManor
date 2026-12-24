@@ -38,6 +38,8 @@ export function stageUnity(channel, output = join(root, "dist-artifacts")) {
       return true;
     },
   });
+  // Unity warns about the orphaned LICENSE.meta if this is missing.
+  cpSync(join(root, "LICENSE"), join(dest, "LICENSE"));
   writeFileSync(join(dest, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   writeFileSync(join(dest, "Editor", "Bridge.cs"), bridge.replace(marker, marker.replace("VRCLibMan", "LibManor")));
   return dest;

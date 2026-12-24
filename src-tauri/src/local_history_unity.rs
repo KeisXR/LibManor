@@ -93,9 +93,55 @@ fn objects(text: &str) -> BTreeMap<i64, Object<'_>> {
     result
 }
 
+// Unity writes a Transform as an inline quaternion, but a prefab can override
+// just a subset of its components. Never assume missing overrides are zero.
+fn rotation(obj: &Object<'_>, target: &str) -> Option<[Option<f64>; 4]> {
+    let mut q = [None; 4];
+    if let Some((value, _)) = obj.fields.get(&(target, "m_LocalRotation")) {
+        for part in value.strip_prefix('{')?.strip_suffix('}')?.split(',') {
+            let (key, value) = part.split_once(':')?;
+            let i = ["x", "y", "z", "w"].iter().position(|&k| k == key.trim())?;
+            if q[i].replace(value.trim().parse().ok()?).is_some() {
+                return None;
+            }
+        }
+        return q.iter().all(Option::is_some).then_some(q);
+    }
+    for (i, axis) in [
+        "m_LocalRotation.x",
+        "m_LocalRotation.y",
+        "m_LocalRotation.z",
+        "m_LocalRotation.w",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if let Some((value, _)) = obj.fields.get(&(target, axis)) {
+            q[i] = Some(value.parse().ok()?);
+        }
+    }
+    Some(q)
+}
+
+fn same_rotation(prev: &Object<'_>, obj: &Object<'_>, target: &str) -> bool {
+    let (Some(a), Some(b)) = (rotation(prev, target), rotation(obj, target)) else {
+        return false;
+    };
+    // One single-precision step at unit magnitude covers save-time noise.
+    // q and -q are equivalent only when we can check all four components.
+    let close = |sign: f64| {
+        a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (Some(x), Some(y)) => (x - sign * y).abs() <= f64::from(f32::EPSILON),
+            (None, None) => true,
+            _ => false,
+        })
+    };
+    close(1.0) || (a.iter().all(Option::is_some) && close(-1.0))
+}
+
 fn property(key: &str) -> &str {
     match key.split('.').next().unwrap_or(key) {
-        "m_LocalRotation" | "m_LocalEulerAnglesHint" => "回転",
+        "m_LocalRotation" => "回転",
         "m_LocalPosition" | "m_AnchoredPosition" => "位置",
         "m_LocalScale" => "スケール",
         "m_IsActive" => "表示状態",
@@ -198,11 +244,28 @@ pub(super) fn scene(name: &str, a: &str, b: &str) -> Vec<String> {
                 }
             }
             for k in obj.fields.keys().chain(prev.fields.keys()) {
-                if obj.fields.get(k) != prev.fields.get(k)
-                    && !(k.1 == "m_Name" && prev.name != obj.name)
+                if obj.fields.get(k) == prev.fields.get(k)
+                    || (k.1 == "m_Name" && prev.name != obj.name)
                 {
-                    fields.insert(property(k.1));
+                    continue;
                 }
+                // The Euler hint stores Inspector display choices, not orientation.
+                if matches!(obj.class, "4" | "224" | "1001") {
+                    match k.1 {
+                        "m_LocalEulerAnglesHint"
+                        | "m_LocalEulerAnglesHint.x"
+                        | "m_LocalEulerAnglesHint.y"
+                        | "m_LocalEulerAnglesHint.z" => continue,
+                        "m_LocalRotation" | "m_LocalRotation.x" | "m_LocalRotation.y"
+                        | "m_LocalRotation.z" | "m_LocalRotation.w"
+                            if same_rotation(prev, obj, k.0) =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                fields.insert(property(k.1));
             }
             for field in fields {
                 *changes
@@ -360,4 +423,63 @@ pub(super) fn settings(name: &str, a: &str, b: &str) -> Vec<String> {
         rows.push(format!("{area}　{scope}{}{change}", display(label)));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scene;
+
+    #[test]
+    fn prefab_save_noise_keeps_visibility_and_real_rotations() {
+        let before = "--- !u!1001 &1\nPrefabInstance:
+    - target: {fileID: 7}
+      propertyPath: m_Name
+      value: Avatar
+    - target: {fileID: 8}
+      propertyPath: m_LocalRotation.x
+      value: -0.000039368566
+    - target: {fileID: 8}
+      propertyPath: m_LocalRotation.z
+      value: -0.008947955
+    - target: {fileID: 8}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+";
+        let saved = before
+            .replace("-0.000039368566", "-0.000039368573")
+            .replace("-0.008947955", "-0.008947956")
+            .replace("value: 0\n", "value: 360\n");
+        assert!(scene("Demo", before, &saved).is_empty());
+        let hidden = format!(
+            "{saved}    - target: {{fileID: 7}}\n      propertyPath: m_IsActive\n      value: 0\n"
+        );
+        assert_eq!(
+            scene("Demo", before, &hidden),
+            ["シーン「Demo」で「Avatar」の表示状態を変更"]
+        );
+        for changed in [
+            saved.replace("-0.008947956", "-0.00895"),
+            saved.replace("-0.008947956", "0.008947956"),
+            saved.replace("-0.008947956", "unknown"),
+            saved.replace("m_LocalRotation.z", "m_LocalRotation.y"),
+            saved.replace("fileID: 8", "fileID: 9"),
+        ] {
+            assert_eq!(
+                scene("Demo", before, &changed),
+                ["シーン「Demo」で「Avatar」の回転を変更"]
+            );
+        }
+    }
+
+    #[test]
+    fn transform_equivalent_quaternions_and_display_hints_are_not_edits() {
+        let a = "--- !u!1 &1\nGameObject:\n  m_Name: Avatar\n--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}";
+        let b = a.replace("w: 1", "w: -1").replace("z: 0}", "z: 360}");
+        assert!(scene("Demo", a, &b).is_empty());
+        assert!(scene("Demo", a, &a.replace("z: 0,", "z: 1e-9,")).is_empty());
+        assert_eq!(
+            scene("Demo", a, &a.replace("z: 0,", "z: 0.001,")),
+            ["シーン「Demo」で「Avatar」の回転を変更"]
+        );
+    }
 }

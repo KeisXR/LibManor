@@ -180,6 +180,7 @@ namespace VRCLibMan.Editor
             SessionState.EraseBool(CompletedKey);
             SessionState.EraseString(StoppedKey);
             Save(state);
+            VisualHistorySync.NotifyWorkspaceMutated();
             BeginVerifyCurrent();
             return true;
         }
@@ -205,6 +206,14 @@ namespace VRCLibMan.Editor
             current = state.names[state.index];
             verifying = !state.opened;
             return true;
+        }
+
+        /// ImportPackage が既に開始・展開中または完了済みか。
+        internal static bool IsImportingOrOpened()
+        {
+            if (issuing) return true;
+            var state = Load(out _, false);
+            return state != null && (state.opening || state.opened || state.completed);
         }
 
         /// Import 画面が開いているか。確かめられない版の Unity では false。
@@ -362,6 +371,7 @@ namespace VRCLibMan.Editor
         /// 残りを開かない（いま開いている Import 画面はそのまま）。
         public static void Clear()
         {
+            VisualHistorySync.NotifyWorkspaceMutated();
             RememberUnopened();
             CancelVerifyJob();
             SessionState.EraseString(StateKey);
@@ -370,6 +380,7 @@ namespace VRCLibMan.Editor
 
         static void StopQueue(string message, bool remember = true)
         {
+            VisualHistorySync.NotifyWorkspaceMutated();
             if (remember) RememberUnopened();
             CancelVerifyJob();
             SessionState.EraseString(StateKey);
@@ -460,6 +471,7 @@ namespace VRCLibMan.Editor
 
         internal static void Finished(string packageName, string outcome)
         {
+            VisualHistorySync.NotifyWorkspaceMutated();
             // Only tagged app handoffs are acknowledged. Never send an arbitrary package name or path.
             var stamp = DesktopStamp(packageName);
             if (stamp != null && Bridge.HasToken()) RememberDesktopResult(stamp, outcome);
@@ -931,6 +943,7 @@ namespace VRCLibMan.Editor
                 {
                     HistoryCoordinator.MarkImportPhaseSilent(state.importId, "started");
                 }
+                VisualHistorySync.NotifyWorkspaceMutated();
                 // 本体の確認必須方針どおり、必ず対話確認ダイアログ付き（interactive: true）で開く。
                 AssetDatabase.ImportPackage(job.Path, true);
                 if (job.Generation != verifyGeneration) return;

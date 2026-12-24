@@ -8,9 +8,9 @@
 
 ## Windows の改変履歴を含める開発用ビルド
 
-通常版は公開依存だけでビルドできます。公開用の `src-tauri/Cargo.toml` と `Cargo.lock` に非公開エンジンを追加しないでください。Cargo は既定オフの依存も解決します。
+通常の開発版は履歴エンジンを含みません。履歴付きのビルドでは [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を Cargo が固定コミットで取得します。エンジンのチェックアウトや専用の認証情報は不要です。
 
-履歴付きの試験には非公開エンジンの読み取り権限が必要です。リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
+リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
 
 ```powershell
 node scripts/local-history/cargo.mjs test --lib
@@ -19,7 +19,46 @@ node scripts/local-history/cargo.mjs build --release
 
 このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
 
-通常の PR は公開依存だけで検証します。試験版の GitHub Actions は main 取り込み後に Windows local history を手動実行します。管理者が事前に環境 `local-history` を main 限定・承認必須で設定し、対象エンジンの Contents 読み取りだけを許可した環境シークレット `HISTORY_ENGINE_READ_TOKEN` を登録してください。試験版のソース・ビルドログ・キャッシュは公開しません。
+### Windows x64 通常版の改変履歴入りインストーラー
+
+Windows x64 で Python 3.11 以上、zstd 対応 tar、Git for Windows（GnuPG と固定版に一致する LICENSE.txt）、7z を用意します。初回は MSYS2 からパッケージと対応ソースを取得します。ローカル差し替え用の `VRCLIBMAN_LOCAL_HISTORY_CRATE` は使用できません。
+
+```powershell
+npm ci
+npm run build:windows:history
+node scripts/local-history/verify-installer.mjs <生成された通常版のNSISのパス>
+```
+
+Windows の通常版と同じ識別子、更新先、連携用の URL、Unity 拡張を使います。ローカル生成物に更新用署名は付きません。既存の通常版と同じデータを使うため、実際のインストールは隔離環境で試します。検査用コマンドはインストールせず、NSIS を一時展開してビルド直後の本体、拡張、Git、各ライセンス、対応ソースを照合します。対応ソースは `dist-artifacts/history/LibManor-git-sources.zip` に生成されます。エンジンの更新時は固定コミットと `THIRD_PARTY_NOTICES.md`、インストーラーの入手先案内を揃えます。同梱 Git の更新時は `scripts/local-history/sources.py` で MSYS2 パッケージの版、署名、ビルドレシピ、対応ソースの照合値を確認します。ダウンロードしたファイルは `dist-artifacts/history/` に残り、再実行時も署名を検証します。
+
+### 実アバターでの保存・比較・復元試験（Windows）
+
+配布物の検査を済ませ、作業専用の新しいフォルダを `HISTORY_RELEASE_FIXTURE` に指定します。利用者のプロジェクト、アプリのデータ領域、Git 作業ツリーの外に置きます。試験専用の画像や購入済み素材は添付物にしません。
+
+1. NSIS を `NSIS/` に展開し、実プロジェクトの `Assets`、`Packages`、`ProjectSettings` だけを `Project/` にコピーします。外部リンクを含まないことを確認します。コピー側の Unity 拡張を同梱版に置き換え、その Editor フォルダに `scripts/local-history/HistoryReleaseProbe.cs` を追加します。
+2. 子プロセスで `VRCLIBMAN_IDENTIFIER=local.history.probe`（トークンのない試験専用 ID）、`HISTORY_PROBE_SCENE` にシーンの Assets 相対パス、`HISTORY_PROBE_OUTPUT` に空の `A/` の絶対パスを設定します。対象の Unity で `-batchmode -quit -projectPath <Projectの絶対パス> -executeMethod HistoryReleaseProbe.Run -logFile <ログ>` を実行します。GPU が必要です。終了コード 0、`HISTORY_PROBE PASS`、全身と顔の PNG、マテリアル JSON を確認します。
+3. Unity 終了後の 3 フォルダを `Before/` に複製し、`Project/` だけで表示中の髪などのマテリアルの `_Color` を変更します。出力先を `B/` に変えて再撮影します。2 つのプロジェクトのファイル差が意図した変更だけであることを確認します。
+4. 本体で `node scripts/local-history/cargo.mjs test --lib local_history_release_avatar_roundtrip -- --ignored --nocapture` を実行します。専用の新規 `Result/` に保存し、ストアを開き直し、写真の読み取りと復元可否、マテリアルの差分を検査して A を別フォルダに復元します。入力は信頼できる検証用の展開先に限ります。
+5. Unity を開く前に `Result/Restored/` と `Before/` の保存対象ファイルの相対パスと SHA-256 を全件照合します。配下の `.git` はファイル・ディレクトリとも記録対象外です。除外分は件数と名前を別に確認します。復元先を手順 2 と同じ条件で撮影し、A と画素を比較します。試験は撮影と保存を個別に呼び出すため、デスクトップからの自動要求、Unity の応答と保存時点の照合、画面での復元操作は追加で確認します。
+
+### Windows x64 の履歴入り Preview インストーラー
+
+ローカル検証専用。通常版とは別の `app.libmanor.preview` を使用する。通常の署名・更新・公開処理には接続しない。信頼できる Git for Windows x64 のインストール先を指定する。固定リビジョンの確認時は `VRCLIBMAN_LOCAL_HISTORY_CRATE` を設定しない。
+
+```powershell
+node scripts/local-history/cargo.mjs installer "C:\Program Files\Git"
+```
+
+出力は共有 Cargo ターゲットの `release/bundle/nsis/` にある。インストーラーの Git と DLL 5 個は `git/manifest.json` に記録し、ライセンスを `git/licenses/` に同梱する。展開後に `node scripts/stage-local-history-git.mjs --verify <展開先>/git` で照合できる。配布前には署名、対応ソースとビルド手順の提供、取得方法の案内を確認する。この試験版は再配布しない。
+
+### Windows Sandbox で同梱 Git を確認する
+
+ネットワーク無効・Git 未導入の使い捨て Windows Sandbox に、インストーラーを `setup.exe`、検証用の `t01_bundled_git_probe.exe` を `probe.exe` として、`scripts/local-history/sandbox-check.ps1` とともに読み取り専用で `C:\Input` に配置します。空の `C:\Results` だけを書き込み可能にします。
+
+ゲスト内で通常版は `C:\Input\sandbox-check.ps1 -Standard`、Preview は引数なしで実行します。通常版は Unity の履歴用スクリプトとエンジンのソース入手先も検査します。終了コード 0 と `verification.log` の PASS を確認します。Application Control が拒否した場合は未合格とし、保護設定を変更しません。別途、アプリ画面で保存、再起動と別フォルダ復元を確認します。
+
+
+GitHub Actions の「Windows local history」は main 取り込み後に手動実行できます。公開エンジンを使用し、更新用の署名鍵は渡しません。
 
 ## ビルドとテスト
 

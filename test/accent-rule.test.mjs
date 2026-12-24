@@ -3,15 +3,61 @@
 // 直線の縦棒（::before）、直線の下線（::after）だけ。どちらも端の丸みは 2px まで（例外）。
 // 進捗バー（.track span）は例外。詳細は docs/design/README.md「線のアクセント」。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const SRC_DIR = fileURLToPath(new URL("../src", import.meta.url));
+const STYLES_CSS_PATH = path.join(SRC_DIR, "styles.css");
+const LOCAL_HISTORY_DIR = path.join(SRC_DIR, "components", "localHistory");
+const css = readFileSync(STYLES_CSS_PATH, "utf8");
 const tokens = readFileSync(new URL("../docs/design/tokens.css", import.meta.url), "utf8");
 
 const START = "==== 線のアクセント（朱）: 指定はこのブロックだけ ====";
 const END = "==== 線のアクセントここまで ====";
 const ACCENT = /var\(--line-(?:accent|selection)\)/;
+const ACCENT_TOKEN = /--line-(?:accent|selection)\b/;
+
+/** ディレクトリ配下の指定拡張子ファイルを再帰的に集める（順序安定）。 */
+function walkFiles(dir, ext) {
+  const results = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full, ext));
+    } else if (entry.isFile() && entry.name.endsWith(ext)) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+/** CSS のコメントを改行数を保った空白へ置換する。 */
+function stripCssComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " "));
+}
+
+/** TS/TSX のコメントを文字列リテラルを壊さずに改行数保持のまま空白へ置換する。 */
+function stripTsComments(source) {
+  return source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (match) => (match.startsWith("/*") || match.startsWith("//") ? match.replace(/[^\n]/g, " ") : match),
+  );
+}
+
+/** コメント除去後のソースから --line-accent / --line-selection の出現行を集める。 */
+function findAccentLeaks(filePath, strippedSource) {
+  const rel = path.relative(SRC_DIR, filePath).replaceAll("\\", "/");
+  const leaks = [];
+  const lines = strippedSource.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (ACCENT_TOKEN.test(lines[i])) {
+      leaks.push(`src/${rel}:${i + 1}: ${lines[i].trim()}`);
+    }
+  }
+  return leaks;
+}
 
 // 朱で面を塗ってよいもの（例外）。
 const FILL_ALLOWLIST = [".track span"];
@@ -88,6 +134,57 @@ test("(a) --line-accent / --line-selection are only defined and used inside the 
     outside.map((d) => `${d.rule.selector} { ${d.prop}: ${d.value} }`),
     [],
     "朱の指定は styles.css の「線のアクセント」ブロックに集約する",
+  );
+});
+
+test("(a2) other src/**/*.css files (including src/localHistoryVisuals.css) never leak --line-accent / --line-selection", () => {
+  const otherCssFiles = walkFiles(SRC_DIR, ".css").filter(
+    (filePath) => path.resolve(filePath) !== path.resolve(STYLES_CSS_PATH),
+  );
+  assert.ok(otherCssFiles.length > 0, "src/ 配下に styles.css 以外の CSS ファイルが存在する");
+  assert.ok(
+    otherCssFiles.some((filePath) => path.basename(filePath) === "localHistoryVisuals.css"),
+    "src/localHistoryVisuals.css が検査対象に含まれる",
+  );
+
+  const leaks = [];
+  for (const filePath of otherCssFiles) {
+    const source = readFileSync(filePath, "utf8");
+    const stripped = stripCssComments(source);
+    const ruleLeaks = parseRules(source)
+      .flatMap((rule) =>
+        rule.decls
+          .filter((d) => ACCENT.test(d.value) || ACCENT_TOKEN.test(d.value) || /^--line-(?:accent|selection)$/.test(d.prop))
+          .map((d) => {
+            const rel = path.relative(SRC_DIR, filePath).replaceAll("\\", "/");
+            return `src/${rel}: ${rule.selector} { ${d.prop}: ${d.value} }`;
+          }),
+      );
+    leaks.push(...ruleLeaks, ...findAccentLeaks(filePath, stripped));
+  }
+
+  assert.deepEqual(
+    [...new Set(leaks)],
+    [],
+    "styles.css のアクセントブロック以外の CSS で --line-accent / --line-selection を定義・参照しない",
+  );
+});
+
+test("(a3) src/components/localHistory/**/*.tsx inline styles never leak --line-accent / --line-selection", () => {
+  const tsxFiles = walkFiles(LOCAL_HISTORY_DIR, ".tsx");
+  assert.ok(tsxFiles.length > 0, "src/components/localHistory/ 配下に .tsx ファイルが存在する");
+
+  const leaks = [];
+  for (const filePath of tsxFiles) {
+    const source = readFileSync(filePath, "utf8");
+    const stripped = stripTsComments(source);
+    leaks.push(...findAccentLeaks(filePath, stripped));
+  }
+
+  assert.deepEqual(
+    leaks,
+    [],
+    "src/components/localHistory/**/*.tsx のインラインスタイル等で --line-accent / --line-selection を参照しない",
   );
 });
 

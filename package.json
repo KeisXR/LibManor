@@ -1,12 +1,13 @@
 {
   "name": "libmanor",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.2.1",
   "license": "MPL-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "npm run stage:libmanor && npm run build:frontend",
+    "build:windows:history": "node scripts/local-history/cargo.mjs standard",
     "build:preview": "node scripts/build-libmanor-preview.mjs",
     "preview": "vite preview",
     "tauri": "tauri",

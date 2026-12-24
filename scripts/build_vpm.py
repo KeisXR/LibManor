@@ -96,6 +96,12 @@ def package_files(source=None):
         if path.is_symlink() or not path.resolve().is_relative_to(source_root):
             raise ValueError(f"リンクは配布できません（{path.name}）")
         name = path.relative_to(source_dir).as_posix()
+        # stage-unity includes LICENSE alongside LICENSE.meta in the desktop
+        # package. Keep the repository license as the single source of truth.
+        if name == "LICENSE":
+            if not path.is_file() or path.read_bytes() != files["LICENSE"]:
+                raise ValueError("Unity 拡張の LICENSE が本体と一致しません")
+            continue
         if name == "Editor" or name.endswith(".meta"):
             continue
         if name != "package.json" and not re.fullmatch(r"Editor/[A-Za-z0-9_.-]+\.(cs|asmdef)", name):

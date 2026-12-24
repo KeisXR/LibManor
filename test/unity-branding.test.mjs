@@ -18,6 +18,7 @@ test("Unity menu labels follow the desktop channel without renaming stored proje
   assert.match(original, /const string ProductName = "VRCLibMan";/);
   for (const [channel, config] of [["libmanor", stable], ["preview", previewConfig()]]) {
     const staged = stageUnity(channel, work);
+    assert.equal(read(join(staged, "LICENSE")), read("LICENSE"));
     const manifest = JSON.parse(read(join(staged, "package.json")));
     assert.equal(manifest.name, "app.vrclibman.unity");
     assert.equal(manifest.displayName, "LibManor");

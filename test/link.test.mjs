@@ -26,7 +26,7 @@ test("main window keeps HTML5 drag and drop for genre moves and JSON drops", () 
 // The scope is what keeps a remote page away from library.sqlite and the browser profile.
 test("the asset protocol serves only the image folders, never the whole data folder", () => {
   const scope = config.app.security.assetProtocol.scope;
-  assert.deepEqual(scope, ["$APPDATA/thumbs/**", "$APPDATA/previews/**", "$APPDATA/hero_images/**", "$APPDATA/project_thumbs/**"]);
+  assert.deepEqual(scope, ["$APPDATA/thumbs/**", "$APPDATA/previews/**", "$APPDATA/hero_images/**", "$APPDATA/project_thumbs/**", "$APPDATA/local_history_visual_cache/**"]);
   const setup = readFileSync("src-tauri/src/lib.rs", "utf8");
   for (const pattern of scope) {
     const folder = pattern.match(/^\$APPDATA\/([a-z_]+)\/\*\*$/)?.[1];

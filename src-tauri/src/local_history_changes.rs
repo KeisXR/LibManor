@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "local_history_unity.rs"]
 mod unity;
 
+pub(super) const PROJECT_VERSION: &str = "ProjectSettings/ProjectVersion.txt";
+
 type Versions = BTreeMap<String, [Option<String>; 2]>;
 
 pub(super) fn priority(path: &str) -> Option<u8> {
     match path {
-        "Packages/vpm-manifest.json" | "Packages/manifest.json" => Some(0),
+        PROJECT_VERSION | "Packages/vpm-manifest.json" | "Packages/manifest.json" => Some(0),
         _ if path.starts_with("Packages/")
             && path.ends_with("/package.json")
             && path.matches('/').count() == 2 =>
@@ -201,16 +203,110 @@ pub(super) fn match_products(
     Some(result)
 }
 
+// A changed SDK or a large diff alone does not imply an editor migration.
+pub(super) fn migration_versions(text: &Versions) -> Option<(String, String)> {
+    let [Some(a), Some(b)] = text.get(PROJECT_VERSION)? else {
+        return None;
+    };
+    let from = crate::unity_projects::parse_project_version(a)?;
+    let to = crate::unity_projects::parse_project_version(b)?;
+    let major = from.split_once('.')?.0.parse::<u32>().ok()?;
+    ((2017..=2023).contains(&major) && to.starts_with("6000.")).then_some((from, to))
+}
+
+fn package_pair(text: &Versions, id: &str) -> Option<(String, String)> {
+    // Prefer installed versions to requested dependency ranges.
+    let versions = text.get(&format!("Packages/{id}/package.json"))?;
+    let parse = |s: &str| -> Option<String> {
+        let doc: Value = serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()?;
+        if doc["name"].as_str()? != id {
+            return None;
+        }
+        let version = doc["version"].as_str()?;
+        (version.len() <= 64).then_some(())?;
+        version
+            .parse::<vrc_get_vpm::version::Version>()
+            .ok()
+            .map(|v| v.to_string())
+    };
+    let a = parse(versions[0].as_deref()?)?;
+    let b = parse(versions[1].as_deref()?)?;
+    (a != b).then_some((a, b))
+}
+
+pub(super) fn migration(entries: &[DiffEntry], text: &Versions) -> Option<super::UnityMigration> {
+    let (from_version, to_version) = migration_versions(text)?;
+    let mut updates = Vec::new();
+    let base = package_pair(text, "com.vrchat.base");
+    let avatars = package_pair(text, "com.vrchat.avatars");
+    let mut add = |label: &str, pair: Option<(String, String)>| {
+        if let Some((from, to)) = pair {
+            updates.push(format!("{label}　{from} → {to}"));
+        }
+    };
+    if base == avatars {
+        add("VRChat SDK", base);
+    } else {
+        add("VRChat SDK Base", base);
+        add("VRChat SDK Avatars", avatars);
+    }
+    add("VRChat SDK Worlds", package_pair(text, "com.vrchat.worlds"));
+    add(
+        "Unity 拡張",
+        package_pair(text, crate::unity_bridge::PACKAGE_NAME),
+    );
+    let count = |prefix: &str| {
+        entries
+            .iter()
+            .filter(|e| e.path.starts_with(prefix))
+            .count()
+    };
+    Some(super::UnityMigration {
+        from_version,
+        to_version,
+        updates,
+        asset_files: count("Assets/"),
+        package_files: count("Packages/"),
+        settings_files: count("ProjectSettings/"),
+        details: summarize_files(
+            entries.iter().filter(|e| is_infrastructure(&e.path)),
+            text,
+            &BTreeSet::new(),
+        ),
+    })
+}
+
+fn is_infrastructure(path: &str) -> bool {
+    path.starts_with("Packages/") || path.starts_with("ProjectSettings/")
+}
+
 pub(super) fn summarize(
     entries: &[DiffEntry],
     text: &Versions,
     matched: &BTreeSet<String>,
 ) -> Vec<String> {
+    let migrating = migration_versions(text).is_some();
+    summarize_files(
+        entries
+            .iter()
+            .filter(|e| !migrating || !is_infrastructure(&e.path)),
+        text,
+        matched,
+    )
+}
+
+fn summarize_files<'a>(
+    entries: impl Iterator<Item = &'a DiffEntry>,
+    text: &Versions,
+    matched: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut count = 0;
     let mut packages = Vec::new();
     let mut assets = Vec::new();
     let mut groups = BTreeMap::new();
     let mut folders = BTreeMap::new();
     for entry in entries {
+        count += 1;
         let path = entry.path.as_str();
         if matched.contains(path) {
             continue;
@@ -222,7 +318,10 @@ pub(super) fn summarize(
             _ => "変更",
         };
         let versions = text.get(path);
-        if priority(path) == Some(0) {
+        if matches!(
+            path,
+            "Packages/vpm-manifest.json" | "Packages/manifest.json"
+        ) {
             match versions.and_then(|pair| package_changes(path, change, pair)) {
                 Some(rows) if !rows.is_empty() => packages.extend(rows),
                 _ => packages.push(format!(
@@ -342,11 +441,8 @@ pub(super) fn summarize(
     for ((dir, verb), n) in groups {
         packages.push(format!("「{dir}」内で {n} ファイルを{verb}"));
     }
-    if packages.is_empty() && matched.is_empty() && !entries.is_empty() {
-        packages.push(format!(
-            "その他のファイルやフォルダを変更（{} 件）",
-            entries.len()
-        ));
+    if packages.is_empty() && matched.is_empty() && count > 0 {
+        packages.push(format!("その他のファイルやフォルダを変更（{} 件）", count));
     }
     packages
 }
@@ -354,6 +450,41 @@ pub(super) fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unity6_summary_uses_installed_versions_and_requires_editor_evidence() {
+        let mut text = Versions::new();
+        for id in [
+            "com.vrchat.avatars",
+            "com.vrchat.base",
+            "app.vrclibman.unity",
+        ] {
+            let versions = if id == "app.vrclibman.unity" {
+                ["2.0.0", "2.2.0"]
+            } else {
+                ["3.10.7", "3.11.0-beta.3"]
+            };
+            text.insert(
+                format!("Packages/{id}/package.json"),
+                versions.map(|v| Some(serde_json::json!({"name": id, "version":v}).to_string())),
+            );
+        }
+        assert!(migration(&[], &text).is_none());
+        for from in ["bad", "6000.0.20f1", "2022.3.22f1"] {
+            text.insert(
+                PROJECT_VERSION.into(),
+                [from, "6000.0.67f1"].map(|v| Some(format!("m_EditorVersion: {v}\n"))),
+            );
+            assert_eq!(migration_versions(&text).is_some(), from == "2022.3.22f1");
+        }
+        assert_eq!(
+            migration(&[], &text).unwrap().updates,
+            [
+                "VRChat SDK　3.10.7 → 3.11.0-beta.3",
+                "Unity 拡張　2.0.0 → 2.2.0"
+            ]
+        );
+    }
+
     #[test]
     fn distinguishes_versions_and_never_infers_removal_from_invalid_text() {
         let pair = [

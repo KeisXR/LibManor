@@ -53,6 +53,47 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Before-images for one store switch, held under registry_lock. A normal save
+/// rotates the recovery files, so saving the old struct again is not sufficient.
+#[derive(Default)]
+pub(crate) struct StoreMoveUndo(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl StoreMoveUndo {
+    pub(crate) fn capture_record(&mut self, dir: &Path, name: &str) -> Result<(), String> {
+        for suffix in [".prev", ".initialized", ".bak", ""] {
+            let path = dir.join(format!("{name}{suffix}"));
+            let bytes = read_regular(&path)?;
+            self.0.push((path, bytes));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn receipt_written(&mut self, path: PathBuf, previous: Vec<u8>) {
+        self.0.push((path, Some(previous)));
+    }
+
+    pub(crate) fn rollback(self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for (path, original) in self.0.into_iter().rev() {
+            if read_regular(&path).as_ref().ok() == Some(&original) {
+                continue;
+            }
+            let result = match original {
+                Some(bytes) => atomic_write(&path, &bytes),
+                None => fs::remove_file(&path).map_err(|e| e.to_string()),
+            };
+            if let Err(err) = result {
+                errors.push(format!("{}: {err}", path.display()));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" / "))
+        }
+    }
+}
+
 fn load_record<T: serde::de::DeserializeOwned + Default>(
     dir: &Path,
     name: &str,
