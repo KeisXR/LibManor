@@ -58,6 +58,29 @@ class VpmTest(unittest.TestCase):
         vpm.build(self.dest)
         self.assertEqual(data, self.archive.read_bytes())
 
+    def test_standard_staged_unity_package_matches_vpm(self):
+        subprocess.run([
+            "node", "--input-type=module", "-e",
+            'import { stageUnity } from "./scripts/stage-unity.mjs"; '
+            'stageUnity("libmanor", process.argv[1]);',
+            str(self.dest),
+        ], cwd=vpm.ROOT, check=True)
+        source = self.dest / "libmanor-unity" / vpm.PACKAGE
+        archive, digest = vpm.build(
+            self.dest, repository="KeisXR/LibManor", product="LibManor", source=source
+        )
+        self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
+        with ZipFile(archive) as package:
+            self.assertEqual(package.namelist().count("LICENSE"), 1)
+            self.assertEqual(package.read("LICENSE"), (source / "LICENSE").read_bytes())
+            for script in source.rglob("*.cs"):
+                self.assertEqual(package.read(script.relative_to(source).as_posix()), script.read_bytes())
+            for name in ("HistoryCoordinator", "VisualHistoryCapture", "VisualHistorySync", "VisualHistorySnapshot"):
+                self.assertIn(f"Editor/{name}.cs", package.namelist())
+        (source / "LICENSE").write_text("wrong license", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "LICENSE"):
+            vpm.package_files(source)
+
     def test_incomplete_or_unexpected_files_do_not_ship(self):
         source = shutil.copytree(vpm.SOURCE, self.dest / "source")
         with patch.object(vpm, "SOURCE", source):

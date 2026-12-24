@@ -20,9 +20,8 @@ const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const cargoToml = readFileSync("src-tauri/Cargo.toml", "utf8");
 const packageSection = cargoToml.split(/^\[/m).find((section) => section.startsWith("package]")) ?? "";
 const crateName = packageSection.match(/^name\s*=\s*"([^"]+)"/m)?.[1];
-const cargoLock = readFileSync("src-tauri/Cargo.lock", "utf8");
-const lockVersion = crateName
-  ? cargoLock
+const lockVersion = (path) => crateName
+  ? readFileSync(path, "utf8")
       .split("[[package]]")
       .find((block) => block.match(/^name = "([^"]+)"/m)?.[1] === crateName)
       ?.match(/^version = "([^"]+)"/m)?.[1]
@@ -33,7 +32,8 @@ const sources = {
   "package-lock.json": readJson("package-lock.json").packages?.[""]?.version,
   "src-tauri/tauri.conf.json": readJson("src-tauri/tauri.conf.json").version,
   "src-tauri/Cargo.toml": packageSection.match(/^version\s*=\s*"([^"]+)"/m)?.[1],
-  "src-tauri/Cargo.lock": lockVersion,
+  "src-tauri/Cargo.lock": lockVersion("src-tauri/Cargo.lock"),
+  "scripts/local-history/Cargo.lock": lockVersion("scripts/local-history/Cargo.lock"),
   "extension/manifest.json": readJson("extension/manifest.json").version,
   "src-tauri/unity-package/app.vrclibman.unity/package.json": readJson("src-tauri/unity-package/app.vrclibman.unity/package.json").version,
 };

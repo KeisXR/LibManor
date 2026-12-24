@@ -1,6 +1,6 @@
 // Opt-in staging & integrity check for T01 minimal bundled private Git (Windows x64).
 // Stages ONLY the 6 required files (git.exe + 5 MinGW DLLs) with SHA-256 manifest,
-// rejecting symlinks / missing DLLs. Does NOT modify tauri.conf.json or release builds.
+// rejecting symlinks / missing DLLs. The installer adds the verified runtime to its temporary bundle config.
 //
 // Usage:
 //   node scripts/stage-local-history-git.mjs --source <mingw64/bin> --dest <dir>

@@ -6,7 +6,7 @@ import { LocalHistoryRecovery } from "./LocalHistoryRecovery";
 import { SettingRow } from "./SettingRow";
 
 /**
- * 設定の「Unity」節の「ローカル履歴（試験的）」。既定オフ（Windows 試験ビルド専用）。
+ * 設定の「Unity」節の「ローカル履歴（試験的）」。既定オフ（対応する Windows 版のみ）。
  * 全体オンは「この PC で改変履歴を使えるようにする」だけで、選んだプロジェクトごとに
  * 「プロジェクト詳細 → 改変履歴」で開始するまで自動記録は始まらない。
  * オフへ戻しても保存済み履歴は消えず、下の独立救出から別フォルダへ取り出せる。
@@ -59,7 +59,7 @@ export function LocalHistorySettings({
         help="プロジェクトごとに Assets・Packages・ProjectSettings の改変履歴を元フォルダへ書き込まずに別領域へ自動記録し、必要な時点を新規の別フォルダへ復元できる Windows 向けの試験機能です。このスイッチをオンにするだけでは記録は始まらず、各プロジェクト詳細の「改変履歴」から開始したプロジェクトだけを記録します。"
         note={
           unsupported
-            ? "この試験機能は Windows 試験ビルド専用です。"
+            ? "このビルドでは利用できません。改変履歴に対応した Windows 版が必要です。"
             : status?.enabled
               ? `各プロジェクト詳細の「改変履歴」タブ、またはサイドバーの「改変履歴」から対象プロジェクトを開始します。既定の保存先: ${status.historyRoot}`
               : "オフの間は何も動きません。オフに戻しても保存済みの履歴は消えず、下の「保存済み履歴を別フォルダへ救出」から取り出せます。"

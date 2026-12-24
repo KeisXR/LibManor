@@ -313,7 +313,7 @@ export function visualRestoreStateLabel(state: VisualRestoreState): string {
     case "working_backup":
       return "作業中バックアップ（自動入れ替え対象）";
     case "visual_only":
-      return "見た目のみ";
+      return "見た目のみ（復元不可）";
     case "expired_backup":
       return "見た目のみ（バックアップ期限切れ）";
     case "deleted_point":
@@ -321,7 +321,7 @@ export function visualRestoreStateLabel(state: VisualRestoreState): string {
     case "missing_or_mismatch":
       return "復元不可（破損・欠損）";
     case "manual_only":
-      return "お気に入り写真（見た目のみ）";
+      return "お気に入り写真（見た目のみ・復元不可）";
     case "manual_attached_live":
       return "お気に入り写真（復元点に添付）";
   }

@@ -754,6 +754,12 @@ test("history renders a verified point before the last reply, updates same-store
     await render("2026-12-22T01:01:00Z");
     assert.match(document.body.textContent, /id2→id3/);
     assert.equal(reads, 2);
+    api.localHistoryCapture = async () => ({
+      published: true, publishStatus: "published_pending_post_process", storePath: "D:/Store",
+      message: "移行前の保護を確認できません。「移行前の履歴を保護」を選んでください。",
+    });
+    await act(async () => button("今の状態を残す（区切り）").click());
+    assert.match(document.body.textContent, /後処理が残っています。移行前の保護を確認できません/);
     await act(async () => root.render(null));
     let resolve;
     api.localHistoryPoints = () => new Promise((done) => { resolve = done; });
@@ -762,7 +768,10 @@ test("history renders a verified point before the last reply, updates same-store
     assert.match(document.body.textContent, /id3/);
     assert.doesNotMatch(document.body.textContent, /復元可/);
     assert.ok(button("別フォルダへ復元…").disabled);
-    await act(async () => resolve({ points: [point(4)], incompleteExports: [] }));
+    await act(async () => resolve({
+      points: [point(4)], incompleteExports: [], protectionWarning: "移行前の履歴の保護を再確認してください。",
+    }));
+    assert.match(document.querySelector(".warn-text[role=alert]")?.textContent ?? "", /移行前の履歴の保護を再確認/);
     assert.doesNotMatch(document.body.textContent, /前回の一覧を表示中|id3/);
     assert.match(document.body.textContent, /id4/);
     const { projectHistoryJobs } = await server.ssrLoadModule("/src/components/LocalHistoryTimeline.tsx");

@@ -62,7 +62,7 @@ interface DraftSettings {
   minIntervalSeconds: number;
   evalMode: SelectableVisualEvalMode;
   warnLimitMib: number;
-  hardLimitMib: number;
+  cleanupMib: number;
   maxFreezeMs: number;
   keepProtectedAndStarred: boolean;
 }
@@ -83,7 +83,7 @@ function toDraft(input?: VisualSettings | null): DraftSettings {
       : DEFAULT_VISUAL_SETTINGS.minIntervalSeconds,
     evalMode: src.evalMode === "post_build" ? "post_build" : "saved_assets",
     warnLimitMib: Math.max(1, Math.round(warnBytes / MIB)),
-    hardLimitMib: Math.max(1, Math.round(maxBytes / MIB)),
+    cleanupMib: Math.max(1, Math.round(maxBytes / MIB)),
     maxFreezeMs: Number.isFinite(freezeMs) && freezeMs > 0 ? Math.round(freezeMs) : 500,
     keepProtectedAndStarred: src.keepProtectedAndStarred ?? true,
   };
@@ -97,7 +97,7 @@ function fromDraft(draft: DraftSettings): VisualSettings {
     minIntervalSeconds: draft.minIntervalSeconds,
     evalMode: draft.evalMode,
     warnBytes: draft.warnLimitMib * MIB,
-    maxBytes: draft.hardLimitMib * MIB,
+    maxBytes: draft.cleanupMib * MIB,
     maxCaptureDurationMs: draft.maxFreezeMs,
     keepProtectedAndStarred: draft.keepProtectedAndStarred,
   };
@@ -118,7 +118,7 @@ function parsePositiveInt(raw: string, fallback: number): number {
 /**
  * プロジェクト単位のビジュアル改変履歴設定・4 分離容量内訳パネル。
  * `HistoryCapacity`（LocalHistoryTimeline.tsx）と同じカード・凡例スタイルに従い、
- * 撮影頻度・NDMF 評価モード・容量警告/上限・Unity 停止時間上限（maxFreezeMs）・
+ * 撮影頻度・NDMF 評価モード・容量警告/整理の目安・Unity 停止時間上限（maxFreezeMs）・
  * キャッシュ削除・アバターごとの基準構図再調整を提供する。
  */
 export function VisualSettingsPanel({
@@ -193,16 +193,16 @@ export function VisualSettingsPanel({
     ? Math.max(0, storage.autoCaptureBytes) + Math.max(0, storage.manualPhotoBytes)
     : 0;
   const warnThresholdBytes = draft.warnLimitMib * MIB;
-  const hardLimitBytes = draft.hardLimitMib * MIB;
-  const isOverHardLimit = Boolean(
-    storage && (storage.overMaxLimit || (hardLimitBytes > 0 && visualMediaBytes >= hardLimitBytes)),
+  const cleanupBytes = draft.cleanupMib * MIB;
+  const showCleanupEstimate = Boolean(
+    storage && (storage.overMaxLimit || (cleanupBytes > 0 && visualMediaBytes >= cleanupBytes)),
   );
   const isOverWarnLimit = Boolean(
-    !isOverHardLimit &&
+    !showCleanupEstimate &&
       storage &&
       (storage.overWarnLimit || (warnThresholdBytes > 0 && visualMediaBytes >= warnThresholdBytes)),
   );
-  const thresholdInverted = draft.warnLimitMib > draft.hardLimitMib;
+  const thresholdInverted = draft.warnLimitMib > draft.cleanupMib;
 
   async function handleSave() {
     if (!onSaveSettings || busy || saving || thresholdInverted) return;
@@ -308,7 +308,7 @@ export function VisualSettingsPanel({
       <div className="project-sync-row-head">
         <div className="project-sync-row-title">
           <h3>ビジュアル履歴の設定と使用容量</h3>
-          {isOverHardLimit && <span className="badge attention">画像容量上限を超過</span>}
+          {showCleanupEstimate && <span className="badge attention">画像の整理目安に到達</span>}
           {isOverWarnLimit && <span className="badge attention">画像容量警告</span>}
         </div>
         <div className="row-actions">
@@ -371,7 +371,7 @@ export function VisualSettingsPanel({
                   ))}
                 </dl>
 
-                {isOverHardLimit && (
+                {showCleanupEstimate && (
                   <div
                     className="history-capacity-note"
                     role="alert"
@@ -379,8 +379,8 @@ export function VisualSettingsPanel({
                     style={{ marginTop: "var(--space-3)", borderLeft: "3px solid var(--warn)" }}
                   >
                     <p style={{ margin: 0 }}>
-                      <strong>画像容量が上限（{draft.hardLimitMib} MiB）を超過しています</strong>
-                      （現在 {formatHistoryBytes(visualMediaBytes)}）。自動物理削除は行いません。上限を変更するか、不要な「見た目のみ」記録を整理してください。復元点の保存は継続します。
+                      <strong>画像容量が整理の目安（{draft.cleanupMib} MiB）に達しました</strong>
+                      （現在 {formatHistoryBytes(visualMediaBytes)}）。撮影や復元点の保存は続きます。画像は自動で削除されません。
                     </p>
                     {(storage.reclaimableVisualOnlyBytes ?? 0) > 0 && (
                       <p className="meta" style={{ margin: "var(--space-1) 0 0" }}>
@@ -402,7 +402,7 @@ export function VisualSettingsPanel({
                     style={{ marginTop: "var(--space-3)", borderLeft: "3px solid var(--warn)" }}
                   >
                     <p style={{ margin: 0 }}>
-                      画像容量が警告値（{draft.warnLimitMib} MiB）に達しています（現在 {formatHistoryBytes(visualMediaBytes)}）。自動物理削除は行いません。
+                      画像容量が警告値（{draft.warnLimitMib} MiB）に達しています（現在 {formatHistoryBytes(visualMediaBytes)}）。画像は自動で削除されません。
                     </p>
                   </div>
                 )}
@@ -616,18 +616,18 @@ export function VisualSettingsPanel({
               </label>
 
               <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
-                <span>画像容量の上限値（MiB）</span>
+                <span>画像を整理する目安（MiB）</span>
                 <input
                   type="number"
-                  aria-label="画像容量の上限値（MiB）"
+                  aria-label="画像を整理する目安（MiB）"
                   min={100}
                   step={64}
                   disabled={disabled}
-                  value={draft.hardLimitMib}
+                  value={draft.cleanupMib}
                   onChange={(e) =>
                     setDraft((prev) => ({
                       ...prev,
-                      hardLimitMib: parsePositiveInt(e.target.value, prev.hardLimitMib),
+                      cleanupMib: parsePositiveInt(e.target.value, prev.cleanupMib),
                     }))
                   }
                 />
@@ -636,12 +636,12 @@ export function VisualSettingsPanel({
 
             {thresholdInverted && (
               <p className="meta error-text" role="alert">
-                警告値（{draft.warnLimitMib} MiB）は上限値（{draft.hardLimitMib} MiB）以下にしてください。
+                警告値（{draft.warnLimitMib} MiB）は整理の目安（{draft.cleanupMib} MiB）以下にしてください。
               </p>
             )}
 
             <p className="history-capacity-note" style={{ margin: 0 }}>
-              自動物理削除は行いません。上限超過時は警告と整理試算を表示します。Unity メインスレッド停止時間が {draft.maxFreezeMs} ms を超過した場合は撮影頻度を自動調整します。
+              整理の目安は警告と整理試算に使います。この容量を超えても撮影は続き、画像は自動で削除されません。Unity メインスレッド停止時間が {draft.maxFreezeMs} ms を超過した場合は撮影頻度を自動調整します。
             </p>
 
             <div className="row-actions">

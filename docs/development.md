@@ -8,7 +8,7 @@
 
 ## Windows の改変履歴を含める開発用ビルド
 
-通常版は公開依存だけでビルドできます。公開用の `src-tauri/Cargo.toml` と `Cargo.lock` に非公開エンジンを追加しないでください。Cargo は既定オフの依存も解決します。
+履歴なしの開発版は公開依存だけでビルドできます。公開用の `src-tauri/Cargo.toml` と `Cargo.lock` に非公開エンジンを追加しないでください。Cargo は既定オフの依存も解決します。
 
 履歴付きの試験には非公開エンジンの読み取り権限が必要です。リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
 
@@ -18,6 +18,28 @@ node scripts/local-history/cargo.mjs build --release
 ```
 
 このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
+
+### Windows x64 通常版の改変履歴入りインストーラー
+
+非公開エンジンを `scripts/local-history/history.toml` の rev でチェックアウトし、Windows x64 で Python 3.11 以上、zstd 対応 tar、Git for Windows（GnuPG と固定版に一致する LICENSE.txt）、7z を用意します。初回は MSYS2 からパッケージと対応ソースを取得します。ローカル差し替え用の `VRCLIBMAN_LOCAL_HISTORY_CRATE` は使用できません。
+
+```powershell
+npm ci
+npm run build:windows:history -- <履歴エンジンのチェックアウト先>
+node scripts/local-history/verify-installer.mjs <生成された通常版のNSISのパス>
+```
+
+Windows の通常版と同じ識別子、更新先、連携用の URL、Unity 拡張を使います。ローカル生成物に更新用署名は付きません。既存の通常版と同じデータを使うため、実際のインストールは隔離環境で試します。検査用コマンドはインストールせず、NSIS を一時展開してビルド直後の本体、拡張、Git、各ライセンス、対応ソースを照合します。対応ソースは `dist-artifacts/history/LibManor-git-sources.zip` に生成されます。エンジンの固定版を更新したときはソースの版・署名・レシピと `sources.py` の照合値を確認します。
+
+### 実アバターでの保存・比較・復元試験（Windows）
+
+配布物の検査を済ませ、作業専用の新しいフォルダを `HISTORY_RELEASE_FIXTURE` に指定します。利用者のプロジェクト、アプリのデータ領域、Git 作業ツリーの外に置きます。試験専用の画像や購入済み素材は添付物にしません。
+
+1. NSIS を `NSIS/` に展開し、実プロジェクトの `Assets`、`Packages`、`ProjectSettings` だけを `Project/` にコピーします。外部リンクを含まないことを確認します。コピー側の Unity 拡張を同梱版に置き換え、その Editor フォルダに `scripts/local-history/HistoryReleaseProbe.cs` を追加します。
+2. 子プロセスで `VRCLIBMAN_IDENTIFIER=local.history.probe`（トークンのない試験専用 ID）、`HISTORY_PROBE_SCENE` にシーンの Assets 相対パス、`HISTORY_PROBE_OUTPUT` に空の `A/` の絶対パスを設定します。対象の Unity で `-batchmode -quit -projectPath <Projectの絶対パス> -executeMethod HistoryReleaseProbe.Run -logFile <ログ>` を実行します。GPU が必要です。終了コード 0、`HISTORY_PROBE PASS`、全身と顔の PNG、マテリアル JSON を確認します。
+3. Unity 終了後の 3 フォルダを `Before/` に複製し、`Project/` だけで表示中の髪などのマテリアルの `_Color` を変更します。出力先を `B/` に変えて再撮影します。2 つのプロジェクトのファイル差が意図した変更だけであることを確認します。
+4. 本体で `node scripts/local-history/cargo.mjs test --lib local_history_release_avatar_roundtrip -- --ignored --nocapture` を実行します。専用の新規 `Result/` に保存し、ストアを開き直し、写真の読み取りと復元可否、マテリアルの差分を検査して A を別フォルダに復元します。入力は信頼できる検証用の展開先に限ります。
+5. Unity を開く前に `Result/Restored/` と `Before/` の保存対象ファイルの相対パスと SHA-256 を全件照合します。配下の `.git` はファイル・ディレクトリとも記録対象外です。除外分は件数と名前を別に確認します。復元先を手順 2 と同じ条件で撮影し、A と画素を比較します。試験は撮影と保存を個別に呼び出すため、デスクトップからの自動要求、Unity の応答と保存時点の照合、画面での復元操作は追加で確認します。
 
 ### Windows x64 の履歴入り Preview インストーラー
 

@@ -360,7 +360,7 @@ test("VisualTimelineView switches angles, warns on framing overflow, separates 4
     // 1. 4-state separation + badges
     assert.match(text, /この PC で復元可能/, "shows restorable state");
     assert.match(text, /作業中バックアップ/, "shows working_backup state");
-    assert.match(text, /見た目のみ/, "shows visual_only state");
+    assert.match(text, /見た目のみ（復元不可）/, "shows visual_only state");
     assert.match(text, /保護済み/, "shows protected badge");
     assert.match(text, /★ お気に入り/, "shows starred badge");
 
@@ -888,8 +888,10 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     const overLimitAlert = container.querySelector('[data-capacity-state="over-limit"]');
     assert.ok(overLimitAlert, "renders over-limit alert");
     assert.equal(overLimitAlert.getAttribute("role"), "alert");
-    assert.match(overLimitAlert.textContent, /上限（1024 MiB）を超過/);
-    assert.match(overLimitAlert.textContent, /自動物理削除は行いません/);
+    assert.match(overLimitAlert.textContent, /整理の目安（1024 MiB）に達しました/);
+    assert.match(overLimitAlert.textContent, /撮影や復元点の保存は続きます/);
+    assert.match(overLimitAlert.textContent, /画像は自動で削除されません/);
+    assert.doesNotMatch(overLimitAlert.textContent, /上限/);
     assert.match(overLimitAlert.textContent, /整理試算/);
     assert.doesNotMatch(overLimitAlert.textContent, /自動的に削除されました|自動物理削除します/);
 
@@ -909,7 +911,7 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     const evalSelect = container.querySelector('select[aria-label="NDMF 評価モード"]');
     const freezeInput = container.querySelector('input[aria-label="Unity 停止時間の上限目安（ms）"]');
     const warnInput = container.querySelector('input[aria-label="画像容量の警告値（MiB）"]');
-    const maxInput = container.querySelector('input[aria-label="画像容量の上限値（MiB）"]');
+    const maxInput = container.querySelector('input[aria-label="画像を整理する目安（MiB）"]');
     const autoToggle = container.querySelector('input[aria-label="自動撮影を有効にする"]');
 
     await changeControlValue(window, debounceSelect, 5);
@@ -1177,6 +1179,8 @@ test("VisualTimelineView distinguishes unverified, verified, missing pointStatus
     const uncapturedCard = cards[3];
     assert.ok(uncapturedCard.classList.contains("is-uncaptured"), "applies is-uncaptured class");
     assert.match(uncapturedCard.textContent, /未撮影/);
+    assert.match(uncapturedCard.textContent, /復元候補（未検証）/);
+    assert.doesNotMatch(uncapturedCard.textContent, /見た目のみ|復元不可/);
     assert.match(uncapturedCard.textContent, /Unity 非起動中の手動保存のため撮影未実施です/);
     assert.equal(uncapturedCard.querySelector("img"), null, "uncaptured point card never renders a fake img");
   } finally {

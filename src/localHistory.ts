@@ -220,6 +220,7 @@ export interface LocalHistoryIncompleteExportView {
 }
 
 export interface LocalHistoryPointsReply {
+  protectionWarning?: string;
   storePath: string;
   points: LocalHistoryPointView[];
   incompleteExports: LocalHistoryIncompleteExportView[];

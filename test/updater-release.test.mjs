@@ -65,6 +65,19 @@ test("release notes use only the selected version's changes", () => {
   assert.throws(() => createReleaseNotes({ appVersion: "99.0.0", extensionVersion: "1", template, changes: "  " }), /変更内容/);
 });
 
+test("2.2.0 release notes distinguish the standard installers from history Preview", () => {
+  const notes = createReleaseNotes({
+    appVersion: "2.2.0",
+    extensionVersion: "2.2.0",
+    productName: "LibManor",
+    template: readFileSync(new URL("../.github/release-notes.md", import.meta.url), "utf8"),
+    changes: readFileSync(new URL("../.github/release-notes/2.2.0.md", import.meta.url), "utf8"),
+  });
+  assert.match(notes, /通常版では、Unity プロジェクトの改変履歴と作業中の自動バックアップは利用できません/);
+  assert.match(notes, /このリリースに Preview は含まれていません/);
+  assert.doesNotMatch(notes, /「改変履歴」で記録を開始|「今の状態を履歴に残す」/);
+});
+
 test("a release without its own notes cannot reuse an older version's changes", () => {
   const directory = mkdtempSync(join(tmpdir(), "vrclibman-release-notes-"));
   try {

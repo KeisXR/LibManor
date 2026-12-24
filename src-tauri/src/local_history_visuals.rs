@@ -2671,7 +2671,7 @@ pub fn compare_visuals(
         left_id,
         right_id,
         live_points,
-        dead_points,
+        || Ok(dead_points.to_vec()),
         None,
         None,
     )
@@ -2685,12 +2685,12 @@ pub fn compare_visuals_with_context(
     left_id: &str,
     right_id: &str,
     live_points: &[CatalogPointInfo],
-    dead_points: &[CatalogDeadInfo],
+    load_dead: impl FnOnce() -> Result<Vec<CatalogDeadInfo>, String>,
     requested_avatar_id: Option<&str>,
     point_captured_at: Option<&HashMap<String, String>>,
 ) -> Result<VisualCompareReply, String> {
     validate_id("storeId", store_id)?;
-    let (live_map, dead_map) = build_catalog_maps(live_points, dead_points);
+    let (live_map, mut dead_map) = build_catalog_maps(live_points, &[]);
     let fallback_avatar = requested_avatar_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2709,6 +2709,16 @@ pub fn compare_visuals_with_context(
         point_captured_at,
         fallback_avatar,
     )?;
+
+    // Only a binding absent from the current live catalog needs the
+    // expired/deleted distinction. Both sides share this one fallback read.
+    if [&left_rec, &right_rec].iter().any(|record| {
+        record.binding_basis != BindingBasis::VisualOnly
+            && record.point_id.as_deref().map(str::trim)
+                .is_some_and(|id| !id.is_empty() && !live_map.contains_key(id))
+    }) {
+        dead_map.extend(load_dead()?.into_iter().map(|p| (p.point_id.clone(), p)));
+    }
 
     // 片側が未撮影復元点（uncaptured_*）のときは、もう片側の実アバター ID を継承し、
     // 偽の avatar_mismatch 警告を出さない。

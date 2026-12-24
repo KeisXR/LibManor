@@ -3,7 +3,7 @@
 //! 独立 crate `libmanor-history`（方式 B+ FastCDC+適応 LZ4 暫定採用）を
 //! Cargo フィーチャー `experimental-local-history`（既定オフ、Windows 限定）配下で接続する。
 //!
-//! - 既定ビルド（`default = []`）および macOS / Linux / CI では `libmanor-history` を一切リンクしない。
+//! - 公開の開発ビルドおよび macOS / Linux では `libmanor-history` を一切リンクしない。
 //! - 有効ビルドでも実行時設定 `local_history_enabled` の既定はオフ（`library.sqlite` の既存
 //!   `settings` 行、スキーマ変更なし）。オフの間は起動時 I/O・スレッド・Git 起動ゼロ。
 //! - 対象は Unity プロジェクトの `Assets` / `Packages` / `ProjectSettings` の 3 フォルダに固定し、
@@ -49,7 +49,7 @@ const MAIN_WINDOW_LABEL: &str = "main";
 const DISABLED_MSG: &str =
     "ローカル履歴はオフです。設定の「Unity」→「ローカル履歴（試験的）」をオンにしてください";
 const UNSUPPORTED_MSG: &str =
-    "ローカル履歴（試験的）はこのビルドでは有効化されていません（Windows 試験ビルド専用）";
+    "このビルドではローカル履歴を利用できません。改変履歴に対応した Windows 版が必要です。";
 const NOT_MAIN_MSG: &str = "この画面からは操作できません";
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -132,6 +132,8 @@ pub struct LocalHistoryState {
     unity_sessions: Mutex<HashMap<String, Arc<CoordHandle>>>,
     #[cfg(all(windows, feature = "experimental-local-history"))]
     verified_statuses: Mutex<HashMap<(String, String), (String, String)>>,
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    file_diffs: Arc<file_diff_cache::Cache>,
 }
 
 impl Default for LocalHistoryState {
@@ -157,6 +159,8 @@ impl Default for LocalHistoryState {
             unity_sessions: Mutex::new(HashMap::new()),
             #[cfg(all(windows, feature = "experimental-local-history"))]
             verified_statuses: Mutex::new(HashMap::new()),
+            #[cfg(all(windows, feature = "experimental-local-history"))]
+            file_diffs: Arc::default(),
         }
     }
 }
@@ -304,6 +308,7 @@ impl LocalHistoryState {
         }
         #[cfg(all(windows, feature = "experimental-local-history"))]
         {
+            self.file_diffs.clear();
             let sessions = unpoisoned(&self.unity_sessions);
             for handle in sessions.values() {
                 let mut s = unpoisoned(&handle.inner);
@@ -321,6 +326,7 @@ impl LocalHistoryState {
 
     #[cfg(all(windows, feature = "experimental-local-history"))]
     fn record_verified_points(&self, store_path: &Path, points: &[LocalHistoryPointView]) {
+        self.file_diffs.clear();
         let store_key = path_norm_key(&store_path.to_string_lossy());
         let mut map = unpoisoned(&self.verified_statuses);
         if map.len() > 4096 {
@@ -537,6 +543,8 @@ pub struct LocalHistoryPointsReply {
     pub incomplete_exports: Vec<LocalHistoryIncompleteExportView>,
     pub recovered_published: usize,
     pub recovered_held: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protection_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1122,6 +1130,14 @@ async fn blocking<T: Send + 'static>(
 #[cfg(all(windows, feature = "experimental-local-history"))]
 #[path = "local_history_extension.rs"]
 mod extension;
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+#[path = "local_history_file_diff_cache.rs"]
+mod file_diff_cache;
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+#[path = "local_history_migration.rs"]
+mod migration;
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
 #[path = "local_history_changes.rs"]
@@ -1982,39 +1998,6 @@ mod engine {
         )
     }
 
-    // Only new durable captures may change protection. A diff (including an
-    // older migration opened for the first time) must always be read-only.
-    fn protect_before_migration(
-        store: &mut Store,
-        published: &str,
-    ) -> libmanor_history::Result<()> {
-        let points = store.list_unverified()?;
-        let mut durable = points.iter().rev().filter(|p| p.reason != "working_backup");
-        if durable.next().is_none_or(|p| p.point_id != published) {
-            return Ok(());
-        }
-        let Some(previous) = durable.next().filter(|p| !p.protected) else {
-            return Ok(());
-        };
-        // The index only skips unnecessary work. Require both saved files as
-        // proof before protecting a point, including when the index is stale.
-        let path = changes::PROJECT_VERSION;
-        if let (Ok(a), Ok(b)) = (
-            store.index_lookup(&previous.point_id, path),
-            store.index_lookup(published, path),
-        ) && a == b
-            && a.is_some()
-        {
-            return Ok(());
-        }
-        let (_, text) =
-            store.diff_with_text(&previous.point_id, published, |p| (p == path).then_some(0))?;
-        if changes::migration_versions(&text).is_some() {
-            store.protect(&previous.point_id, true)?;
-        }
-        Ok(())
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn capture_project_impl(
         initial: Option<(&str, &Mutex<()>)>,
@@ -2153,6 +2136,8 @@ mod engine {
         let persisted_project_id = store.project_id().to_string();
         let persisted_display_name = store.display_name().to_string();
 
+        // Persist the protection intent before the engine can publish or seal a recoverable point.
+        let intent = migration::prepare(&mut store, reason);
         // 4. Run capture; NEVER drop a published outcome on post-capture inspect failure!
         let outcome = match coordinator {
             Some(coord) => store.capture_with_coordinator(project_path, reason, coord),
@@ -2161,18 +2146,9 @@ mod engine {
             }
             None => store.capture(project_path, reason),
         };
-        // Never turn an already published save into a failed capture.
+        // A failure here must never hide a published point or cause another capture.
         let protection_warning = outcome.as_ref().ok().and_then(|result| {
-            if !result.published
-                || result.reused
-                || result.post_process_pending
-                || matches!(reason, CaptureReason::WorkingBackup | CaptureReason::Initial)
-            {
-                return None;
-            }
-            protect_before_migration(&mut store, &result.point_id).err().map(|_| {
-                "履歴は保存しましたが、Unity 移行前の履歴の保護を確認できませんでした。前回の履歴の保護状態を確認してください。".to_string()
-            })
+            migration::complete(&mut store, intent, result)
         });
         match outcome {
             Ok(outcome) => Ok(LocalHistoryCaptureResult {
@@ -2263,6 +2239,7 @@ mod engine {
         let report = store
             .recover_pending_for_listing()
             .map_err(format_engine_error)?;
+        let protection_warning = migration::resume(&mut store).err();
         let raw_points = if verify {
             store
                 .list_with_results(|point, current, total| {
@@ -2292,6 +2269,7 @@ mod engine {
             incomplete_exports: incomplete,
             recovered_published: report.published.len(),
             recovered_held: report.held.len(),
+            protection_warning,
         })
     }
 
@@ -2357,6 +2335,7 @@ mod engine {
         store
             .recover_pending_for_listing()
             .map_err(format_engine_error)?;
+        migration::resume(&mut store)?;
         store
             .promote_working_backup(point_id)
             .map_err(format_engine_error)
@@ -2373,6 +2352,10 @@ mod engine {
         let mut store = Store::open(&validated, base_open_options(git_exe, None, None))
             .map_err(format_engine_error)?;
         let _ = store.recover().map_err(format_engine_error)?;
+        // A user decision supersedes unfinished automatic protection, even after restart.
+        if !protected {
+            migration::cancel_for(&store, point_id)?;
+        }
         store
             .protect(point_id, protected)
             .map_err(format_engine_error)?;
@@ -2406,6 +2389,8 @@ mod engine {
         let mut store = Store::open(&validated, base_open_options(git_exe, None, None))
             .map_err(format_engine_error)?;
         let _ = store.recover().map_err(format_engine_error)?;
+        // Resolve an outstanding pair before deleting either endpoint.
+        migration::resume(&mut store)?;
         store
             .logical_delete(point_id)
             .map_err(format_engine_error)?;
@@ -2574,8 +2559,18 @@ mod engine {
         ),
         String,
     > {
+        let (live, extra) = read_live_for_visuals(store, verified_cache)?;
+        Ok((live, read_dead_for_visuals(store)?, extra))
+    }
+
+    pub(super) fn read_live_for_visuals(
+        store: &Store,
+        verified_cache: Option<&HashMap<String, (String, String)>>,
+    ) -> Result<(
+        Vec<crate::local_history_visuals::CatalogPointInfo>,
+        HashMap<String, LiveCatalogExtra>,
+    ), String> {
         let live_raw = store.list_unverified().map_err(format_engine_error)?;
-        let dead_raw = store.dead_points().map_err(format_engine_error)?;
         let mut live_extra = HashMap::with_capacity(live_raw.len());
         let live = live_raw
             .into_iter()
@@ -2609,15 +2604,22 @@ mod engine {
                 }
             })
             .collect();
-        let dead = dead_raw
+        Ok((live, live_extra))
+    }
+
+    pub(super) fn read_dead_for_visuals(
+        store: &Store,
+    ) -> Result<Vec<crate::local_history_visuals::CatalogDeadInfo>, String> {
+        Ok(store
+            .dead_points()
+            .map_err(format_engine_error)?
             .into_iter()
             .map(|d| crate::local_history_visuals::CatalogDeadInfo {
                 point_id: d.point_id,
                 content_id: d.content_id,
                 expired: d.expired,
             })
-            .collect();
-        Ok((live, dead, live_extra))
+            .collect())
     }
 
     #[cfg(test)]
@@ -2793,6 +2795,9 @@ mod engine {
         store
             .recover_pending_for_listing()
             .map_err(format_engine_error)?;
+        if promote_working_backup == Some(true) {
+            migration::resume(&mut store)?;
+        }
         let store_id = store.store_id().to_string();
         let (mut live_points, dead_points, mut live_extra) =
             read_catalog_for_visuals_with_cache(&store, verified_cache)?;
@@ -3748,9 +3753,21 @@ mod engine {
 
     pub(super) fn build_file_structured_diff(
         store: &Store,
+        cache: &file_diff_cache::Cache,
+        live: &[crate::local_history_visuals::CatalogPointInfo],
         left_point_id: &str,
         right_point_id: &str,
     ) -> Result<crate::local_history_visual_diff::VisualStructuredDiff, String> {
+        cache.compare(store, live, left_point_id, right_point_id, || {
+            compute_file_structured_diff(store, left_point_id, right_point_id)
+        })
+    }
+
+    fn compute_file_structured_diff(
+        store: &Store,
+        left_point_id: &str,
+        right_point_id: &str,
+    ) -> Result<(crate::local_history_visual_diff::VisualStructuredDiff, bool), String> {
         use crate::local_history_visual_diff::{
             self as vdiff, TextureDiffItem, VisualStructuredDiff,
         };
@@ -3759,6 +3776,17 @@ mod engine {
         let (raw, text) = store
             .diff_with_text(left_point_id, right_point_id, visual_diff_priority)
             .map_err(format_engine_error)?;
+
+        // diff_with_text can omit unreadable or over-budget text. Return that
+        // partial result for this call only, so a later read can recover.
+        let cacheable = raw.iter().all(|entry| {
+            if visual_diff_priority(&entry.path).is_none() {
+                return true;
+            }
+            text.get(&entry.path).is_some_and(|[a, b]| {
+                (entry.change == "added" || a.is_some()) && (entry.change == "deleted" || b.is_some())
+            })
+        });
 
         let mut shader_names: HashMap<String, String> = HashMap::new();
         for (path, pair) in &text {
@@ -3863,7 +3891,7 @@ mod engine {
             }
         }
 
-        Ok(out)
+        Ok((out, cacheable))
     }
 
     // The working folder is separate from the compressed history. Include Unity's
@@ -9364,6 +9392,7 @@ pub async fn local_history_visual_compare(
         let sp = PathBuf::from(&store_path);
         let verified_cache = history.verified_statuses_snapshot(&sp);
         let lock = history.lock_for(&sp);
+        let file_diffs = Arc::clone(&history.file_diffs);
         blocking(move || {
             let _guard = unpoisoned(&lock);
             let validated = engine::validate_store_path_in_roots(&roots, &sp)?;
@@ -9374,8 +9403,8 @@ pub async fn local_history_visual_compare(
             )
             .map_err(engine::format_engine_error)?;
             let store_id = store.store_id().to_string();
-            let (live_points, dead_points, live_extra) =
-                engine::read_catalog_for_visuals_with_cache(&store, Some(&verified_cache))?;
+            let (live_points, live_extra) =
+                engine::read_live_for_visuals(&store, Some(&verified_cache))?;
             let point_captured_at: HashMap<String, String> = live_extra
                 .iter()
                 .map(|(pid, ex)| (pid.clone(), ex.captured_at.clone()))
@@ -9392,7 +9421,7 @@ pub async fn local_history_visual_compare(
                 left_id.trim(),
                 right_id.trim(),
                 &live_points,
-                &dead_points,
+                || engine::read_dead_for_visuals(&store),
                 avatar_id.as_deref(),
                 Some(&point_captured_at),
             )?;
@@ -9414,7 +9443,9 @@ pub async fn local_history_visual_compare(
                     .flatten(),
             ) {
                 (Some(l_pid), Some(r_pid)) if l_pid != r_pid => {
-                    match engine::build_file_structured_diff(&store, l_pid, r_pid) {
+                    match engine::build_file_structured_diff(
+                        &store, &file_diffs, &live_points, l_pid, r_pid,
+                    ) {
                         Ok(file_diff) => crate::local_history_visual_diff::merge_structured_diffs(
                             file_diff,
                             snapshot_diff,
@@ -10061,6 +10092,7 @@ pub async fn local_history_visual_clear_cache(
             crate::local_history_visuals::clear_visual_caches(&validated, &cache_root, &store_id)
         })
         .await?;
+        history.file_diffs.clear();
         // Round 2 #6: do NOT emit CHANGED_EVENT here — clearing cache must NOT trigger loadVisuals() thumbnail regeneration!
         Ok(cleared)
     }
@@ -10070,6 +10102,10 @@ pub async fn local_history_visual_clear_cache(
         Err(UNSUPPORTED_MSG.to_string())
     }
 }
+
+#[cfg(all(test, windows, feature = "experimental-local-history"))]
+#[path = "local_history_release_test.rs"]
+mod release_test;
 
 #[cfg(test)]
 mod tests {
@@ -10907,6 +10943,173 @@ mod tests {
             assert_eq!(usage.large_file_bytes, 112);
             assert_eq!(usage.small_files_and_versions_bytes, 25);
             assert_eq!(usage.management_bytes, 10);
+        }
+
+        #[test]
+        fn unity6_retry_after_protection_failure_respects_manual_unprotect() {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let git = test_git_exe();
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("history");
+            let project = tmp.path().join("project");
+            make_unity_project(&project, "12345678123456781234567812345678", "v1");
+            let version = project.join("ProjectSettings/ProjectVersion.txt");
+            fs::write(&version, "m_EditorVersion: 2022.3.22f1\n").unwrap();
+            let a = capture_project_in_root(
+                &root,
+                None,
+                git.clone(),
+                &project,
+                None,
+                CaptureReason::Manual,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            let dir = Path::new(&a.store_path);
+            let mut store =
+                libmanor_history::Store::open(dir, base_open_options(git.clone(), None, None))
+                    .unwrap();
+            let intent = migration::prepare(&mut store, CaptureReason::Manual);
+            fs::write(&version, "m_EditorVersion: 6000.0.67f1\n").unwrap();
+            let b = store.capture(&project, CaptureReason::Manual).unwrap();
+
+            // Refuse the next write lock only after B is published.
+            let blocked = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("LOCK"))
+                .unwrap();
+            let warning = migration::complete(&mut store, intent, &b).unwrap();
+            assert!(warning.contains("移行前の履歴を保護"));
+            drop(blocked);
+            let marker = dir.join("unity-migration-pending.json");
+            let pending = fs::read(&marker).unwrap();
+            // Even if another writer has already saved C, the pending pair is A/B.
+            fs::write(project.join("Assets/avatar.mat"), "v3").unwrap();
+            store.capture(&project, CaptureReason::Manual).unwrap();
+            drop(store);
+            let result = list_points_in_store(&root, git.clone(), dir, false).unwrap();
+            assert_eq!(result.points.len(), 3);
+            assert_eq!(result.points[1].point_id, b.point_id);
+            assert!(result.points[2].protected);
+            assert!(!result.points[1].protected);
+            assert!(!marker.exists());
+
+            // Reproduce interruption between setting protection and removing its marker.
+            fs::write(&marker, pending).unwrap();
+            protect_point_in_store(&root, git.clone(), dir, &a.point_id, false).unwrap();
+            assert!(!marker.exists());
+            let result = list_points_in_store(&root, git, dir, false).unwrap();
+            assert!(!result.points[2].protected);
+        }
+
+        // Run with --features libmanor-history/test-hooks. Fault injection is
+        // confined to child processes so concurrent tests cannot inherit it.
+        #[test]
+        #[ignore = "requires libmanor-history/test-hooks"]
+        fn unity6_publication_faults() {
+            use std::process::{Command, Stdio};
+            const CHILD: &str = "LIBMANOR_TEST_MIGRATION_CHILD";
+            let git = test_git_exe();
+            let save = |base: &Path| {
+                capture_project_in_root(
+                    &base.join("history"),
+                    None,
+                    git.clone(),
+                    &base.join("project"),
+                    None,
+                    CaptureReason::Manual,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            if let Some(path) = std::env::var_os(CHILD) {
+                let saved = save(Path::new(&path));
+                assert!(saved.published && saved.post_process_pending);
+                assert_eq!(saved.publish_status, "published_pending_post_process");
+                assert!(saved.message.is_none());
+                return;
+            }
+
+            for fault in ["index_unwritable", "receipt_fail", "done_fail", "published"] {
+                let temp = tempfile::tempdir().unwrap();
+                let base = temp.path();
+                let root = base.join("history");
+                let project = base.join("project");
+                make_unity_project(&project, "12345678123456781234567812345678", "v1");
+                let version = project.join("ProjectSettings/ProjectVersion.txt");
+                fs::write(&version, "m_EditorVersion: 2022.3.22f1\n").unwrap();
+                let a = save(base);
+                let dir = Path::new(&a.store_path);
+                fs::write(&version, "m_EditorVersion: 6000.0.67f1\n").unwrap();
+
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--ignored",
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, base);
+                if fault == "published" {
+                    let log = base.join("published.log");
+                    let mut child = cmd
+                        .env("LIBMANOR_CRASH_STAGE", fault)
+                        .stdout(Stdio::from(fs::File::create(&log).unwrap()))
+                        .spawn()
+                        .unwrap();
+                    let started = Instant::now();
+                    let reached = loop {
+                        if fs::read_to_string(&log)
+                            .unwrap_or_default()
+                            .lines()
+                            .any(|l| l == "published")
+                        {
+                            break true;
+                        }
+                        if child.try_wait().unwrap().is_some()
+                            || started.elapsed() > Duration::from_secs(90)
+                        {
+                            break false;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    };
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    assert!(reached, "child did not reach the post-publish boundary");
+                } else {
+                    assert!(
+                        cmd.env("LIBMANOR_INJECT", fault)
+                            .status()
+                            .unwrap()
+                            .success(),
+                        "{fault}"
+                    );
+                }
+                // Restart. For a crash, go straight to C without opening a list first.
+                if fault != "published" {
+                    let recovered = list_points_in_store(&root, git.clone(), dir, false).unwrap();
+                    assert_eq!(recovered.points.len(), 2);
+                    assert!(recovered.points[1].protected);
+                }
+                fs::write(project.join("Assets/avatar.mat"), "v3").unwrap();
+                let c = save(base);
+                assert!(c.published && c.message.is_none());
+                let report = list_points_in_store(&root, git.clone(), dir, false).unwrap();
+                assert!(report.protection_warning.is_none());
+                assert_eq!(report.points.len(), 3, "{fault}");
+                assert_eq!(report.points[2].point_id, a.point_id);
+                assert!(report.points[2].protected, "{fault}");
+                assert!(!report.points[1].protected);
+                protect_point_in_store(&root, git.clone(), dir, &a.point_id, false).unwrap();
+                let again = list_points_in_store(&root, git.clone(), dir, false).unwrap();
+                assert!(!again.points[2].protected);
+            }
         }
 
         #[test]
@@ -12649,7 +12852,11 @@ mod tests {
             assert!(dead.is_empty());
             assert_eq!(gens.len(), 2);
 
-            let file_diff = build_file_structured_diff(&store, &cap1.point_id, &cap2.point_id).unwrap();
+            let cache = file_diff_cache::Cache::default();
+            let file_diff = build_file_structured_diff(
+                &store, &cache, &live, &cap1.point_id, &cap2.point_id,
+            )
+            .unwrap();
             assert_eq!(file_diff.materials.len(), 1);
             assert_eq!(file_diff.materials[0].display_name, "HairMat");
             assert_eq!(file_diff.materials[0].color_changes.len(), 1);
@@ -12679,6 +12886,12 @@ mod tests {
             assert_eq!(dead2[0].point_id, cap2.point_id);
             assert_eq!(dead2[0].content_id, cap2.content_id);
             assert!(!dead2[0].expired);
+            assert!(
+                build_file_structured_diff(
+                    &store_after, &cache, &live2, &cap1.point_id, &cap2.point_id,
+                )
+                .is_err()
+            );
         }
 
         fn make_test_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -14193,9 +14406,21 @@ mod tests {
                 cmp.left_material_snapshot.as_ref(),
                 cmp.right_material_snapshot.as_ref(),
             );
-            let file_diff =
-                build_file_structured_diff(&store, &cap_a.point_id, &cap_b.point_id).unwrap();
-            let combined_diff = merge_structured_diffs(file_diff, snapshot_diff);
+            let file_diffs = file_diff_cache::Cache::default();
+            let cold = Instant::now();
+            let file_diff = build_file_structured_diff(
+                &store,
+                &file_diffs,
+                &live_points,
+                &cap_a.point_id,
+                &cap_b.point_id,
+            )
+            .unwrap();
+            eprintln!(
+                "visual_file_diff_cold_ms={:.2}",
+                cold.elapsed().as_secs_f64() * 1000.0
+            );
+            let combined_diff = merge_structured_diffs(file_diff.clone(), snapshot_diff);
 
             let avatar_mat_diff = combined_diff
                 .materials
@@ -14283,32 +14508,67 @@ mod tests {
                         && t["sha256After"] == tex_v2_sha256)
             );
 
-            // Measure 20 cached compare iterations and assert p95 <= 1000ms.
+            // Reopen the store and re-read the live catalog as the IPC handler
+            // would. Keep that cost separate from the 20-sample comparison budget.
+            drop(store);
+            let reopen_start = Instant::now();
+            let store = libmanor_history::Store::open(
+                &store_path,
+                base_open_options(git_exe.clone(), None, None),
+            )
+            .unwrap();
+            let catalog_start = Instant::now();
+            let open_ms = catalog_start.duration_since(reopen_start).as_secs_f64() * 1000.0;
+            let (fresh_live, _) = read_live_for_visuals(&store, None).unwrap();
+            let catalog_ms = catalog_start.elapsed().as_secs_f64() * 1000.0;
             let mut samples_ms = Vec::with_capacity(20);
+            let mut image_ms = 0.0;
+            let mut file_ms = 0.0;
             for _ in 0..20 {
                 let t0 = Instant::now();
-                let iter_cmp = visuals::compare_visuals(
+                let iter_cmp = visuals::compare_visuals_with_context(
                     &store_path,
                     &cache_root,
                     &store_id,
                     &rec_a.visual_id,
                     &rec_b.visual_id,
-                    &live_points,
-                    &dead_points,
+                    &fresh_live,
+                    || read_dead_for_visuals(&store),
+                    None,
+                    None,
                 )
                 .unwrap();
                 let iter_sdiff = diff_visual_snapshots(
                     iter_cmp.left_material_snapshot.as_ref(),
                     iter_cmp.right_material_snapshot.as_ref(),
                 );
-                let iter_fdiff =
-                    build_file_structured_diff(&store, &cap_a.point_id, &cap_b.point_id).unwrap();
+                let files_start = Instant::now();
+                image_ms += files_start.duration_since(t0).as_secs_f64() * 1000.0;
+                let iter_fdiff = build_file_structured_diff(
+                    &store,
+                    &file_diffs,
+                    &fresh_live,
+                    &cap_a.point_id,
+                    &cap_b.point_id,
+                )
+                .unwrap();
+                file_ms += files_start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(iter_fdiff, file_diff);
                 let iter_merged = merge_structured_diffs(iter_fdiff, iter_sdiff);
                 let iter_view = map_structured_diff_view(iter_merged);
                 assert!(!iter_view.materials.is_empty());
                 assert!(!iter_view.textures.is_empty());
                 samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
             }
+            eprintln!(
+                "visual_open_ms={open_ms:.2} visual_live_catalog_ms={catalog_ms:.2} first_warm_with_open_and_catalog_ms={:.2}",
+                open_ms + catalog_ms + samples_ms[0]
+            );
+            eprintln!(
+                "visual_image_and_snapshot_mean_ms={:.3} visual_file_diff_warm_mean_ms={:.3}",
+                image_ms / samples_ms.len() as f64,
+                file_ms / samples_ms.len() as f64
+            );
             samples_ms.sort_by(|a, b| a.total_cmp(b));
             let p95_idx = ((samples_ms.len() as f64) * 0.95).ceil() as usize - 1;
             let p95_ms = samples_ms[p95_idx.min(samples_ms.len() - 1)];
@@ -14872,7 +15132,7 @@ mod tests {
             "uncaptured_pt_1",
             &rec.visual_id,
             &live,
-            &[],
+            || panic!("live points must not trigger a second catalog read"),
             Some("av_rurune"),
             Some(&captured_at_map),
         )
@@ -14884,6 +15144,31 @@ mod tests {
         assert_eq!(left_view.captured_at, "2026-12-23T01:00:00Z");
         assert_eq!(left_view.avatar_id, "av_rurune");
         assert!(left_view.missing_reason.is_some());
+
+        for (expired, expected) in [
+            (false, visuals::VisualRestoreState::DeletedPoint),
+            (true, visuals::VisualRestoreState::ExpiredBackup),
+        ] {
+            let cmp = visuals::compare_visuals_with_context(
+                &store_root,
+                &cache_root,
+                "store_uncap",
+                "uncaptured_pt_1",
+                &rec.visual_id,
+                &live[..1],
+                || {
+                    Ok(vec![visuals::CatalogDeadInfo {
+                        point_id: "pt_2".into(),
+                        content_id: "cid_2".into(),
+                        expired,
+                    }])
+                },
+                Some("av_rurune"),
+                Some(&captured_at_map),
+            )
+            .unwrap();
+            assert_eq!(cmp.right.restore_state, expected);
+        }
     }
 
     #[cfg(all(windows, feature = "experimental-local-history"))]

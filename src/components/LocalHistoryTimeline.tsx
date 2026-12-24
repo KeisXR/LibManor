@@ -486,6 +486,7 @@ export function LocalHistoryTimeline({
   const [points, setPoints] = useState<LocalHistoryPointView[]>([]);
 
   const [showingPrevious, setShowingPrevious] = useState(false);
+  const [protectionWarning, setProtectionWarning] = useState<string | null>(null);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
   const [showCapacity, setShowCapacity] = useState(false);
   const [diffId, setDiffId] = useState<string | null>(null);
@@ -638,6 +639,7 @@ export function LocalHistoryTimeline({
             });
           });
           setIncompleteExports(reply.incompleteExports);
+          setProtectionWarning(reply.protectionWarning ?? null);
         } catch {
           // バックグラウンド更新の失敗で表示中のモーダルや一覧を壊さない。
         }
@@ -650,12 +652,14 @@ export function LocalHistoryTimeline({
         setBusy(false);
         setPoints([]);
         setIncompleteExports([]);
+        setProtectionWarning(null);
         return;
       }
       if (!verify && pointsCount.current) {
         setShowingPrevious(true);
         setPoints((rows) => rows.map((pt) => ({ ...pt, status: "unverified", available: false })));
         setIncompleteExports([]);
+        setProtectionWarning(null);
       }
       setBusy(true);
       setTask(verify ? "検証の準備中…" : "履歴を読み込み中…");
@@ -683,6 +687,7 @@ export function LocalHistoryTimeline({
           lastLists.set(key, reply.points.slice(0, 100).map((pt) => ({ ...pt, status: "unverified", available: false })));
         }
         setIncompleteExports(reply.incompleteExports);
+        setProtectionWarning(reply.protectionWarning ?? null);
         if (verify) {
           const missing = reply.points.filter((p) => p.status === "missing").length;
           setLocalNotice('検証完了　' + reply.points.length + ' 件中、復元可 ' + (reply.points.length - missing) + ' 件、破損・不足 ' + missing + ' 件');
@@ -692,6 +697,7 @@ export function LocalHistoryTimeline({
         setShowingPrevious(false);
         setPoints([]);
         setIncompleteExports([]);
+        setProtectionWarning(null);
         reportError(errorText(err));
       } finally {
         if (pointsReqRef.current === reqId) {
@@ -760,6 +766,7 @@ export function LocalHistoryTimeline({
     setShowingPrevious(Boolean(previous?.length));
     setPoints(previous ?? []);
     setIncompleteExports([]);
+    setProtectionWarning(null);
     setBusy(false);
     setChecking(null);
     setRestoreTarget(null);
@@ -1095,7 +1102,7 @@ export function LocalHistoryTimeline({
         reportError(`保存は確定しませんでした。${res.message ?? ""}`);
       } else if (res.publishStatus === "published_pending_post_process") {
         reportNotice(
-          `「${projectName}」の区切りを残しました（一覧索引の後処理が残っています）`,
+          `「${projectName}」の区切りを残しました。索引や保存記録の後処理が残っています。${res.message ?? ""}`,
           true,
         );
       } else {
@@ -2116,6 +2123,7 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
+      {protectionWarning && <p className="note-strong warn-text" role="alert">{protectionWarning}</p>}
       {localError && (
         <p className="note-strong error-text" role="alert">
           {localError}

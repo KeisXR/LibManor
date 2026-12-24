@@ -66,12 +66,26 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 1つの版に複数の種類が入るときは、いちばん大きいものに合わせます。拡張の版はアプリの版と同じ番号にし、アプリと一緒に上げます。拡張はアプリに同梱され、更新後の起動でアプリのローカルデータの `browser-extension` が同じ版に置き換わり、そこから読み込んだ拡張は自分で読み込み直します。
 
+## Windows 用の改変履歴を含む配布
+
+- `LIBMANOR_CHANNEL=libmanor` の Windows x64 ジョブだけが専用マニフェストを使います。公開の PR と macOS、旧版・中継版には非公開エンジンの読み取り権限を渡しません。
+- `release-signing` 環境に `KeisXR/libmanor-history` の内容の読み取りに限った `HISTORY_ENGINE_READ_TOKEN` が必要です。履歴入りビルドの失敗時は履歴なしの配布に切り替えず、[手元のビルド手順](development.md) で確認します。非公開のソース・コンパイラログ・Rust キャッシュを公開しません。
+- main で手動実行し、`updater-windows-x64` と `windows-git-sources` を確認します。タグでは照合済みインストーラーと更新署名、`LibManor-git-sources.zip` を同じ下書きに添付します。以前のリリースと組み合わせません。Git と DLL の対応ソース提供期間と、別途 MPL-2.0 の履歴エンジンのソースを利用者が入手する方法を公開前に確認します。
+- 更新用の署名と Windows のコード署名は別です。現行の工程は Authenticode 署名を行いません。署名済み成果物での Git 未導入環境への導入、既存版からの更新、プロジェクト別の記録・撮影・比較・別フォルダ復元、再起動と無効化を確認します。移行や導入の中断、保存先の容量不足、強制終了と整理後の復旧は隔離コピーで試します。
+
+### 履歴エンジンのソース提供候補を確認する
+
+非公開リポジトリ全体を扱わず、配布対象の固定コミットのソースを版ごとに提供する案です。`python scripts/local-history/engine-source.py <エンジンのチェックアウト先>` は、専用マニフェストとロックの一致を確認し、固定コミットの Rust ソース・テスト、Cargo の定義とロック、MPL-2.0 本文、ビルド説明をエンジン側の `target/release-review/` にまとめます。作業中の変更、Git 履歴、事例資料、ユーザーデータは含めません。
+
+展開先で `cargo check --locked --lib` と `cargo test --locked --lib` を実行し、ファイル一覧と内容、提供範囲、利用者への案内を確認します。これは Git 本体と DLL のソースとは別の ZIP です。公開の可否と提供方法の決定は別途行い、ワークフローからは自動送信しません。
+
 ## 版を公開する
 
-1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 7 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
+1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`scripts/local-history/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 8 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
 2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。
 3. main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
 4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
+   - 本文の開始手順を実際の配布物で試し、そのビルドで利用できる機能だけを案内します。公開済みの 2.2.0 通常版には改変履歴がありません。履歴入りの Windows 通常版から案内し、初期状態ではオフであることとプロジェクト単位の開始操作を確認します。
 5. 実施した確認の結果を記録し、下書きの「Publish release」で公開します。
 
 タグとアプリの版が違う、版が揃っていない、タグのコミットが main に含まれない、同じタグの Release が公開済みの場合は、ビルド前に失敗します。「Run workflow」はタグも Release も作らない試しビルドで、成果物は Artifacts に保存します。
