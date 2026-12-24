@@ -32,6 +32,11 @@ pub(crate) fn import_confirmation(connection: &Connection) -> Result<ImportConfi
 }
 
 const WINDOWS_AV_SCAN: &str = "windows_av_scan";
+const SHOW_ADULT_IMAGES: &str = "show_adult_images";
+
+pub(crate) fn show_adult_images(connection: &Connection) -> Result<bool, String> {
+    Ok(setting(connection, SHOW_ADULT_IMAGES)?.as_deref() == Some("1"))
+}
 
 /// 既定はオフ。未設定や壊れた設定を追加検査への同意として扱わない。
 pub(crate) fn windows_av_scan(connection: &Connection) -> Result<bool, String> {
@@ -48,6 +53,7 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         setting(connection, "launch_at_login")?.as_deref() == Some("1"),
     );
     Ok(Settings {
+        show_adult_images: show_adult_images(connection)?,
         import_confirmation: import_confirmation(connection)?,
         confidence_threshold: threshold,
         library_folder: setting(connection, "library_folder")?.unwrap_or_default(),
@@ -244,6 +250,13 @@ pub(super) fn save_settings_values(
     }
     if let Some(enabled) = windows_av_scan_patch {
         set_setting(connection, WINDOWS_AV_SCAN, if enabled { "1" } else { "0" })?;
+    }
+    if let Some(enabled) = patch.and_then(|p| p.show_adult_images) {
+        set_setting(
+            connection,
+            SHOW_ADULT_IMAGES,
+            if enabled { "1" } else { "0" },
+        )?;
     }
     set_setting(
         connection,

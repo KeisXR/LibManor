@@ -187,6 +187,13 @@ fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn resolve_app_id<R: Runtime>(app: &AppHandle<R>) -> String {
+    if crate::distribution::is_store()
+        && let Ok(family) = windows::ApplicationModel::Package::Current()
+            .and_then(|package| package.Id())
+            .and_then(|id| id.FamilyName())
+    {
+        return format!("{family}!LibManor");
+    }
     let installed = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))

@@ -30,6 +30,7 @@ const TARGET_CATEGORY_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["settings-background", "settings-general"],
   ["settings-launch-at-login", "settings-general"],
   ["settings-design", "settings-general"],
+  ["settings-adult-images", "settings-general"],
   ["settings-avatar-hero", "settings-general"],
   ["settings-library", "settings-library"],
   ["settings-route-", "settings-library"],

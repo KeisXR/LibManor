@@ -698,19 +698,21 @@ fn load_library_in(
 ) -> Result<Library, String> {
     let mut products = HashMap::new();
     {
+        let show_adult_images = crate::db::show_adult_images(connection)?;
         let mut statement = sql(connection.prepare(&format!(
             "SELECT booth_id, title, thumbnail_path, thumbnail_url, is_generic, category,
-                    booth_id IN (SELECT booth_id FROM product_exclusions)
+                    booth_id IN (SELECT booth_id FROM product_exclusions), IFNULL(is_adult, 0)
              FROM products
              WHERE booth_id IN ({scope})"
         )))?;
         let rows = sql(statement.query_map(rusqlite::params_from_iter(ids), |row| {
+            let visible = show_adult_images || !row.get::<_, bool>(7)?;
             Ok((
                 row.get::<_, String>(0)?,
                 LibraryProduct {
                     title: row.get(1)?,
-                    thumbnail_path: row.get(2)?,
-                    thumbnail_url: row.get(3)?,
+                    thumbnail_path: if visible { row.get(2)? } else { None },
+                    thumbnail_url: if visible { row.get(3)? } else { None },
                     is_generic: row.get(4)?,
                     category: row.get(5)?,
                     excluded: row.get(6)?,

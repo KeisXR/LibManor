@@ -316,7 +316,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 - 本体は `src/components/PreviewPane.tsx` です。段階は `idle` → `adult` → `settling` → `loading` → `ready` → `fallback` です。
   - まず `cacheProductPreview(boothId, false, true)` を呼びます。
   - `PREVIEW_SETTLE_MS`（600ms）止まってから、`cacheProductPreview(boothId, true, true)` で大きな画像を取ります。選択を続けて動かしても、そのたびには取りません。
-- R-18 の商品は、「表示する」を押すまで大きな画像を取りません（#87 で変更なし）。
+- R-18 の商品は「設定 → 一般 → デザイン → 年齢制限のある商品の画像を表示する」がオフの間、サムネイルも大きな画像も表示しません。プレビューと右クリックメニューの「画像の表示設定を開く」から移動できます。オンにするときは 18 歳以上であることを確認します。
 - 事実欄（ショップ、ジャンル、ファイル）と BOOTH ボタンがあります。BOOTH ボタンは商品ページのリンク先設定に従います（#82）。
 - 商品を選んでいないときは、空の文言を出します。文言は `panel.preview` があるかで変わります。
 - 幅の定数は `src/previewPane.ts` の `PREVIEW_PANE_WIDTH = { min: 240, default: 300, absoluteMax: 1600 }` です。

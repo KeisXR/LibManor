@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, isTauri, onUnityIndexChanged, openBoothLink } from "../api";
 import { copyToClipboard, copyWithFeedback } from "../clipboard";
 import { useOptionalShell } from "../App";
+import { openSettingsSection } from "../anchorScroll";
 import { isZipPath, parentOf } from "../fileBrowser";
 import { filePresence, mediaSrc } from "../media";
 import { PREVIEW_SETTLE_MS, shouldRequestLargePreview } from "../previewPane";
@@ -84,14 +85,14 @@ function UnityInstalls({ boothId }: { boothId: string }) {
 export function useLargePreview(item: ItemView | null, enabled: boolean) {
   const boothId = item?.boothId ?? null;
   const isAdult = item?.isAdult ?? false;
-  const [revealedFor, setRevealedFor] = useState<string | null>(null);
-  const revealed = boothId != null && revealedFor === boothId;
+  const showAdultImages = useOptionalShell()?.showAdultImages === true;
+  const allowed = shouldRequestLargePreview(isAdult, showAdultImages);
   const [picture, setPicture] = useState<{ id: string; path: string | null; phase: Phase } | null>(null);
 
   useEffect(() => {
     if (!enabled || !boothId) return;
-    if (!shouldRequestLargePreview(isAdult, revealed)) {
-      setPicture({ id: boothId, path: null, phase: "adult" });
+    if (!allowed) {
+      setPicture(null);
       return;
     }
     const handle = { cancelled: false, timer: 0 };
@@ -125,16 +126,13 @@ export function useLargePreview(item: ItemView | null, enabled: boolean) {
       handle.cancelled = true;
       window.clearTimeout(handle.timer);
     };
-  }, [enabled, boothId, isAdult, revealed]);
+  }, [enabled, boothId, allowed]);
 
   const current = picture && picture.id === boothId ? picture : null;
-  const phase: Phase = !enabled || !boothId ? "idle" : (current?.phase ?? (shouldRequestLargePreview(isAdult, revealed) ? "settling" : "adult"));
+  const phase: Phase = !allowed ? "adult" : !enabled || !boothId ? "idle" : (current?.phase ?? "settling");
   return {
-    largePath: current?.path ?? null,
+    largePath: allowed ? current?.path ?? null : null,
     phase,
-    reveal: () => {
-      if (boothId) setRevealedFor(boothId);
-    },
   };
 }
 
@@ -220,14 +218,12 @@ export function PreviewPane({
   item,
   largePath,
   phase,
-  onReveal,
   onOpenFiles,
   emptyText = "商品を選ぶと、ここに画像を表示します。",
 }: {
   item: ItemView | null;
   largePath: string | null;
   phase: Phase;
-  onReveal: () => void;
   onOpenFiles?: (path: string) => void;
   emptyText?: string;
 }) {
@@ -243,8 +239,8 @@ export function PreviewPane({
         contextMenu,
         (): ContextMenuEntry[] => [
           phase === "adult" && {
-            label: "大きい画像を表示する",
-            onSelect: onReveal,
+            label: "画像の表示設定を開く",
+            onSelect: () => openSettingsSection("settings-adult-images"),
           },
           item.url
             ? {
@@ -296,14 +292,14 @@ export function PreviewPane({
           <PreviewVisual
             name={item.title}
             largePath={phase === "adult" ? null : largePath}
-            thumbPath={item.thumbnailPath}
-            thumbUrl={item.thumbnailUrl}
+            thumbPath={phase === "adult" ? null : item.thumbnailPath}
+            thumbUrl={phase === "adult" ? null : item.thumbnailUrl}
           />
           {phase === "adult" && (
             <div className="preview-adult">
-              <p className="meta">表示するまで、大きい画像は出ません。</p>
-              <button className="button" type="button" onClick={onReveal}>
-                表示する
+              <p className="meta">年齢制限のある商品の画像は非表示です。</p>
+              <button className="button" type="button" onClick={() => openSettingsSection("settings-adult-images")}>
+                画像の表示設定を開く
               </button>
             </div>
           )}

@@ -232,6 +232,17 @@ pub(crate) fn status(connection: &Connection) -> Result<McpStatus, String> {
 
 /// エージェントが起動する実行ファイル。AppImage は展開先が起動のたびに変わるので、外側のファイルを使う。
 pub(crate) fn command_path() -> String {
+    // The package directory includes the version. The MSIX execution alias survives upgrades.
+    #[cfg(windows)]
+    if crate::distribution::is_store() {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("LibManor.exe"));
+        let alias = exe.file_name().unwrap_or_else(|| "LibManor.exe".as_ref());
+        return std::env::var_os("LOCALAPPDATA")
+            .map(|base| PathBuf::from(base).join(r"Microsoft\WindowsApps").join(alias))
+            .unwrap_or_else(|| PathBuf::from(alias))
+            .display()
+            .to_string();
+    }
     #[cfg(target_os = "linux")]
     if let Some(image) = std::env::var_os("APPIMAGE").filter(|value| !value.is_empty()) {
         return std::path::PathBuf::from(image).display().to_string();

@@ -12,11 +12,12 @@ pub(crate) fn thumbnail_jobs(connection: &Connection) -> Result<Vec<ThumbJob>, S
         .prepare(
             "SELECT booth_id, thumbnail_url, thumbnail_path FROM products
              WHERE thumbnail_url IS NOT NULL AND thumbnail_url != ''
+               AND (?1 OR IFNULL(is_adult, 0) = 0)
                AND booth_id NOT IN (SELECT booth_id FROM product_exclusions)",
         )
         .sql()?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([show_adult_images(connection)?], |row| {
             Ok(ThumbJob {
                 booth_id: row.get(0)?,
                 thumbnail_url: row.get(1)?,
@@ -89,7 +90,22 @@ pub(crate) fn product_ids_by_genre(
 }
 
 pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String> {
-    let products = load_products(connection)?;
+    let mut products = load_products(connection)?;
+    let product_flags = load_product_flags(connection)?;
+    // 表示用のコピーだけを伏せる。元の URL とキャッシュは再表示用に残す。
+    if !show_adult_images(connection)? {
+        let hidden: HashSet<_> = product_flags
+            .iter()
+            .filter(|flag| flag.is_adult == Some(true))
+            .map(|flag| flag.booth_id.as_str())
+            .collect();
+        for product in &mut products {
+            if hidden.contains(product.booth_id.as_str()) {
+                product.thumbnail_path = None;
+                product.thumbnail_url = None;
+            }
+        }
+    }
     let active: HashSet<_> = products.iter().map(|p| p.booth_id.as_str()).collect();
     let excluded = excluded_product_ids(connection)?;
     let all_links = load_links(connection)?;
@@ -154,7 +170,7 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
         variations: load_variations(connection)?,
         download_rows: load_download_rows(connection)?,
         placed_downloads: Vec::new(),
-        product_flags: load_product_flags(connection)?,
+        product_flags,
         default_account_id,
         file_watches: crate::asset_updates::file_watches(connection).unwrap_or_default(),
         file_account_owners,

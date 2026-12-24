@@ -27,6 +27,14 @@ pub(crate) fn trusted_updater(view: &tauri::Webview) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn open_store_listing(view: tauri::Webview) -> Result<(), String> {
+    trusted_updater(&view)?;
+    let url = crate::bundled_identity().distribution.listing_url()?;
+    tauri_plugin_opener::open_url(url, None::<&str>)
+        .map_err(|_| "Microsoft Store を開けませんでした。".to_owned())
+}
+
+#[tauri::command]
 pub fn updater_status(
     view: tauri::Webview,
     state: State<'_, crate::updater::UpdateState>,
@@ -993,6 +1001,9 @@ pub fn update_settings(
     }
     if before.route_downloads != saved.route_downloads {
         state.extension_bridge.notify_route_changed();
+    }
+    if before.show_adult_images != saved.show_adult_images {
+        state.extension_bridge.notify_library_changed();
     }
     if before.browser_force_dark != saved.browser_force_dark {
         crate::browser_surface::sync_force_dark(&app, saved.browser_force_dark);

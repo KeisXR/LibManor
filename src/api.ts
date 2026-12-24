@@ -199,6 +199,7 @@ export const assetUpdates = {
 };
 
 export const appUpdater = {
+  openStore: () => call<void>("open_store_listing"),
   status: () => call<AppUpdateStatus>("updater_status"),
   check: (manual = true) => call<AppUpdateStatus>("check_app_update", { manual }),
   download: () => call<AppUpdateStatus>("download_app_update"),

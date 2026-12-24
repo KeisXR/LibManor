@@ -2,6 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "vite";
 
+test("adult thumbnails and cached previews follow the same opt-in without hiding products", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { dispatch } = await server.ssrLoadModule("/src/preview/api.ts");
+    const products = () => dispatch("list_products_by_category", { category: "accessory" });
+    const original = (await products()).find(item => item.isAdult);
+    assert.ok(original?.title);
+    assert.equal((await dispatch("get_settings", {})).showAdultImages, false);
+    for (const enabled of [false, true, false]) {
+      await dispatch("update_settings", { patch: { showAdultImages: enabled } });
+      const item = (await products()).find(item => item.boothId === original.boothId);
+      assert.equal(item.title, original.title);
+      assert.equal(Boolean(item.thumbnailPath || item.thumbnailUrl), enabled);
+      const edit = await dispatch("product_for_edit", { boothId: item.boothId });
+      assert.equal(Boolean(edit.thumbnailPath || edit.thumbnailUrl), enabled);
+      const preview = await dispatch("cache_product_preview", { boothId: item.boothId, reveal: true, download: true });
+      assert.equal(Boolean(preview), enabled);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
 test("preview selection moves inside the list and waits to load a large image", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {

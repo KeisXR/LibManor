@@ -43,6 +43,7 @@ import { useAppLayout } from "./useAppLayout";
 import { openPageSection, openSettingsSection } from "./anchorScroll";
 import { UI_GENRE_WIDTH, UI_RAIL_COLLAPSED_WIDTH, UI_RAIL_WIDTH, UI_SEPARATOR_PX } from "./uiLayout";
 import { AppUpdaterProvider, useStartupUpdateCheck } from "./useAppUpdater";
+import { distributionLabel, isStore } from "./distribution";
 import { SidebarAssetUpdateButton, useSidebarAssetUpdate } from "./components/SidebarAssetUpdateButton";
 import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
@@ -124,6 +125,7 @@ interface ShellValue {
   notify: (message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => void;
   fail: (message: string) => void;
   builtinBrowser: boolean;
+  showAdultImages: boolean;
   accountView?: AccountSnapshot;
   refreshAccount: () => void;
   markAccountLoggedOut?: (accountId?: string | null) => void;
@@ -279,6 +281,7 @@ export default function App() {
   // unmount the input mid-composition and drop the text being converted.
   const searchComposing = useRef(false);
   const [builtinBrowser, setBuiltinBrowser] = useState(false);
+  const [showAdultImages, setShowAdultImages] = useState(false);
   const [extensionConnected, setExtensionConnected] = useState(false);
   const [boothAccounts, setBoothAccounts] = useState<BoothAccountsState | null>(null);
   const accountsSigRef = useRef<string | null>(null);
@@ -437,8 +440,9 @@ export default function App() {
       (value) => {
         if (!cancelled) {
           setBuiltinBrowser(value.builtinBrowser);
-          setCheckUpdateOnStartup(value.checkUpdateOnStartup);
-          if (value.checkUpdateOnStartup && value.startupUpdateNotice && !updateNoticeAction.current) {
+          setShowAdultImages(value.showAdultImages === true);
+          setCheckUpdateOnStartup(!isStore() && value.checkUpdateOnStartup);
+          if (!isStore() && value.checkUpdateOnStartup && value.startupUpdateNotice && !updateNoticeAction.current) {
             updateNoticeAction.current = {
               label: "オフに戻す",
               run: () => {
@@ -454,7 +458,10 @@ export default function App() {
         }
       },
       () => {
-        if (!cancelled) setBuiltinBrowser(false);
+        if (!cancelled) {
+          setBuiltinBrowser(false);
+          setShowAdultImages(false);
+        }
       },
     );
     setup.then(
@@ -731,6 +738,7 @@ export default function App() {
       notify,
       fail,
       builtinBrowser,
+      showAdultImages,
       accountView,
       refreshAccount,
       markAccountLoggedOut,
@@ -751,6 +759,7 @@ export default function App() {
       notify,
       fail,
       builtinBrowser,
+      showAdultImages,
       accountView,
       refreshAccount,
       markAccountLoggedOut,
@@ -1062,7 +1071,7 @@ export default function App() {
             )}
             {!collapsed && (
               <div className="rail-status">
-                <span className="app-version">{version === "未確認" ? "バージョン未確認" : version ? `v${version}` : "バージョン確認中"}</span>
+                <span className="app-version" title={distributionLabel()}>{version === "未確認" ? "バージョン未確認" : version ? `v${version}` : "バージョン確認中"}</span>
                 <span className="rail-status-sep" aria-hidden="true" />
                 <span className="rail-status-count">{stats ? `ライブラリ ${stats.products} 商品` : "読み込み中"}</span>
                 {!isTauri() && <span className="rail-preview-chip">ブラウザ確認用</span>}

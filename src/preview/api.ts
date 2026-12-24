@@ -214,6 +214,7 @@ const store: Store = {
     previewPane: false,
     previewPaneWidth: 300,
     avatarHero: "small",
+    showAdultImages: false,
     rightPanelTabs: '{"tabs":["preview"],"active":0}',
     sidebarAvatars: [],
     checkUpdateOnStartup: true,
@@ -844,6 +845,14 @@ function previewEdition(item: Product): import("../types").PurchasedEditions {
  return { mode: "unknown", avatarIds: [] };
 }
 
+function productImages(item: Product) {
+  const hidden = item.isAdult && !store.settings.showAdultImages;
+  return {
+    thumbnailUrl: hidden ? null : item.thumbnailUrl,
+    thumbnailPath: hidden ? null : item.thumbnailPath,
+  };
+}
+
 function itemView(item: Product, viaBaseBody: boolean): ItemView {
   const downloads = placedDownloads(item.boothId);
   const names = new Set(downloads.map((file) => file.filename));
@@ -867,8 +876,7 @@ function itemView(item: Product, viaBaseBody: boolean): ItemView {
     shop: item.shop,
     url: item.url,
     descriptionSnippet: item.descriptionSnippet.slice(0, 500),
-    thumbnailUrl: item.thumbnailUrl,
-    thumbnailPath: item.thumbnailPath,
+    ...productImages(item),
     category: item.category,
     genre: item.genre ?? null,
     classificationPinned: Boolean(item.categoryLocked && item.genreLocked),
@@ -1039,8 +1047,7 @@ function productForEdit(boothId: string): ProductEditView {
     title: item.title,
     shop: item.shop,
     url: item.url,
-    thumbnailUrl: item.thumbnailUrl,
-    thumbnailPath: item.thumbnailPath,
+    ...productImages(item),
     category: item.category,
     genre: item.genre ?? null,
     genreLocked: Boolean(item.genreLocked),
@@ -1808,6 +1815,7 @@ function importExport(json: string): ImportReport {
           descriptionSnippet: incoming.descriptionSnippet,
           url: incoming.url,
           thumbnailUrl: incoming.thumbnailUrl,
+          isAdult: adult,
           category: null,
           categoryLocked: false,
           confidence: null,
@@ -1820,6 +1828,7 @@ function importExport(json: string): ImportReport {
     }
     const metaChanged = applyPreviewBooth(existing, category, tags);
     const same =
+      (!adult || existing.isAdult) &&
       existing.title === incoming.title &&
       existing.shop === incoming.shop &&
       existing.descriptionSnippet === incoming.descriptionSnippet &&
@@ -1835,6 +1844,10 @@ function importExport(json: string): ImportReport {
     existing.shop = incoming.shop;
     existing.url = incoming.url;
     existing.thumbnailUrl = incoming.thumbnailUrl;
+    if (adult) {
+      existing.isAdult = true;
+      existing.descriptionSnippet = "";
+    }
     if (descriptionChanged && incoming.descriptionSnippet) {
       existing.descriptionSnippet = incoming.descriptionSnippet;
       if (!existing.categoryLocked) {
@@ -2221,7 +2234,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     productIsWorld: (boothId) => store.products.some((product) => product.boothId === boothId && product.category === "world"),
     productRef: (boothId) => {
       const product = activeProducts().find((item) => item.boothId === boothId);
-      return product ? { title: product.title, thumbnailUrl: product.thumbnailUrl, category: product.category } : undefined;
+      return product ? { title: product.title, thumbnailUrl: productImages(product).thumbnailUrl, category: product.category } : undefined;
     },
     itemView: (boothId) => {
       const product = activeProducts().find((item) => item.boothId === boothId);
@@ -3216,7 +3229,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       if (!/^\d{4,12}$/.test(boothId)) throw new Error("商品IDが不正です");
       const item = store.products.find((row) => row.boothId === boothId);
       if (!item) return null as T;
-      if (item.isAdult && args.reveal !== true) return null as T;
+      if (item.isAdult && (!store.settings.showAdultImages || args.reveal !== true)) return null as T;
       if (!item.thumbnailUrl) return null as T;
       const hit = previewImageCache.get(boothId);
       if (hit) return hit as T;

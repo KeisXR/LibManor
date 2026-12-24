@@ -90,6 +90,7 @@ export type SettingsSectionId =
   | "settings-ai-agent"
   | "settings-startup"
   | "settings-design"
+  | "settings-adult-images"
   | "settings-asset-updates"
   | "settings-booth"
   | "settings-data"

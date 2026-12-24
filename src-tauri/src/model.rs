@@ -354,6 +354,7 @@ pub struct Settings {
     pub preview_pane_width: u32,
     /// Avatar detail hero: large | small | off.
     pub avatar_hero: String,
+    pub show_adult_images: bool,
     /// Right panel tab kinds and the active index, as normalized JSON. Never holds a URL.
     pub right_panel_tabs: String,
     /// Avatar ids the user put in the sidebar ("よく使うアバター"), in the order they were added.
@@ -445,6 +446,7 @@ pub struct SettingsPatch {
     pub preview_pane: Option<bool>,
     pub preview_pane_width: Option<u32>,
     pub avatar_hero: Option<String>,
+    pub show_adult_images: Option<bool>,
     pub right_panel_tabs: Option<String>,
     pub sidebar_avatars: Option<Vec<String>>,
     pub check_update_on_startup: Option<bool>,

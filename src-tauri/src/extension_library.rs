@@ -668,20 +668,6 @@ fn read_saved_thumbnail(thumbs: &Path, id: &str) -> Option<Reply> {
     None
 }
 
-fn thumbnail_url_for_id(connection: &Connection, id: &str) -> Result<Option<String>, String> {
-    connection
-        .query_row(
-            "SELECT thumbnail_url FROM products p
-             WHERE booth_id = ?1
-               AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
-               AND NOT EXISTS(SELECT 1 FROM product_exclusions e WHERE e.booth_id = p.booth_id)",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| "サムネイルを読めません".to_string())
-}
-
 /// 保存済みのサムネイルを返し、手元に無いときは登録済みの `thumbnail_url` から取得して保存する。
 /// DB ロックは URL の読み取りと保存パスの記録の間だけ持ち、外部通信中は持たない。
 pub(crate) fn thumbnail_with_fetch<F>(
@@ -696,18 +682,20 @@ where
     let Some(id) = parse_id(body) else {
         return Reply::error(400, "商品IDを読めません");
     };
-    if let Some(reply) = read_saved_thumbnail(thumbs, &id) {
-        return reply;
-    }
+    // 拡張が以前の ID を保持していても、現在の表示設定をキャッシュより先に調べる。
     let url = {
         let Ok(connection) = db.lock() else {
             return Reply::error(500, "データベースをロックできません");
         };
-        match thumbnail_url_for_id(&connection, &id) {
-            Ok(url) => url,
+        match db::product_preview_source(&connection, &id) {
+            Ok(Some(source)) => source.thumbnail_url,
+            Ok(None) => return Reply::error(404, "サムネイルがありません"),
             Err(error) => return Reply::error(500, &error),
         }
     };
+    if let Some(reply) = read_saved_thumbnail(thumbs, &id) {
+        return reply;
+    }
     let Some(url) = url.filter(|url| crate::thumb::is_allowed_url(url)) else {
         return Reply::error(404, "サムネイルがありません");
     };
@@ -997,6 +985,32 @@ mod tests {
             std::os::unix::fs::symlink(dir.path().join("secret.jpg"), thumbs.join("333333.jpg"))
                 .unwrap();
             assert_eq!(json_of(thumbnail(&thumbs, r#"{"id":"333333"}"#)).0, 404);
+        }
+    }
+
+    #[test]
+    fn adult_images_setting_guards_cached_and_uncached_extension_thumbnails() {
+        let (dir, connection) = open();
+        connection
+            .execute("UPDATE products SET is_adult=1 WHERE booth_id='2000'", [])
+            .unwrap();
+        let db = std::sync::Mutex::new(connection);
+        let thumbs = dir.path().join("thumbs");
+        let request = || {
+            thumbnail_with_fetch(&db, &thumbs, r#"{"id":"2000"}"#, |_| {
+                panic!("unexpected fetch")
+            })
+        };
+        assert_eq!(json_of(request()).0, 404);
+        crate::thumb::save_bytes(&thumbs, "2000", b"test-image", "png").unwrap();
+        for enabled in [false, true, false] {
+            db::set_setting(
+                &db.lock().unwrap(),
+                "show_adult_images",
+                if enabled { "1" } else { "0" },
+            )
+            .unwrap();
+            assert_eq!(matches!(request(), Reply::Image { .. }), enabled);
         }
     }
 

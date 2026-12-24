@@ -38,6 +38,7 @@ import {
 import { jumpToAppLocation } from "../appSearchJump";
 
 import { productName, repositoryUrl, unityProductName } from "../desktopProduct";
+import { distributionLabel, isStore } from "../distribution";
 
 const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
   (entry) => entry.href === "#/settings" || entry.href === "#/settings/agent-permissions",
@@ -463,6 +464,25 @@ export function SettingsPage() {
               <div className="settings-subsection" id="settings-design">
                 <h3 className="settings-subhead">デザイン</h3>
                 <SettingRow
+                  id="settings-adult-images"
+                  label="年齢制限のある商品の画像を表示する"
+                  help="BOOTH で R-18 と判定された商品の画像をライブラリや拡張機能の一覧に表示します。商品名やファイルの操作、BOOTH のページには影響しません。"
+                >
+                  <label className="switch-label">
+                    <input
+                      aria-label="年齢制限のある商品の画像を表示する"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.showAdultImages}
+                      onChange={async (event) => {
+                        const enabled = event.currentTarget.checked;
+                        if (enabled && !await confirmAction("18歳以上ですか？\n\n18歳以上で、年齢制限のある商品の画像を表示する場合のみ「OK」を選んでください。")) return;
+                        changeSettings({ showAdultImages: enabled });
+                      }}
+                    />
+                  </label>
+                </SettingRow>
+                <SettingRow
                   id="settings-avatar-hero"
                   label="アバター詳細の見出し画像"
                   help={heroHelp ?? "大・小は画像の中央を切り抜いて出します。「画像なし」は名前だけの見出しです。"}
@@ -868,7 +888,7 @@ export function SettingsPage() {
               </header>
 
               <h3 className="settings-subhead">アップデート</h3>
-              <SettingRow id="settings-check-update-on-startup" label="起動時にアップデートを確認" help="配布版の起動時に、GitHub へ1回だけ更新を確認します。オフのときは手動の「更新を確認」だけです。">
+              {!isStore() && <SettingRow id="settings-check-update-on-startup" label="起動時にアップデートを確認" help="配布版の起動時に、GitHub へ1回だけ更新を確認します。オフのときは手動の「更新を確認」だけです。">
                 <label className="switch-label">
                   <input
                     aria-label="起動時にアップデートを確認"
@@ -878,8 +898,8 @@ export function SettingsPage() {
                     onChange={(e) => changeSettings({ checkUpdateOnStartup: e.target.checked })}
                   />
                 </label>
-              </SettingRow>
-              <SettingRow label="アプリの更新" help="公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。">
+              </SettingRow>}
+              <SettingRow label="アプリの更新" help={isStore() ? "このアプリは Microsoft Store から更新できます。ライブラリと設定は引き継ぎます。" : "公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。"}>
                 <AppUpdater
                   beforeInstall={async () => {
                     if (knowledgeDirty) throw new Error("対応表の変更を保存してから更新してください。");
@@ -898,7 +918,7 @@ export function SettingsPage() {
               </SettingRow>
               <SettingRow id="settings-version" label="バージョン" help="拡張機能はアプリと同じバージョン番号です。アプリのフォルダから読み込んだ拡張機能は、アプリの更新に合わせて新しくなります。">
                 <div className="version-info">
-                  <p>アプリ v{version || "確認中"}</p>
+                  <p>アプリ v{version || "確認中"}{productName === "LibManor" && ` · ${distributionLabel()}`}</p>
                   {integration && integration.mode !== "browser" && (
                     <>
                       <details className="settings-details">
@@ -929,7 +949,7 @@ export function SettingsPage() {
                 )}
                 <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
                 <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
-                <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>
+                {!isStore() && <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>}
               </details>
 
               <details className="debug-section" id="settings-debug">

@@ -25,6 +25,7 @@ mod classifier;
 mod commands;
 mod compat;
 mod db;
+mod distribution;
 mod existing_import;
 mod extension_bridge;
 mod extension_delivery;
@@ -122,24 +123,31 @@ fn context() -> tauri::Context<tauri::Wry> {
 }
 
 // --mcp runs without an AppHandle. Read the same bundled configuration in both processes.
-static IDENTITY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+struct Identity {
+    identifier: String,
+    product: String,
+    distribution: distribution::Distribution,
+}
 
-fn identity(config: &tauri::Config) -> (String, String) {
-    (
-        config.identifier.clone(),
-        config
+static IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
+
+fn identity(config: &tauri::Config) -> Identity {
+    Identity {
+        identifier: config.identifier.clone(),
+        product: config
             .product_name
             .clone()
             .unwrap_or_else(|| "VRCLibMan".into()),
-    )
+        distribution: distribution::Distribution::from_config(config),
+    }
 }
 
-fn bundled_identity() -> &'static (String, String) {
+fn bundled_identity() -> &'static Identity {
     IDENTITY.get_or_init(|| identity(context().config()))
 }
 
 pub(crate) fn product_name() -> &'static str {
-    &bundled_identity().1
+    &bundled_identity().product
 }
 
 /// Only for application-owned copy, never for paths, keys, or user-supplied text.
@@ -192,17 +200,20 @@ pub fn run() {
             });
         });
     }
+    if !distribution::is_store() {
+        builder = builder
+            .plugin(
+                tauri_plugin_autostart::Builder::new()
+                    .args([presence::AUTOSTART_ARG])
+                    .build(),
+            )
+            .plugin(tauri_plugin_updater::Builder::new().build());
+    }
     builder
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .args([presence::AUTOSTART_ARG])
-                .build(),
-        )
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && library_migration::copying(window.app_handle())
@@ -367,7 +378,7 @@ pub fn run() {
                 });
             }
             {
-                // Unity のエディタ拡張も、オンのときだけ同梱の版へそろえる。
+                // Unity 連携がオンならエディタ拡張を用意する。展開済みの新版は維持する。
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let on = handle
@@ -412,6 +423,7 @@ pub fn run() {
             library_migration::libmanor_bridge_platform,
             migration_bridge::start_libmanor_migration,
             commands::updater_status,
+            commands::open_store_listing,
             commands::check_app_update,
             commands::download_app_update,
             commands::install_app_update,

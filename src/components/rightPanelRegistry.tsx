@@ -21,7 +21,6 @@ function PreviewTab({ panel }: { panel: RightPanelValue }) {
       item={item}
       largePath={preview.largePath}
       phase={preview.phase}
-      onReveal={preview.reveal}
       onOpenFiles={panel.openFilesAt}
       emptyText={
         panel.preview

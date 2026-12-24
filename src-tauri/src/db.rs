@@ -420,8 +420,10 @@ pub(crate) fn product_preview_source(
 ) -> Result<Option<ProductPreviewSource>, String> {
     connection
         .query_row(
-            "SELECT thumbnail_url, is_adult FROM products WHERE booth_id = ?1",
-            params![booth_id],
+            "SELECT thumbnail_url, is_adult FROM products WHERE booth_id = ?1
+             AND (?2 OR IFNULL(is_adult, 0) = 0)
+             AND booth_id NOT IN (SELECT booth_id FROM product_exclusions)",
+            params![booth_id, show_adult_images(connection)?],
             |row| {
                 let adult: Option<i64> = row.get(1)?;
                 Ok(ProductPreviewSource {

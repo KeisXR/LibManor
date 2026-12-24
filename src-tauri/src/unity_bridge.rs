@@ -368,11 +368,25 @@ pub(crate) fn install_package(
     write_replacing(&list_path, format!("{}\n", list.join("\n")).as_bytes())
 }
 
-// 同じ版でも既存スクリプト・asmdef・meta の差し替えや削除を見逃さない。
-fn package_needs_update(source: &Path, target: &Path, version: &str) -> bool {
-    if package_version(target).as_deref() != Some(version) {
-        return true;
+/// 実際に Unity が参照する版を返す。新版のファイル差分を旧版で修復しない。
+fn prepare_package(
+    source: &Path,
+    target: &Path,
+    bundled: &str,
+    license: Option<&Path>,
+) -> Result<String, String> {
+    if let Some(installed) = package_version(target)
+        && (crate::extension_package::installed_is_newer(&installed, bundled)
+            || (installed == bundled && !package_files_differ(source, target)))
+    {
+        return Ok(installed);
     }
+    install_package(source, target, license)?;
+    Ok(bundled.to_string())
+}
+
+// 同じ版でも既存スクリプト・asmdef・meta の差し替えや削除を見逃さない。
+fn package_files_differ(source: &Path, target: &Path) -> bool {
     let Ok(files) = package_files(source) else {
         return true;
     };
@@ -419,14 +433,12 @@ pub(crate) fn status(app: &AppHandle, on: bool, auto_thumb: bool) -> UnityBridge
         let source =
             bundled.ok_or("同梱したエディタ拡張が見つかりません。アプリを入れ直してください")?;
         let target = package_dir(app)?;
-        if package_needs_update(&source, &target, &version) {
-            let license = crate::extension_package::license_file(app);
-            install_package(&source, &target, license.as_deref())?;
-        }
-        Ok::<_, String>(target.display().to_string())
+        let license = crate::extension_package::license_file(app);
+        let actual = prepare_package(&source, &target, &version, license.as_deref())?;
+        Ok::<_, String>((target.display().to_string(), actual))
     })();
     match prepared {
-        Ok(folder) => UnityBridgeStatus {
+        Ok((folder, version)) => UnityBridgeStatus {
             enabled: true,
             auto_thumb,
             folder,
@@ -2074,22 +2086,22 @@ mod tests {
         assert_eq!(package_version(&target).as_deref(), Some("0.9.2"));
         assert!(target.join("LICENSE").is_file());
         assert!(target.join("Editor/Gone.cs").is_file());
-        assert!(!package_needs_update(&source, &target, "0.9.2"));
+        assert!(!package_files_differ(&source, &target));
         bundle("0.9.2", &[("Editor/AvatarSetTransfer.cs", "menu")]);
-        assert!(package_needs_update(&source, &target, "0.9.2"));
+        assert!(package_files_differ(&source, &target));
         install_package(&source, &target, Some(&license)).unwrap();
         assert!(target.join("Editor/AvatarSetTransfer.cs").is_file());
-        assert!(!package_needs_update(&source, &target, "0.9.2"));
+        assert!(!package_files_differ(&source, &target));
         // 同じ版・ファイル名・バイト数のまま変更しても更新する。
         bundle("0.9.2", &[("Editor/A.cs", "new")]);
-        assert!(package_needs_update(&source, &target, "0.9.2"));
+        assert!(package_files_differ(&source, &target));
         install_package(&source, &target, Some(&license)).unwrap();
         assert_eq!(std::fs::read(target.join("Editor/A.cs")).unwrap(), b"new");
-        assert!(!package_needs_update(&source, &target, "0.9.2"));
+        assert!(!package_files_differ(&source, &target));
         // 利用者が置いたファイルは消さず、前回写して新しい版に無いファイルだけを消す。
         std::fs::write(target.join("notes.txt"), "mine").unwrap();
         std::fs::remove_file(source.join("Editor/Gone.cs")).unwrap();
-        assert!(package_needs_update(&source, &target, "0.9.2"));
+        assert!(package_files_differ(&source, &target));
         bundle("0.9.3", &[("Editor/A.cs", "new")]);
         install_package(&source, &target, Some(&license)).unwrap();
         assert_eq!(package_version(&target).as_deref(), Some("0.9.3"));
@@ -2106,6 +2118,32 @@ mod tests {
         )
         .unwrap();
         assert!(install_package(&source, &target, None).is_err());
+    }
+
+    #[test]
+    fn automatic_preparation_preserves_a_newer_package_but_repairs_its_own_version() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join(PACKAGE_NAME);
+        let prepare = |version: &str, script: &str| {
+            let source = root.path().join(version);
+            std::fs::create_dir_all(source.join("Editor")).unwrap();
+            std::fs::write(
+                source.join("package.json"),
+                format!(r#"{{"name":"{PACKAGE_NAME}","version":"{version}"}}"#),
+            )
+            .unwrap();
+            std::fs::write(source.join("Editor/A.cs"), script).unwrap();
+            prepare_package(&source, &target, version, None).unwrap()
+        };
+        let script = target.join("Editor/A.cs");
+        assert_eq!(prepare("2.2.9", "old"), "2.2.9");
+        assert_eq!(prepare("2.2.10", "new"), "2.2.10");
+        assert_eq!(prepare("2.2.9", "old"), "2.2.10");
+        assert_eq!(package_version(&target).as_deref(), Some("2.2.10"));
+        assert_eq!(std::fs::read(&script).unwrap(), b"new");
+        std::fs::write(&script, "bad").unwrap();
+        assert_eq!(prepare("2.2.10", "new"), "2.2.10");
+        assert_eq!(std::fs::read(&script).unwrap(), b"new");
     }
 
     #[test]
