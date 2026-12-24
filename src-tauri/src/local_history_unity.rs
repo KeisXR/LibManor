@@ -260,7 +260,7 @@ pub(super) fn scene(name: &str, a: &str, b: &str) -> Vec<String> {
                         | "m_LocalRotation.z" | "m_LocalRotation.w"
                             if same_rotation(prev, obj, k.0) =>
                         {
-                            continue
+                            continue;
                         }
                         _ => {}
                     }

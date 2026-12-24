@@ -76,8 +76,8 @@ pub(super) fn rewrite_store_path(
             if engine::is_link_or_reparse(&path)? {
                 continue;
             }
-            let raw = fs::read(&path)
-                .map_err(|e| format!("VPM 復元レシートを読み取れません: {e}"))?;
+            let raw =
+                fs::read(&path).map_err(|e| format!("VPM 復元レシートを読み取れません: {e}"))?;
             let Ok(mut receipt) = serde_json::from_slice::<Receipt>(&raw) else {
                 continue;
             };

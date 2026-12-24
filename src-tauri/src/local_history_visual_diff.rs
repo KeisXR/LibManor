@@ -18,8 +18,7 @@ const HDR_UPPER_BOUND: f32 = 1.0001;
 const HDR_LOWER_BOUND: f32 = -0.0001;
 const UNKNOWN_VERSION: &str = "不明";
 const THUMBNAIL_ONLY_NOTE: &str = "縮小サムネイルのみ（原寸比較ではありません）";
-const COMPOUND_CHANGE_WARNING: &str =
-    "シェーダー変更と同時にマテリアル・テクスチャ設定も変化しているため、見た目の差を単一の原因に特定できません";
+const COMPOUND_CHANGE_WARNING: &str = "シェーダー変更と同時にマテリアル・テクスチャ設定も変化しているため、見た目の差を単一の原因に特定できません";
 
 /// Unity `.mat` から抽出した構造化カラー値。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -780,9 +779,10 @@ pub fn parse_texture_meta_yaml(yaml: &str) -> Option<TextureImportSettings> {
     let standalone_override = platforms
         .iter()
         .find(|p| p.overridden && p.build_target.eq_ignore_ascii_case("Standalone"));
-    let default_platform = platforms
-        .iter()
-        .find(|p| p.build_target.eq_ignore_ascii_case("DefaultTexturePlatform"));
+    let default_platform = platforms.iter().find(|p| {
+        p.build_target
+            .eq_ignore_ascii_case("DefaultTexturePlatform")
+    });
     let chosen = standalone_override.or(default_platform);
 
     let max_texture_size = chosen
@@ -1058,8 +1058,12 @@ pub fn diff_materials(
                         !opt_str_eq_ci(a.texture_guid.as_deref(), b.texture_guid.as_deref()),
                         !a.transform_eq(b),
                     ),
-                    (None, Some(b)) => (b.has_assignment(), b.scale.is_some() || b.offset.is_some()),
-                    (Some(a), None) => (a.has_assignment(), a.scale.is_some() || a.offset.is_some()),
+                    (None, Some(b)) => {
+                        (b.has_assignment(), b.scale.is_some() || b.offset.is_some())
+                    }
+                    (Some(a), None) => {
+                        (a.has_assignment(), a.scale.is_some() || a.offset.is_some())
+                    }
                     (None, None) => (false, false),
                 };
                 if texture_changed || transform_changed {
@@ -1172,7 +1176,11 @@ pub fn diff_visual_snapshots(
     let right_snap = right_snapshot.map(parse_snapshot_doc).unwrap_or_default();
 
     let mut shader_names: HashMap<String, String> = HashMap::new();
-    for s in left_snap.shaders.values().chain(right_snap.shaders.values()) {
+    for s in left_snap
+        .shaders
+        .values()
+        .chain(right_snap.shaders.values())
+    {
         if let (Some(g), Some(n)) = (&s.guid, &s.name) {
             shader_names.insert(g.clone(), n.clone());
         }
@@ -1258,8 +1266,16 @@ pub fn diff_visual_snapshots(
                         .unwrap_or_else(|| UNKNOWN_VERSION.to_owned());
                     let agg_key = ShaderAggKey {
                         change_kind: "same_shader_updated".to_owned(),
-                        before_id: l.guid.clone().or_else(|| l.name.clone()).unwrap_or_default(),
-                        after_id: r.guid.clone().or_else(|| r.name.clone()).unwrap_or_default(),
+                        before_id: l
+                            .guid
+                            .clone()
+                            .or_else(|| l.name.clone())
+                            .unwrap_or_default(),
+                        after_id: r
+                            .guid
+                            .clone()
+                            .or_else(|| r.name.clone())
+                            .unwrap_or_default(),
                     };
                     let affected = collect_materials_using_shader(
                         &right_snap.materials,
@@ -1288,7 +1304,11 @@ pub fn diff_visual_snapshots(
                 let agg_key = ShaderAggKey {
                     change_kind: "added".to_owned(),
                     before_id: String::new(),
-                    after_id: r.guid.clone().or_else(|| r.name.clone()).unwrap_or_default(),
+                    after_id: r
+                        .guid
+                        .clone()
+                        .or_else(|| r.name.clone())
+                        .unwrap_or_default(),
                 };
                 shader_map.entry(agg_key).or_insert_with(|| ShaderDiffItem {
                     change_kind: "added".to_owned(),
@@ -1312,7 +1332,11 @@ pub fn diff_visual_snapshots(
             (Some(l), None) => {
                 let agg_key = ShaderAggKey {
                     change_kind: "deleted".to_owned(),
-                    before_id: l.guid.clone().or_else(|| l.name.clone()).unwrap_or_default(),
+                    before_id: l
+                        .guid
+                        .clone()
+                        .or_else(|| l.name.clone())
+                        .unwrap_or_default(),
                     after_id: String::new(),
                 };
                 shader_map.entry(agg_key).or_insert_with(|| ShaderDiffItem {
@@ -1643,8 +1667,7 @@ fn parse_snapshot_doc(doc: &Value) -> ParsedSnapshotDoc {
                 entry.shader_name = pick_str(obj, &["shaderName"]);
             }
             if entry.shader_guid.is_none() {
-                entry.shader_guid =
-                    pick_str(obj, &["shaderGuid"]).and_then(|g| normalize_guid(&g));
+                entry.shader_guid = pick_str(obj, &["shaderGuid"]).and_then(|g| normalize_guid(&g));
             }
             if entry.shader_file_id.is_none() {
                 entry.shader_file_id = pick_i64(obj, &["shaderFileId", "shaderFileID"]);
@@ -1659,11 +1682,7 @@ fn parse_snapshot_doc(doc: &Value) -> ParsedSnapshotDoc {
             if entry.instancing.is_none() {
                 entry.instancing = pick_bool(
                     obj,
-                    &[
-                        "instancing",
-                        "enableInstancing",
-                        "enableInstancingVariants",
-                    ],
+                    &["instancing", "enableInstancing", "enableInstancingVariants"],
                 );
             }
 
@@ -1707,9 +1726,11 @@ fn parse_snapshot_doc(doc: &Value) -> ParsedSnapshotDoc {
             let sha256 = pick_str(obj, &["sha256", "contentSha256", "hash", "contentHash"])
                 .and_then(|s| normalize_non_empty_lower(&s));
             let thumbnail_ref = pick_str(obj, &["thumbnailRef", "thumbnailSha256", "thumbRef"]);
-            let original_size_available =
-                pick_bool(obj, &["originalSizeCompareAvailable", "originalSizeAvailable"])
-                    .unwrap_or(false);
+            let original_size_available = pick_bool(
+                obj,
+                &["originalSizeCompareAvailable", "originalSizeAvailable"],
+            )
+            .unwrap_or(false);
 
             let settings_obj = obj
                 .get("importSettings")
@@ -1744,8 +1765,8 @@ fn parse_snapshot_doc(doc: &Value) -> ParsedSnapshotDoc {
                 continue;
             };
             let guid = pick_str(obj, &["guid", "shaderGuid"]).and_then(|g| normalize_guid(&g));
-            let name = pick_str(obj, &["name", "shaderName"])
-                .or_else(|| fallback_key.map(str::to_owned));
+            let name =
+                pick_str(obj, &["name", "shaderName"]).or_else(|| fallback_key.map(str::to_owned));
             let version = pick_str(obj, &["version", "packageVersion"])
                 .filter(|v| !v.is_empty() && v != UNKNOWN_VERSION);
             let sha256 = pick_str(obj, &["sha256", "contentSha256", "hash"])
@@ -1783,33 +1804,32 @@ fn diff_snapshot_material(
                 .name
                 .clone()
                 .unwrap_or_else(|| file_stem_from_path(&r.path));
-            let shader_change = if r.shader_guid.is_some()
-                || r.shader_name.is_some()
-                || r.shader_file_id.is_some()
-            {
-                Some(ShaderChangeItem {
-                    change_kind: "added".to_owned(),
-                    before_guid: None,
-                    after_guid: r.shader_guid.clone(),
-                    before_file_id: None,
-                    after_file_id: r.shader_file_id,
-                    before_name: None,
-                    after_name: r.shader_name.clone().or_else(|| {
-                        resolve_shader_name(
-                            r.shader_guid.as_deref(),
-                            r.shader_file_id,
-                            shader_names,
-                        )
-                    }),
-                    before_version: UNKNOWN_VERSION.to_owned(),
-                    after_version: r
-                        .shader_version
-                        .clone()
-                        .unwrap_or_else(|| UNKNOWN_VERSION.to_owned()),
-                })
-            } else {
-                None
-            };
+            let shader_change =
+                if r.shader_guid.is_some() || r.shader_name.is_some() || r.shader_file_id.is_some()
+                {
+                    Some(ShaderChangeItem {
+                        change_kind: "added".to_owned(),
+                        before_guid: None,
+                        after_guid: r.shader_guid.clone(),
+                        before_file_id: None,
+                        after_file_id: r.shader_file_id,
+                        before_name: None,
+                        after_name: r.shader_name.clone().or_else(|| {
+                            resolve_shader_name(
+                                r.shader_guid.as_deref(),
+                                r.shader_file_id,
+                                shader_names,
+                            )
+                        }),
+                        before_version: UNKNOWN_VERSION.to_owned(),
+                        after_version: r
+                            .shader_version
+                            .clone()
+                            .unwrap_or_else(|| UNKNOWN_VERSION.to_owned()),
+                    })
+                } else {
+                    None
+                };
             let color_changes = r
                 .colors
                 .iter()
@@ -1850,33 +1870,32 @@ fn diff_snapshot_material(
                 .name
                 .clone()
                 .unwrap_or_else(|| file_stem_from_path(&l.path));
-            let shader_change = if l.shader_guid.is_some()
-                || l.shader_name.is_some()
-                || l.shader_file_id.is_some()
-            {
-                Some(ShaderChangeItem {
-                    change_kind: "deleted".to_owned(),
-                    before_guid: l.shader_guid.clone(),
-                    after_guid: None,
-                    before_file_id: l.shader_file_id,
-                    after_file_id: None,
-                    before_name: l.shader_name.clone().or_else(|| {
-                        resolve_shader_name(
-                            l.shader_guid.as_deref(),
-                            l.shader_file_id,
-                            shader_names,
-                        )
-                    }),
-                    after_name: None,
-                    before_version: l
-                        .shader_version
-                        .clone()
-                        .unwrap_or_else(|| UNKNOWN_VERSION.to_owned()),
-                    after_version: UNKNOWN_VERSION.to_owned(),
-                })
-            } else {
-                None
-            };
+            let shader_change =
+                if l.shader_guid.is_some() || l.shader_name.is_some() || l.shader_file_id.is_some()
+                {
+                    Some(ShaderChangeItem {
+                        change_kind: "deleted".to_owned(),
+                        before_guid: l.shader_guid.clone(),
+                        after_guid: None,
+                        before_file_id: l.shader_file_id,
+                        after_file_id: None,
+                        before_name: l.shader_name.clone().or_else(|| {
+                            resolve_shader_name(
+                                l.shader_guid.as_deref(),
+                                l.shader_file_id,
+                                shader_names,
+                            )
+                        }),
+                        after_name: None,
+                        before_version: l
+                            .shader_version
+                            .clone()
+                            .unwrap_or_else(|| UNKNOWN_VERSION.to_owned()),
+                        after_version: UNKNOWN_VERSION.to_owned(),
+                    })
+                } else {
+                    None
+                };
             let color_changes = l
                 .colors
                 .iter()
@@ -2016,8 +2035,12 @@ fn diff_snapshot_material(
                         !opt_str_eq_ci(a.texture_guid.as_deref(), b.texture_guid.as_deref()),
                         !a.transform_eq(b),
                     ),
-                    (None, Some(b)) => (b.has_assignment(), b.scale.is_some() || b.offset.is_some()),
-                    (Some(a), None) => (a.has_assignment(), a.scale.is_some() || a.offset.is_some()),
+                    (None, Some(b)) => {
+                        (b.has_assignment(), b.scale.is_some() || b.offset.is_some())
+                    }
+                    (Some(a), None) => {
+                        (a.has_assignment(), a.scale.is_some() || a.offset.is_some())
+                    }
                     (None, None) => (false, false),
                 };
                 if texture_changed || transform_changed {
@@ -2151,7 +2174,8 @@ fn diff_shader_refs(
     let file_id_changed = left_file_id != right_file_id
         && (left_guid.is_none()
             || right_guid.is_none()
-            || left_guid.is_some_and(|g| g.eq_ignore_ascii_case("0000000000000000f000000000000000")));
+            || left_guid
+                .is_some_and(|g| g.eq_ignore_ascii_case("0000000000000000f000000000000000")));
     let name_changed_without_guid =
         left_guid.is_none() && right_guid.is_none() && before_name != after_name;
 
@@ -2497,7 +2521,9 @@ fn parse_json_floats(val: &Value, out: &mut BTreeMap<String, f64>) {
                 };
                 if let (Some(prop), Some(num)) = (
                     pick_str(obj, &["propertyName", "name", "key"]),
-                    obj.get("value").and_then(Value::as_f64).filter(|n| n.is_finite()),
+                    obj.get("value")
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite()),
                 ) {
                     out.insert(prop, num);
                 }
@@ -2748,7 +2774,9 @@ fn file_stem_from_path(path: &str) -> String {
 }
 
 fn leading_spaces(line: &str) -> usize {
-    line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count()
+    line.bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count()
 }
 
 fn rgba_to_css_hex(r: f32, g: f32, b: f32, a: f32) -> String {
@@ -2801,10 +2829,7 @@ fn opt_str_eq_ci(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
-fn union_keys<'a, V>(
-    a: &'a BTreeMap<String, V>,
-    b: &'a BTreeMap<String, V>,
-) -> BTreeSet<&'a str> {
+fn union_keys<'a, V>(a: &'a BTreeMap<String, V>, b: &'a BTreeMap<String, V>) -> BTreeSet<&'a str> {
     a.keys()
         .chain(b.keys())
         .map(String::as_str)
@@ -3426,7 +3451,10 @@ TextureImporter:
         let sc = snap_diff.materials[0].shader_change.as_ref().unwrap();
         assert_eq!(sc.after_name.as_deref(), Some("Custom/MyShader"));
         assert_eq!(sc.after_version, "不明");
-        assert_eq!(snap_diff.materials[0].color_changes[0].property_name, "_MyTint");
+        assert_eq!(
+            snap_diff.materials[0].color_changes[0].property_name,
+            "_MyTint"
+        );
         assert_eq!(snap_diff.materials[0].color_changes[0].label, None);
         assert_eq!(
             snap_diff.materials[0].color_changes[0]
@@ -3678,7 +3706,13 @@ TextureImporter:
             vec!["Ribbon_L (slot 1)", "Ribbon_R (slot 1)"]
         );
         assert_eq!(ribbon.color_changes.len(), 1);
-        assert_eq!(ribbon.color_changes[0].before.as_ref().unwrap().css_hex, "#ff0000");
-        assert_eq!(ribbon.color_changes[0].after.as_ref().unwrap().css_hex, "#0000ff");
+        assert_eq!(
+            ribbon.color_changes[0].before.as_ref().unwrap().css_hex,
+            "#ff0000"
+        );
+        assert_eq!(
+            ribbon.color_changes[0].after.as_ref().unwrap().css_hex,
+            "#0000ff"
+        );
     }
 }

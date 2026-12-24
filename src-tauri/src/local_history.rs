@@ -203,9 +203,7 @@ impl LocalHistoryState {
     fn try_register_exclusive_move_job(&self, key: String) -> Result<Arc<AtomicBool>, String> {
         let mut jobs = unpoisoned(&self.active_jobs);
         if !jobs.is_empty() {
-            return Err(
-                "進行中の保存・復元処理が完了してから履歴ストアを移動してください".into(),
-            );
+            return Err("進行中の保存・復元処理が完了してから履歴ストアを移動してください".into());
         }
         let flag = Arc::new(AtomicBool::new(false));
         jobs.insert(key, flag.clone());
@@ -2147,9 +2145,10 @@ mod engine {
             None => store.capture(project_path, reason),
         };
         // A failure here must never hide a published point or cause another capture.
-        let protection_warning = outcome.as_ref().ok().and_then(|result| {
-            migration::complete(&mut store, intent, result)
-        });
+        let protection_warning = outcome
+            .as_ref()
+            .ok()
+            .and_then(|result| migration::complete(&mut store, intent, result));
         match outcome {
             Ok(outcome) => Ok(LocalHistoryCaptureResult {
                 store_path: strip_win_verbatim(store_path)
@@ -2566,10 +2565,13 @@ mod engine {
     pub(super) fn read_live_for_visuals(
         store: &Store,
         verified_cache: Option<&HashMap<String, (String, String)>>,
-    ) -> Result<(
-        Vec<crate::local_history_visuals::CatalogPointInfo>,
-        HashMap<String, LiveCatalogExtra>,
-    ), String> {
+    ) -> Result<
+        (
+            Vec<crate::local_history_visuals::CatalogPointInfo>,
+            HashMap<String, LiveCatalogExtra>,
+        ),
+        String,
+    > {
         let live_raw = store.list_unverified().map_err(format_engine_error)?;
         let mut live_extra = HashMap::with_capacity(live_raw.len());
         let live = live_raw
@@ -2848,9 +2850,11 @@ mod engine {
                 let _reg_guard = unpoisoned(reg_lock);
                 if let Ok(mut reg) = ProjectRegistry::load(data_dir) {
                     let key = path_norm_key(&validated.to_string_lossy());
-                    if let Some(rec) = reg.projects.iter_mut().find(|r| {
-                        r.store_path.as_deref().map(path_norm_key).as_ref() == Some(&key)
-                    }) {
+                    if let Some(rec) = reg
+                        .projects
+                        .iter_mut()
+                        .find(|r| r.store_path.as_deref().map(path_norm_key).as_ref() == Some(&key))
+                    {
                         if rec.session_backup_id.as_deref() == Some(pid.as_str())
                             && rec.last_reason.as_deref() == Some("working_backup")
                         {
@@ -2897,7 +2901,9 @@ mod engine {
     fn total_dir_bytes_rejecting_reparse(root: &Path) -> Result<u64, String> {
         use crate::local_history_visuals::is_link_or_reparse_point;
         if is_link_or_reparse_point(root)? {
-            return Err("履歴ストアがシンボリックリンクまたはジャンクションのため移動できません".into());
+            return Err(
+                "履歴ストアがシンボリックリンクまたはジャンクションのため移動できません".into(),
+            );
         }
         let mut total = 0u64;
         let mut it = walkdir::WalkDir::new(root).follow_links(false).into_iter();
@@ -2924,8 +2930,8 @@ mod engine {
 
     fn file_sha256_hex(path: &Path) -> Result<(u64, String), String> {
         use std::io::Read;
-        let mut file =
-            fs::File::open(path).map_err(|e| format!("検証対象を開けません ({}): {e}", path.display()))?;
+        let mut file = fs::File::open(path)
+            .map_err(|e| format!("検証対象を開けません ({}): {e}", path.display()))?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 64 * 1024];
         let mut total = 0u64;
@@ -2972,7 +2978,9 @@ mod engine {
                 .map_err(|_| "コピー元の相対パスを解決できません".to_string())?;
             let target = dst.join(rel);
             if is_link_or_reparse_point(&target)? {
-                return Err("移動先にシンボリックリンクまたはジャンクションが検出されました".into());
+                return Err(
+                    "移動先にシンボリックリンクまたはジャンクションが検出されました".into(),
+                );
             }
             let meta = fs::symlink_metadata(path)
                 .map_err(|e| format!("コピー元のメタデータを確認できません: {e}"))?;
@@ -3014,7 +3022,9 @@ mod engine {
         let src_cas = src_root.join("cas");
         let dst_cas = dst_root.join("cas");
         if src_cas.exists() {
-            let mut it = walkdir::WalkDir::new(&src_cas).follow_links(false).into_iter();
+            let mut it = walkdir::WalkDir::new(&src_cas)
+                .follow_links(false)
+                .into_iter();
             while let Some(res) = it.next() {
                 let entry = res.map_err(|e| format!("CAS 検証の走査に失敗しました: {e}"))?;
                 let path = entry.path();
@@ -3149,8 +3159,8 @@ mod engine {
                 .follow_links(false)
                 .into_iter();
             while let Some(res) = it.next() {
-                let entry = res
-                    .map_err(|e| format!("スナップショットの検証走査に失敗しました: {e}"))?;
+                let entry =
+                    res.map_err(|e| format!("スナップショットの検証走査に失敗しました: {e}"))?;
                 let path = entry.path();
                 if path == snapshots_sha_dir {
                     continue;
@@ -3240,7 +3250,9 @@ mod engine {
                 }
                 if let Some(ref snap_sha) = rec.material_snapshot_sha256 {
                     if !visuals::is_valid_sha256(snap_sha) {
-                        return Err("移動先ビジュアル記録のスナップショットハッシュが不正です".into());
+                        return Err(
+                            "移動先ビジュアル記録のスナップショットハッシュが不正です".into()
+                        );
                     }
                     let sp = dst_vis
                         .join("snapshots")
@@ -3274,7 +3286,9 @@ mod engine {
             let path = entry.path();
             if is_link_or_reparse_point(path)? {
                 it.skip_current_dir();
-                return Err("旧フォルダ配下にシンボリックリンクがあるため削除を中断しました".into());
+                return Err(
+                    "旧フォルダ配下にシンボリックリンクがあるため削除を中断しました".into(),
+                );
             }
             let meta = fs::symlink_metadata(path)
                 .map_err(|e| format!("旧フォルダ項目の確認に失敗しました: {e}"))?;
@@ -3346,7 +3360,14 @@ mod engine {
         git_exe: PathBuf,
         store_path: &Path,
         new_parent_dir: &Path,
-    ) -> Result<(LocalHistoryMoveResult, Vec<LocalHistoryPointView>, Vec<String>), String> {
+    ) -> Result<
+        (
+            LocalHistoryMoveResult,
+            Vec<LocalHistoryPointView>,
+            Vec<String>,
+        ),
+        String,
+    > {
         use crate::local_history_visuals::{self as visuals, is_link_or_reparse_point};
         use std::collections::BTreeSet;
 
@@ -3406,9 +3427,7 @@ mod engine {
         if paths_overlap(&dest_store_planned, &cache_root)?
             || paths_overlap(&norm_new_parent, &cache_root)?
         {
-            return Err(
-                "移動先が表示キャッシュフォルダと重なっているため移動できません".into(),
-            );
+            return Err("移動先が表示キャッシュフォルダと重なっているため移動できません".into());
         }
 
         // Collect all other registered stores & existing stores in allowed_roots and prohibit overlap.
@@ -3554,11 +3573,9 @@ mod engine {
 
         // Full verification on `temp_stage` BEFORE atomic rename and BEFORE switching registry/roots!
         let verify_result: Result<(Vec<LocalHistoryPointView>, usize), String> = (|| {
-            let dest_handle = Store::open(
-                &temp_stage,
-                base_open_options(git_exe.clone(), None, None),
-            )
-            .map_err(format_engine_error)?;
+            let dest_handle =
+                Store::open(&temp_stage, base_open_options(git_exe.clone(), None, None))
+                    .map_err(format_engine_error)?;
             if dest_handle.store_id() != source_store_id {
                 return Err("移動先ストアの識別子が一致しません".into());
             }
@@ -3692,9 +3709,9 @@ mod engine {
         };
 
         // Remove old store cleanly; partial cleanup failure is non-fatal (verified dest stays active).
-        let warning = remove_store_dir_safely(&validated_src).err().map(|e| {
-            format!("移動は完了しましたが、旧ストアの一部を削除できませんでした: {e}")
-        });
+        let warning = remove_store_dir_safely(&validated_src)
+            .err()
+            .map(|e| format!("移動は完了しましたが、旧ストアの一部を削除できませんでした: {e}"));
 
         Ok((
             LocalHistoryMoveResult {
@@ -3784,7 +3801,8 @@ mod engine {
                 return true;
             }
             text.get(&entry.path).is_some_and(|[a, b]| {
-                (entry.change == "added" || a.is_some()) && (entry.change == "deleted" || b.is_some())
+                (entry.change == "added" || a.is_some())
+                    && (entry.change == "deleted" || b.is_some())
             })
         });
 
@@ -3885,7 +3903,9 @@ mod engine {
                         left_thumbnail_ref: None,
                         right_thumbnail_ref: None,
                         original_size_compare_available: false,
-                        compare_note: Some("縮小サムネイルのみ（原寸比較ではありません）".to_string()),
+                        compare_note: Some(
+                            "縮小サムネイルのみ（原寸比較ではありません）".to_string(),
+                        ),
                     });
                 }
             }
@@ -6586,7 +6606,10 @@ struct UnityHistoryImportMarkBody {
     phase: String,
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnityVisualConfigBody {
@@ -6650,7 +6673,10 @@ struct UnityCameraFramingAnchor {
     baseline_max_y: f32,
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnityPluginVersionEntry {
@@ -6660,7 +6686,10 @@ struct UnityPluginVersionEntry {
     version: String,
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnityVisualCaptureBody {
@@ -6727,8 +6756,13 @@ struct UnityVisualCaptureBody {
     framing_reset_applied: bool,
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
-fn parse_visual_eval_mode_str(raw: Option<&str>) -> Option<crate::local_history_visuals::VisualEvalMode> {
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
+fn parse_visual_eval_mode_str(
+    raw: Option<&str>,
+) -> Option<crate::local_history_visuals::VisualEvalMode> {
     use crate::local_history_visuals::VisualEvalMode;
     match raw?.trim() {
         "" => None,
@@ -6739,7 +6773,10 @@ fn parse_visual_eval_mode_str(raw: Option<&str>) -> Option<crate::local_history_
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn unity_anchor_to_stored(
     anchor: &UnityCameraFramingAnchor,
 ) -> Option<crate::local_history_visuals::CameraFramingAnchor> {
@@ -6765,7 +6802,10 @@ fn unity_anchor_to_stored(
     let forward = to_vec3(anchor.forward.as_ref(), [0.0, 0.0, 1.0]);
     let full_target = to_vec3(anchor.full_body_target.as_ref(), [0.0, 0.85, 0.0]);
     let face_target = to_vec3(anchor.face_target.as_ref(), [0.0, 1.48, 0.0]);
-    let eye_pos = anchor.eye_pos.as_ref().map(|e| json!({ "x": e.x, "y": e.y, "z": e.z }));
+    let eye_pos = anchor
+        .eye_pos
+        .as_ref()
+        .map(|e| json!({ "x": e.x, "y": e.y, "z": e.z }));
     Some(CameraFramingAnchor {
         full_body: CameraShotFraming {
             target: full_target,
@@ -6800,7 +6840,10 @@ fn unity_anchor_to_stored(
     })
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn stored_anchor_to_unity_json(
     anchor: &crate::local_history_visuals::CameraFramingAnchor,
     framing_revision: u32,
@@ -7046,14 +7089,14 @@ pub(crate) fn handle_unity_route(
             if !store_path.is_dir() {
                 return Ok(visual_config_disabled_reply());
             }
-            let validated = engine::validate_store_path_in_roots(&roots, &store_path)
-                .map_err(|e| (409, e))?;
+            let validated =
+                engine::validate_store_path_in_roots(&roots, &store_path).map_err(|e| (409, e))?;
             engine::check_registered_store(&data_dir, &validated).map_err(|e| (409, e))?;
 
-            let settings = crate::local_history_visuals::load_settings(&validated)
-                .map_err(|e| (500, e))?;
-            let avatars = crate::local_history_visuals::load_avatars(&validated)
-                .map_err(|e| (500, e))?;
+            let settings =
+                crate::local_history_visuals::load_settings(&validated).map_err(|e| (500, e))?;
+            let avatars =
+                crate::local_history_visuals::load_avatars(&validated).map_err(|e| (500, e))?;
             let filter_ids: std::collections::HashSet<&str> = req
                 .avatar_ids
                 .iter()
@@ -7449,8 +7492,7 @@ pub(crate) fn handle_unity_route(
             }
             Route::VisualCapture => {
                 use crate::local_history_visuals::{
-                    self as visuals, AutoCaptureInput, BindingBasis,
-                    MAX_AUTO_CAPTURE_IMAGE_BYTES,
+                    self as visuals, AutoCaptureInput, BindingBasis, MAX_AUTO_CAPTURE_IMAGE_BYTES,
                 };
                 use std::collections::BTreeMap;
 
@@ -7527,8 +7569,7 @@ pub(crate) fn handle_unity_route(
                         .as_deref()
                         .map(str::trim)
                         .is_some_and(|r| r == "manual_recapture" || r == "manual");
-                let pre_settings =
-                    visuals::load_settings(&pre_validated).map_err(|e| (500, e))?;
+                let pre_settings = visuals::load_settings(&pre_validated).map_err(|e| (500, e))?;
                 if !pre_settings.auto_capture_enabled && !is_manual_recapture {
                     return Ok(json!({
                         "ok": false,
@@ -7538,22 +7579,22 @@ pub(crate) fn handle_unity_route(
                 }
 
                 // Decode + encode full WebP & 384px thumb OUTSIDE `history.lock_for` to avoid holding the store lock during CPU-heavy image work.
-                let decode_and_prepare =
-                    |raw: Option<&str>| -> Result<Option<visuals::PreparedAutoImage>, (u16, String)> {
-                        match raw.map(str::trim) {
-                            Some(s) if !s.is_empty() => {
-                                let decoded =
-                                    visuals::decode_base64(s, MAX_AUTO_CAPTURE_IMAGE_BYTES)
-                                        .map_err(|e| (400, e))?;
-                                let prepared = visuals::prepare_auto_capture_image(&decoded)
-                                    .map_err(|e| (400, e))?;
-                                Ok(Some(prepared))
-                            }
-                            _ => Ok(None),
+                let decode_and_prepare = |raw: Option<&str>| -> Result<
+                    Option<visuals::PreparedAutoImage>,
+                    (u16, String),
+                > {
+                    match raw.map(str::trim) {
+                        Some(s) if !s.is_empty() => {
+                            let decoded = visuals::decode_base64(s, MAX_AUTO_CAPTURE_IMAGE_BYTES)
+                                .map_err(|e| (400, e))?;
+                            let prepared = visuals::prepare_auto_capture_image(&decoded)
+                                .map_err(|e| (400, e))?;
+                            Ok(Some(prepared))
                         }
-                    };
-                let prepared_full_body =
-                    decode_and_prepare(req.full_body_png_base64.as_deref())?;
+                        _ => Ok(None),
+                    }
+                };
+                let prepared_full_body = decode_and_prepare(req.full_body_png_base64.as_deref())?;
                 let prepared_face_closeup =
                     decode_and_prepare(req.face_closeup_png_base64.as_deref())?;
 
@@ -7598,8 +7639,7 @@ pub(crate) fn handle_unity_route(
                     let Some(cur) = reg.find_by_path(&norm_key) else {
                         return Err((
                             409,
-                            "プロジェクトの追跡が解除されたため自動撮影の保存を中止しました"
-                                .into(),
+                            "プロジェクトの追跡が解除されたため自動撮影の保存を中止しました".into(),
                         ));
                     };
                     if cur.tracking_id != tracked_rec.tracking_id
@@ -7657,9 +7697,10 @@ pub(crate) fn handle_unity_route(
                         return Err((400, "全身または顔アップの PNG 画像が必要です".into()));
                     }
                     // Round 2 #2: strictly require an existing verified auto-capture with the EXACT same content_id.
-                    let Some(matched_visual_id) =
-                        engine::find_verified_auto_capture_with_content(&validated, &avatar_id, cid)
-                            .map_err(|e| (500, e))?
+                    let Some(matched_visual_id) = engine::find_verified_auto_capture_with_content(
+                        &validated, &avatar_id, cid,
+                    )
+                    .map_err(|e| (500, e))?
                     else {
                         return Err((
                             400,
@@ -8524,7 +8565,10 @@ pub struct VisualCompareViewReply {
     pub structured_diff: Option<VisualStructuredDiffView>,
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_visual_settings(s: crate::local_history_visuals::VisualSettings) -> VisualSettingsView {
     VisualSettingsView {
         enabled: s.auto_capture_enabled,
@@ -8539,7 +8583,10 @@ fn map_visual_settings(s: crate::local_history_visuals::VisualSettings) -> Visua
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_framing_anchor_view(
     anchor: &crate::local_history_visuals::CameraFramingAnchor,
 ) -> CameraFramingAnchorView {
@@ -8578,7 +8625,10 @@ fn map_framing_anchor_view(
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 #[allow(clippy::too_many_arguments)]
 fn map_record_to_timeline_item_view(
     rec: crate::local_history_visuals::VisualRecord,
@@ -8631,7 +8681,10 @@ fn map_record_to_timeline_item_view(
         None
     };
     let ndmf_version = rec.plugin_versions.get("nadena.dev.ndmf").cloned();
-    let modular_avatar_version = rec.plugin_versions.get("nadena.dev.modular-avatar").cloned();
+    let modular_avatar_version = rec
+        .plugin_versions
+        .get("nadena.dev.modular-avatar")
+        .cloned();
     let liltoon_version = rec.plugin_versions.get("jp.lilxyzw.liltoon").cloned();
     let has_settings_snapshot = rec.has_material_snapshot();
 
@@ -8684,7 +8737,10 @@ fn map_record_to_timeline_item_view(
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_timeline_item_view(
     item: crate::local_history_visuals::VisualTimelineItem,
     live_generations: &HashMap<String, u64>,
@@ -8710,7 +8766,10 @@ fn map_timeline_item_view(
     )
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_compare_side_view(
     side: crate::local_history_visuals::VisualCompareSide,
     live_generations: &HashMap<String, u64>,
@@ -8845,7 +8904,10 @@ fn build_uncaptured_timeline_items(
     out
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn build_avatar_views(
     avatars: &[crate::local_history_visuals::VisualAvatarRecord],
     all_items: &[VisualTimelineItemView],
@@ -8903,7 +8965,10 @@ fn build_avatar_views(
         .collect()
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn pick_representative_avatar_id(avatars: &[VisualAvatarView]) -> Option<String> {
     if let Some(primary) = avatars.iter().find(|a| a.is_primary) {
         return Some(primary.avatar_id.clone());
@@ -8930,7 +8995,10 @@ fn pick_representative_avatar_id(avatars: &[VisualAvatarView]) -> Option<String>
         .or_else(|| avatars.first().map(|a| a.avatar_id.clone()))
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn matches_timeline_filter_str(item: &VisualTimelineItemView, filter: Option<&str>) -> bool {
     use crate::local_history_visuals::{VisualKind, VisualRestoreState};
     match filter.map(str::trim).filter(|s| !s.is_empty()) {
@@ -8952,7 +9020,10 @@ fn matches_timeline_filter_str(item: &VisualTimelineItemView, filter: Option<&st
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_compare_warnings(w: &crate::local_history_visuals::VisualCompareWarnings) -> Vec<String> {
     let mut out = Vec::new();
     if w.avatar_mismatch {
@@ -8968,22 +9039,21 @@ fn map_compare_warnings(w: &crate::local_history_visuals::VisualCompareWarnings)
         );
     }
     if w.eval_mode_mismatch {
-        out.push(
-            "NDMF 評価状態が異なる比較のため、自動変更判定から除外しています".to_string(),
-        );
+        out.push("NDMF 評価状態が異なる比較のため、自動変更判定から除外しています".to_string());
     }
     if w.capture_spec_mismatch || w.unity_version_mismatch || w.color_space_mismatch {
         out.push("撮影条件または Unity バージョンが異なります".to_string());
     }
     if w.overflow_detected {
-        out.push(
-            "いずれかの時点で衣装やアクセサリーの画角はみ出しが検出されています".to_string(),
-        );
+        out.push("いずれかの時点で衣装やアクセサリーの画角はみ出しが検出されています".to_string());
     }
     out
 }
 
-#[cfg_attr(not(all(windows, feature = "experimental-local-history")), allow(dead_code))]
+#[cfg_attr(
+    not(all(windows, feature = "experimental-local-history")),
+    allow(dead_code)
+)]
 fn map_structured_diff_view(
     diff: crate::local_history_visual_diff::VisualStructuredDiff,
 ) -> VisualStructuredDiffView {
@@ -9334,11 +9404,8 @@ pub async fn local_history_visual_list(
                 }
             }
             filtered_items.sort_by(|a, b| {
-                crate::local_history_visuals::compare_iso_timestamps(
-                    &b.captured_at,
-                    &a.captured_at,
-                )
-                .then_with(|| b.visual_id.cmp(&a.visual_id))
+                crate::local_history_visuals::compare_iso_timestamps(&b.captured_at, &a.captured_at)
+                    .then_with(|| b.visual_id.cmp(&a.visual_id))
             });
 
             let settings = crate::local_history_visuals::load_settings(&validated)?;
@@ -9444,7 +9511,11 @@ pub async fn local_history_visual_compare(
             ) {
                 (Some(l_pid), Some(r_pid)) if l_pid != r_pid => {
                     match engine::build_file_structured_diff(
-                        &store, &file_diffs, &live_points, l_pid, r_pid,
+                        &store,
+                        &file_diffs,
+                        &live_points,
+                        l_pid,
+                        r_pid,
                     ) {
                         Ok(file_diff) => crate::local_history_visual_diff::merge_structured_diffs(
                             file_diff,
@@ -9783,7 +9854,11 @@ pub async fn local_history_visual_request_recapture(
     #[cfg(all(windows, feature = "experimental-local-history"))]
     {
         use crate::local_history_visuals::{self as visuals, VisualEvalMode};
-        let parsed_eval_mode = match eval_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed_eval_mode = match eval_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             None => None,
             Some(raw) => match parse_visual_eval_mode_str(Some(raw)) {
                 Some(VisualEvalMode::Unknown) | None => {
@@ -9936,9 +10011,7 @@ pub async fn local_history_move_store(
                 }
                 ensure_enabled(&worker.state::<AppState>())?;
                 if h.has_active_unity_session_for_store(&data_dir, &sp) {
-                    return Err(
-                        "Unity との協調保存が進行中のため履歴ストアを移動できません".into(),
-                    );
+                    return Err("Unity との協調保存が進行中のため履歴ストアを移動できません".into());
                 }
                 let _cancel_flag = h.try_register_exclusive_move_job(job_key.clone())?;
                 MoveJobGuard {
@@ -12801,7 +12874,11 @@ mod tests {
             fs::create_dir_all(proj.join("Packages")).unwrap();
             fs::create_dir_all(proj.join("ProjectSettings")).unwrap();
             fs::write(proj.join("Packages/manifest.json"), "{}").unwrap();
-            fs::write(proj.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n").unwrap();
+            fs::write(
+                proj.join("ProjectSettings/ProjectVersion.txt"),
+                "m_EditorVersion: 2022.3.22f1\n",
+            )
+            .unwrap();
 
             let mat_v1 = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: HairMat\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n    m_Colors:\n    - _Color: {r: 0.2, g: 0.4, b: 0.8, a: 1}\n    m_Floats:\n    - _Glossiness: 0.25\n";
             fs::write(proj.join("Assets/Materials/Hair.mat"), mat_v1).unwrap();
@@ -12844,19 +12921,20 @@ mod tests {
             assert!(cap2.published);
             assert_ne!(cap1.content_id, cap2.content_id);
 
-            let store =
-                libmanor_history::Store::open(&store_path, base_open_options(git_exe.clone(), None, None))
-                    .unwrap();
+            let store = libmanor_history::Store::open(
+                &store_path,
+                base_open_options(git_exe.clone(), None, None),
+            )
+            .unwrap();
             let (live, dead, gens) = read_catalog_for_visuals(&store).unwrap();
             assert_eq!(live.len(), 2);
             assert!(dead.is_empty());
             assert_eq!(gens.len(), 2);
 
             let cache = file_diff_cache::Cache::default();
-            let file_diff = build_file_structured_diff(
-                &store, &cache, &live, &cap1.point_id, &cap2.point_id,
-            )
-            .unwrap();
+            let file_diff =
+                build_file_structured_diff(&store, &cache, &live, &cap1.point_id, &cap2.point_id)
+                    .unwrap();
             assert_eq!(file_diff.materials.len(), 1);
             assert_eq!(file_diff.materials[0].display_name, "HairMat");
             assert_eq!(file_diff.materials[0].color_changes.len(), 1);
@@ -12864,9 +12942,15 @@ mod tests {
 
             let view_diff = map_structured_diff_view(file_diff);
             let val = serde_json::to_value(&view_diff).unwrap();
-            assert_eq!(val["materials"][0]["materialPath"], "Assets/Materials/Hair.mat");
+            assert_eq!(
+                val["materials"][0]["materialPath"],
+                "Assets/Materials/Hair.mat"
+            );
             assert_eq!(val["materials"][0]["colorChanges"][0]["property"], "_Color");
-            assert_eq!(val["materials"][0]["floatChanges"][0]["property"], "_Glossiness");
+            assert_eq!(
+                val["materials"][0]["floatChanges"][0]["property"],
+                "_Glossiness"
+            );
 
             // Logical delete exposes dead_points() -> read_catalog_for_visuals tracks deleted point cleanly
             drop(store);
@@ -12888,7 +12972,11 @@ mod tests {
             assert!(!dead2[0].expired);
             assert!(
                 build_file_structured_diff(
-                    &store_after, &cache, &live2, &cap1.point_id, &cap2.point_id,
+                    &store_after,
+                    &cache,
+                    &live2,
+                    &cap1.point_id,
+                    &cap2.point_id,
                 )
                 .is_err()
             );
@@ -13089,7 +13177,10 @@ mod tests {
             .unwrap();
             assert!(promoted.starred);
             assert_eq!(promoted.note.as_deref(), Some("昇格メモ"));
-            assert_eq!(promoted.restore_state, visuals::VisualRestoreState::Restorable);
+            assert_eq!(
+                promoted.restore_state,
+                visuals::VisualRestoreState::Restorable
+            );
             assert_eq!(promoted.reason.as_deref(), Some("saved_backup"));
         }
 
@@ -13137,11 +13228,9 @@ mod tests {
             assert_ne!(cap1.point_id, cap2.point_id);
             assert_eq!(cap1.content_id, cap2.content_id);
 
-            let store = libmanor_history::Store::open(
-                &store_path,
-                base_open_options(git_exe, None, None),
-            )
-            .unwrap();
+            let store =
+                libmanor_history::Store::open(&store_path, base_open_options(git_exe, None, None))
+                    .unwrap();
 
             // P0-1: missing / empty / mismatched content_id MUST downgrade to VisualOnly!
             assert_eq!(
@@ -13351,8 +13440,7 @@ mod tests {
             // Before verification: both points MUST report "unverified"
             let state = LocalHistoryState::default();
             let snap0 = state.verified_statuses_snapshot(&store_path);
-            let (live0, _, _) =
-                read_catalog_for_visuals_with_cache(&store, Some(&snap0)).unwrap();
+            let (live0, _, _) = read_catalog_for_visuals_with_cache(&store, Some(&snap0)).unwrap();
             assert!(live0.iter().all(|p| p.status == "unverified"));
 
             // Verify only cap1 -> cap1 becomes "verified", cap2 stays "unverified"
@@ -13447,11 +13535,9 @@ mod tests {
             let store_path = PathBuf::from(&cap.store_path);
             let before_usage = folder_usage(&store_path).unwrap();
 
-            let store = libmanor_history::Store::open(
-                &store_path,
-                base_open_options(git_exe, None, None),
-            )
-            .unwrap();
+            let store =
+                libmanor_history::Store::open(&store_path, base_open_options(git_exe, None, None))
+                    .unwrap();
             let store_id = store.store_id().to_string();
             let png = make_test_png(512, 768, [120, 60, 180, 255]);
             let rec = visuals::record_auto_capture(
@@ -13499,9 +13585,15 @@ mod tests {
 
             let (live, dead, _) = read_catalog_for_visuals_with_cache(&store, None).unwrap();
             let body_bytes = history_body_bytes_excluding_visuals(&store_path).unwrap();
-            let storage =
-                build_storage_view(&store_path, &cache_root, &store_id, body_bytes, &live, &dead)
-                    .unwrap();
+            let storage = build_storage_view(
+                &store_path,
+                &cache_root,
+                &store_id,
+                body_bytes,
+                &live,
+                &dead,
+            )
+            .unwrap();
             assert_eq!(storage.record_count, 1);
             assert_eq!(storage.auto_capture_count, 1);
             assert!(storage.auto_capture_bytes > 0);
@@ -13516,9 +13608,13 @@ mod tests {
             );
 
             // P1-5: ensure_visual_full_cache populates full-res mirror on demand!
-            let full_paths =
-                visuals::ensure_visual_full_cache(&store_path, &cache_root, &store_id, &rec.visual_id)
-                    .unwrap();
+            let full_paths = visuals::ensure_visual_full_cache(
+                &store_path,
+                &cache_root,
+                &store_id,
+                &rec.visual_id,
+            )
+            .unwrap();
             assert!(full_paths.full_body_path.is_some());
             assert!(Path::new(full_paths.full_body_path.as_ref().unwrap()).is_file());
         }
@@ -13653,7 +13749,10 @@ mod tests {
                 ])
                 .status()
                 .unwrap();
-            assert!(mklink_status.success(), "mklink /J must succeed in temp dir");
+            assert!(
+                mklink_status.success(),
+                "mklink /J must succeed in temp dir"
+            );
             assert!(
                 move_store_in_roots(
                     &reg_lock,
@@ -13723,7 +13822,10 @@ mod tests {
 
             let new_store = PathBuf::from(&moved.new_store_path);
             assert!(new_store.is_dir());
-            assert!(!old_store.exists(), "old store must be cleanly removed after verified switch");
+            assert!(
+                !old_store.exists(),
+                "old store must be cleanly removed after verified switch"
+            );
 
             // Registry and hint roots point atomically to new store with updated store_binding!
             let reg = ProjectRegistry::load(&data_dir).unwrap();
@@ -13764,9 +13866,7 @@ mod tests {
 
         #[test]
         fn local_history_visual_full_chain_e2e_l07_and_r03_resilience() {
-            use crate::local_history_visual_diff::{
-                diff_visual_snapshots, merge_structured_diffs,
-            };
+            use crate::local_history_visual_diff::{diff_visual_snapshots, merge_structured_diffs};
             use crate::local_history_visuals::{
                 self as visuals, AutoCaptureInput, BindingBasis, ManualPhotoInput, VisualEvalMode,
                 VisualKind, VisualRestoreState,
@@ -13929,7 +14029,10 @@ mod tests {
 
             let salt_plugins = BTreeMap::from([
                 ("nadena.dev.ndmf".to_string(), "1.14.8".to_string()),
-                ("nadena.dev.modular-avatar".to_string(), "1.18.7".to_string()),
+                (
+                    "nadena.dev.modular-avatar".to_string(),
+                    "1.18.7".to_string(),
+                ),
                 ("jp.lilxyzw.liltoon".to_string(), "2.4.1".to_string()),
                 ("com.vrchat.avatars".to_string(), "3.10.6".to_string()),
             ]);
@@ -14172,7 +14275,10 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(promoted_b.point_id.as_deref(), Some(cap_b.point_id.as_str()));
+            assert_eq!(
+                promoted_b.point_id.as_deref(),
+                Some(cap_b.point_id.as_str())
+            );
             assert_eq!(
                 promoted_b.content_id.as_deref(),
                 Some(cap_b.content_id.as_str())
@@ -14481,7 +14587,10 @@ mod tests {
                 .find(|t| t.path == "Assets/Tex.png")
                 .expect("Assets/Tex.png overwrite diff must exist");
             assert!(tex_diff.content_changed);
-            assert_eq!(tex_diff.left_sha256.as_deref(), Some(tex_v1_sha256.as_str()));
+            assert_eq!(
+                tex_diff.left_sha256.as_deref(),
+                Some(tex_v1_sha256.as_str())
+            );
             assert_eq!(
                 tex_diff.right_sha256.as_deref(),
                 Some(tex_v2_sha256.as_str())
@@ -14497,16 +14606,12 @@ mod tests {
                     .any(|m| m["materialPath"] == "Assets/Avatar.mat"
                         && m["shaderChanged"] == true)
             );
-            assert!(
-                mapped_diff_json["textures"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|t| t["texturePath"] == "Assets/Tex.png"
-                        && t["contentChanged"] == true
-                        && t["sha256Before"] == tex_v1_sha256
-                        && t["sha256After"] == tex_v2_sha256)
-            );
+            assert!(mapped_diff_json["textures"].as_array().unwrap().iter().any(
+                |t| t["texturePath"] == "Assets/Tex.png"
+                    && t["contentChanged"] == true
+                    && t["sha256Before"] == tex_v1_sha256
+                    && t["sha256After"] == tex_v2_sha256
+            ));
 
             // Reopen the store and re-read the live catalog as the IPC handler
             // would. Keep that cost separate from the 20-sample comparison budget.
@@ -14711,20 +14816,21 @@ mod tests {
     fn local_history_visual_dto_and_unity_anchor_roundtrip() {
         // 1. VisualSettingsPatch accepts frontend camelCase names (enabled, maxBytes, maxCaptureDurationMs)
         // AND dual-key wire payloads from toVisualSettingsWirePatch (both enabled & autoCaptureEnabled present).
-        let patch: crate::local_history_visuals::VisualSettingsPatch = serde_json::from_value(json!({
-            "enabled": false,
-            "autoCaptureEnabled": false,
-            "debounceSeconds": 5,
-            "minIntervalSeconds": 60,
-            "evalMode": "post_build",
-            "warnBytes": 104857600,
-            "maxBytes": 209715200,
-            "limitBytes": 209715200,
-            "maxCaptureDurationMs": 750,
-            "maxFreezeMs": 750,
-            "keepProtectedAndStarred": true
-        }))
-        .unwrap();
+        let patch: crate::local_history_visuals::VisualSettingsPatch =
+            serde_json::from_value(json!({
+                "enabled": false,
+                "autoCaptureEnabled": false,
+                "debounceSeconds": 5,
+                "minIntervalSeconds": 60,
+                "evalMode": "post_build",
+                "warnBytes": 104857600,
+                "maxBytes": 209715200,
+                "limitBytes": 209715200,
+                "maxCaptureDurationMs": 750,
+                "maxFreezeMs": 750,
+                "keepProtectedAndStarred": true
+            }))
+            .unwrap();
         assert_eq!(patch.auto_capture_enabled, Some(false));
         assert_eq!(patch.limit_bytes, Some(209715200));
         assert_eq!(patch.max_freeze_ms, Some(750));
@@ -14810,10 +14916,22 @@ mod tests {
 
         let mapped = map_structured_diff_view(sdiff);
         let mapped_json = serde_json::to_value(&mapped).unwrap();
-        assert_eq!(mapped_json["materials"][0]["materialPath"], "Assets/Mat/Hair.mat");
-        assert_eq!(mapped_json["materials"][0]["colorChanges"][0]["property"], "_Color");
-        assert_eq!(mapped_json["materials"][0]["floatChanges"][0]["property"], "_OutlineWidth");
-        assert_eq!(mapped_json["materials"][0]["textureChanges"][0]["property"], "_MainTex");
+        assert_eq!(
+            mapped_json["materials"][0]["materialPath"],
+            "Assets/Mat/Hair.mat"
+        );
+        assert_eq!(
+            mapped_json["materials"][0]["colorChanges"][0]["property"],
+            "_Color"
+        );
+        assert_eq!(
+            mapped_json["materials"][0]["floatChanges"][0]["property"],
+            "_OutlineWidth"
+        );
+        assert_eq!(
+            mapped_json["materials"][0]["textureChanges"][0]["property"],
+            "_MainTex"
+        );
     }
 
     #[test]
@@ -15044,7 +15162,12 @@ mod tests {
         let avatars = vec![
             make_av("av_album", "2026-12-23T12:00:00Z", false, None),
             make_av("av_older", "2026-12-23T10:00:00Z", false, Some(true)),
-            make_av("av_newer_frac", "2026-12-23T10:00:00.250Z", false, Some(true)),
+            make_av(
+                "av_newer_frac",
+                "2026-12-23T10:00:00.250Z",
+                false,
+                Some(true),
+            ),
         ];
         assert_eq!(
             pick_representative_avatar_id(&avatars).as_deref(),
@@ -15137,7 +15260,10 @@ mod tests {
             Some(&captured_at_map),
         )
         .unwrap();
-        assert!(!cmp.warnings.avatar_mismatch, "uncaptured_* must not cause false avatar_mismatch");
+        assert!(
+            !cmp.warnings.avatar_mismatch,
+            "uncaptured_* must not cause false avatar_mismatch"
+        );
         assert!(!cmp.warnings.missing_side_reasons.is_empty());
         let left_view = map_compare_side_view(cmp.left, &HashMap::new());
         assert!(left_view.uncaptured_point);

@@ -646,10 +646,7 @@ fn validate_id(label: &str, id: &str) -> Result<(), String> {
 
 /// SHA-256 16 進小文字 64 桁の厳格検証。
 pub fn is_valid_sha256(hex: &str) -> bool {
-    hex.len() == 64
-        && hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn validate_sha256(hex: &str) -> Result<(), String> {
@@ -750,7 +747,9 @@ pub fn is_link_or_reparse_point(path: &Path) -> Result<bool, String> {
 /// `root` 自身および `root` から `target` までの全コンポーネントにシンボリックリンク・リパースポイントが無いことを検証する。
 pub fn reject_reparse_ancestors_within(root: &Path, target: &Path) -> Result<(), String> {
     if is_link_or_reparse_point(root)? {
-        return Err("シンボリックリンクまたはジャンクション配下へのアクセスは拒否されました".into());
+        return Err(
+            "シンボリックリンクまたはジャンクション配下へのアクセスは拒否されました".into(),
+        );
     }
     let rel = target
         .strip_prefix(root)
@@ -778,7 +777,9 @@ pub fn reject_reparse_ancestors_within(root: &Path, target: &Path) -> Result<(),
 
 fn ensure_store_exists(store_root: &Path) -> Result<(), String> {
     if is_link_or_reparse_point(store_root)? {
-        return Err("履歴ストアパスにシンボリックリンクまたはジャンクションは使用できません".into());
+        return Err(
+            "履歴ストアパスにシンボリックリンクまたはジャンクションは使用できません".into(),
+        );
     }
     match fs::symlink_metadata(store_root) {
         Ok(meta) if meta.is_dir() => Ok(()),
@@ -799,8 +800,7 @@ fn ensure_visuals_layout(store_root: &Path) -> Result<PathBuf, String> {
     reject_reparse_ancestors_within(store_root, &snapshots_sha)?;
     fs::create_dir_all(&rec_dir)
         .map_err(|e| format!("ビジュアル履歴フォルダを作成できません: {e}"))?;
-    fs::create_dir_all(&blobs_sha)
-        .map_err(|e| format!("画像保存フォルダを作成できません: {e}"))?;
+    fs::create_dir_all(&blobs_sha).map_err(|e| format!("画像保存フォルダを作成できません: {e}"))?;
     fs::create_dir_all(&thumbs_sha)
         .map_err(|e| format!("サムネイルフォルダを作成できません: {e}"))?;
     fs::create_dir_all(&snapshots_sha)
@@ -941,7 +941,9 @@ pub fn decode_base64(input: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 pub fn compare_iso_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
     fn parse_key(s: &str) -> Option<(u32, u32, u32, u32, u32, u32, u32)> {
         let trimmed = s.trim();
-        let core = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z'))?;
+        let core = trimmed
+            .strip_suffix('Z')
+            .or_else(|| trimmed.strip_suffix('z'))?;
         let (date, time) = core.split_once('T').or_else(|| core.split_once('t'))?;
         let mut d = date.split('-');
         let y: u32 = d.next()?.parse().ok()?;
@@ -995,8 +997,8 @@ pub fn read_manual_photo_file(source: &Path) -> Result<Vec<u8>, String> {
     if is_link_or_reparse_point(source)? {
         return Err("シンボリックリンクまたはジャンクションは読み込めません".into());
     }
-    let link_meta = fs::symlink_metadata(source)
-        .map_err(|_| "画像ファイルを開けませんでした".to_string())?;
+    let link_meta =
+        fs::symlink_metadata(source).map_err(|_| "画像ファイルを開けませんでした".to_string())?;
     if metadata_is_link_or_reparse(&link_meta) || !link_meta.is_file() {
         return Err("画像ファイルを開けませんでした".into());
     }
@@ -1045,7 +1047,9 @@ pub fn ensure_display_cache(
     }
 
     if is_link_or_reparse_point(blob_path)? {
-        return Err("キャッシュ元の画像がシンボリックリンクまたはジャンクションのため拒否しました".into());
+        return Err(
+            "キャッシュ元の画像がシンボリックリンクまたはジャンクションのため拒否しました".into(),
+        );
     }
     let src_meta = fs::symlink_metadata(blob_path)
         .map_err(|e| format!("キャッシュ元の画像が見つかりません: {e}"))?;
@@ -1056,7 +1060,8 @@ pub fn ensure_display_cache(
     fs::create_dir_all(&store_cache_dir)
         .map_err(|e| format!("表示キャッシュフォルダを作成できません: {e}"))?;
     reject_reparse_ancestors_within(cache_root, &dest)?;
-    let bytes = fs::read(blob_path).map_err(|e| format!("キャッシュ元画像を読み込めません: {e}"))?;
+    let bytes =
+        fs::read(blob_path).map_err(|e| format!("キャッシュ元画像を読み込めません: {e}"))?;
 
     let mut tmp = tempfile::NamedTempFile::new_in(&store_cache_dir)
         .map_err(|e| format!("表示キャッシュ一時ファイルを作成できません: {e}"))?;
@@ -1205,8 +1210,7 @@ pub fn load_material_snapshot(
                             if bytes.len() <= MAX_MATERIAL_SNAPSHOT_BYTES
                                 && sha256_hex(&bytes) == sha
                             {
-                                if let Ok(val) =
-                                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
                                 {
                                     return Some(val);
                                 }
@@ -1261,7 +1265,13 @@ fn store_prepared_image_and_thumb(
     let thumb_path = thumb_path_for(store_root, &prepared.thumb_sha256, ext)?;
     write_dedup_file_within(store_root, &thumb_path, &prepared.thumb_bytes)?;
 
-    let _ = ensure_display_cache(cache_root, store_id, &thumb_path, &prepared.thumb_sha256, ext)?;
+    let _ = ensure_display_cache(
+        cache_root,
+        store_id,
+        &thumb_path,
+        &prepared.thumb_sha256,
+        ext,
+    )?;
 
     Ok(VisualImageRef {
         sha256: prepared.blob_sha256.clone(),
@@ -1419,15 +1429,21 @@ fn resolve_or_regenerate_thumb(
             if reject_reparse_ancestors_within(store_root, &thumb_path).is_ok()
                 && is_non_empty_regular_file(&thumb_path)
             {
-                return ensure_display_cache(cache_root, store_id, &thumb_path, thumb_sha, thumb_ext);
+                return ensure_display_cache(
+                    cache_root,
+                    store_id,
+                    &thumb_path,
+                    thumb_sha,
+                    thumb_ext,
+                );
             }
         }
     }
 
     // サムネイルが未生成またはキャッシュ削除済みのため原寸 blob から再生成する。
     reject_reparse_ancestors_within(store_root, blob_path)?;
-    let blob_bytes =
-        fs::read(blob_path).map_err(|e| format!("サムネイル再生成用の元画像を読み込めません: {e}"))?;
+    let blob_bytes = fs::read(blob_path)
+        .map_err(|e| format!("サムネイル再生成用の元画像を読み込めません: {e}"))?;
     let decoded = decode_validated_image(&blob_bytes, MAX_MANUAL_PHOTO_BYTES, false)?;
     let thumb_img = resize_to_max_edge(&decoded, THUMB_MAX_EDGE);
     let thumb_bytes = encode_clean_webp(&thumb_img)?;
@@ -1446,13 +1462,15 @@ fn touch_manifest(store_root: &Path, avatar_count: usize) -> Result<VisualManife
     let root = ensure_visuals_layout(store_root)?;
     let path = root.join(MANIFEST_FILE);
     let now = utc_now_iso();
-    let existing: Option<VisualManifest> = read_regular_optional(&path)?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let existing: Option<VisualManifest> =
+        read_regular_optional(&path)?.and_then(|bytes| serde_json::from_slice(&bytes).ok());
 
     let record_count = count_record_files(store_root);
     let manifest = VisualManifest {
         visual_format_version: VISUAL_FORMAT_VERSION,
-        created_at: existing.map(|m| m.created_at).unwrap_or_else(|| now.clone()),
+        created_at: existing
+            .map(|m| m.created_at)
+            .unwrap_or_else(|| now.clone()),
         updated_at: now,
         record_count,
         avatar_count,
@@ -1561,8 +1579,7 @@ pub fn load_avatars(store_root: &Path) -> Result<Vec<VisualAvatarRecord>, String
     let Some(bytes) = read_regular_optional(&path)? else {
         return Ok(Vec::new());
     };
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("アバター一覧を読み取れません: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("アバター一覧を読み取れません: {e}"))
 }
 
 fn save_avatars(store_root: &Path, avatars: &[VisualAvatarRecord]) -> Result<(), String> {
@@ -1672,8 +1689,7 @@ pub fn load_visual_record(store_root: &Path, visual_id: &str) -> Result<VisualRe
     reject_reparse_ancestors_within(store_root, &path)?;
     let bytes = read_regular_optional(&path)?
         .ok_or_else(|| format!("ビジュアル記録が見つかりません: {visual_id}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("ビジュアル記録を読み取れません: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("ビジュアル記録を読み取れません: {e}"))
 }
 
 fn load_all_records(store_root: &Path) -> Result<Vec<VisualRecord>, String> {
@@ -1762,12 +1778,9 @@ pub fn bind_unchanged_visual_to_point(
             compare_iso_timestamps(&a.captured_at, &b.captured_at)
                 .then_with(|| a.visual_id.cmp(&b.visual_id))
         });
-        candidates
-            .pop()
-            .ok_or_else(|| {
-                "同一 contentId の検証済み自動撮影記録が見つからないため再利用できません"
-                    .to_string()
-            })?
+        candidates.pop().ok_or_else(|| {
+            "同一 contentId の検証済み自動撮影記録が見つからないため再利用できません".to_string()
+        })?
     };
 
     if source.full_body.is_none() && source.face_closeup.is_none() {
@@ -1890,9 +1903,7 @@ pub fn record_auto_capture_with_options(
                 // content_id が欠落している場合は厳格バインドを許さず visual_only へ降格する。
                 (Some(_), None) => (BindingBasis::VisualOnly, None, None),
                 (None, _) => {
-                    return Err(
-                        "exact_capture / verified_unchanged には pointId が必要です".into(),
-                    );
+                    return Err("exact_capture / verified_unchanged には pointId が必要です".into());
                 }
             }
         }
@@ -1933,7 +1944,9 @@ pub fn record_auto_capture_with_options(
         )?)
     } else if let Some(bytes) = req.full_body_bytes.as_deref() {
         let img = decode_validated_image(bytes, MAX_AUTO_CAPTURE_IMAGE_BYTES, false)?;
-        Some(store_image_and_thumb(store_root, cache_root, store_id, &img)?)
+        Some(store_image_and_thumb(
+            store_root, cache_root, store_id, &img,
+        )?)
     } else {
         None
     };
@@ -1944,7 +1957,9 @@ pub fn record_auto_capture_with_options(
         )?)
     } else if let Some(bytes) = req.face_closeup_bytes.as_deref() {
         let img = decode_validated_image(bytes, MAX_AUTO_CAPTURE_IMAGE_BYTES, false)?;
-        Some(store_image_and_thumb(store_root, cache_root, store_id, &img)?)
+        Some(store_image_and_thumb(
+            store_root, cache_root, store_id, &img,
+        )?)
     } else {
         None
     };
@@ -1963,8 +1978,8 @@ pub fn record_auto_capture_with_options(
     let avatar_idx = if let Some(idx) = avatars.iter().position(|a| a.avatar_id == req.avatar_id) {
         idx
     } else {
-        let initial_name = normalized_opt(req.display_name.clone())
-            .unwrap_or_else(|| req.avatar_id.clone());
+        let initial_name =
+            normalized_opt(req.display_name.clone()).unwrap_or_else(|| req.avatar_id.clone());
         avatars.push(VisualAvatarRecord {
             avatar_id: req.avatar_id.clone(),
             display_name: initial_name,
@@ -2266,7 +2281,11 @@ pub fn reconcile_restore_state(
     match record.binding_basis {
         BindingBasis::VisualOnly => VisualRestoreState::VisualOnly,
         BindingBasis::ManualAttachment => {
-            let Some(pid) = record.point_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            let Some(pid) = record
+                .point_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             else {
                 return VisualRestoreState::ManualOnly;
             };
@@ -2292,7 +2311,11 @@ pub fn reconcile_restore_state(
             if record.kind != VisualKind::AutoCapture {
                 return VisualRestoreState::MissingOrMismatch;
             }
-            let Some(pid) = record.point_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            let Some(pid) = record
+                .point_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             else {
                 return VisualRestoreState::VisualOnly;
             };
@@ -2331,7 +2354,10 @@ pub fn reconcile_restore_state(
 fn build_catalog_maps(
     live_points: &[CatalogPointInfo],
     dead_points: &[CatalogDeadInfo],
-) -> (HashMap<String, CatalogPointInfo>, HashMap<String, CatalogDeadInfo>) {
+) -> (
+    HashMap<String, CatalogPointInfo>,
+    HashMap<String, CatalogDeadInfo>,
+) {
     let live_map = live_points
         .iter()
         .cloned()
@@ -2714,7 +2740,10 @@ pub fn compare_visuals_with_context(
     // expired/deleted distinction. Both sides share this one fallback read.
     if [&left_rec, &right_rec].iter().any(|record| {
         record.binding_basis != BindingBasis::VisualOnly
-            && record.point_id.as_deref().map(str::trim)
+            && record
+                .point_id
+                .as_deref()
+                .map(str::trim)
                 .is_some_and(|id| !id.is_empty() && !live_map.contains_key(id))
     }) {
         dead_map.extend(load_dead()?.into_iter().map(|p| (p.point_id.clone(), p)));
@@ -2864,7 +2893,9 @@ fn collect_missing_reasons(side_label: &str, side: &VisualCompareSide, out: &mut
 
 fn dir_regular_file_bytes_strict(root: &Path) -> Result<u64, String> {
     if is_link_or_reparse_point(root)? {
-        return Err("シンボリックリンクまたはジャンクションが検出されたため集計を中止しました".into());
+        return Err(
+            "シンボリックリンクまたはジャンクションが検出されたため集計を中止しました".into(),
+        );
     }
     let meta = match fs::symlink_metadata(root) {
         Ok(m) => m,
@@ -2884,12 +2915,16 @@ fn dir_regular_file_bytes_strict(root: &Path) -> Result<u64, String> {
         }
         if is_link_or_reparse_point(path)? {
             it.skip_current_dir();
-            return Err("シンボリックリンクまたはジャンクションが検出されたため集計を拒否しました".into());
+            return Err(
+                "シンボリックリンクまたはジャンクションが検出されたため集計を拒否しました".into(),
+            );
         }
-        let em = fs::symlink_metadata(path)
-            .map_err(|e| format!("ファイル情報を確認できません: {e}"))?;
+        let em =
+            fs::symlink_metadata(path).map_err(|e| format!("ファイル情報を確認できません: {e}"))?;
         if metadata_is_link_or_reparse(&em) {
-            return Err("シンボリックリンクまたはジャンクションが検出されたため集計を拒否しました".into());
+            return Err(
+                "シンボリックリンクまたはジャンクションが検出されたため集計を拒否しました".into(),
+            );
         }
         if em.is_file() {
             total = total.saturating_add(em.len());
@@ -2949,7 +2984,10 @@ pub fn compute_storage_breakdown(
     let mut manual_photo_bytes = 0u64;
     if let Ok(bm) = fs::symlink_metadata(&blobs_root) {
         if metadata_is_link_or_reparse(&bm) {
-            return Err("blobs フォルダがシンボリックリンクまたはジャンクションのため集計を拒否しました".into());
+            return Err(
+                "blobs フォルダがシンボリックリンクまたはジャンクションのため集計を拒否しました"
+                    .into(),
+            );
         }
         if bm.is_dir() {
             let mut it = walkdir::WalkDir::new(&blobs_root)
@@ -2963,12 +3001,16 @@ pub fn compute_storage_breakdown(
                 }
                 if is_link_or_reparse_point(path)? {
                     it.skip_current_dir();
-                    return Err("blobs 配下にシンボリックリンクまたはジャンクションが検出されました".into());
+                    return Err(
+                        "blobs 配下にシンボリックリンクまたはジャンクションが検出されました".into(),
+                    );
                 }
                 let em = fs::symlink_metadata(path)
                     .map_err(|e| format!("画像メタデータ確認エラー: {e}"))?;
                 if metadata_is_link_or_reparse(&em) {
-                    return Err("blobs 配下にシンボリックリンクまたはジャンクションが検出されました".into());
+                    return Err(
+                        "blobs 配下にシンボリックリンクまたはジャンクションが検出されました".into(),
+                    );
                 }
                 if !em.is_file() {
                     continue;
@@ -3084,8 +3126,7 @@ fn remove_dir_contents(root: &Path) -> Result<(u64, usize), String> {
             return Err("削除対象にシンボリックリンクまたはジャンクションが検出されました".into());
         }
         let size = fs::symlink_metadata(&file).map(|m| m.len()).unwrap_or(0);
-        fs::remove_file(&file)
-            .map_err(|e| format!("キャッシュファイルを削除できません: {e}"))?;
+        fs::remove_file(&file).map_err(|e| format!("キャッシュファイルを削除できません: {e}"))?;
         removed_bytes = removed_bytes.saturating_add(size);
         removed_files += 1;
     }
@@ -3140,12 +3181,7 @@ mod tests {
     fn make_png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
         let img = ImageBuffer::from_fn(width, height, |x, y| {
             let delta = ((x + y) % 16) as u8;
-            Rgba([
-                color[0].saturating_add(delta),
-                color[1],
-                color[2],
-                color[3],
-            ])
+            Rgba([color[0].saturating_add(delta), color[1], color[2], color[3]])
         });
         let mut out = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(img)
@@ -3286,7 +3322,9 @@ mod tests {
                 ("jp.lilxyzw.liltoon".to_string(), "2.4.1".to_string()),
                 ("nadena.dev.ndmf".to_string(), "1.15.4".to_string()),
             ]),
-            material_snapshot: Some(json!({ "materials": [{ "name": "Hair", "color": "#3366ff" }] })),
+            material_snapshot: Some(
+                json!({ "materials": [{ "name": "Hair", "color": "#3366ff" }] }),
+            ),
             note: None,
         }
     }
@@ -3360,7 +3398,10 @@ mod tests {
             },
         );
         assert!(ndmf_err.is_err());
-        assert_eq!(load_settings(&store_root).unwrap().eval_mode, VisualEvalMode::PostBuild);
+        assert_eq!(
+            load_settings(&store_root).unwrap().eval_mode,
+            VisualEvalMode::PostBuild
+        );
 
         // limit < warn は拒否
         let err = update_settings(
@@ -3384,9 +3425,15 @@ mod tests {
         fs::write(&dummy, b"abc").unwrap();
 
         let valid_sha = "a".repeat(64);
-        assert!(ensure_display_cache(&cache_root, "../escape", &dummy, &valid_sha, "webp").is_err());
-        assert!(ensure_display_cache(&cache_root, "store/sub", &dummy, &valid_sha, "webp").is_err());
-        assert!(ensure_display_cache(&cache_root, "store\\sub", &dummy, &valid_sha, "webp").is_err());
+        assert!(
+            ensure_display_cache(&cache_root, "../escape", &dummy, &valid_sha, "webp").is_err()
+        );
+        assert!(
+            ensure_display_cache(&cache_root, "store/sub", &dummy, &valid_sha, "webp").is_err()
+        );
+        assert!(
+            ensure_display_cache(&cache_root, "store\\sub", &dummy, &valid_sha, "webp").is_err()
+        );
         assert!(ensure_display_cache(&cache_root, "store_1", &dummy, "../abcd", "webp").is_err());
         assert!(
             ensure_display_cache(&cache_root, "store_1", &dummy, &"A".repeat(64), "webp").is_err()
@@ -3396,7 +3443,16 @@ mod tests {
         assert!(set_visual_star(&store_root, "../secret", true, None).is_err());
         assert!(update_avatar(&store_root, "bad/id", Some("x".into()), None, None, None).is_err());
         assert!(
-            compare_visuals(&store_root, &cache_root, "store_1", "../a", "vis_1", &[], &[]).is_err()
+            compare_visuals(
+                &store_root,
+                &cache_root,
+                "store_1",
+                "../a",
+                "vis_1",
+                &[],
+                &[]
+            )
+            .is_err()
         );
     }
 
@@ -3486,7 +3542,12 @@ mod tests {
         let avatars = load_avatars(&store_root).unwrap();
         assert_eq!(avatars.len(), 1);
         assert_eq!(
-            avatars[0].framing_anchor.as_ref().unwrap().full_body.distance,
+            avatars[0]
+                .framing_anchor
+                .as_ref()
+                .unwrap()
+                .full_body
+                .distance,
             2.5
         );
         assert!(!avatars[0].framing_reset_requested);
@@ -3502,7 +3563,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(updated_av.display_name, "My Custom Avatar");
-        assert_eq!(updated_av.cover_visual_id.as_deref(), Some(rec1.visual_id.as_str()));
+        assert_eq!(
+            updated_av.cover_visual_id.as_deref(),
+            Some(rec1.visual_id.as_str())
+        );
         assert!(updated_av.framing_reset_requested);
 
         // 3 回目: 再調整要求が立っているのでアンカー更新＆framing_revision = 2＆フラグ解除、表示名は保持
@@ -3528,7 +3592,12 @@ mod tests {
         assert_eq!(avatars[0].framing_revision, 2);
         assert!(!avatars[0].framing_reset_requested);
         assert_eq!(
-            avatars[0].framing_anchor.as_ref().unwrap().full_body.distance,
+            avatars[0]
+                .framing_anchor
+                .as_ref()
+                .unwrap()
+                .full_body
+                .distance,
             3.8
         );
     }
@@ -3542,9 +3611,11 @@ mod tests {
 
         // 元画像は 2100x1050 + EXIF Orientation 6 (90°CW) → 適用後は 1050x2100 → 長辺 2048 制限で 1024x2048
         let jpeg_bytes = make_jpeg_with_exif(2100, 1050);
-        assert!(jpeg_bytes
-            .windows(b"SECRET_GPS_TOKYO".len())
-            .any(|w| w == b"SECRET_GPS_TOKYO"));
+        assert!(
+            jpeg_bytes
+                .windows(b"SECRET_GPS_TOKYO".len())
+                .any(|w| w == b"SECRET_GPS_TOKYO")
+        );
 
         let rec1 = attach_manual_photo(
             &store_root,
@@ -3650,7 +3721,8 @@ mod tests {
         assert_eq!(kept.note.as_deref(), Some("青い瞳"));
 
         // Some("") でメモをクリア
-        let cleared = set_visual_star(&store_root, &rec.visual_id, true, Some("  ".into())).unwrap();
+        let cleared =
+            set_visual_star(&store_root, &rec.visual_id, true, Some("  ".into())).unwrap();
         assert!(cleared.starred);
         assert_eq!(cleared.note, None);
     }
@@ -3768,7 +3840,12 @@ mod tests {
         );
         assert_eq!(
             reconcile_restore_state(
-                &make_rec(VisualKind::ManualPhoto, BindingBasis::ManualAttachment, None, None),
+                &make_rec(
+                    VisualKind::ManualPhoto,
+                    BindingBasis::ManualAttachment,
+                    None,
+                    None
+                ),
                 &live_map,
                 &dead_map
             ),
@@ -3776,7 +3853,12 @@ mod tests {
         );
         assert_eq!(
             reconcile_restore_state(
-                &make_rec(VisualKind::AutoCapture, BindingBasis::VisualOnly, None, None),
+                &make_rec(
+                    VisualKind::AutoCapture,
+                    BindingBasis::VisualOnly,
+                    None,
+                    None
+                ),
                 &live_map,
                 &dead_map
             ),
@@ -4022,14 +4104,23 @@ mod tests {
         // r3, r2, r1 は連続する同一見た目（count = 3）
         let expected_group = format!("look_{}", r3.visual_id);
         assert_eq!(reply.items[2].record.visual_id, r3.visual_id);
-        assert_eq!(reply.items[2].restore_state, VisualRestoreState::WorkingBackup);
-        assert_eq!(reply.items[2].same_look_group_id.as_deref(), Some(expected_group.as_str()));
+        assert_eq!(
+            reply.items[2].restore_state,
+            VisualRestoreState::WorkingBackup
+        );
+        assert_eq!(
+            reply.items[2].same_look_group_id.as_deref(),
+            Some(expected_group.as_str())
+        );
         assert_eq!(reply.items[2].same_look_count, 3);
         assert!(reply.items[2].same_look_is_head);
 
         assert_eq!(reply.items[3].record.visual_id, r2.visual_id);
         assert_eq!(reply.items[3].restore_state, VisualRestoreState::VisualOnly);
-        assert_eq!(reply.items[3].same_look_group_id.as_deref(), Some(expected_group.as_str()));
+        assert_eq!(
+            reply.items[3].same_look_group_id.as_deref(),
+            Some(expected_group.as_str())
+        );
         assert_eq!(reply.items[3].same_look_count, 3);
         assert!(!reply.items[3].same_look_is_head);
         assert_eq!(reply.items[3].nearest_prev_point_id.as_deref(), Some("p1"));
@@ -4037,7 +4128,10 @@ mod tests {
 
         assert_eq!(reply.items[4].record.visual_id, r1.visual_id);
         assert!(reply.items[4].protected);
-        assert_eq!(reply.items[4].same_look_group_id.as_deref(), Some(expected_group.as_str()));
+        assert_eq!(
+            reply.items[4].same_look_group_id.as_deref(),
+            Some(expected_group.as_str())
+        );
         assert_eq!(reply.items[4].same_look_count, 3);
         assert!(!reply.items[4].same_look_is_head);
 
@@ -4106,8 +4200,7 @@ mod tests {
         right_req.material_snapshot =
             Some(json!({ "materials": [{ "name": "Hair", "color": "#ff3366" }] }));
 
-        let right =
-            record_auto_capture(&store_root, &cache_root, "store_1", right_req).unwrap();
+        let right = record_auto_capture(&store_root, &cache_root, "store_1", right_req).unwrap();
 
         let cmp = compare_visuals(
             &store_root,
@@ -4127,11 +4220,12 @@ mod tests {
         assert!(cmp.warnings.capture_spec_mismatch);
         assert!(cmp.warnings.unity_version_mismatch);
         assert!(cmp.warnings.overflow_detected);
-        assert!(cmp
-            .warnings
-            .missing_side_reasons
-            .iter()
-            .any(|s| s.contains("right: face_closeup")));
+        assert!(
+            cmp.warnings
+                .missing_side_reasons
+                .iter()
+                .any(|s| s.contains("right: face_closeup"))
+        );
         assert!(cmp.left.full_body_path.is_some());
         assert!(cmp.left.face_path.is_some());
         assert!(cmp.right.full_body_path.is_some());
@@ -4382,8 +4476,14 @@ mod tests {
             .iter()
             .map(|it| (it.record.visual_id.as_str(), it))
             .collect();
-        assert_eq!(by_id[rec_unv.visual_id.as_str()].point_status.as_deref(), Some("unverified"));
-        assert_eq!(by_id[rec_miss.visual_id.as_str()].point_status.as_deref(), Some("missing"));
+        assert_eq!(
+            by_id[rec_unv.visual_id.as_str()].point_status.as_deref(),
+            Some("unverified")
+        );
+        assert_eq!(
+            by_id[rec_miss.visual_id.as_str()].point_status.as_deref(),
+            Some("missing")
+        );
         assert_eq!(by_id[downgraded.visual_id.as_str()].point_status, None);
     }
 
@@ -4421,7 +4521,8 @@ mod tests {
         let snap_file = snapshot_path_for(&store_root, &snap_sha).unwrap();
         assert!(snap_file.is_file());
 
-        let raw_record_json = fs::read_to_string(record_path(&store_root, &rec1.visual_id).unwrap()).unwrap();
+        let raw_record_json =
+            fs::read_to_string(record_path(&store_root, &rec1.visual_id).unwrap()).unwrap();
         assert!(!raw_record_json.contains("#3366ff"));
         assert!(raw_record_json.contains(&snap_sha));
 
@@ -4470,7 +4571,10 @@ mod tests {
         assert_eq!(reused.content_id.as_deref(), Some("c1"));
         assert_eq!(reused.full_body, rec1.full_body);
         assert_eq!(reused.face_closeup, rec1.face_closeup);
-        assert_eq!(reused.material_snapshot_sha256.as_deref(), Some(snap_sha.as_str()));
+        assert_eq!(
+            reused.material_snapshot_sha256.as_deref(),
+            Some(snap_sha.as_str())
+        );
         assert!(reused.material_snapshot.is_none());
 
         // compare_visuals は外部スナップショットを正しく解決する
@@ -4582,9 +4686,13 @@ mod tests {
         assert_eq!(avs2[0].avatar_id, "av_real_1");
 
         // 3. 再撮影要求フラグは NdmfPreview を拒否し、通常自動撮影では消えず、手動再撮影応答で初めてクリアされる（Round 2 #8）
-        assert!(request_avatar_recapture(&store2, "av_real_1", Some(VisualEvalMode::NdmfPreview)).is_err());
+        assert!(
+            request_avatar_recapture(&store2, "av_real_1", Some(VisualEvalMode::NdmfPreview))
+                .is_err()
+        );
         let req_av =
-            request_avatar_recapture(&store2, "av_real_1", Some(VisualEvalMode::PostBuild)).unwrap();
+            request_avatar_recapture(&store2, "av_real_1", Some(VisualEvalMode::PostBuild))
+                .unwrap();
         assert!(req_av.recapture_requested);
         assert_eq!(req_av.recapture_eval_mode, Some(VisualEvalMode::PostBuild));
 
@@ -4607,7 +4715,10 @@ mod tests {
         .unwrap();
         let still_pending = load_avatars(&store2).unwrap();
         assert!(still_pending[0].recapture_requested);
-        assert_eq!(still_pending[0].recapture_eval_mode, Some(VisualEvalMode::PostBuild));
+        assert_eq!(
+            still_pending[0].recapture_eval_mode,
+            Some(VisualEvalMode::PostBuild)
+        );
 
         // 手動再撮影（is_manual_recapture: true）完了でクリアされる
         record_auto_capture_with_options(
@@ -4687,7 +4798,10 @@ mod tests {
                 ])
                 .status()
                 .expect("spawn mklink /J");
-            assert!(status.success(), "mklink /J should succeed without elevation");
+            assert!(
+                status.success(),
+                "mklink /J should succeed without elevation"
+            );
         }
         #[cfg(unix)]
         {
@@ -4745,7 +4859,10 @@ mod tests {
     #[test]
     fn base64_decoder_handles_padding_whitespace_and_limits() {
         assert_eq!(decode_base64("SGVsbG8=", 16).unwrap(), b"Hello");
-        assert_eq!(decode_base64("SGVs\nbG8s\r\nIFdvcmxkIQ==", 32).unwrap(), b"Hello, World!");
+        assert_eq!(
+            decode_base64("SGVs\nbG8s\r\nIFdvcmxkIQ==", 32).unwrap(),
+            b"Hello, World!"
+        );
         assert!(decode_base64("SGVsbG8=", 4).is_err());
         assert!(decode_base64("SGVsbG8", 16).is_err());
         assert!(decode_base64("SGVs?G8=", 16).is_err());
@@ -4864,11 +4981,22 @@ mod tests {
         assert!(av_b.is_primary);
         assert_eq!(av_b.last_active_in_scene, Some(true));
         let all = load_avatars(&store_root).unwrap();
-        assert!(!all.iter().find(|a| a.avatar_id == "av_a").unwrap().is_primary);
-        assert!(all.iter().find(|a| a.avatar_id == "av_b").unwrap().is_primary);
+        assert!(
+            !all.iter()
+                .find(|a| a.avatar_id == "av_a")
+                .unwrap()
+                .is_primary
+        );
+        assert!(
+            all.iter()
+                .find(|a| a.avatar_id == "av_b")
+                .unwrap()
+                .is_primary
+        );
 
         // 代表解除
-        let av_b_cleared = update_avatar(&store_root, "av_b", None, None, None, Some(false)).unwrap();
+        let av_b_cleared =
+            update_avatar(&store_root, "av_b", None, None, None, Some(false)).unwrap();
         assert!(!av_b_cleared.is_primary);
     }
 }
