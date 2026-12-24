@@ -1023,7 +1023,7 @@ export default function App() {
             <SidebarClassificationHint revision={revision} compact={collapsed} />
             <SidebarDownloads compact={collapsed} />
             <StartupUpdateCheck enabled={checkUpdateOnStartup} />
-            <SidebarUpdaterBadge onOpenSettings={openAppUpdateSettings} compact={collapsed} />
+            <SidebarUpdaterBadge onOpenSettings={openAppUpdateSettings} compact={collapsed} workInProgress={working} />
             <SidebarAssetUpdateButton compact={collapsed} status={assetUpdate.status} running={assetUpdate.running} run={assetUpdate.run} />
             {builtinBrowser ? (
               <AccountPill

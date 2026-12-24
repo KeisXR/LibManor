@@ -10,6 +10,8 @@ function useAppUpdaterState() {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  // 設定画面を表示中は、サイドバーからの更新でも同じ保存処理を待つ。
+  const beforeInstallRef = useRef<(() => Promise<unknown>) | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -52,7 +54,7 @@ function useAppUpdaterState() {
 
   const check = useCallback((manual = true) => run(() => appUpdater.check(manual)), [run]);
 
-  return { status, pending, error, setError, run, check };
+  return { status, pending, error, setError, run, check, beforeInstallRef };
 }
 
 type UpdaterValue = ReturnType<typeof useAppUpdaterState>;

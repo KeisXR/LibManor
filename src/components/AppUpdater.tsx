@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  appUpdater,
   libmanorMigration,
   openExternal,
   type LibmanorBridgePlatform,
 } from "../api";
-import { formatBytes } from "../media";
+import { UpdateAction, UpdateFeedback, UpdateProgress } from "./UpdateAction";
 import { useAppUpdater } from "../useAppUpdater";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
@@ -27,7 +26,7 @@ export function AppUpdater({
   beforeInstall: () => Promise<unknown>;
   workInProgress: boolean;
 }) {
-  const { status, pending, error, setError, run, check } = useAppUpdater();
+  const { status, pending, setError, check, beforeInstallRef } = useAppUpdater();
   const bridgePlatform = useBridgePlatform();
   const [migrationPending, setMigrationPending] = useState(false);
   const [migrationError, setMigrationError] = useState("");
@@ -53,18 +52,10 @@ export function AppUpdater({
   const migrationBlocked = workInProgress || updating;
   migrationBlockedRef.current = migrationBlocked;
 
-  async function install() {
-    if (
-      !await confirmAction(
-        `v${status?.version} に更新して再起動します。作業を終えてから実行してください。ライブラリと設定は引き継がれます。`,
-      )
-    )
-      return;
-    await run(async () => {
-      await beforeInstall();
-      return appUpdater.install();
-    });
-  }
+  useEffect(() => {
+    beforeInstallRef.current = beforeInstall;
+    return () => { beforeInstallRef.current = null; };
+  }, [beforeInstall, beforeInstallRef]);
 
   async function startBridgeMigration() {
     if (!bridgePlatform || migrationPendingRef.current || migrationBlockedRef.current) return;
@@ -99,11 +90,6 @@ export function AppUpdater({
       }
     }
   }
-  const total = status?.total;
-  const percent =
-    total && status
-      ? Math.min(100, Math.floor((status.downloaded / total) * 100))
-      : null;
   const message =
     phase === "unavailable"
       ? status?.message
@@ -113,22 +99,15 @@ export function AppUpdater({
           ? "最新バージョンです"
           : phase === "available"
             ? `v${status?.version} に更新できます`
-            : phase === "downloading"
-              ? `ダウンロード中 ${status ? formatBytes(status.downloaded) : ""}${total ? ` / ${formatBytes(total)}` : ""}`
-              : phase === "ready"
-                ? `v${status?.version} の準備ができました`
-                : phase === "installing"
-                  ? "更新を適用中…"
-                  : "更新未確認";
+            : phase === "ready"
+              ? `v${status?.version} の準備ができました`
+              : phase === "installing"
+                ? "更新を適用中…"
+                : "更新未確認";
 
   return (
     <div className="app-updater" id="settings-app-update">
-      <p role="status" aria-live="polite">
-        {message}
-      </p>
-      {phase === "downloading" && (
-        <progress aria-label="更新のダウンロード" max={100} value={percent ?? undefined} />
-      )}
+      {phase === "downloading" ? <UpdateProgress /> : <p role="status">{message}</p>}
       <div className="inline-control">
         {phase !== "ready" && (
           <button
@@ -140,26 +119,7 @@ export function AppUpdater({
             更新を確認
           </button>
         )}
-        {phase === "available" && (
-          <button
-            type="button"
-            className="button primary"
-            disabled={busy || workInProgress}
-            onClick={() => void run(() => appUpdater.download())}
-          >
-            更新をダウンロード
-          </button>
-        )}
-        {phase === "ready" && (
-          <button
-            type="button"
-            className="button primary"
-            disabled={busy || workInProgress}
-            onClick={() => void install()}
-          >
-            再起動して更新
-          </button>
-        )}
+        <UpdateAction workInProgress={workInProgress} disabled={migrationPending} />
         <button
           type="button"
           className="button secondary"
@@ -172,14 +132,7 @@ export function AppUpdater({
           リリース一覧
         </button>
       </div>
-      {phase === "ready" && workInProgress && (
-        <p className="meta">実行中の作業が終わると更新できます。</p>
-      )}
-      {(error || status?.error) && (
-        <p className="error-text" role="alert">
-          {error || status?.error}
-        </p>
-      )}
+      <UpdateFeedback workInProgress={workInProgress} />
       {status?.notes && (
         <details className="settings-details">
           <summary>更新内容</summary>

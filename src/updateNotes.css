@@ -1,0 +1,25 @@
+.set-dialog.update-notes-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  width: min(600px, 90vw);
+  max-height: 80vh;
+}
+
+.update-notes-status { max-height: 20vh; overflow: auto; }
+.update-notes-status p { margin: var(--space-3) 0 0; font-size: 13px; }
+.update-notes-status progress { width: 100%; accent-color: var(--accent); }
+
+.update-changes {
+  overflow: auto;
+  overscroll-behavior: contain;
+  line-height: 1.75;
+  padding: var(--space-4) var(--space-2) var(--space-4) 0;
+  border-block: 1px solid var(--line);
+}
+
+.update-changes > * { margin: 0; }
+.update-changes > * + * { margin-top: var(--space-3); }
+.update-changes h3 { font-size: 15px; font-weight: 600; }
+.update-changes p { white-space: pre-wrap; }
+.update-changes ul { padding-left: 1.5em; }
+.update-changes li + li { margin-top: var(--space-2); }

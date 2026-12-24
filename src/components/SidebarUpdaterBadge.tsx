@@ -4,10 +4,17 @@ import { formatBytes } from "../media";
 import { useAppUpdater } from "../useAppUpdater";
 import { useBridgePlatform } from "../useBridgePlatform";
 import { UpdateIcon } from "./navIcons";
-export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpenSettings: () => void; compact?: boolean }) {
+import { UpdateNotesDialog } from "./UpdateNotesDialog";
+
+export function SidebarUpdaterBadge({ onOpenSettings, compact = false, workInProgress }: {
+  onOpenSettings: () => void;
+  compact?: boolean;
+  workInProgress: boolean;
+}) {
   const { status, pending } = useAppUpdater();
   const bridge = useBridgePlatform();
   const [dismissedVersion, setDismissedVersion] = useState("");
+  const [showNotes, setShowNotes] = useState(false);
   const phase = status?.phase;
   const version = status?.version;
   const hidden =
@@ -33,6 +40,7 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
   else if (phase === "downloading")
     label = `ダウンロード中 ${formatBytes(status.downloaded)}${total ? ` / ${formatBytes(total)}` : ""}`;
   else if (phase === "ready" && version) label = `v${version} 更新準備完了`;
+  else if (phase === "installing" && version) label = "更新を適用中…";
   else if (bridge && phase !== "installing") label = "LibManor への移行";
   else return null;
 
@@ -42,30 +50,33 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
     setDismissedVersion(next.uiUpdateDismissedVersion);
   }
 
-  if (compact) {
-    return (
-      <button
-        type="button"
-        className={`rail-icon-button${faint ? " faint" : " attention"}`}
-        onClick={onOpenSettings}
-        disabled={pending}
-        aria-label={`${label}。設定の「アプリの更新」を開きます`}
-        title={label}
-      >
-        <UpdateIcon />
-      </button>
-    );
-  }
+  const hasNotesDialog = !!version && !hidden &&
+    (phase === "available" || phase === "downloading" || phase === "ready" || phase === "installing");
+  const action = hasNotesDialog ? "変更点を表示します" : "設定の「アプリの更新」を開きます";
+  const trigger = {
+    onClick: hasNotesDialog ? () => setShowNotes(true) : onOpenSettings,
+    disabled: pending && phase !== "downloading",
+    "aria-haspopup": hasNotesDialog ? ("dialog" as const) : undefined,
+  };
 
-  return (
+  const badge = compact ? (
+    <button
+      type="button"
+      className={`rail-icon-button${faint ? " faint" : " attention"}`}
+      {...trigger}
+      aria-label={`${label}。${action}`}
+      title={`${label}。${action}`}
+    >
+      <UpdateIcon />
+    </button>
+  ) : (
     <div className={`sidebar-updater${faint ? " faint" : ""}`}>
       <div className="sidebar-updater-row">
         <button
           type="button"
           className="sidebar-updater-main"
-          onClick={onOpenSettings}
-          disabled={pending}
-          title="設定の「アプリの更新」を開きます"
+          {...trigger}
+          title={action}
         >
           {label}
         </button>
@@ -85,5 +96,17 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false }: { onOpe
         <progress className="sidebar-updater-progress" aria-label="更新のダウンロード" max={100} value={percent ?? undefined} />
       )}
     </div>
+  );
+
+  return (
+    <>
+      {badge}
+      {showNotes && hasNotesDialog && (
+        <UpdateNotesDialog
+          onClose={() => setShowNotes(false)}
+          workInProgress={workInProgress}
+        />
+      )}
+    </>
   );
 }
