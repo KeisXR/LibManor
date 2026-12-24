@@ -18,10 +18,13 @@ test("the separate Windows history build pins the same engine in its manifest an
   const lock = read("scripts/local-history/Cargo.lock");
   const rev = additions.match(/^rev = "([0-9a-f]{40})"\r?$/m)?.[1];
   assert.ok(rev);
-  const url = "https://github.com/KeisXR/libmanor-history";
+  const url = "https://github.com/KeisXR/libmanor-history-engine";
   assert.ok(additions.includes('git = "' + url + '"'));
   assert.ok(lock.includes("git+" + url + "?rev=" + rev + "#" + rev + '"'));
   assert.doesNotMatch(additions, /test-hooks/);
+  for (const path of ["THIRD_PARTY_NOTICES.md", "scripts/local-history/installer.mjs"]) {
+    assert.ok(read(path).includes(url + "/tree/" + rev), path);
+  }
 });
 
 test("the local history lock follows the desktop package version", () => {
@@ -52,7 +55,7 @@ test("signed Windows history keeps the standard identity, resources and updater 
   assert.throws(() => applyUpdater(config, { ...profile, plugins: {} }));
 });
 
-test("only Windows LibManor release builds fetch the private engine and verify the NSIS before upload", () => {
+test("Windows builds resolve the public engine without credentials and verify NSIS before upload", () => {
   const workflow = read(".github/workflows/release.yml").replaceAll("\r\n", "\n");
   assert.ok(workflow.includes("matrix.name == 'windows-x64' && vars.LIBMANOR_CHANNEL == 'libmanor'"));
   const steps = workflow.split(/^      - /m);
@@ -61,15 +64,16 @@ test("only Windows LibManor release builds fetch the private engine and verify t
     assert.ok(step, pattern);
     return step;
   };
-  const checkout = find("repository: KeisXR/libmanor-history");
+  for (const path of [".github/workflows/release.yml", ".github/workflows/local-history.yml", "scripts/local-history/cargo.mjs"]) {
+    assert.doesNotMatch(read(path), /HISTORY_ENGINE_READ_TOKEN|private-engine|insteadOf|KeisXR\/libmanor-history(?!-engine)/);
+  }
+  assert.match(read(".github/workflows/local-history.yml"), /cargo.mjs test --lib/);
   const build = find("cargo.mjs standard");
   const publish = find("attach verified installer");
-  for (const step of [checkout, build, publish, find("name: windows-git-sources")]) {
+  for (const step of [build, publish, find("name: windows-git-sources")]) {
     assert.match(step, /if: env.HISTORY_WINDOWS == 'true'/);
   }
-  assert.match(checkout, /ref: .*steps.history.outputs.revision/);
-  assert.match(checkout, /persist-credentials: false/);
-  assert.match(build, /standard private-engine --updater-config/);
+  assert.match(build, /standard --updater-config/);
   assert.match(build, /verify-installer.mjs/);
   assert.ok(steps.indexOf(publish) > steps.indexOf(build));
   assert.match(publish, /env.IS_RELEASE == 'true'/);
@@ -78,6 +82,22 @@ test("only Windows LibManor release builds fetch the private engine and verify t
   for (const step of [find("Swatinem/rust-cache"), find("uses: tauri-apps/tauri-action")]) {
     assert.match(step, /if: env.HISTORY_WINDOWS != 'true'/);
   }
+});
+
+test("only main dry runs install the Windows artifact on a separate runner without signing secrets", () => {
+  const workflow = read(".github/workflows/release.yml").replaceAll("\r\n", "\n");
+  const job = workflow.split("\n  windows-install-check:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+  assert.ok(job);
+  assert.match(job, /if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main' && vars.LIBMANOR_CHANNEL == 'libmanor'/);
+  assert.match(job, /needs: \[verify, build\]/);
+  assert.match(job, /name: updater-windows-x64/);
+  assert.ok(job.includes("baseline: [clean, '2.2.0']"));
+  const checksum = job.indexOf("Get-FileHash -LiteralPath $previous -Algorithm SHA256");
+  const installOld = job.indexOf("Install-LibManorTestBundle $previous");
+  assert.ok(checksum !== -1 && checksum < installOld && installOld < job.indexOf("Install-LibManorTestBundle $setup"));
+  assert.match(job, /Start-Process .*\/S \/D=/);
+  assert.match(job, /git\/git.exe" --version/);
+  assert.doesNotMatch(job, /environment:|secrets\.|contents: write/);
 });
 
 test("installer verification accepts only the expected Tauri NSIS patch", () => {

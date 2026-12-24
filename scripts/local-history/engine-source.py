@@ -8,21 +8,20 @@ from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
-APP = HERE.parents[1]
 
 
 def pinned_sources(engine):
     manifest = tomllib.loads((HERE / "history.toml").read_text(encoding="utf-8"))
     rev = manifest["target"]["cfg(windows)"]["dependencies"]["libmanor-history"]["rev"]
     lock = tomllib.loads((HERE / "Cargo.lock").read_text(encoding="utf-8"))
-    source = f"git+https://github.com/KeisXR/libmanor-history?rev={rev}#{rev}"
+    source = f"git+https://github.com/KeisXR/libmanor-history-engine?rev={rev}#{rev}"
     if not any(p["name"] == "libmanor-history" and p.get("source") == source
                for p in lock["package"]):
         raise ValueError("Engine and lock disagree")
     # Read committed blobs directly. Never include untracked files, local edits,
     # git metadata, build directories, examples, or test projects.
     entries = subprocess.check_output(
-        ["git", "ls-tree", "-rz", rev, "--", "Cargo.toml", "Cargo.lock", "src", "tests"],
+        ["git", "ls-tree", "-rz", rev, "--", "Cargo.toml", "Cargo.lock", "src", "tests", "LICENSE", "BUILD.txt"],
         cwd=engine,
     )
     blobs = {}
@@ -30,7 +29,7 @@ def pinned_sources(engine):
         header, path = record.decode("utf-8").split("\t", 1)
         mode, kind, oid = header.split()
         if (mode != "100644" or kind != "blob" or
-                (path not in ("Cargo.lock", "Cargo.toml") and not path.endswith(".rs"))):
+                (path not in ("Cargo.lock", "Cargo.toml", "LICENSE", "BUILD.txt") and not path.endswith(".rs"))):
             raise ValueError(f"Review unexpected source entry: {path}")
         blobs[path] = oid
     objects = subprocess.check_output(
@@ -48,15 +47,8 @@ def pinned_sources(engine):
     package = tomllib.loads(files["Cargo.toml"].decode())["package"]
     if package["license"] != "MPL-2.0" or "src/lib.rs" not in files:
         raise ValueError("Review the changed engine before packaging")
-    files["LICENSE"] = (APP / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
-    files["BUILD.txt"] = (
-        f"libmanor-history {rev}\nMPL-2.0 (see LICENSE)\n\n"
-        "Build the library with stable Rust on Windows x64 (MSVC).\n"
-        "Run cargo build --locked --lib from this directory.\n"
-        "Tests require Git. Run cargo test --locked --lib.\n"
-        "This source package contains the engine only. The desktop integration\n"
-        "and the Git runtime sources are separate release components.\n"
-    ).encode("utf-8")
+    if not files.get("LICENSE") or not files.get("BUILD.txt"):
+        raise ValueError("Missing public license or build instructions")
     return rev, files
 
 

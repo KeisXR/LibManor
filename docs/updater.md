@@ -68,16 +68,17 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 ## Windows 用の改変履歴を含む配布
 
-- `LIBMANOR_CHANNEL=libmanor` の Windows x64 ジョブだけが専用マニフェストを使います。公開の PR と macOS、旧版・中継版には非公開エンジンの読み取り権限を渡しません。
-- `release-signing` 環境に `KeisXR/libmanor-history` の内容の読み取りに限った `HISTORY_ENGINE_READ_TOKEN` が必要です。履歴入りビルドの失敗時は履歴なしの配布に切り替えず、[手元のビルド手順](development.md) で確認します。非公開のソース・コンパイラログ・Rust キャッシュを公開しません。
-- main で手動実行し、`updater-windows-x64` と `windows-git-sources` を確認します。タグでは照合済みインストーラーと更新署名、`LibManor-git-sources.zip` を同じ下書きに添付します。以前のリリースと組み合わせません。Git と DLL の対応ソース提供期間と、別途 MPL-2.0 の履歴エンジンのソースを利用者が入手する方法を公開前に確認します。
+- `LIBMANOR_CHANNEL=libmanor` の Windows x64 ジョブだけが専用マニフェストで改変履歴を組み込みます。Cargo が [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を固定コミットで取得します。エンジン専用トークンは不要です。更新用の署名鍵は引き続き `release-signing` 環境で管理します。
+- ビルドに失敗したら [手元のビルド手順](development.md) で確認します。履歴を抜いたインストーラーで代用しません。
+- main で手動実行し、`updater-windows-x64` と `windows-git-sources` を確認します。手動実行時は署名鍵を渡さない Windows ランナーで新規導入と公開済み 2.2.0 への上書き導入を別々に試します。旧インストーラーは実行前に SHA-256 を照合します。導入後に本体、Unity 拡張とライセンスを確認し、システム Git を PATH から外して同梱 Git を起動します。アプリ内更新と既存ライブラリの確認は別途必要です。
+- タグでは照合済みインストーラーと更新署名、`LibManor-git-sources.zip` を同じ下書きに添付します。以前のリリースのファイルは流用しません。公開前に Git と DLL の対応ソースの提供期間、履歴エンジンのソース入手先を確認します。
 - 更新用の署名と Windows のコード署名は別です。現行の工程は Authenticode 署名を行いません。署名済み成果物での Git 未導入環境への導入、既存版からの更新、プロジェクト別の記録・撮影・比較・別フォルダ復元、再起動と無効化を確認します。移行や導入の中断、保存先の容量不足、強制終了と整理後の復旧は隔離コピーで試します。
 
-### 履歴エンジンのソース提供候補を確認する
+### 履歴エンジンの対応ソースを確認する
 
-非公開リポジトリ全体を扱わず、配布対象の固定コミットのソースを版ごとに提供する案です。`python scripts/local-history/engine-source.py <エンジンのチェックアウト先>` は、専用マニフェストとロックの一致を確認し、固定コミットの Rust ソース・テスト、Cargo の定義とロック、MPL-2.0 本文、ビルド説明をエンジン側の `target/release-review/` にまとめます。作業中の変更、Git 履歴、事例資料、ユーザーデータは含めません。
+`scripts/local-history/history.toml` と専用の `Cargo.lock` で公開リポジトリのコミットを固定します。2.2.1 は [c70ee0b](https://github.com/KeisXR/libmanor-history-engine/tree/c70ee0ba28dec967f3944568915287fba960e4ef) を使用します。公開履歴は独立しているため、`BUILD.txt` が示す元の開発リビジョンとは ID が異なります。配布物の `THIRD_PARTY_NOTICES.md` と `git/NOTICE.txt` のリンクを NSIS の展開検査で確認します。
 
-展開先で `cargo check --locked --lib` と `cargo test --locked --lib` を実行し、ファイル一覧と内容、提供範囲、利用者への案内を確認します。これは Git 本体と DLL のソースとは別の ZIP です。公開の可否と提供方法の決定は別途行い、ワークフローからは自動送信しません。
+公開内容を手元で照合するには `python scripts/local-history/engine-source.py <公開エンジンのチェックアウト先>` を実行します。コミット内の Rust ソース、テスト、Cargo の定義とロック、LICENSE、BUILD.txt だけがエンジン側の `target/release-review/` に出力されます。これは確認用です。利用者に案内するエンジンの公開ソースと、Release に添付する Git および DLL の対応ソースをそれぞれ確認してください。
 
 ## 版を公開する
 

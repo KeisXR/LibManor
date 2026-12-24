@@ -54,6 +54,12 @@ export function verifyInstaller(path) {
     for (const name of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
       if (hash(join(dir, name)) !== hash(join(root, name))) throw new Error("Notice mismatch: " + name);
     }
+    const lock = readFileSync(join(root, "scripts/local-history/Cargo.lock"), "utf8");
+    const revision = lock.match(/git\+https:\/\/github\.com\/KeisXR\/libmanor-history-engine\?rev=([0-9a-f]{40})#\1"/)?.[1];
+    const source = "https://github.com/KeisXR/libmanor-history-engine/tree/" + revision;
+    if (!revision || !notice.includes(source) || !readFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), "utf8").includes(source)) {
+      throw new Error("Missing pinned history engine source link");
+    }
     const unity = join(dir, "unity-package");
     compareTree(join(root, "dist-artifacts/libmanor-unity"), unity);
     for (const script of ["HistoryCoordinator", "VisualHistoryCapture", "VisualHistorySnapshot", "VisualHistorySync"]) {

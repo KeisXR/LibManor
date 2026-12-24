@@ -10,9 +10,9 @@ function stageHistory(stage, root, input, standard) {
   delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
   const sourceScript = join(root, "scripts/local-history/sources.py");
   if (standard) {
-    execFileSync("python", [sourceScript, "--engine", input], { stdio: "inherit", env });
+    execFileSync("python", [sourceScript, "--prepare"], { stdio: "inherit", env });
   }
-  const git = standard ? join(input, "target/msys-candidate") : input;
+  const git = standard ? join(root, "dist-artifacts/history/runtime") : input;
   const dest = join(stage, "history-git");
   mkdirSync(dest);
   stageMinimalGit({ sourceDir: join(git, "mingw64/bin"), destDir: dest });
@@ -29,6 +29,7 @@ function stageHistory(stage, root, input, standard) {
   const version = execFileSync(join(dest, "git.exe"), ["--version"], { encoding: "utf8", env }).trim();
   const notice = (standard ? [
     "LibManor (MPL-2.0). See LICENSE and THIRD_PARTY_NOTICES.md.",
+    "LibManor History Engine (MPL-2.0): https://github.com/KeisXR/libmanor-history-engine/tree/c70ee0ba28dec967f3944568915287fba960e4ef",
     version + " (GPLv2). See licenses/Git-GPLv2.txt and licenses/ for runtime notices.",
     "Matching Git and runtime sources, patches and build instructions: LibManor-git-sources.zip",
     "https://github.com/KeisXR/LibManor/releases/tag/v" +
@@ -61,19 +62,19 @@ export function applyUpdater(config, profile) {
 }
 
 export function installer(stage, root, args, standard = false) {
-  const signed = standard && args.length === 3 && args[1] === "--updater-config";
+  const signed = standard && args.length === 2 && args[0] === "--updater-config" && !!args[1];
   if (signed && (process.env.LIBMANOR_CHANNEL !== "libmanor" || !process.env.TAURI_SIGNING_PRIVATE_KEY)) {
     throw new Error("Missing LibManor signing configuration");
   }
   if (process.platform !== "win32" || process.arch !== "x64" ||
-      (!signed && args.length !== 1) || !args[0]) {
-    throw new Error("Expected Windows x64 and one path: standard <engine checkout> or installer <Git root>");
+      (standard ? !signed && args.length !== 0 : args.length !== 1 || !args[0])) {
+    throw new Error("Expected Windows x64: standard [--updater-config <file>] or installer <Git root>");
   }
-  const bundle = stageHistory(stage, root, resolve(args[0]), standard);
+  const bundle = stageHistory(stage, root, standard ? null : resolve(args[0]), standard);
   const config = standard
     ? JSON.parse(readFileSync(join(stage, "tauri.conf.json"), "utf8"))
     : previewConfig();
-  if (signed) applyUpdater(config, JSON.parse(readFileSync(args[2], "utf8")));
+  if (signed) applyUpdater(config, JSON.parse(readFileSync(args[1], "utf8")));
   Object.assign(config.bundle.resources, bundle.resources);
   config.bundle.licenseFile = bundle.licenseFile;
   config.build.beforeBuildCommand = { script: config.build.beforeBuildCommand, cwd: root };

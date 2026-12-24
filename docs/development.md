@@ -8,9 +8,9 @@
 
 ## Windows の改変履歴を含める開発用ビルド
 
-履歴なしの開発版は公開依存だけでビルドできます。公開用の `src-tauri/Cargo.toml` と `Cargo.lock` に非公開エンジンを追加しないでください。Cargo は既定オフの依存も解決します。
+通常の開発版は履歴エンジンを含みません。履歴付きのビルドでは [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を Cargo が固定コミットで取得します。エンジンのチェックアウトや専用の認証情報は不要です。
 
-履歴付きの試験には非公開エンジンの読み取り権限が必要です。リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
+リポジトリのルートで `npm ci` と `npm run build` を済ませ、次のコマンドを使います。
 
 ```powershell
 node scripts/local-history/cargo.mjs test --lib
@@ -21,15 +21,15 @@ node scripts/local-history/cargo.mjs build --release
 
 ### Windows x64 通常版の改変履歴入りインストーラー
 
-非公開エンジンを `scripts/local-history/history.toml` の rev でチェックアウトし、Windows x64 で Python 3.11 以上、zstd 対応 tar、Git for Windows（GnuPG と固定版に一致する LICENSE.txt）、7z を用意します。初回は MSYS2 からパッケージと対応ソースを取得します。ローカル差し替え用の `VRCLIBMAN_LOCAL_HISTORY_CRATE` は使用できません。
+Windows x64 で Python 3.11 以上、zstd 対応 tar、Git for Windows（GnuPG と固定版に一致する LICENSE.txt）、7z を用意します。初回は MSYS2 からパッケージと対応ソースを取得します。ローカル差し替え用の `VRCLIBMAN_LOCAL_HISTORY_CRATE` は使用できません。
 
 ```powershell
 npm ci
-npm run build:windows:history -- <履歴エンジンのチェックアウト先>
+npm run build:windows:history
 node scripts/local-history/verify-installer.mjs <生成された通常版のNSISのパス>
 ```
 
-Windows の通常版と同じ識別子、更新先、連携用の URL、Unity 拡張を使います。ローカル生成物に更新用署名は付きません。既存の通常版と同じデータを使うため、実際のインストールは隔離環境で試します。検査用コマンドはインストールせず、NSIS を一時展開してビルド直後の本体、拡張、Git、各ライセンス、対応ソースを照合します。対応ソースは `dist-artifacts/history/LibManor-git-sources.zip` に生成されます。エンジンの固定版を更新したときはソースの版・署名・レシピと `sources.py` の照合値を確認します。
+Windows の通常版と同じ識別子、更新先、連携用の URL、Unity 拡張を使います。ローカル生成物に更新用署名は付きません。既存の通常版と同じデータを使うため、実際のインストールは隔離環境で試します。検査用コマンドはインストールせず、NSIS を一時展開してビルド直後の本体、拡張、Git、各ライセンス、対応ソースを照合します。対応ソースは `dist-artifacts/history/LibManor-git-sources.zip` に生成されます。エンジンの更新時は固定コミットと `THIRD_PARTY_NOTICES.md`、インストーラーの入手先案内を揃えます。同梱 Git の更新時は `scripts/local-history/sources.py` で MSYS2 パッケージの版、署名、ビルドレシピ、対応ソースの照合値を確認します。ダウンロードしたファイルは `dist-artifacts/history/` に残り、再実行時も署名を検証します。
 
 ### 実アバターでの保存・比較・復元試験（Windows）
 
@@ -51,10 +51,14 @@ node scripts/local-history/cargo.mjs installer "C:\Program Files\Git"
 
 出力は共有 Cargo ターゲットの `release/bundle/nsis/` にある。インストーラーの Git と DLL 5 個は `git/manifest.json` に記録し、ライセンスを `git/licenses/` に同梱する。展開後に `node scripts/stage-local-history-git.mjs --verify <展開先>/git` で照合できる。配布前には署名、対応ソースとビルド手順の提供、取得方法の案内を確認する。この試験版は再配布しない。
 
-クリーン環境では、ネットワーク無効・Git 未導入の使い捨て Windows Sandbox に、インストーラーを `setup.exe`、同じエンジンの `t01_bundled_git_probe.exe` を `probe.exe` として、`scripts/local-history/sandbox-check.ps1` とともに読み取り専用で `C:\Input` に配置する。空の `C:\Results` だけを書き込み可能にする。ゲスト内でスクリプトを実行し、終了コード 0 と `verification.log` の PASS を確認する。Application Control が拒否した場合は未合格とし、保護設定を変更しない。このプローブではアプリ画面の操作は検証しない。別途 Preview からの保存・再起動・別フォルダ復元を確認する。
+### Windows Sandbox で同梱 Git を確認する
+
+ネットワーク無効・Git 未導入の使い捨て Windows Sandbox に、インストーラーを `setup.exe`、検証用の `t01_bundled_git_probe.exe` を `probe.exe` として、`scripts/local-history/sandbox-check.ps1` とともに読み取り専用で `C:\Input` に配置します。空の `C:\Results` だけを書き込み可能にします。
+
+ゲスト内で通常版は `C:\Input\sandbox-check.ps1 -Standard`、Preview は引数なしで実行します。通常版は Unity の履歴用スクリプトとエンジンのソース入手先も検査します。終了コード 0 と `verification.log` の PASS を確認します。Application Control が拒否した場合は未合格とし、保護設定を変更しません。別途、アプリ画面で保存、再起動と別フォルダ復元を確認します。
 
 
-通常の PR は公開依存だけで検証します。試験版の GitHub Actions は main 取り込み後に Windows local history を手動実行します。管理者が事前に環境 `local-history` を main 限定・承認必須で設定し、対象エンジンの Contents 読み取りだけを許可した環境シークレット `HISTORY_ENGINE_READ_TOKEN` を登録してください。試験版のソース・ビルドログ・キャッシュは公開しません。
+GitHub Actions の「Windows local history」は main 取り込み後に手動実行できます。公開エンジンを使用し、更新用の署名鍵は渡しません。
 
 ## ビルドとテスト
 
