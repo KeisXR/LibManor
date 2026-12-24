@@ -88,7 +88,10 @@ test("only main dry runs install the Windows artifact on a separate runner witho
   const workflow = read(".github/workflows/release.yml").replaceAll("\r\n", "\n");
   const job = workflow.split("\n  windows-install-check:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
   assert.ok(job);
-  assert.match(job, /if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main' && vars.LIBMANOR_CHANNEL == 'libmanor'/);
+  const condition = job.match(/^    if:.*(?:\n      .*)*/m)?.[0].replace(/\s+/g, " ");
+  assert.match(condition, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && vars\.LIBMANOR_CHANNEL == 'libmanor'/);
+  assert.match(condition, /!cancelled\(\) && needs\.verify\.result == 'success' && needs\.build\.result == 'success'/,
+    "a skipped create-release must not prevent installation after a successful dry run");
   assert.match(job, /needs: \[verify, build\]/);
   assert.match(job, /name: updater-windows-x64/);
   assert.ok(job.includes("baseline: [clean, '2.2.0']"));
