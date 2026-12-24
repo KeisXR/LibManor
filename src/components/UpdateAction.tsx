@@ -1,14 +1,16 @@
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { appUpdater, inSettingsOrder } from "../api";
 import { confirmAction } from "../confirm";
 import { formatBytes } from "../media";
 import { useAppUpdater } from "../useAppUpdater";
+import { SettingsSaveContext } from "../useSettingsAutosave";
 
 export function UpdateAction({ workInProgress, disabled = false }: {
   workInProgress: boolean;
   disabled?: boolean;
 }) {
   const { status, pending, run, beforeInstallRef } = useAppUpdater();
+  const settingsSaveRef = useContext(SettingsSaveContext);
   const blocked = useRef(false);
   blocked.current = workInProgress || disabled;
   if (status?.phase !== "available" && status?.phase !== "ready") return null;
@@ -25,8 +27,14 @@ export function UpdateAction({ workInProgress, disabled = false }: {
           `v${status.version} に更新して再起動します。作業を終えてから実行してください。ライブラリと設定は引き継がれます。`,
         );
         if (!confirmed) return status;
+        // inSettingsOrder は失敗後も進むため、画面を離れた際の保存結果を別に確認する。
+        try {
+          await settingsSaveRef?.current?.result;
+        } catch (error) {
+          throw new Error(`設定画面に戻って変更を保存してください。${error instanceof Error ? error.message : String(error)}`);
+        }
         await beforeInstallRef.current?.();
-        // 設定画面を離れた直後の保存も待ち、確認中に始まった作業を再確認する。
+        // ほかの設定操作も待ち、確認中に始まった作業を再確認する。
         return inSettingsOrder(async () => {
           if (blocked.current) throw new Error("実行中の作業が終わってから更新してください。");
           return appUpdater.install();

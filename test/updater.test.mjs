@@ -202,6 +202,54 @@ test("update dialog shares progress and restart safeguards with settings, even a
     }
   }));
 
+test("sidebar restart waits for the save on leaving Settings and keeps a failed draft for correction", () =>
+  withUpdater(async ({ server, api, appUpdater, AppUpdaterProvider, idle, act, createElement, root, click }) => {
+    const { SidebarUpdaterBadge } = await server.ssrLoadModule("/src/components/SidebarUpdaterBadge.tsx");
+    const { AppUpdater } = await server.ssrLoadModule("/src/components/AppUpdater.tsx");
+    const { useSettingsAutosave } = await server.ssrLoadModule("/src/useSettingsAutosave.ts");
+    const { inSettingsOrder } = await server.ssrLoadModule("/src/api.ts");
+    const ready = { ...idle, phase: "ready", version: "3.0.0" };
+    const initial = { uiUpdateDismissedVersion: "", libraryFolder: "original" };
+    let autosave, rejectSave;
+    let installs = 0;
+    api.settings = async () => initial;
+    api.updateSettings = () => inSettingsOrder(() => new Promise((_, reject) => { rejectSave = reject; }));
+    appUpdater.status = async () => ready;
+    appUpdater.install = async () => { installs++; return ready; };
+    window.confirm = async () => true;
+    function Settings() {
+      autosave = useSettingsAutosave(() => {});
+      return createElement(AppUpdater, { workInProgress: false, beforeInstall: autosave.flush });
+    }
+    const render = (settings) => act(async () => root.render(createElement(AppUpdaterProvider, null,
+      createElement(SidebarUpdaterBadge, { workInProgress: false, onOpenSettings: assert.fail }),
+      settings && createElement(Settings))));
+    await render(true);
+    await act(async () => {
+      autosave.hydrate(initial, autosave.ticket());
+      autosave.change({ libraryFolder: "draft" }, 10000);
+    });
+    await render(false);
+    await click("v3.0.0 更新準備完了");
+    await click("再起動して更新");
+    assert.equal(installs, 0);
+    await act(async () => rejectSave(new Error("保存に失敗しました")));
+    assert.equal(installs, 0, "a rejected save must block installation");
+    assert.match(document.querySelector("dialog [role=alert]").textContent, /保存に失敗しました/);
+    await click("再起動して更新");
+    assert.equal(installs, 0, "the failure must survive another attempt");
+    await click("あとで");
+    await render(true);
+    await act(async () => autosave.hydrate(initial, autosave.ticket()));
+    assert.equal(autosave.settings.libraryFolder, "draft");
+    api.updateSettings = async (patch) => ({ ...initial, ...patch });
+    await act(async () => autosave.change({ libraryFolder: "fixed" }));
+    await render(false);
+    await click("v3.0.0 更新準備完了");
+    await click("再起動して更新");
+    assert.equal(installs, 1);
+  }));
+
 test("updater requires explicit download and restart, survives stale status, and permits retries", () =>
   withUpdater(async ({ server, appUpdater, AppUpdaterProvider, idle, act, createElement, root, tick, byText, click }) => {
     const { AppUpdater } = await server.ssrLoadModule("/src/components/AppUpdater.tsx");

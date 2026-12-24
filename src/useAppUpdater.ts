@@ -1,6 +1,7 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { appUpdater, isTauri, listenUpdaterChanged } from "./api";
 import type { AppUpdateStatus } from "./types";
+import { SettingsSaveContext, type PendingSettingsSave } from "./useSettingsAutosave";
 
 function acceptStatus(current: AppUpdateStatus | null, next: AppUpdateStatus): AppUpdateStatus {
   return !current || next.revision >= current.revision ? next : current;
@@ -63,7 +64,10 @@ const UpdaterContext = createContext<UpdaterValue | null>(null);
 
 export function AppUpdaterProvider({ children }: { children: ReactNode }) {
   const value = useAppUpdaterState();
-  return createElement(UpdaterContext.Provider, { value }, children);
+  // 設定画面はダウンロードの進捗を購読せず、保存状態だけを画面間で共有する。
+  const settingsSave = useRef<PendingSettingsSave | null>(null);
+  return createElement(SettingsSaveContext.Provider, { value: settingsSave },
+    createElement(UpdaterContext.Provider, { value }, children));
 }
 
 export function useAppUpdater(): UpdaterValue {
