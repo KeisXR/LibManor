@@ -374,7 +374,7 @@ function buildNearestCandidate(
   };
 }
 
-function findNearestRestorableCandidates(
+export function findNearestRestorableCandidates(
   source: VisualTimelineItem,
   points: LocalHistoryPointView[],
   visualItems: VisualTimelineItem[],
@@ -392,7 +392,10 @@ function findNearestRestorableCandidates(
     ? liveById.get(source.nearbyAfterPointId) ?? null
     : null;
 
-  if (!previousPoint || !nextPoint) {
+  // Keep catalog matches, but search every point for either missing side.
+  const needPrevious = !previousPoint;
+  const needNext = !nextPoint;
+  if (needPrevious || needNext) {
     const sourceTs = Date.parse(source.capturedAt);
     if (!Number.isNaN(sourceTs)) {
       let bestPrevDiff = Number.POSITIVE_INFINITY;
@@ -403,13 +406,13 @@ function findNearestRestorableCandidates(
         if (Number.isNaN(ts)) continue;
         if (ts <= sourceTs) {
           const diff = sourceTs - ts;
-          if (!previousPoint && diff < bestPrevDiff) {
+          if (needPrevious && diff < bestPrevDiff) {
             bestPrevDiff = diff;
             previousPoint = pt;
           }
         } else {
           const diff = ts - sourceTs;
-          if (!nextPoint && diff < bestNextDiff) {
+          if (needNext && diff < bestNextDiff) {
             bestNextDiff = diff;
             nextPoint = pt;
           }

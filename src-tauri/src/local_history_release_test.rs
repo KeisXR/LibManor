@@ -79,7 +79,6 @@ fn local_history_release_avatar_roundtrip() {
         &live,
         || engine::read_dead_for_visuals(&store),
         None,
-        None,
     )
     .unwrap();
     for (side, id) in [(&cmp.left, &a.point_id), (&cmp.right, &b.point_id)] {

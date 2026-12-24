@@ -2543,7 +2543,6 @@ mod engine {
     #[derive(Debug, Clone)]
     pub(super) struct LiveCatalogExtra {
         pub op_id: String,
-        pub captured_at: String,
         pub generation: u64,
     }
 
@@ -2593,12 +2592,12 @@ mod engine {
                     p.point_id.clone(),
                     LiveCatalogExtra {
                         op_id: p.op_id,
-                        captured_at: p.captured_at,
                         generation: p.generation,
                     },
                 );
                 crate::local_history_visuals::CatalogPointInfo {
                     point_id: p.point_id,
+                    captured_at: p.captured_at,
                     content_id: p.content_id,
                     reason: p.reason,
                     protected: p.protected,
@@ -3636,7 +3635,7 @@ mod engine {
             ));
         }
 
-        // Now `dest_store` is exclusively ours. Compute binding & update registry + ledger + VPM receipts atomically.
+        // Both copies remain available until every store reference has switched.
         let new_binding = match store_binding(&dest_store) {
             Ok(b) => b,
             Err(err) => {
@@ -3652,10 +3651,13 @@ mod engine {
             .into_owned();
         let new_parent_str = dest_parent_canon.to_string_lossy().into_owned();
 
+        let mut keep_destination = false;
         let switch_res: Result<Vec<String>, String> = (|| {
+            use crate::local_history_registry::{
+                IMPORT_LEDGER_FILE, PROJECTS_REGISTRY_FILE, StoreMoveUndo,
+            };
             let _reg_guard = unpoisoned(registry_lock);
-            let prev_reg = ProjectRegistry::load(data_dir)?;
-            let mut reg = prev_reg.clone();
+            let mut reg = ProjectRegistry::load(data_dir)?;
             let old_key = path_norm_key(&old_store_str);
             let mut matched_tracking_ids = Vec::new();
             for rec in &mut reg.projects {
@@ -3676,24 +3678,34 @@ mod engine {
                         .into(),
                 );
             }
-            reg.save(data_dir)?;
-            let post_updates: Result<(), String> = (|| {
-                let mut ledger = ImportLedger::load(data_dir)?;
-                let mut ledger_changed = false;
-                for entry in &mut ledger.entries {
-                    if path_norm_key(&entry.store_path) == old_key {
-                        entry.store_path = new_store_str.clone();
-                        ledger_changed = true;
-                    }
+            let mut ledger = ImportLedger::load(data_dir)?;
+            let mut ledger_changed = false;
+            for entry in &mut ledger.entries {
+                if path_norm_key(&entry.store_path) == old_key {
+                    entry.store_path = new_store_str.clone();
+                    ledger_changed = true;
                 }
+            }
+            let mut undo = StoreMoveUndo::default();
+            undo.capture_record(data_dir, PROJECTS_REGISTRY_FILE)?;
+            if ledger_changed {
+                undo.capture_record(data_dir, IMPORT_LEDGER_FILE)?;
+            }
+            let updates: Result<(), String> = (|| {
+                reg.save(data_dir)?;
                 if ledger_changed {
                     ledger.save(data_dir)?;
                 }
-                vpm::rewrite_store_path(data_dir, &validated_src, &dest_store)?;
+                vpm::rewrite_store_path(data_dir, &validated_src, &dest_store, &mut undo)?;
                 Ok(())
             })();
-            if let Err(err) = post_updates {
-                let _ = prev_reg.save(data_dir);
+            if let Err(err) = updates {
+                if let Err(rollback) = undo.rollback() {
+                    keep_destination = true;
+                    return Err(format!(
+                        "{err}。履歴の参照先を一部元に戻せませんでした。移動元と移動先の両方を保全しました。どちらも削除しないでください。{rollback}"
+                    ));
+                }
                 return Err(err);
             }
             record_history_root_hint(data_dir, &dest_parent_canon);
@@ -3703,7 +3715,9 @@ mod engine {
         let moved_tracking_ids = match switch_res {
             Ok(ids) => ids,
             Err(err) => {
-                let _ = remove_store_dir_safely(&dest_store);
+                if !keep_destination {
+                    let _ = remove_store_dir_safely(&dest_store);
+                }
                 return Err(err);
             }
         };
@@ -8849,10 +8863,7 @@ fn build_uncaptured_timeline_items(
             VisualRestoreState::Restorable
         };
         let extra = live_extra.get(&pt.point_id);
-        let captured_at = extra
-            .map(|e| e.captured_at.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(utc_now_iso);
+        let captured_at = pt.captured_at.clone();
         out.push(VisualTimelineItemView {
             visual_id: format!("uncaptured_{}", pt.point_id),
             avatar_id: target_avatar_id.to_string(),
@@ -9472,10 +9483,6 @@ pub async fn local_history_visual_compare(
             let store_id = store.store_id().to_string();
             let (live_points, live_extra) =
                 engine::read_live_for_visuals(&store, Some(&verified_cache))?;
-            let point_captured_at: HashMap<String, String> = live_extra
-                .iter()
-                .map(|(pid, ex)| (pid.clone(), ex.captured_at.clone()))
-                .collect();
             let live_gens: HashMap<String, u64> = live_extra
                 .into_iter()
                 .map(|(pid, ex)| (pid, ex.generation))
@@ -9490,7 +9497,6 @@ pub async fn local_history_visual_compare(
                 &live_points,
                 || engine::read_dead_for_visuals(&store),
                 avatar_id.as_deref(),
-                Some(&point_captured_at),
             )?;
 
             let snapshot_diff = crate::local_history_visual_diff::diff_visual_snapshots(
@@ -14373,8 +14379,16 @@ mod tests {
                 base_open_options(git_exe.clone(), None, None),
             )
             .unwrap();
-            let (live_points, dead_points, live_extra) =
+            let (mut live_points, dead_points, live_extra) =
                 read_catalog_for_visuals_with_cache(&store, None).unwrap();
+            // Align the real store's clock with the fixed timestamps of this fixture.
+            for point in &mut live_points {
+                if point.point_id == cap_a.point_id {
+                    point.captured_at = "2026-12-23T00:01:00Z".into();
+                } else if point.point_id == cap_b.point_id {
+                    point.captured_at = "2026-12-23T00:02:00Z".into();
+                }
+            }
             let live_gens: HashMap<String, u64> = live_extra
                 .iter()
                 .map(|(k, v)| (k.clone(), v.generation))
@@ -14639,7 +14653,6 @@ mod tests {
                     &rec_b.visual_id,
                     &fresh_live,
                     || read_dead_for_visuals(&store),
-                    None,
                     None,
                 )
                 .unwrap();
@@ -15060,6 +15073,7 @@ mod tests {
         let live = vec![
             CatalogPointInfo {
                 point_id: "pt_left".into(),
+                captured_at: "2026-12-23T00:00:00Z".into(),
                 content_id: "cid_left".into(),
                 reason: "manual".into(),
                 protected: false,
@@ -15067,6 +15081,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "pt_right".into(),
+                captured_at: "2026-12-23T00:05:00Z".into(),
                 content_id: "cid_right".into(),
                 reason: "manual".into(),
                 protected: false,
@@ -15231,6 +15246,7 @@ mod tests {
         let live = vec![
             CatalogPointInfo {
                 point_id: "pt_1".into(),
+                captured_at: "2026-12-23T01:00:00Z".into(),
                 content_id: "cid_1".into(),
                 reason: "initial".into(),
                 protected: false,
@@ -15238,16 +15254,13 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "pt_2".into(),
+                captured_at: "2026-12-23T02:00:00Z".into(),
                 content_id: "cid_2".into(),
                 reason: "manual".into(),
                 protected: false,
                 status: "verified".into(),
             },
         ];
-        let captured_at_map = HashMap::from([
-            ("pt_1".to_string(), "2026-12-23T01:00:00Z".to_string()),
-            ("pt_2".to_string(), "2026-12-23T02:00:00Z".to_string()),
-        ]);
         let cmp = visuals::compare_visuals_with_context(
             &store_root,
             &cache_root,
@@ -15257,7 +15270,6 @@ mod tests {
             &live,
             || panic!("live points must not trigger a second catalog read"),
             Some("av_rurune"),
-            Some(&captured_at_map),
         )
         .unwrap();
         assert!(
@@ -15290,7 +15302,6 @@ mod tests {
                     }])
                 },
                 Some("av_rurune"),
-                Some(&captured_at_map),
             )
             .unwrap();
             assert_eq!(cmp.right.restore_state, expected);
@@ -15452,6 +15463,63 @@ mod tests {
         let _ = vpm::remember(&data_dir, &old_store, &receipt_id, &restored_copy);
         assert_eq!(vpm::pending(&data_dir, &old_store).len(), 1);
 
+        // A retry receipt that can be read but not replaced fails *after* the
+        // registry, ledger and first receipt have all switched.
+        let mut ledger = ImportLedger::load(&data_dir).unwrap();
+        ledger.entries.push(ImportLedgerEntry {
+            import_id: "import".into(),
+            project_path: project.to_string_lossy().into_owned(),
+            tracking_id: None,
+            store_path: old_store.to_string_lossy().into_owned(),
+            before_point_id: started.capture.point_id.clone(),
+            package_names: vec!["example".into()],
+            phase: "completed".into(),
+            updated_at: utc_now_iso(),
+            acknowledged: true,
+        });
+        ledger.save(&data_dir).unwrap();
+        let receipt = data_dir
+            .join("history-restores")
+            .join(format!("{receipt_id}.json"));
+        let retries = data_dir.join("history-restore-retries");
+        fs::create_dir_all(&retries).unwrap();
+        let retry = retries.join(format!("{receipt_id}.json"));
+        fs::copy(&receipt, &retry).unwrap();
+        let snapshot = || {
+            let mut files = vec![receipt.clone(), retry.clone()];
+            for name in ["history_projects.json", "import_ledger.json"] {
+                for suffix in ["", ".bak", ".prev", ".initialized"] {
+                    files.push(data_dir.join(format!("{name}{suffix}")));
+                }
+            }
+            files
+                .into_iter()
+                .map(|path| fs::read(path).ok())
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&retry)
+            .unwrap();
+        assert!(
+            move_store_in_roots_tracked(
+                &reg_lock,
+                &data_dir,
+                std::slice::from_ref(&orig_root),
+                git_exe.clone(),
+                &old_store,
+                &clean_dest,
+            )
+            .is_err()
+        );
+        drop(lock);
+        assert_eq!(snapshot(), before);
+        assert!(old_store.is_dir());
+        assert!(!clean_dest.join(&store_name).exists());
+        assert_eq!(vpm::pending(&data_dir, &old_store).len(), 1);
+
         let (moved, _, tids) = move_store_in_roots_tracked(
             &reg_lock,
             &data_dir,
@@ -15463,6 +15531,10 @@ mod tests {
         .unwrap();
         assert_eq!(tids.len(), 1);
         let new_store = PathBuf::from(&moved.new_store_path);
+        assert_eq!(
+            ImportLedger::load(&data_dir).unwrap().entries[0].store_path,
+            moved.new_store_path
+        );
         assert!(vpm::pending(&data_dir, &old_store).is_empty());
         assert_eq!(vpm::pending(&data_dir, &new_store).len(), 1);
     }

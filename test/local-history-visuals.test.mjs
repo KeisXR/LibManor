@@ -695,6 +695,28 @@ test("HistoryAlbumView separates auto_capture and manual_photo badges, supports 
   }
 });
 
+test("nearest restore fallback checks both sides of a photo against every available point", () => {
+  const source = makeVisualItem({
+    capturedAt: "2026-12-18T12:00:00Z",
+    pointId: null,
+    nearbyBeforePointId: "unavailable",
+    nearbyAfterPointId: null,
+  });
+  const point = (pointId, time, status = "verified") => ({
+    pointId, capturedAt: `2026-12-18T${time}Z`, status, reason: "manual",
+  });
+  const points = [
+    point("far-after", "12:30:00"),
+    point("far-before", "11:30:00"),
+    point("unavailable", "11:59:59", "missing"),
+    point("before", "11:59:00"),
+    point("after", "12:01:00"),
+  ];
+  const result = localHistoryTimelineMod.findNearestRestorableCandidates(source, points, []);
+  assert.equal(result.previousCandidate.pointId, "before");
+  assert.equal(result.nextCandidate.pointId, "after");
+});
+
 test("RestoreVisualHeader renders selected vs current visual comparison and nearest restorable candidates for visual_only & expired_backup", async () => {
   const window = setupDom();
   const root = createRoot(document.getElementById("root"));

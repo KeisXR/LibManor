@@ -437,6 +437,7 @@ pub struct ManualPhotoInput {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogPointInfo {
     pub point_id: String,
+    pub captured_at: String,
     pub content_id: String,
     pub reason: String,
     pub protected: bool,
@@ -2438,64 +2439,18 @@ pub fn list_visual_timeline(
             .then_with(|| a.visual_id.cmp(&b.visual_id))
     });
 
-    let states: Vec<VisualRestoreState> = records
+    // Photos can be absent, delayed or unrelated to a point. Search the full
+    // catalog by save time, independently of photo and avatar filters.
+    let mut candidates: Vec<_> = live_points
         .iter()
-        .map(|r| reconcile_restore_state(r, &live_map, &dead_map))
+        .filter(|p| matches!(p.status.as_str(), "verified" | "complete" | "unverified"))
+        .filter(|p| !p.captured_at.is_empty())
         .collect();
+    candidates.sort_by(|a, b| compare_iso_timestamps(&a.captured_at, &b.captured_at));
 
-    let live_pid_per_rec: Vec<Option<String>> = records
-        .iter()
-        .zip(states.iter())
-        .map(|(r, &st)| {
-            if st.is_live_verified() {
-                r.point_id.clone()
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    let fallback_live_pid = live_points
-        .iter()
-        .find(|p| p.status != "missing")
-        .map(|p| p.point_id.clone());
-
-    let mut nearest_prev: HashMap<String, Option<String>> = HashMap::with_capacity(records.len());
-    let mut nearest_next: HashMap<String, Option<String>> = HashMap::with_capacity(records.len());
-
-    let mut last_live: Option<String> = None;
-    for (i, rec) in records.iter().enumerate() {
-        let own = live_pid_per_rec[i].as_deref();
-        let prev = if last_live.as_deref() == own {
-            None
-        } else {
-            last_live.clone()
-        };
-        nearest_prev.insert(rec.visual_id.clone(), prev);
-        if let Some(pid) = &live_pid_per_rec[i] {
-            last_live = Some(pid.clone());
-        }
-    }
-
-    let mut next_live: Option<String> = None;
-    for i in (0..records.len()).rev() {
-        let rec = &records[i];
-        let own = live_pid_per_rec[i].as_deref();
-        let next = if next_live.as_deref() == own {
-            None
-        } else {
-            next_live.clone()
-        };
-        nearest_next.insert(rec.visual_id.clone(), next);
-        if let Some(pid) = &live_pid_per_rec[i] {
-            next_live = Some(pid.clone());
-        }
-    }
-
-    // フィルタ適用と表示順（新しい順）への並べ替え。
     let active_filter = filter.unwrap_or_default();
     let mut items: Vec<VisualTimelineItem> = Vec::new();
-    for (rec, state) in records.into_iter().zip(states.into_iter()).rev() {
+    for rec in records.into_iter().rev() {
         if let Some(aid) = avatar_id {
             if rec.avatar_id != aid {
                 continue;
@@ -2509,6 +2464,7 @@ pub fn list_visual_timeline(
         if active_filter.starred_only && !rec.starred {
             continue;
         }
+        let state = reconcile_restore_state(&rec, &live_map, &dead_map);
         if active_filter.restorable_only && !state.is_live_verified() {
             continue;
         }
@@ -2536,11 +2492,13 @@ pub fn list_visual_timeline(
             .map(|r| resolve_timeline_image_cache_paths(store_root, cache_root, store_id, r))
             .unwrap_or((None, None));
 
-        let mut prev_pid = nearest_prev.remove(&rec.visual_id).flatten();
-        let next_pid = nearest_next.remove(&rec.visual_id).flatten();
-        if !state.is_live_verified() && prev_pid.is_none() && next_pid.is_none() {
-            prev_pid = fallback_live_pid.clone();
-        }
+        let split = candidates
+            .partition_point(|p| !compare_iso_timestamps(&p.captured_at, &rec.captured_at).is_gt());
+        let other_id = |p: &&CatalogPointInfo| {
+            (Some(&p.point_id) != rec.point_id.as_ref()).then(|| p.point_id.clone())
+        };
+        let prev_pid = candidates[..split].iter().rev().find_map(other_id);
+        let next_pid = candidates[split..].iter().find_map(other_id);
 
         items.push(VisualTimelineItem {
             record: rec,
@@ -2633,17 +2591,11 @@ fn load_compare_record_or_uncaptured(
     store_root: &Path,
     visual_id: &str,
     live_map: &HashMap<String, CatalogPointInfo>,
-    point_captured_at: Option<&HashMap<String, String>>,
     fallback_avatar_id: &str,
 ) -> Result<(VisualRecord, bool), String> {
     if let Some(pid) = visual_id.strip_prefix("uncaptured_") {
         if let Some(live) = live_map.get(pid) {
-            let captured_at = point_captured_at
-                .and_then(|m| m.get(pid))
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
+            let captured_at = live.captured_at.clone();
             return Ok((
                 VisualRecord {
                     visual_id: visual_id.to_string(),
@@ -2699,7 +2651,6 @@ pub fn compare_visuals(
         live_points,
         || Ok(dead_points.to_vec()),
         None,
-        None,
     )
 }
 
@@ -2713,7 +2664,6 @@ pub fn compare_visuals_with_context(
     live_points: &[CatalogPointInfo],
     load_dead: impl FnOnce() -> Result<Vec<CatalogDeadInfo>, String>,
     requested_avatar_id: Option<&str>,
-    point_captured_at: Option<&HashMap<String, String>>,
 ) -> Result<VisualCompareReply, String> {
     validate_id("storeId", store_id)?;
     let (live_map, mut dead_map) = build_catalog_maps(live_points, &[]);
@@ -2721,20 +2671,10 @@ pub fn compare_visuals_with_context(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("uncaptured");
-    let (mut left_rec, left_uncaptured) = load_compare_record_or_uncaptured(
-        store_root,
-        left_id,
-        &live_map,
-        point_captured_at,
-        fallback_avatar,
-    )?;
-    let (mut right_rec, right_uncaptured) = load_compare_record_or_uncaptured(
-        store_root,
-        right_id,
-        &live_map,
-        point_captured_at,
-        fallback_avatar,
-    )?;
+    let (mut left_rec, left_uncaptured) =
+        load_compare_record_or_uncaptured(store_root, left_id, &live_map, fallback_avatar)?;
+    let (mut right_rec, right_uncaptured) =
+        load_compare_record_or_uncaptured(store_root, right_id, &live_map, fallback_avatar)?;
 
     // Only a binding absent from the current live catalog needs the
     // expired/deleted distinction. Both sides share this one fallback read.
@@ -3732,6 +3672,7 @@ mod tests {
         let live_points = vec![
             CatalogPointInfo {
                 point_id: "p_saved".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_saved".into(),
                 reason: "manual".into(),
                 protected: true,
@@ -3739,6 +3680,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p_work".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_work".into(),
                 reason: "working_backup".into(),
                 protected: false,
@@ -3746,6 +3688,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p_missing".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_missing".into(),
                 reason: "manual".into(),
                 protected: false,
@@ -4043,9 +3986,10 @@ mod tests {
         )
         .unwrap();
 
-        let live = vec![
+        let mut live = vec![
             CatalogPointInfo {
                 point_id: "p1".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c1".into(),
                 reason: "manual".into(),
                 protected: true,
@@ -4053,6 +3997,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p3".into(),
+                captured_at: "2026-12-22T10:10:00Z".into(),
                 content_id: "c3".into(),
                 reason: "working_backup".into(),
                 protected: false,
@@ -4060,6 +4005,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p4".into(),
+                captured_at: "2026-12-22T10:20:00Z".into(),
                 content_id: "c4".into(),
                 reason: "manual".into(),
                 protected: false,
@@ -4154,6 +4100,40 @@ mod tests {
         assert_eq!(
             starred_only.items[0].nearest_prev_point_id.as_deref(),
             Some("p4")
+        );
+
+        // A closer point with no photo must win even when supplied out of order.
+        // The missing point and the photo's own point must never be suggested.
+        for (id, time, status) in [
+            ("after", "10:05:00.100Z", "verified"),
+            ("missing", "10:04:59.990Z", "missing"),
+            ("before", "10:04:59Z", "unverified"),
+        ] {
+            live.push(CatalogPointInfo {
+                point_id: id.into(),
+                captured_at: format!("2026-12-22T{time}"),
+                status: status.into(),
+                ..live[0].clone()
+            });
+        }
+        let reply = list_visual_timeline(
+            &store_root,
+            &cache_root,
+            "store_1",
+            &live,
+            &[],
+            Some("av_1"),
+            None,
+        )
+        .unwrap();
+        let photo = &reply.items[3];
+        assert_eq!(photo.record.visual_id, r2.visual_id);
+        assert_eq!(photo.nearest_prev_point_id.as_deref(), Some("before"));
+        assert_eq!(photo.nearest_next_point_id.as_deref(), Some("after"));
+        assert_eq!(reply.items[4].nearest_prev_point_id, None);
+        assert_eq!(
+            reply.items[4].nearest_next_point_id.as_deref(),
+            Some("before")
         );
     }
 
@@ -4363,6 +4343,7 @@ mod tests {
         let live = vec![
             CatalogPointInfo {
                 point_id: "p_unverified".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_unverified".into(),
                 reason: "manual".into(),
                 protected: false,
@@ -4370,6 +4351,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p_verified".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_verified".into(),
                 reason: "manual".into(),
                 protected: true,
@@ -4377,6 +4359,7 @@ mod tests {
             },
             CatalogPointInfo {
                 point_id: "p_missing".into(),
+                captured_at: "2026-12-22T10:00:00Z".into(),
                 content_id: "c_missing".into(),
                 reason: "manual".into(),
                 protected: false,

@@ -55,6 +55,7 @@ pub(super) fn rewrite_store_path(
     data: &Path,
     old_store: &Path,
     new_store: &Path,
+    undo: &mut crate::local_history_registry::StoreMoveUndo,
 ) -> Result<usize, String> {
     let old_key = crate::local_history_registry::path_norm_key(&old_store.to_string_lossy());
     let data_key = crate::local_history_registry::path_norm_key(&data.to_string_lossy());
@@ -86,11 +87,13 @@ pub(super) fn rewrite_store_path(
             {
                 receipt.store = new_store.to_path_buf();
                 overwrite_atomic(&path, &receipt)?;
+                undo.receipt_written(path, raw);
                 updated += 1;
             }
         }
     }
 
+    // All fallible writes are complete before the in-memory queue is changed.
     let mut failed = super::unpoisoned(&FAILED);
     for ((root, _id), receipt) in failed.iter_mut() {
         if crate::local_history_registry::path_norm_key(&root.to_string_lossy()) == data_key
@@ -701,7 +704,8 @@ mod tests {
         assert_eq!(pending(data, &old_store).len(), 1);
         assert!(pending(data, &new_store).is_empty());
 
-        let moved = rewrite_store_path(data, &old_store, &new_store).unwrap();
+        let moved =
+            rewrite_store_path(data, &old_store, &new_store, &mut Default::default()).unwrap();
         assert_eq!(moved, 1);
         assert!(pending(data, &old_store).is_empty());
         assert_eq!(pending(data, &new_store).len(), 1);
