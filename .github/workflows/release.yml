@@ -418,7 +418,11 @@ jobs:
   windows-install-check:
     name: test Windows installation (${{ matrix.baseline }})
     needs: [verify, build]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.LIBMANOR_CHANNEL == 'libmanor'
+    # Dry runs skip create-release upstream of build. Check direct dependencies explicitly.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      vars.LIBMANOR_CHANNEL == 'libmanor' && !cancelled() &&
+      needs.verify.result == 'success' && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
