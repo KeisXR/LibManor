@@ -64,8 +64,8 @@ export function rememberPreviewWidth(width: number): void {
 }
 
 /** Age-restricted products stay on the small image until the user asks. */
-export function shouldRequestLargePreview(isAdult: boolean, revealed: boolean): boolean {
-  return !isAdult || revealed;
+export function shouldRequestLargePreview(isAdult: boolean, showAdultImages: boolean): boolean {
+  return !isAdult || showAdultImages;
 }
 
 const MOVE_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);

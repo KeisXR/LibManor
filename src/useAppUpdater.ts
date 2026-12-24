@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useRe
 import { appUpdater, isTauri, listenUpdaterChanged } from "./api";
 import type { AppUpdateStatus } from "./types";
 import { SettingsSaveContext, type PendingSettingsSave } from "./useSettingsAutosave";
+import { isStore } from "./distribution";
 
 function acceptStatus(current: AppUpdateStatus | null, next: AppUpdateStatus): AppUpdateStatus {
   return !current || next.revision >= current.revision ? next : current;
@@ -16,6 +17,7 @@ function useAppUpdaterState() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (isStore()) return;
     let alive = true;
     let unlisten: (() => void) | undefined;
     void appUpdater.status().then(
@@ -80,7 +82,7 @@ export function useStartupUpdateCheck(enabled: boolean) {
   const { status, check } = useAppUpdater();
   const checked = useRef(false);
   useEffect(() => {
-    if (!enabled || !isTauri() || checked.current || status?.phase !== "idle") return;
+    if (isStore() || !enabled || !isTauri() || checked.current || status?.phase !== "idle") return;
     checked.current = true;
     void check(false);
   }, [enabled, status?.phase, check]);

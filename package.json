@@ -9,6 +9,7 @@
     "build": "npm run stage:libmanor && npm run build:frontend",
     "build:windows:history": "node scripts/local-history/cargo.mjs standard",
     "build:preview": "node scripts/build-libmanor-preview.mjs",
+    "build:msstore": "node scripts/build-msstore.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "test:browser-layout": "node --test test/browser-panel-layout.test.mjs",

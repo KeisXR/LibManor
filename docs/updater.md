@@ -4,6 +4,38 @@ LibManor のアプリ内更新と、旧版の VRCLibMan と共通の配布手順
 
 配布担当向けの手順と更新の技術仕様です。利用者の更新操作は [使い方ガイド](../how-to-use.md#対応表とバージョン)、ビルド環境は [開発ガイド](development.md) を参照してください。
 
+## 配布チャンネル
+
+同じコミットから GitHub 版（`github`）と Microsoft Store 版（`msstore`）を作る。アプリ・ブラウザ拡張・Unity パッケージの版は同じ数字のままにし、設定画面では配布元を別に表示する。例えばアプリ 2.2.0 の MSIX は 2.2.0.0。Store 用の第 4 区分は 0 に固定し、次に提出する版は先頭 3 区分のいずれかを上げる。
+
+GitHub 版と Store 版はブラウザ拡張と Unity エディタ拡張の展開先を共有する。公開時期がずれても、起動時や設定変更時に展開済みの新版を古い同梱版で上書きしない。Unity は展開先の版を設定画面に表示し、同じ版ならファイルの差分を修復する。ブラウザ拡張の「用意し直す」は、起動中のアプリの同梱版に手動で置き換える操作。巻き戻しを防ぐには、古い側のアプリにもこの処理が必要になる。
+
+### Microsoft Store 版の作成（Windows 11 x64）
+
+通常のビルド環境と Windows SDK の MakeAppx.exe を用意する。`npm ci` の後、[Partner Center の製品 ID 情報](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)を次の環境変数に設定して `npm run build:msstore` を実行する。
+
+| 環境変数 | 値 |
+| --- | --- |
+| `MSSTORE_IDENTITY_NAME` | Package/Identity/Name |
+| `MSSTORE_PUBLISHER` | Package/Identity/Publisher（`CN=` を含む） |
+| `MSSTORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+| `MSSTORE_PRODUCT_ID` | Microsoft Store の製品 ID。更新ボタンのリンク先 |
+
+出力は `dist-artifacts/msstore/LibManor-<版>-msstore-x64.msix`。署名は Store が行う。提出時には `runFullTrust`（デスクトップアプリ、Unity 等の起動）と `unvirtualizedResources`（既存ライブラリおよび連携先とのファイル共有）の利用理由を申告する。検証用の未署名インストール ID は使わない。
+
+Windows 11 の[フォルダ単位の仮想化除外](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)で、次の 2 か所だけを GitHub 版や外部プロセスと共有する。除外先のデータは MSIX をアンインストールしても残る。AppData の他の場所やレジストリには除外を指定しない。対象を限定しても、[制限付き機能](https://learn.microsoft.com/ja-jp/windows/apps/package-and-deploy/app-capability-declarations)の承認は必要。
+
+- `%APPDATA%\app.libmanor.desktop` — ライブラリ DB、設定、Unity・MCP の接続情報など。
+- `%LOCALAPPDATA%\app.libmanor.desktop` — ブラウザ拡張・Unity パッケージの展開先、Unity 索引、WebView のデータなど。
+
+GitHub Actions の release では、リポジトリ変数 `LIBMANOR_CHANNEL=libmanor` と `MSSTORE_PRODUCT_ID` が設定されたときだけ別ジョブを実行する。上の 4 変数を同名のリポジトリ変数に登録する。MSIX はワークフローの成果物に保存する。GitHub の更新フィードには載せず、Store への提出・公開は手動。
+
+Store 版のビルドでは Tauri 設定に `libmanor-store` を埋め込み、GitHub 更新設定を取り除く。更新と自動起動のプラグインを登録せず、手動更新要求も拒否する。自動起動には Windows の StartupTask、MCP 登録には `%LOCALAPPDATA%\Microsoft\WindowsApps\LibManor.exe` を使用する。実行エイリアスを無効にするとエージェントは起動できない。
+
+どちらも `app.libmanor.desktop` と同じライブラリ・単一起動判定を使う。切り替え時は常駐中のアプリも終了する。両方をインストールした場合のログイン起動や URL の関連付けは Windows の設定も確認する。新しい形式の DB は古い版では開けない。配布元を変更したときは、以前の EXE を参照している外部エージェントを設定画面から登録し直す。
+
+### GitHub 版のアプリ内更新
+
 Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。LibManor の「設定 → アプリ情報」にある「起動時にアップデートを確認」は既定でオンです。オンの場合、起動時に GitHub へ1回だけ問い合わせます。
 
 旧版では初期値と手動で選んだオフの区別がつかないため、LibManor で操作記録のないオフを一度だけオンに移行し、画面上部に「オフに戻す」ボタン付きの通知を出します。移行した起動時も更新を確認します。以後はスイッチや通知から選んだ設定を保持します。新規のライブラリと既にオンのライブラリには通知しません。旧版・中継版・Preview の起動時には移行しません。
@@ -72,7 +104,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 ## Windows 用の改変履歴を含む配布
 
-- `LIBMANOR_CHANNEL=libmanor` の Windows x64 ジョブだけが専用マニフェストで改変履歴を組み込みます。Cargo が [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を固定コミットで取得します。エンジン専用トークンは不要です。更新用の署名鍵は引き続き `release-signing` 環境で管理します。
+- `LIBMANOR_CHANNEL=libmanor` の GitHub 版 Windows x64 ジョブだけが専用マニフェストで改変履歴を組み込みます。Cargo が [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を固定コミットで取得します。エンジン専用トークンは不要です。更新用の署名鍵は引き続き `release-signing` 環境で管理します。別ジョブの Store 版は標準の Cargo 定義を使い、履歴エンジンと Git は同梱しません。
 - ビルドに失敗したら [手元のビルド手順](development.md) で確認します。履歴を抜いたインストーラーで代用しません。
 - main で手動実行し、`updater-windows-x64` と `windows-git-sources` を確認します。手動実行時は署名鍵を渡さない Windows ランナーで新規導入と公開済み 2.2.0 への上書き導入を別々に試します。旧インストーラーは実行前に SHA-256 を照合します。導入後に本体、Unity 拡張とライセンスを確認し、システム Git を PATH から外して同梱 Git を起動します。アプリ内更新と既存ライブラリの確認は別途必要です。
 - タグでは照合済みインストーラーと更新署名、`LibManor-git-sources.zip` を同じ下書きに添付します。以前のリリースのファイルは流用しません。公開前に Git と DLL の対応ソースの提供期間、履歴エンジンのソース入手先を確認します。

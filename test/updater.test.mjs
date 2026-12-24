@@ -69,6 +69,7 @@ async function withUpdater(run) {
     };
     await run({ server, api, appUpdater, AppUpdaterProvider, idle, act, createElement, root, tick, byText, click });
   } finally {
+    delete window.__LIBMANOR_DISTRIBUTION__;
     await act(() => root.unmount());
     await server.close();
   }
@@ -341,6 +342,18 @@ test("updater requires explicit download and restart, survives stale status, and
     assert.ok(document.body.textContent.includes("更新を適用できませんでした"));
     await click("再起動して更新");
     assert.equal(installs, 2, "installation failure can be retried");
+
+    // A Store window must not offer a GitHub install, even with an old ready state.
+    window.__LIBMANOR_DISTRIBUTION__ = "msstore";
+    let opened = 0;
+    appUpdater.openStore = async () => { opened++; };
+    await act(async () => render());
+    assert.equal(byText("更新を確認"), undefined);
+    assert.equal(byText("再起動して更新"), undefined);
+    assert.equal(byText("リリース一覧"), undefined);
+    await click("Microsoft Store で開く");
+    assert.equal(opened, 1);
+    assert.equal(installs, 2);
   }));
 
 test("startup checks once across pending changes, failures and StrictMode; manual checks still work", async () => {
@@ -410,7 +423,15 @@ test("startup checks once across pending changes, failures and StrictMode; manua
     appUpdater.status = async () => ({ ...idle, phase: "unavailable" });
     await act(async () => { render("unavailable", true); await tick(); });
     assert.equal(checks, 1, "builds without an updater skip the startup check");
+
+    window.__LIBMANOR_DISTRIBUTION__ = "msstore";
+    let reads = 0;
+    appUpdater.status = async () => { reads++; return idle; };
+    await act(async () => { render("store", true); await tick(); });
+    assert.equal(reads, 0, "Store does not initialize the GitHub updater");
+    assert.equal(checks, 1, "shared startup preference cannot start a GitHub check in Store");
   } finally {
+    delete window.__LIBMANOR_DISTRIBUTION__;
     await act(() => root.unmount());
     clearMocks();
     await server.close();

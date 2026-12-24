@@ -41,10 +41,14 @@ pub struct UpdateState(Mutex<Inner>);
 
 impl UpdateState {
     pub fn new(configured: bool, supported: bool) -> Self {
+        Self::for_distribution(configured, supported, crate::distribution::is_store())
+    }
+
+    fn for_distribution(configured: bool, supported: bool, store: bool) -> Self {
         Self(Mutex::new(Inner {
             status: Status {
                 revision: 0,
-                phase: if configured && supported {
+                phase: if !store && configured && supported {
                     Phase::Idle
                 } else {
                     Phase::Unavailable
@@ -54,7 +58,9 @@ impl UpdateState {
                 downloaded: 0,
                 total: None,
                 error: None,
-                message: if !supported {
+                message: if store {
+                    Some("Microsoft Store から更新できます。".into())
+                } else if !supported {
                     Some(
                         "アプリ内更新は Windows x64、Apple Silicon Mac、Linux x64 / ARM64 の AppImage 配布版で利用できます。"
                             .into(),
@@ -361,6 +367,14 @@ mod tests {
         assert!(supported_platform("macos", "aarch64", false));
         assert!(!supported_platform("macos", "x86_64", false));
         assert!(!supported_platform("android", "aarch64", true));
+    }
+
+    #[test]
+    fn store_rejects_github_updates_even_if_a_key_is_present() {
+        let state = UpdateState::for_distribution(true, true, true);
+        let inner = state.lock().unwrap();
+        assert_eq!(inner.status.phase, Phase::Unavailable);
+        assert!(inner.ensure_idle().unwrap_err().contains("Microsoft Store"));
     }
 
     #[test]

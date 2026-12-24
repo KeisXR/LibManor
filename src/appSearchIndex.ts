@@ -1,6 +1,7 @@
 import { ASSET_GENRES, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, WORLD_GENRES } from "./types";
 import { genreHref } from "./genreBrowseUtils";
 import { SETTINGS_NAV_ITEMS } from "./settingsNav";
+import { isStore } from "./distribution";
 import type { RightPanelKind } from "./rightPanel";
 
 /**
@@ -150,6 +151,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-general", "settings-background", "バックグラウンドで動作", ["常駐", "トレイ", "メニューバー", "閉じても動かす", "起動と常駐"]),
   setting("settings-general", "settings-launch-at-login", "ログイン時に起動", ["自動起動", "スタートアップ", "起動と常駐"]),
   setting("settings-general", "settings-design", "デザイン", ["見た目", "見出し画像", "ヒーロー"]),
+  setting("settings-general", "settings-adult-images", "年齢制限のある商品の画像を表示する", ["R-18", "R18", "成人向け", "サムネイル", "プレビュー", "デザイン"]),
   setting("settings-general", "settings-avatar-hero", "アバター詳細の見出し画像", ["ヒーロー", "ヒーロー画像", "見出し", "画像なし", "旧デザイン", "デザイン"]),
   setting("settings-library", "settings-library-folder", "ライブラリのフォルダ", ["保存先", "移動先", "スキャン", "ライブラリとダウンロード"]),
   setting("settings-library", "settings-remote-library", "リモートライブラリ", ["ネットワークドライブ", "NAS", "共有フォルダ"]),
@@ -204,8 +206,8 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-data", "settings-help", "使い方", ["使い方ガイド", "ヘルプ", "セットアップを再表示", "初回セットアップ", "アプリ情報とデータ"]),
   setting("settings-data", "settings-version", "バージョン", ["版", "拡張機能のバージョン", "バージョン情報", "アプリ情報とデータ"]),
   setting("settings-data", "settings-license", "ライセンス", ["ソースコード", "MPL", "第三者のライセンス", "GitHub"]),
-  setting("settings-data", "settings-check-update-on-startup", "起動時にアップデートを確認", ["アップデート", "更新"]),
-  setting("settings-data", "settings-app-update", "アプリの更新", ["アップデート", "更新を確認", "再起動して更新"]),
+  ...(isStore() ? [] : [setting("settings-data", "settings-check-update-on-startup", "起動時にアップデートを確認", ["アップデート", "更新"])]),
+  setting("settings-data", "settings-app-update", "アプリの更新", isStore() ? ["アップデート", "Microsoft Store"] : ["アップデート", "更新を確認", "再起動して更新"]),
   setting("settings-data", "settings-privacy", "プライバシー", ["送信", "個人情報"]),
   setting("settings-data", "settings-debug", "デバッグ・メンテナンス", ["デバッグ", "メンテナンス", "分類改善"]),
   setting("settings-data", "settings-classification-feedback", "分類改善用データ", ["JSON", "書き出し", "その他", "未分類", "デバッグ"], { fallback: "settings-debug" }),

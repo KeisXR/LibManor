@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  appUpdater,
   libmanorMigration,
   openExternal,
   type LibmanorBridgePlatform,
@@ -10,6 +11,7 @@ import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
 import { useBridgePlatform } from "../useBridgePlatform";
 import { repositoryUrl } from "../desktopProduct";
+import { isStore } from "../distribution";
 import "../libraryMigration.css";
 
 function bridgeConfirmMessage(platform: Exclude<LibmanorBridgePlatform, null>): string {
@@ -26,7 +28,7 @@ export function AppUpdater({
   beforeInstall: () => Promise<unknown>;
   workInProgress: boolean;
 }) {
-  const { status, pending, setError, check, beforeInstallRef } = useAppUpdater();
+  const { status, pending, error, setError, check, beforeInstallRef } = useAppUpdater();
   const bridgePlatform = useBridgePlatform();
   const [migrationPending, setMigrationPending] = useState(false);
   const [migrationError, setMigrationError] = useState("");
@@ -56,6 +58,20 @@ export function AppUpdater({
     beforeInstallRef.current = beforeInstall;
     return () => { beforeInstallRef.current = null; };
   }, [beforeInstall, beforeInstallRef]);
+
+  if (isStore()) {
+    return (
+      <div className="app-updater" id="settings-app-update">
+        <button type="button" className="button secondary" onClick={() => {
+          setError("");
+          void appUpdater.openStore().catch((err) => setError(errorText(err)));
+        }}>
+          Microsoft Store で開く
+        </button>
+        {error && <p className="error-text" role="alert">{error}</p>}
+      </div>
+    );
+  }
 
   async function startBridgeMigration() {
     if (!bridgePlatform || migrationPendingRef.current || migrationBlockedRef.current) return;

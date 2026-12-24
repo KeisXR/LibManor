@@ -536,7 +536,10 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
             )
             .sql()?;
     }
-    initialize_startup_update_check(connection, &crate::bundled_identity().0)?;
+    // Store updates must not change the GitHub installation's preference or notice.
+    if !crate::distribution::is_store() {
+        initialize_startup_update_check(connection, &crate::bundled_identity().identifier)?;
+    }
     // 旧設定の 500ms・250ms や不明な値は「通常（1000ms）」へ移行する。750ms は維持する。
     let normalized_interval = booth_page_interval_ms(connection)?.to_string();
     if setting(connection, "booth_page_interval_ms")?.as_deref()

@@ -393,7 +393,7 @@ fn tools_for_product(caps: Capabilities, product: &str) -> Vec<Value> {
 
 /// アプリが書いた認証コードのファイル。Tauri の `app_data_dir` と同じ場所。
 fn token_path() -> Option<PathBuf> {
-    let identifier = &crate::bundled_identity().0;
+    let identifier = &crate::bundled_identity().identifier;
     data_dir().map(|dir| dir.join(identifier).join(crate::mcp_api::TOKEN_FILE))
 }
 

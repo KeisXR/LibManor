@@ -4,6 +4,51 @@ use crate::import_data::parse_export;
 use crate::view::{avatar_cards, avatar_detail, products_by_ids};
 
 #[test]
+fn adult_images_require_explicit_opt_in_and_preserve_originals() {
+    let connection = open_memory().unwrap();
+    connection.execute_batch(
+        "INSERT INTO products (booth_id, title, shop, is_adult, thumbnail_url, thumbnail_path, imported_at, updated_at)
+         VALUES ('12345', '非表示の見本', '', 1, 'https://booth.pximg.net/a.jpg', 'a.jpg', '', ''),
+                ('12346', '通常の見本', '', 0, 'https://booth.pximg.net/b.jpg', 'b.jpg', '', '');",
+    ).unwrap();
+    let check = |visible| {
+        assert_eq!(settings(&connection).unwrap().show_adult_images, visible);
+        let snapshot = load_snapshot(&connection).unwrap();
+        let refs =
+            crate::purchases::product_refs(&connection, &["12345".into(), "12346".into()]).unwrap();
+        let jobs = thumbnail_jobs(&connection).unwrap();
+        for (id, shown) in [("12345", visible), ("12346", true)] {
+            let item = snapshot.products.iter().find(|p| p.booth_id == id).unwrap();
+            assert!(!item.title.is_empty());
+            assert_eq!(item.thumbnail_path.is_some(), shown);
+            assert_eq!(item.thumbnail_url.is_some(), shown);
+            assert_eq!(refs[id].thumbnail_path.is_some(), shown);
+            assert_eq!(refs[id].thumbnail_url.is_some(), shown);
+            assert_eq!(jobs.iter().any(|job| job.booth_id == id), shown);
+            assert_eq!(
+                product_preview_source(&connection, id).unwrap().is_some(),
+                shown
+            );
+        }
+    };
+    check(false);
+    set_setting(&connection, "show_adult_images", "invalid").unwrap();
+    check(false);
+    for enabled in [true, false, true] {
+        update_settings(
+            &connection,
+            &SettingsPatch {
+                show_adult_images: Some(enabled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update_settings(&connection, &SettingsPatch::default()).unwrap();
+        check(enabled);
+    }
+}
+
+#[test]
 fn reclassifying_drops_links_made_from_a_version_number_in_the_title() {
     let mut connection = open_memory().unwrap();
     connection

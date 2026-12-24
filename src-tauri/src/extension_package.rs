@@ -1,6 +1,6 @@
 //! アプリに同梱した拡張機能を、アプリが決めたフォルダ（アプリのローカルデータの `browser-extension`）へ展開する。
 //! 利用者はこのフォルダを Chrome / Edge に一度「パッケージ化されていない拡張機能」として読み込ませる。
-//! アプリを更新すると、起動時にこのフォルダも同梱の版へ置き換わり、拡張は `/health` で新しい版を知って自分を読み込み直す。
+//! 起動時に同梱版の方が新しければ展開し、拡張は `/health` で新しい版を知って自分を読み込み直す。
 //! 拡張の版はアプリの版と同じなので、ネットワークから別に取得しない（アプリ本体の更新は署名を確かめて GitHub から取る）。
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -71,8 +71,8 @@ fn valid_version(version: &str) -> bool {
         })
 }
 
-// 旧ブランチの開発版で新しいライブラリを開いても、普段のブラウザ拡張は巻き戻さない。
-fn newer_extension(installed: &str, bundled: &str) -> bool {
+/// 配布元ごとに公開時期が違っても、共有先のブラウザ拡張・Unity パッケージを巻き戻さない。
+pub(crate) fn installed_is_newer(installed: &str, bundled: &str) -> bool {
     let key = |version: &str| {
         let mut fields = [0_u32; 4];
         for (field, part) in fields.iter_mut().zip(version.split('.')) {
@@ -109,20 +109,24 @@ pub fn install(app: &AppHandle) -> Result<PackageStatus, String> {
     status(app)
 }
 
-/// 起動時と読み込み方の変更時。拡張を使う設定なら用意し、展開済みなら同梱の版にそろえる。
+fn should_refresh(bundled: Option<&str>, installed: Option<&str>, uses_extension: bool) -> bool {
+    match (bundled, installed) {
+        (None, _) => false,
+        (Some(_), None) => uses_extension,
+        (Some(bundled), Some(installed)) => {
+            installed != bundled && !installed_is_newer(installed, bundled)
+        }
+    }
+}
+
+/// 起動時と読み込み方の変更時だけ版を比較する。手動の「用意し直す」は同梱版を展開する。
 pub fn refresh(app: &AppHandle, uses_extension: bool) -> Result<bool, String> {
     let current = status(app)?;
-    if current.bundled_version.is_none() || current.up_to_date {
-        return Ok(false);
-    }
-    if current.installed_version.is_none() && !uses_extension {
-        return Ok(false);
-    }
-    if cfg!(debug_assertions)
-        && let (Some(installed), Some(bundled)) =
-            (&current.installed_version, &current.bundled_version)
-        && newer_extension(installed, bundled)
-    {
+    if !should_refresh(
+        current.bundled_version.as_deref(),
+        current.installed_version.as_deref(),
+        uses_extension,
+    ) {
         return Ok(false);
     }
     install(app)?;
@@ -338,14 +342,27 @@ mod tests {
 
     #[test]
     fn only_numeric_chrome_versions_are_accepted() {
-        assert!(newer_extension("1.1.0", "1.0.0"));
-        assert!(newer_extension("1.10", "1.9.9"));
-        assert!(!newer_extension("1.1", "1.1.0.0"));
-        assert!(!newer_extension("1.0.9", "1.1"));
+        assert!(installed_is_newer("1.1.0", "1.0.0"));
+        assert!(installed_is_newer("1.10", "1.9.9"));
+        assert!(!installed_is_newer("1.1", "1.1.0.0"));
+        assert!(!installed_is_newer("1.0.9", "1.1"));
         assert!(valid_version("0.8.3"));
         assert!(valid_version("1.2.3.4"));
         for bad in ["", "1.0.0-beta", "1..2", "1.2.3.4.5", "v1"] {
             assert!(!valid_version(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn automatic_refresh_never_downgrades_an_unpacked_extension() {
+        let old = Some("2.2.0");
+        let new = Some("2.2.1");
+        for enabled in [true, false] {
+            assert!(!should_refresh(old, new, enabled));
+            assert!(!should_refresh(new, new, enabled));
+            assert!(should_refresh(new, old, enabled));
+            assert!(!should_refresh(None, old, enabled));
+            assert_eq!(should_refresh(new, None, enabled), enabled);
         }
     }
 }

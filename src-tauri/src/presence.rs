@@ -162,6 +162,11 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
     // assistant also has the "main" label, but is built separately.
     let builder = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|err| format!("ウィンドウを用意できません: {err}"))?;
+    let builder = if crate::distribution::is_store() {
+        builder.initialization_script("window.__LIBMANOR_DISTRIBUTION__ = 'msstore';")
+    } else {
+        builder
+    };
     #[cfg(windows)]
     let builder = if libmanor_frame(app) {
         let builder = builder
@@ -303,6 +308,10 @@ pub(crate) fn apply_presence<R: Runtime>(
 
 pub(crate) fn sync_login_item<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
     let enabled = background_supported() && enabled;
+    #[cfg(windows)]
+    if crate::distribution::is_store() {
+        return crate::distribution::sync_startup_task(enabled);
+    }
     #[cfg(target_os = "linux")]
     {
         crate::presence_linux::sync_login_item(app, enabled)
