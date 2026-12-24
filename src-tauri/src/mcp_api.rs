@@ -238,7 +238,11 @@ pub(crate) fn command_path() -> String {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("LibManor.exe"));
         let alias = exe.file_name().unwrap_or_else(|| "LibManor.exe".as_ref());
         return std::env::var_os("LOCALAPPDATA")
-            .map(|base| PathBuf::from(base).join(r"Microsoft\WindowsApps").join(alias))
+            .map(|base| {
+                PathBuf::from(base)
+                    .join(r"Microsoft\WindowsApps")
+                    .join(alias)
+            })
             .unwrap_or_else(|| PathBuf::from(alias))
             .display()
             .to_string();
