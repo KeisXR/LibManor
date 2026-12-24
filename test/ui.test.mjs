@@ -1618,6 +1618,62 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await assert.rejects(() => api.attachProductToAvatar("lime", "8901001"), /ワールド/);
       await assert.rejects(() => api.attachProductToAvatar("lime", "4876459"), /アバター本体/);
     });
+    await t.test("avatar genres switch the visible list immediately and keep search independent", async () => {
+      await route("#/avatar/lime");
+      const choices = () => [...document.querySelectorAll(".genre-rail-nav button")];
+      const sections = () => [...document.querySelectorAll("#avatar-items .genre-section")].map((node) => node.id);
+      await wait(() => choices().length >= 3);
+      const items = document.getElementById("avatar-items");
+      const scrolls = [];
+      items.scrollIntoView = (options) => scrolls.push(options);
+      const initial = sections();
+      const [all, first, second] = choices();
+      const list = items.querySelector(".genre-list");
+      assert.ok(!list.classList.contains("switch-rise"), "initial list stays still");
+      assert.equal(document.querySelector(".genre-rail-head h2").textContent, "ジャンル");
+      assert.equal(all.querySelector(".genre-link-label").textContent, "すべて");
+      assert.equal(all.getAttribute("aria-pressed"), "true");
+      await click(document.querySelector(".avatar-jump"));
+      await click(second);
+      assert.deepEqual(sections(), [initial[1]]);
+      assert.ok(list.classList.contains("switch-rise"), "same list motion as assets and worlds");
+      assert.ok(!items.classList.contains("switch-rise"), "toolbar and chips stay still");
+      list.classList.remove("switch-rise");
+      assert.equal(second.getAttribute("aria-pressed"), "true");
+      await click(first);
+      assert.deepEqual(sections(), [initial[0]]);
+      assert.ok(list.classList.contains("switch-rise"), "motion replays on the next genre");
+      assert.equal(location.hash, "#/avatar/lime");
+      assert.deepEqual(scrolls, Array(3).fill({ block: "start", behavior: "instant" }));
+      const previousWidth = window.innerWidth;
+      const resize = (width) => act(async () => {
+        window.innerWidth = width;
+        window.dispatchEvent(new window.Event("resize"));
+        await delay();
+      });
+      try {
+        await resize(680);
+        const chips = items.querySelectorAll(".genre-chip-bar .chip-bar-item");
+        assert.equal(chips[1].getAttribute("aria-pressed"), "true");
+        await click(chips[2]);
+        assert.deepEqual(sections(), [initial[1]]);
+        assert.deepEqual(scrolls.at(-1), { block: "start", behavior: "instant" });
+      } finally {
+        await resize(previousWidth);
+      }
+      assert.equal(choices()[2].getAttribute("aria-pressed"), "true");
+      const search = items.querySelector('input[type="search"]');
+      await typeInto(search, "no-such-avatar-product");
+      await wait(() => sections().length === 0);
+      assert.equal(choices()[1].getAttribute("aria-pressed"), "true");
+      await click(choices()[0]);
+      assert.equal(search.value, "no-such-avatar-product");
+      assert.deepEqual(sections(), []);
+      await click(button("条件を外す", items));
+      await wait(() => sections().length === initial.length);
+      assert.deepEqual(sections(), initial);
+      delete items.scrollIntoView;
+    });
     await t.test("shared bodies do not share hair until the avatar is explicitly added", async () => {
       await api.updateProduct({ boothId: "8800102", category: "hair", avatarIds: ["lime"], purchasedEditions: { mode: "all", avatarIds: [] } });
       const title = (await api.productsByCategory("hair")).find((item) => item.boothId === "8800102").title;

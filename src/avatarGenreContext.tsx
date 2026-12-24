@@ -2,8 +2,9 @@ import { createContext, useCallback, useContext, useMemo, useState } from "react
 import type { ReactNode } from "react";
 import { AVATAR_GENRE_ORDER, sameAvatarGenreCounts } from "./avatarGenre";
 import type { AvatarGenreCounts } from "./avatarGenre";
-import { useGenreSpy } from "./useGenreSpy";
-import type { GenreJump } from "./useGenreSpy";
+
+// Selecting "すべて" also brings the list into view. Null means no user selection yet.
+type GenreSelection = { genre: string | null } | null;
 
 interface AvatarGenreValue {
   avatarId: string;
@@ -15,13 +16,10 @@ interface AvatarGenreValue {
   genreBar: boolean;
   /** Set when the chip bar can switch to the icon-only column. */
   showGenreIcons?: () => void;
-  /** The genres with a heading on the page, in order. */
+  /** Available genres before applying the genre filter, in order. */
   keys: readonly string[];
-  /** The genre whose heading the page has scrolled to (useGenreSpy). */
-  active: string | null;
-  /** The last request to scroll to a heading; the detail page carries it out. */
-  jump: GenreJump | null;
-  go: (genre: string, smooth?: boolean) => void;
+  selection: GenreSelection;
+  setSelection: (selection: GenreSelection) => void;
 }
 
 const AvatarGenreContext = createContext<AvatarGenreValue | null>(null);
@@ -43,11 +41,14 @@ export function AvatarGenreProvider({
   }, []);
   // Another avatar's counts are not shown while this one loads.
   const counts = published?.avatarId === avatarId ? published : null;
-  const keys = useMemo(() => AVATAR_GENRE_ORDER.filter((key) => (counts?.counts[key] ?? 0) > 0), [counts]);
-  const { active, jump, go } = useGenreSpy(keys);
+  const [selection, setSelection] = useState<GenreSelection>(null);
+  const keys = useMemo(
+    () => AVATAR_GENRE_ORDER.filter((key) => (counts?.counts[key] ?? 0) > 0 || key === selection?.genre),
+    [counts, selection],
+  );
   const value = useMemo(
-    () => ({ avatarId, counts, publish, genreBar, showGenreIcons, keys, active, jump, go }),
-    [avatarId, counts, publish, genreBar, showGenreIcons, keys, active, jump, go],
+    () => ({ avatarId, counts, publish, genreBar, showGenreIcons, keys, selection, setSelection }),
+    [avatarId, counts, publish, genreBar, showGenreIcons, keys, selection],
   );
   return <AvatarGenreContext.Provider value={value}>{children}</AvatarGenreContext.Provider>;
 }

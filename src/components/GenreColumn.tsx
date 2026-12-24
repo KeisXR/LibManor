@@ -8,9 +8,8 @@ import { genreHref } from "../genreBrowseUtils";
 import { GenreIcon, GenreToggleIcon } from "./genreIcons";
 
 /**
- * One choice of the genre column or the chip bar. On the asset and world lists it is a link
- * that narrows the list to the genre (`href`); on the avatar detail page it scrolls to the
- * genre's heading (`onSelect`), like the settings page's contents.
+ * One filter in the genre column or chip bar. Asset and world filters use links,
+ * avatar filters apply to the items already loaded on the page.
  */
 export interface GenreEntry {
   key: string;
@@ -98,7 +97,7 @@ export function GenreTarget({
         type="button"
         className={classText}
         title={tooltip}
-        aria-current={active ? "location" : undefined}
+        aria-pressed={onSelect ? active : undefined}
         onClick={onSelect}
         {...handlers}
       >
@@ -122,23 +121,17 @@ export function GenreRail({
   other,
   collapsed,
   onToggle,
-  heading = "ジャンル",
-  hint,
-  ariaLabel = "ジャンル",
 }: {
   entries: GenreEntry[];
   other?: GenreOtherGroup | null;
   collapsed: boolean;
   onToggle: () => void;
-  heading?: string;
-  hint?: string;
-  ariaLabel?: string;
 }) {
   const toggleLabel = collapsed ? "ジャンル列を開く" : "ジャンル列を閉じる";
   return (
-    <aside className={collapsed ? "genre-rail collapsed" : "genre-rail"} aria-label={ariaLabel} data-collapsed={collapsed ? "true" : "false"}>
+    <aside className={collapsed ? "genre-rail collapsed" : "genre-rail"} aria-label="ジャンル" data-collapsed={collapsed ? "true" : "false"}>
       <header className="genre-rail-head">
-        <h2>{heading}</h2>
+        <h2>ジャンル</h2>
         <button
           type="button"
           className="genre-rail-toggle"
@@ -151,7 +144,6 @@ export function GenreRail({
           <GenreToggleIcon collapsed={collapsed} />
         </button>
       </header>
-      {hint && <p className="genre-rail-hint">{hint}</p>}
       <nav id="genre-rail-nav" className="genre-rail-nav">
         {entries.map(({ key, ...entry }) => (
           <GenreTarget key={key} {...entry} className="genre-link" compact={collapsed} />
@@ -173,6 +165,25 @@ function otherKind(kind: GenreKind): GenreKind {
   return kind === "world" ? "asset" : "world";
 }
 
+function genreFilters(
+  keys: readonly string[],
+  selected: string | null,
+  data: { total: number; counts: Record<string, number> } | null,
+  target: (genre: string | null) => Partial<GenreEntry>,
+): GenreEntry[] {
+  return [
+    { key: "", label: "すべて", icon: "all", count: data?.total, active: selected === null, ...target(null) },
+    ...keys.map((key) => ({
+      key,
+      label: GENRE_LABEL[key] ?? key,
+      icon: key,
+      count: data ? data.counts[key] ?? 0 : undefined,
+      active: selected === key,
+      ...target(key),
+    })),
+  ];
+}
+
 /** The asset or world genres with their counts and drop targets, shared by the column and the chip bar. */
 export function useBrowseGenreEntries(): { entries: GenreEntry[]; other: GenreOtherGroup | null; activeKey: string } {
   const { kind, basePath, selected, data, draggingId, setDraggingId, moveProduct } = useGenreBrowse();
@@ -182,37 +193,12 @@ export function useBrowseGenreEntries(): { entries: GenreEntry[]; other: GenreOt
     setDraggingId(null);
     void moveProduct(boothId, targetKind, genre);
   };
-  const entries: GenreEntry[] = [
-    { key: "", href: genreHref(basePath, null), label: "すべて", icon: "all", count: data?.total, active: selected === null },
-    ...genresForKind(kind).map((value) => ({
-      key: value,
-      href: genreHref(basePath, value),
-      label: GENRE_LABEL[value] ?? value,
-      icon: value,
-      count: data ? data.counts[value] ?? 0 : undefined,
-      active: selected === value,
-      dropGenre: value,
-      onDropId: drop(kind, value),
-    })),
-    {
-      key: GENRE_FREE,
-      href: genreHref(basePath, GENRE_FREE),
-      label: GENRE_LABEL[GENRE_FREE],
-      icon: GENRE_FREE,
-      count: data ? data.counts[GENRE_FREE] ?? 0 : undefined,
-      active: selected === GENRE_FREE,
-    },
-  ];
-  if (unsetCount > 0 || selected === GENRE_UNSET) {
-    entries.push({
-      key: GENRE_UNSET,
-      href: genreHref(basePath, GENRE_UNSET),
-      label: GENRE_LABEL[GENRE_UNSET],
-      icon: GENRE_UNSET,
-      count: data ? unsetCount : undefined,
-      active: selected === GENRE_UNSET,
-    });
-  }
+  const keys = [...genresForKind(kind), GENRE_FREE];
+  if (unsetCount > 0 || selected === GENRE_UNSET) keys.push(GENRE_UNSET);
+  const entries = genreFilters(keys, selected, data, (genre) => ({
+    href: genreHref(basePath, genre),
+    ...(genre && genre !== GENRE_FREE && genre !== GENRE_UNSET && { dropGenre: genre, onDropId: drop(kind, genre) }),
+  }));
   const other = draggingId
     ? {
         label: across === "world" ? "ワールド" : "アセット",
@@ -229,20 +215,14 @@ export function useBrowseGenreEntries(): { entries: GenreEntry[]; other: GenreOt
 }
 
 /**
- * The genre headings of one avatar's items (avatarGenre.ts), only those with items. Counts
- * come from the avatar detail page once it has loaded; there are no drop targets.
+ * Avatar filters have no drop targets. Keep the other genres available while filtering.
  */
 export function useAvatarGenreEntries(): { entries: GenreEntry[]; other: null; activeKey: string } {
   const avatar = useAvatarGenre();
-  if (!avatar) return { entries: [], other: null, activeKey: "" };
-  const { keys, counts, active, go } = avatar;
-  const entries: GenreEntry[] = keys.map((value) => ({
-    key: value,
-    onSelect: () => go(value),
-    label: GENRE_LABEL[value] ?? value,
-    icon: value,
-    count: counts?.counts[value] ?? 0,
-    active: active === value,
+  if (!avatar?.counts) return { entries: [], other: null, activeKey: "" };
+  const active = avatar.selection?.genre ?? null;
+  const entries = genreFilters(avatar.keys, active, avatar.counts, (genre) => ({
+    onSelect: () => avatar.setSelection({ genre }),
   }));
   return { entries, other: null, activeKey: active ?? "" };
 }
@@ -253,18 +233,9 @@ export function GenreColumn({ collapsed, onToggle }: { collapsed: boolean; onTog
   return <GenreRail entries={entries} other={other} collapsed={collapsed} onToggle={onToggle} />;
 }
 
-/** The genre column of the avatar detail page (in-page table of contents). */
+/** The genre column of the avatar detail page. */
 export function AvatarGenreColumn({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const { entries } = useAvatarGenreEntries();
-  return (
-    <GenreRail
-      entries={entries}
-      collapsed={collapsed}
-      onToggle={onToggle}
-      heading="ジャンルの目次"
-      hint="見出しへ移動"
-      ariaLabel="ジャンルの目次"
-    />
-  );
+  return <GenreRail entries={entries} collapsed={collapsed} onToggle={onToggle} />;
 }
 

@@ -70,7 +70,7 @@ test("C1 & C3-2: controls, switches, segment controls, and status classes are un
   assert.match(unlinked, /<select className="select-control"/, "unlinked-files select has bordered class");
 });
 
-test("C2: flat ImportPage, ChipBar overflow controls, TOC heading, dialog button order, and popover placement", async () => {
+test("C2: flat ImportPage, ChipBar overflow controls, dialog button order, and popover placement", async () => {
   const styles = readFileSync("src/styles.css", "utf8");
   assert.match(styles, /:is\(\.settings-page,\s*\.import-page\)\s*\.settings-section\s*\{/, "ImportPage shares flat settings-section layout");
   assert.match(styles, /\.chip-bar-more\.start\b/, "ChipBar renders start overflow arrow");
@@ -79,10 +79,6 @@ test("C2: flat ImportPage, ChipBar overflow controls, TOC heading, dialog button
   const chipBar = readFileSync("src/components/ChipBar.tsx", "utf8");
   assert.match(chipBar, /horizontalWheelDelta/, "ChipBar converts vertical wheel to horizontal scroll");
   assert.match(chipBar, /overflowEdges/, "ChipBar tracks start/end overflow edges");
-
-  const genreColumn = readFileSync("src/components/GenreColumn.tsx", "utf8");
-  assert.match(genreColumn, /heading="ジャンルの目次"/, "AvatarGenreColumn labels itself as TOC");
-  assert.match(genreColumn, /hint="見出しへ移動"/, "AvatarGenreColumn hints jump behavior");
 
   const editDialog = readFileSync("src/components/ProductEditDialog.tsx", "utf8");
   const footer = editDialog.slice(editDialog.lastIndexOf('<div className="row-actions">'));

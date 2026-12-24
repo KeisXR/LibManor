@@ -9,10 +9,10 @@ import { GENRE_LABEL } from "../types";
 import type { AvatarDetail, BoothFileStatus, DownloadView, GenreKind, ItemView, Knowledge, ProductOption } from "../types";
 import { avatarGenreSections, countAvatarGenres } from "../avatarGenre";
 import { useAvatarGenre } from "../avatarGenreContext";
+import { useReplayRise } from "../useReplayRise";
 import { AvatarGenreChipBar } from "../components/GenreChipBar";
 import { GenreIcon } from "../components/genreIcons";
 import { genreSectionId } from "../genreSections";
-import { scrollToGenreSection } from "../useGenreSpy";
 import { FileMark, Thumb, errorText } from "../ui";
 import { AvatarHero } from "../components/AvatarHero";
 import { AvatarHeroMenu } from "../components/AvatarHeroMenu";
@@ -46,7 +46,7 @@ import {
   useRemoteProductProbe,
 } from "../remoteProductProbe";
 import { confirmAction } from "../confirm";
-import { afterPaint, chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
 import { popoverOpensUp } from "../popoverPlacement";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
@@ -58,8 +58,9 @@ export function mergeConfirmText(from: string, into: string): string {
 export const EDITION_UNSET_HINT =
   "対応版ごとに売られている商品で、どのアバター向けを買ったか判定できていません。「⋯ → 分類を編集」の「購入した対応版」で設定できます";
 
-const prefersReducedMotion = () =>
-  typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function showAvatarItems() {
+  document.getElementById("avatar-items")?.scrollIntoView?.({ block: "start", behavior: "instant" });
+}
 
 function totalDownloadBytes(files: ReadonlyArray<{ sizeBytes?: number | null; size?: number | null }>): number {
   return files.reduce((sum, file) => {
@@ -126,9 +127,18 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     };
   }, [id, revision, fail]);
 
-  // The avatar's items under genre headings; the genre column (App) and the chip bar jump between them.
+  // The rail and chip bar share a local filter. A new avatar or file link opens the full list.
   const avatarGenre = useAvatarGenre();
   const publishGenres = avatarGenre?.publish;
+  const genreSelection = avatarGenre?.selection;
+  const setGenreSelection = avatarGenre?.setSelection;
+  const selectedGenre = genreSelection?.genre ?? null;
+  const genreListRef = useRef<HTMLDivElement>(null);
+  useReplayRise(genreListRef, detailFor === id ? selectedGenre ?? "" : null);
+  useLayoutEffect(() => setGenreSelection?.(null), [id, fileBoothId, setGenreSelection]);
+  useLayoutEffect(() => {
+    if (genreSelection) showAvatarItems();
+  }, [genreSelection]);
   const rawGenreSections = useMemo(() => (detail ? avatarGenreSections(detail) : []), [detail]);
   const catalogItems = useMemo(() => {
     if (!detail) return [];
@@ -211,7 +221,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   );
 
   // 絞り込んだあとの並び。`start` は絞り込んだ一覧の中での位置に振り直す（段階表示の件数と合わせるため）。
-  const genreSections = useMemo(() => {
+  const matchingSections = useMemo(() => {
     let start = 0;
     return rawGenreSections
       .map((section) => ({ ...section, items: section.items.filter(matchesItemFilters) }))
@@ -222,16 +232,25 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         return placed;
       });
   }, [rawGenreSections, matchesItemFilters]);
-  const filteredGenericItems = useMemo(
+  const matchingGenericItems = useMemo(
     () => (detail ? detail.genericItems.filter(matchesItemFilters) : []),
     [detail, matchesItemFilters],
   );
-  const genreTotal = useMemo(
-    () => genreSections.reduce((sum, section) => sum + section.items.length, 0),
-    [genreSections],
-  );
+  // Count every choice before narrowing the list. A selected section starts at card zero.
+  useEffect(() => {
+    if (!publishGenres || !detail || detailFor !== id) return;
+    const counts = countAvatarGenres(id, matchingSections);
+    publishGenres({ ...counts, total: counts.total + matchingGenericItems.length });
+  }, [publishGenres, detail, detailFor, id, matchingSections, matchingGenericItems.length]);
+  const genreSections = useMemo(() => {
+    if (!selectedGenre) return matchingSections;
+    const section = matchingSections.find((item) => item.key === selectedGenre);
+    return section ? [{ ...section, start: 0 }] : [];
+  }, [matchingSections, selectedGenre]);
+  const filteredGenericItems = selectedGenre ? [] : matchingGenericItems;
+  const genreTotal = genreSections.reduce((sum, section) => sum + section.items.length, 0);
   const { count: drawnGenreItems, reveal: revealGenreItem } = useProgressiveCount(
-    `avatar-genres:${detail?.id ?? id}`,
+    `avatar-genres:${detail?.id ?? id}:${selectedGenre ?? ""}`,
     genreTotal,
   );
   const { count: drawnGenericItems } = useProgressiveCount(
@@ -239,7 +258,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     filteredGenericItems.length,
   );
   useEffect(() => {
-    if (!detail || !fileBoothId) return;
+    if (!detail || detailFor !== id || !fileBoothId || genreSelection) return;
     for (const section of genreSections) {
       const found = section.items.findIndex((item) => item.boothId === fileBoothId);
       if (found >= 0) {
@@ -247,30 +266,13 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         break;
       }
     }
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       document.getElementById(`files-${fileBoothId}`)?.scrollIntoView({ block: "start" });
     });
+    return () => window.cancelAnimationFrame(frame);
     // 絞り込みを変えるたびに送り直さないよう、開いたときと対象が変わったときだけにする。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, fileBoothId, revealGenreItem]);
-
-  useEffect(() => {
-    if (!publishGenres || !detail || detailFor !== id) return;
-    publishGenres(countAvatarGenres(id, genreSections));
-  }, [publishGenres, detail, detailFor, id, genreSections]);
-
-  const genreJump = avatarGenre?.jump ?? null;
-  const jumped = useRef(0);
-  useEffect(() => {
-    if (!genreJump || jumped.current === genreJump.nonce) return;
-    jumped.current = genreJump.nonce;
-    const section = genreSections.find((item) => item.key === genreJump.key);
-    if (section) revealGenreItem(section.start + section.items.length - 1);
-    // 手前のジャンルがまだ描き途中だと、描き足したあとで見出しが下へずれる。描き足してから位置を測る。
-    const key = genreJump.key;
-    const smooth = genreJump.smooth;
-    afterPaint(() => scrollToGenreSection(key, smooth));
-  }, [genreJump, genreSections, revealGenreItem]);
+  }, [detail, detailFor, id, fileBoothId, revealGenreItem, genreSelection]);
 
   const selectedItem = selectedId ? probedMap.get(selectedId) ?? catalogItems.find((item) => item.boothId === selectedId) ?? null : null;
   const clearSelection = useCallback(() => setSelectedId(null), []);
@@ -330,8 +332,8 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   if (!detail) return <p className="meta">読み込み中</p>;
   const targets = (knowledge?.avatars ?? []).filter((avatar) => avatar.id !== detail.id);
   const totalAvatarItems = rawGenreSections.reduce((sum, section) => sum + section.items.length, 0) + detail.genericItems.length;
-  const filteredItemCount = genreSections.reduce((sum, section) => sum + section.items.length, 0) + filteredGenericItems.length;
-  const filterActive = itemFilter.trim().length > 0 || statusFilter !== "all";
+  const filteredItemCount = genreTotal + filteredGenericItems.length;
+  const filterActive = itemFilter.trim().length > 0 || statusFilter !== "all" || selectedGenre !== null;
   const hasItems = totalAvatarItems > 0;
 
   const subtitle = `${detail.owned ? "所持アバター" : "所持未登録"}${detail.baseBodyName ? ` ・ ${detail.baseBodyName}` : ""}`;
@@ -345,7 +347,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     <button
       className="button secondary avatar-jump"
       type="button"
-      onClick={() => document.getElementById("avatar-items")?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" })}
+      onClick={showAvatarItems}
     >
       対応アイテムへ（{itemCount}件）
     </button>
@@ -491,7 +493,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
               ))}
             </div>
           )}
-          <div className="avatar-genre-items" id="avatar-items">
+          <div className="avatar-genre-items" id="avatar-items" data-genre-selected={genreSelection ? "" : undefined}>
           {avatarGenre?.genreBar && <AvatarGenreChipBar />}
           {hasItems && (
             <div className="toolbar avatar-items-toolbar">
@@ -522,6 +524,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
                   onClick={() => {
                     setItemFilter("");
                     setStatusFilter("all");
+                    setGenreSelection?.({ genre: null });
                   }}
                 >
                   条件を外す
@@ -534,21 +537,23 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
               {totalAvatarItems} 件中 {filteredItemCount} 件を表示
             </p>
           )}
-          {genreSections.map((section) => {
-            const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
-            return (
-              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={ownString(GENRE_LABEL, section.key) ?? section.key}>
-                <h2 className="genre-section-head">
-                  <GenreIcon name={section.key} />
-                  <span className="genre-section-label">{ownString(GENRE_LABEL, section.key) ?? section.key}</span>
-                  <span className="genre-section-count">{section.items.length}</span>
-                </h2>
-                <div className="stack">
-                  <ProgressiveItemCards items={section.items} drawn={sectionVisible} itemCardProps={itemCardProps} />
-                </div>
-              </section>
-            );
-          })}
+          <div ref={genreListRef} className="genre-list">
+            {genreSections.map((section) => {
+              const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
+              return (
+                <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={ownString(GENRE_LABEL, section.key) ?? section.key}>
+                  <h2 className="genre-section-head">
+                    <GenreIcon name={section.key} />
+                    <span className="genre-section-label">{ownString(GENRE_LABEL, section.key) ?? section.key}</span>
+                    <span className="genre-section-count">{section.items.length}</span>
+                  </h2>
+                  <div className="stack">
+                    <ProgressiveItemCards items={section.items} drawn={sectionVisible} itemCardProps={itemCardProps} />
+                  </div>
+                </section>
+              );
+            })}
+          </div>
           {filteredGenericItems.length > 0 && (
             <details className="generic">
               <summary>汎用 {filteredGenericItems.length} 件</summary>
@@ -563,12 +568,12 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           {hasItems && filterActive && filteredItemCount === 0 && (
             <p className="empty">条件に合う対応アイテムはありません。</p>
           )}
-          {(detail.unsetEditionItems?.length ?? 0) > 0 && <details className="generic-section">
+          {!selectedGenre && (detail.unsetEditionItems?.length ?? 0) > 0 && <details className="generic-section">
             <summary>対応版未設定 {detail.unsetEditionItems.length} 件</summary>
             <p className="meta">{EDITION_UNSET_HINT}。このアバター向けを買っていれば、設定すると上の一覧に移ります。</p>
             <div className="stack">{detail.unsetEditionItems.map(item => <ItemCard key={item.boothId} {...itemCardProps(item)} />)}</div>
           </details>}
-          {detail.unsupportedOutfits.length > 0 && (
+          {!selectedGenre && detail.unsupportedOutfits.length > 0 && (
             <UnsupportedOutfits key={detail.id} items={detail.unsupportedOutfits} itemCardProps={itemCardProps} />
           )}
           </div>

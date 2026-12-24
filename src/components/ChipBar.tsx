@@ -13,7 +13,7 @@ const reducedMotion = () =>
  * `scrollEdges.ts`, see docs/design/README.md#チップ帯).
  *
  * Children are links or buttons with `.chip-bar-item`; the current one has `.active` and
- * `aria-current`. An optional `.chip-bar-count` shows a count, `.chip-bar-sep` and
+ * `aria-current` or `aria-pressed`. An optional `.chip-bar-count` shows a count, `.chip-bar-sep` and
  * `.chip-bar-kicker` divide groups. `activeKey` changes when the current choice changes, and
  * the strip then scrolls sideways (never vertically) to keep that choice in view.
  */
