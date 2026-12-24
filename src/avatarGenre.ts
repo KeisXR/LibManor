@@ -6,7 +6,7 @@ import type { GenreSection } from "./genreSections";
 /**
  * Genres of one avatar's items on the avatar detail page. The items the page lists by
  * avatar (its own and the shared body's) are headed by asset genre (衣装、靴・靴下…), and the
- * genre column jumps between those headings. Items whose genre is missing or belongs to worlds
+ * genre column filters those sections. Items whose genre is missing or belongs to worlds
  * go under "ジャンル未設定". 汎用・対応版未設定・未対応の衣装 stay in their own blocks below.
  */
 export const AVATAR_GENRES: readonly string[] = ASSET_GENRES;

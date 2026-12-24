@@ -86,6 +86,7 @@
   --sidebar-width: 212px; /* 開閉中も切り替え先の幅を保持 */
   --sidebar-collapsed-width: 60px;
   --content-max: 1120px;
+  --content-pad-bottom: 64px; /* ゆったり表示は 80px、幅 860px 以下では共通で 64px */
 
   /* 文字（OS の UI フォント。日本語は Yu Gothic UI / Hiragino Sans / Noto Sans JP / Meiryo） */
   --font: -apple-system, system-ui, "Segoe UI Variable", "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
