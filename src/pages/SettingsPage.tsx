@@ -880,7 +880,13 @@ export function SettingsPage() {
                 </label>
               </SettingRow>
               <SettingRow label="アプリの更新" help="公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。">
-                <AppUpdater beforeInstall={flush} workInProgress={workInProgress} />
+                <AppUpdater
+                  beforeInstall={async () => {
+                    if (knowledgeDirty) throw new Error("対応表の変更を保存してから更新してください。");
+                    await flush();
+                  }}
+                  workInProgress={workInProgress}
+                />
               </SettingRow>
 
               <h3 className="settings-subhead">使い方・情報</h3>
