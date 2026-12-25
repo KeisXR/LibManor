@@ -552,7 +552,8 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
         // automatically copy/move files outside the staged application data.
         copy.execute(
             "DELETE FROM settings WHERE key IN (
-                'remote_auto_sync','project_sync_enabled','local_history_enabled','background_mode','launch_at_login',
+                'remote_auto_sync','project_sync_enabled','local_history_enabled','local_history_default_root',
+                'background_mode','launch_at_login',
                 'route_downloads','unity_bridge_enabled',
                 'unity_bridge_token','extension_key','extension_origin','extension_token'
             ) OR key GLOB 'mcp_*'",

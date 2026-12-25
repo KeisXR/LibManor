@@ -308,7 +308,7 @@ export function RestoreVisualComparison({
               <time dateTime={resolvedTargetDate}>{formatHistoryDate(resolvedTargetDate)}</time>
             )}
             <div className="lhv-restore-badges">
-              {resolvedTargetReason && (
+              {resolvedTargetReason && resolvedTargetReason !== targetRestoreState && (
                 <span className="badge">{historyReasonLabel(resolvedTargetReason)}</span>
               )}
               {resolvedTargetGen !== null && resolvedTargetGen > 0 && (
@@ -350,7 +350,7 @@ export function RestoreVisualComparison({
               撮影後に作業フォルダが変更されている場合があります
             </p>
             <div className="lhv-restore-badges">
-              {resolvedCurrentReason && (
+              {resolvedCurrentReason && resolvedCurrentReason !== currentRestoreState && (
                 <span className="badge">{historyReasonLabel(resolvedCurrentReason)}</span>
               )}
               {currentEvalMode && <span className="badge">{safeEvalModeLabel(currentEvalMode)}</span>}
@@ -413,7 +413,7 @@ function CandidateCard({
           {capturedAt ? formatHistoryDate(capturedAt) : "日時不明"}
         </strong>
         <div className="lhv-nearest-card-meta">
-          {reason && <span className="badge">{historyReasonLabel(reason)}</span>}
+          {reason && reason !== restoreState && <span className="badge">{historyReasonLabel(reason)}</span>}
           {(restoreState || pointStatus === "missing") && (
             <span className={safeRestoreBadgeClass(restoreState, pointStatus)}>
               {safeRestoreStateLabel(restoreState, pointStatus)}
@@ -453,10 +453,10 @@ export function NearestRestorablePicker({
   const body = (
     <div className="lhv-nearest-picker">
       <div className="lhv-nearest-notice" role="status">
-        <span className="badge attention">直接復元不可</span>
+        <span className="badge lhv-badge-strong">直接復元不可</span>
         <div>
           <p className="lhv-nearest-notice-lead">
-            この画像は見た目のみの記録（または復元対象外）のため直接復元できません
+            この画像は見た目のみの記録、または復元対象外のため直接復元できません
           </p>
           <p className="meta">{nonRestorableDetail(sourceState)}</p>
         </div>
@@ -571,27 +571,29 @@ export function StarWorkingBackupDialog({
       <div className="lhv-star-dialog-body">
         <p>
           <strong>{formatHistoryDate(item.capturedAt)}</strong>{" "}
-          の記録は「作業中バックアップ（自動入れ替え対象）」に紐付いています。
+          は作業中バックアップです。復元データも残すか選んでください。
         </p>
         <p className="meta">
-          お気に入り（★）だけでは自動入れ替えの対象から外れません。復元データも残す場合は「永続履歴へ昇格」を選んでください（削除防止の「保護」は昇格後に独立して設定できます）。
+          お気に入りだけでは古い世代からの自動入れ替え対象から外れません。削除防止の保護は履歴に残したあと個別に設定できます。
         </p>
         <div className="lhv-star-dialog-choices">
           <button
             type="button"
-            className="button secondary"
+            className="lhv-choice-card"
             disabled={busy}
             onClick={() => onChoose(false)}
           >
-            お気に入りのみ（探しやすくする・復元データは自動入れ替え対象のまま）
+            <strong>お気に入りのみ</strong>
+            <span className="meta">探しやすくするだけ。復元データは古い世代から自動で入れ替わります。</span>
           </button>
           <button
             type="button"
-            className="button primary"
+            className="lhv-choice-card is-recommended"
             disabled={busy}
             onClick={() => onChoose(true)}
           >
-            お気に入り＋復元できる履歴にも残す（永続履歴へ昇格）
+            <strong>お気に入りにして履歴にも残す</strong>
+            <span className="meta">通常の改変履歴へ移し、自動入れ替えの対象から外します。</span>
           </button>
         </div>
       </div>

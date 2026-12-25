@@ -5019,6 +5019,8 @@ a.chip:hover { color: var(--text); }
 /* プロジェクト同期（docs/project-sync.md）: VRCLibMan 標準のカード（--surface / --radius / --shadow）と
    モーダルダイアログ（.preview-overlay + .panel）に揃える。色の変数は足さない。 */
 .project-sync-page .settings-section { max-width: 860px; }
+.import-page.local-history-page { max-width: var(--content-max); }
+.local-history-page .settings-section { max-width: none; }
 .project-sync-section-head {
   display: flex;
   flex-wrap: wrap;

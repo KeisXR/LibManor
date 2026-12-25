@@ -58,24 +58,20 @@ export function resetPreviewLocalHistory() {
 export function previewLocalHistoryDispatch(
   command: string,
   args: Record<string, unknown>,
+  defaultRoot = "",
 ): { value: unknown } | null {
+  const standardHistoryRoot = "C:\\preview\\local-history";
+  const historyRoot = defaultRoot || standardHistoryRoot;
   switch (command) {
     case "local_history_status":
-      return {
-        value: {
-          supported: true,
-          enabled,
-          historyRoot: "C:\\preview\\local-history",
-          standaloneRecovery: false,
-        } satisfies LocalHistoryStatus,
-      };
     case "local_history_set_enabled": {
-      enabled = Boolean(args.enabled);
+      if (command === "local_history_set_enabled") enabled = Boolean(args.enabled);
       return {
         value: {
           supported: true,
           enabled,
-          historyRoot: "C:\\preview\\local-history",
+          historyRoot,
+          standardHistoryRoot,
           standaloneRecovery: false,
         } satisfies LocalHistoryStatus,
       };
@@ -130,7 +126,7 @@ export function previewLocalHistoryDispatch(
           displayName: projectPath.split(/[\\/]/).filter(Boolean).pop() ?? "Unity プロジェクト",
           targetFolders: ["Assets", "Packages", "ProjectSettings"],
           excludedItems: ["Library", "Temp", "Logs", "obj", "UserSettings", "ビルド生成物・履歴保存領域"],
-          historyRoot: customRoot ?? "C:\\preview\\local-history",
+          historyRoot: customRoot ?? historyRoot,
           estimatedBytes: 128 * 1024 * 1024,
           estimatedFiles: 420,
           destinationFreeBytes: 80 * 1024 * 1024 * 1024,

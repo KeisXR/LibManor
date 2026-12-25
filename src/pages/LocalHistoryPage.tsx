@@ -48,6 +48,17 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
   const [stores, setStores] = useState<LocalHistoryStoreSummary[]>([]);
   const [unreadableStores, setUnreadableStores] = useState<LocalHistoryUnreadableStore[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(focus ? "tracked:" + focus : null);
+  useEffect(() => {
+    setSelectedKey(focus ? "tracked:" + focus : null);
+  }, [focus]);
+
+  const openProjectRow = useCallback((row: ProjectHistoryRow) => {
+    setSelectedKey(row.key);
+    if (row.tracked?.trackingId) {
+      const targetHash = `#/local-history/item/${encodeURIComponent(row.tracked.trackingId)}`;
+      if (window.location.hash !== targetHash) window.location.hash = targetHash;
+    }
+  }, []);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [customFolderPath, setCustomFolderPath] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState("");
@@ -310,11 +321,13 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
             className="button back-link"
             type="button"
             onClick={() => {
-              if (focus) window.location.hash = "#/local-history";
+              if (focus || window.location.hash.startsWith("#/local-history/item/")) {
+                window.location.hash = "#/local-history";
+              }
               setSelectedKey(null);
             }}
           >
-            プロジェクト一覧へ戻る
+            改変履歴一覧へ戻る
           </button>
         </p>
         <div className="page-head">
@@ -337,6 +350,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
 
         <LocalHistoryTimeline
           key={selectedKey}
+          projectId={selectedRow.project?.id ?? null}
           projectName={selectedRow.name}
           projectPath={selectedRow.projectPath}
           storePath={selectedRow.store?.storePath ?? selectedRow.tracked?.storePath ?? null}
@@ -358,7 +372,8 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
             改変履歴 <span className="badge">試験的</span>
           </h1>
           <p className="meta">
-            開始した Unity プロジェクトの改変履歴を自動で別領域へ記録し、必要な時点を新規の別フォルダへ復元します（元フォルダは変更しません）。
+            記録を開始したプロジェクトを自動でバックアップし、選んだ時点を別フォルダへ復元できます。{" "}
+            <SettingsLink section="settings-unity-history-root" className="text-link">バックアップ先の変更・一括移動</SettingsLink>
           </p>
         </div>
         <div className="row-actions">
@@ -448,8 +463,10 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                         <span
                           className={
                             state === "needs_relink" || state === "initializing"
-                              ? "badge attention"
-                              : "badge"
+                              ? "badge lhv-warn-label"
+                              : state === "active"
+                                ? "badge new-file"
+                                : "badge"
                           }
                         >
                           {registryReady ? trackingStateLabel(state) : registryError ? "確認できません" : "確認中"}
@@ -459,7 +476,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                         )}
                         {count > 0 && <span className="badge">履歴 {count} 件</span>}
                         {row.store?.workingBackups ? <span className="badge">バックアップ {row.store.workingBackups} 件</span> : null}
-                        {running && <span className="badge attention">Unity 起動中</span>}
+                        {running && <span className="badge">Unity 起動中</span>}
                       </div>
                       <div className="row-actions">
                         {state === "active" && (
@@ -483,10 +500,10 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                           </button>
                         )}
                         <button
-                          className="button primary"
+                          className={state === "needs_relink" ? "button primary" : "button secondary"}
                           type="button"
                           disabled={busyKey !== null || !registryReady}
-                          onClick={() => setSelectedKey(row.key)}
+                          onClick={() => openProjectRow(row)}
                         >
                           {!registryReady ? (registryError ? "履歴を開けません" : "確認中…") : state === "untracked"
                             ? "履歴を開始…"
@@ -515,7 +532,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
 
         {standaloneRows.length > 0 && (
           <section className="settings-section">
-            <h2>移動済み・一覧外の履歴（再紐付け・救出）</h2>
+            <h2>移動済み・一覧外の履歴</h2>
             <p className="meta">
               プロジェクト一覧に登録されていないフォルダ、または移動・管理解除された履歴です。再紐付けや別フォルダへの救出を行えます。
             </p>
@@ -530,7 +547,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                         <strong>{row.name}</strong>
                         {row.tracked && (
                           <span
-                            className={state === "needs_relink" ? "badge attention" : "badge"}
+                            className={state === "needs_relink" ? "badge lhv-warn-label" : "badge"}
                           >
                             {trackingStateLabel(state)}
                           </span>
@@ -540,10 +557,10 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                       </div>
                       <div className="row-actions">
                         <button
-                          className="button primary"
+                          className="button secondary"
                           type="button"
                           disabled={busyKey !== null || !registryReady}
-                          onClick={() => setSelectedKey(row.key)}
+                          onClick={() => openProjectRow(row)}
                         >
                           履歴を開く・救出（{count}）
                         </button>
@@ -572,6 +589,9 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                   {u.storePath}: {u.error}
                 </p>
               ))}
+              <div className="row-actions">
+                <SettingsLink section="settings-unity-local-history">独立救出の設定を開く</SettingsLink>
+              </div>
             </div>
           </section>
         )}
@@ -584,7 +604,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                 <p className="meta project-sync-path">既定の保存先: {status.historyRoot}</p>
               )}
               <label className="field">
-                <span>Unity プロジェクトフォルダ（Assets と ProjectSettings を含む絶対パス）</span>
+                <span>Unity プロジェクトフォルダ</span>
                 <input
                   type="text"
                   value={manualPath}
@@ -592,6 +612,7 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
                   placeholder="例: D:\Projects\MyAvatar"
                   aria-label="履歴を開始するプロジェクトのフォルダパス"
                 />
+                <span className="meta">Assets と ProjectSettings を含む絶対パスを入力します</span>
               </label>
               <div className="row-actions">
                 <button
@@ -611,10 +632,10 @@ export function LocalHistoryPage({ focus }: { focus?: string } = {}) {
           <h2>この機能を止める</h2>
           <SettingRow
             id="local-history-switch"
-            label={`${productName} のローカル履歴をオフにする`}
-            help="オフに戻しても保存済みの履歴は消えず、設定の「Unity」→「ローカル履歴（試験的）」の独立救出から別フォルダへ復元できます。"
+            label={`${productName} の改変履歴をオフにする`}
+            help="オフに戻しても保存済みの履歴は消えず、設定の「Unity」→「改変履歴」の独立救出から別フォルダへ復元できます。"
           >
-            <SettingsLink section="settings-unity">設定を開く</SettingsLink>
+            <SettingsLink section="settings-unity-local-history">設定を開く</SettingsLink>
           </SettingRow>
         </section>
       </div>

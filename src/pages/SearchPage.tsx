@@ -160,7 +160,7 @@ export const SEARCH_PROBE_DELAY_MS = 400;
  * plus `search_product_ids` in Rust, which also reads the whole stored description
  * (cards carry only its first 500 characters).
  */
-export function SearchPage() {
+export function SearchPage({ localHistoryEnabled }: { localHistoryEnabled: boolean }) {
   const { revision, searchQuery, setSearchQuery, builtinBrowser, sidebarSearchVisible, notify, fail } = useShell();
   const contextMenu = useContextMenu();
   const { open: openUnityProject } = useOpenUnityProject();
@@ -332,7 +332,11 @@ export function SearchPage() {
 
   useEffect(() => () => publishPreview?.(null), [publishPreview]);
 
-  const foundApp = useMemo(() => (hasQuery ? filterAppEntries(APP_SEARCH_ENTRIES, query) : []), [hasQuery, query]);
+  const foundApp = useMemo(() => {
+    if (!hasQuery) return [];
+    const hits = filterAppEntries(APP_SEARCH_ENTRIES, query);
+    return localHistoryEnabled ? hits : hits.filter((entry) => entry.key !== "nav:local-history");
+  }, [hasQuery, query, localHistoryEnabled]);
   const appExpanded = expandedQuery === query;
   const shownApp = appExpanded ? foundApp : foundApp.slice(0, APP_RESULTS_SHOWN);
   const setsExpanded = expandedSetsQuery === query;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatHistoryDate, historyReasonLabel } from "../../localHistory";
 import {
   collapseIdenticalLooks,
@@ -7,8 +7,10 @@ import {
   resolveItemFaceSrc,
   resolveItemFullBodySrc,
   visualEvalModeLabel,
+  visualRestoreActionLabel,
   visualRestoreStateDisplayBadgeClass,
   visualRestoreStateDisplayLabel,
+  visualRestoreStateNote,
   type VisualAngle,
   type VisualAvatarSummary,
   type VisualTimelineCluster,
@@ -36,6 +38,7 @@ export interface VisualTimelineViewProps {
   onRestoreFromVisual: (item: VisualTimelineItem) => void;
   onStarVisual: (item: VisualTimelineItem, starred: boolean, promoteWorkingBackup?: boolean) => void;
   onProtectPoint: (pointId: string, nextProtected: boolean) => void;
+  onPromoteWorkingBackup?: (pointId: string) => void;
   onAttachManualPhoto: (avatarId: string, targetPointId?: string) => void;
   onResetFraming?: (avatarId: string) => void;
   onSetPrimaryAvatar?: (avatarId: string, isPrimary: boolean) => void;
@@ -93,6 +96,12 @@ function compareSlotIndex(compareSelection: [string | null, string | null], visu
   return -1;
 }
 
+function showSeparateReasonBadge(item: VisualTimelineItem): boolean {
+  if (!item.reason) return false;
+  if (item.reason === "working_backup" && item.restoreState === "working_backup") return false;
+  return true;
+}
+
 function ImagePlaceholder({ message }: { message: string }) {
   return (
     <div className="lhv-thumb-empty" role="img" aria-label={message}>
@@ -112,10 +121,14 @@ function VisualCardPreview({
   item,
   angle,
   compareSlot,
+  busy,
+  onStarClick,
 }: {
   item: VisualTimelineItem;
   angle: VisualAngle;
   compareSlot: 0 | 1 | -1;
+  busy: boolean;
+  onStarClick: () => void;
 }) {
   const fullSrc = resolveItemFullBodySrc(item, true);
   const faceSrc = resolveItemFaceSrc(item, true);
@@ -124,10 +137,12 @@ function VisualCardPreview({
   const dateLabel = formatHistoryDate(item.capturedAt);
   const missingText =
     item.missingReason?.trim() ||
-    (isUncaptured ? "撮影未実施（撮影失敗・Unity 非起動など）" : "この時点の画像はありません");
+    (isUncaptured ? "撮影未実施 · 撮影失敗や Unity 非起動など" : "この時点の画像はありません");
 
   let content;
+  let frameClass = "is-body";
   if (isManual) {
+    frameClass = "is-manual";
     const manualSrc = fullSrc ?? faceSrc;
     content = manualSrc ? (
       <img src={manualSrc} alt={`${dateLabel} のお気に入り写真`} loading="lazy" />
@@ -135,8 +150,10 @@ function VisualCardPreview({
       <ImagePlaceholder message={missingText} />
     );
   } else if (isUncaptured) {
+    frameClass = "is-uncaptured";
     content = <ImagePlaceholder message={missingText} />;
   } else if (angle === "both") {
+    frameClass = "is-split";
     content = (
       <div className="lhv-thumb-split">
         <div className="lhv-thumb-pane">
@@ -158,12 +175,14 @@ function VisualCardPreview({
       </div>
     );
   } else if (angle === "face_closeup") {
+    frameClass = "is-face";
     content = faceSrc ? (
       <img src={faceSrc} alt={`${dateLabel} の顔アップ`} loading="lazy" />
     ) : (
       <ImagePlaceholder message={item.missingReason?.trim() || "顔アップ未撮影"} />
     );
   } else {
+    frameClass = "is-body";
     content = fullSrc ? (
       <img src={fullSrc} alt={`${dateLabel} の全身ショット`} loading="lazy" />
     ) : (
@@ -171,13 +190,33 @@ function VisualCardPreview({
     );
   }
 
+  const starLabel = item.uncapturedPoint
+    ? "未撮影の時点にはお気に入りを付けられません"
+    : item.starred
+      ? `${dateLabel} のお気に入りを解除`
+      : `${dateLabel} をお気に入りに登録`;
+
   return (
-    <div className={`pa-thumb lhv-thumb${angle === "both" && !isManual && !isUncaptured ? " is-split" : ""}`}>
+    <div className={`lhv-thumb ${frameClass}`}>
       {content}
+      <button
+        type="button"
+        className={`lhv-thumb-star-btn${item.starred ? " is-starred" : ""}`}
+        disabled={busy || Boolean(item.uncapturedPoint)}
+        aria-pressed={item.starred}
+        aria-label={starLabel}
+        title={starLabel}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onStarClick();
+        }}
+      >
+        {item.starred ? "★" : "☆"}
+      </button>
       <div className="lhv-thumb-overlays">
         <span
           className={`badge lhv-kind-badge ${
-            isManual ? "attention is-manual" : isUncaptured ? "is-uncaptured" : "is-auto"
+            isManual ? "is-manual" : isUncaptured ? "is-uncaptured" : "is-auto"
           }`}
         >
           {isManual ? "お気に入り写真" : isUncaptured ? "未撮影" : "自動撮影"}
@@ -188,7 +227,10 @@ function VisualCardPreview({
           </span>
         )}
         {item.overflowDetected && (
-          <span className="badge attention lhv-overflow-chip" title="衣装やアクセサリーが固定構図からはみ出しています">
+          <span
+            className="badge lhv-warn-label lhv-overflow-chip"
+            title="衣装やアクセサリーが固定構図からはみ出しています"
+          >
             はみ出し検出
           </span>
         )}
@@ -213,6 +255,7 @@ export function VisualTimelineView({
   onRestoreFromVisual,
   onStarVisual,
   onProtectPoint,
+  onPromoteWorkingBackup,
   onAttachManualPhoto,
   onResetFraming,
   onSetPrimaryAvatar,
@@ -224,6 +267,26 @@ export function VisualTimelineView({
   const menu = useContextMenu();
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const [pendingWorkingBackupStar, setPendingWorkingBackupStar] = useState<VisualTimelineItem | null>(null);
+  const [openCardMenuKey, setOpenCardMenuKey] = useState<string | null>(null);
+  const menuTriggersRef = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (!openCardMenuKey) return;
+    const close = () => setOpenCardMenuKey(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        const key = openCardMenuKey;
+        setOpenCardMenuKey(null);
+        menuTriggersRef.current[key]?.focus();
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openCardMenuKey]);
 
   const effectiveAvatarId = useMemo(() => {
     if (selectedAvatarId && avatars.some((avatar) => avatar.avatarId === selectedAvatarId)) {
@@ -296,6 +359,11 @@ export function VisualTimelineView({
       (latestAvatarItem?.overflowDetected || activeAvatar?.hasOverflow || activeAvatar?.needsFramingReset),
   );
 
+  const pendingCompareFirst = useMemo(() => {
+    if (!compareSelection[0] || compareSelection[1]) return null;
+    return avatarItems.find((item) => item.visualId === compareSelection[0]) ?? null;
+  }, [avatarItems, compareSelection]);
+
   function handleStarClick(item: VisualTimelineItem) {
     if (busy || item.uncapturedPoint) return;
     if (item.starred) {
@@ -313,6 +381,13 @@ export function VisualTimelineView({
     setExpandedClusters((prev) => ({ ...prev, [clusterKey]: !prev[clusterKey] }));
   }
 
+  function closeCardMenu(clusterKey: string, restoreFocus = false) {
+    setOpenCardMenuKey(null);
+    if (restoreFocus) {
+      menuTriggersRef.current[clusterKey]?.focus();
+    }
+  }
+
   function buildCardContextMenu(item: VisualTimelineItem): ContextMenuEntry[] {
     const slot = compareSlotIndex(compareSelection, item.visualId);
     const entries: ContextMenuEntry[] = [
@@ -322,27 +397,32 @@ export function VisualTimelineView({
         onSelect: () => onComparePick(item.visualId),
       },
       {
-        label: "この状態に戻す…",
+        label: visualRestoreActionLabel(item),
         disabled: busy,
         onSelect: () => onRestoreFromVisual(item),
       },
       { kind: "separator" },
       {
-        label: item.starred
-          ? "お気に入りを解除"
-          : item.restoreState === "working_backup"
-            ? "お気に入り登録（昇格を選択…）"
-            : "お気に入りに登録",
+        label: item.starred ? "お気に入りを解除" : "お気に入りに登録",
         disabled: busy || Boolean(item.uncapturedPoint),
         title: item.uncapturedPoint ? "未撮影の時点にはお気に入りを付けられません" : undefined,
         onSelect: () => handleStarClick(item),
       },
     ];
 
+    if (item.restoreState === "working_backup" && item.pointId && item.pointStatus !== "missing" && onPromoteWorkingBackup) {
+      const pointId = item.pointId;
+      entries.push({
+        label: "履歴に残す",
+        disabled: busy,
+        onSelect: () => onPromoteWorkingBackup(pointId),
+      });
+    }
+
     if (canProtectItem(item) && item.pointId) {
       const pointId = item.pointId;
       entries.push({
-        label: item.protected ? "復元データの保護を解除" : "復元データを保護",
+        label: item.protected ? "保護を解除" : "保護する",
         disabled: busy,
         onSelect: () => onProtectPoint(pointId, !item.protected),
       });
@@ -410,71 +490,84 @@ export function VisualTimelineView({
         )}
 
         <div className="lhv-toolbar-controls">
-          <div className="segment-control" role="group" aria-label="表示アングル">
-            {ANGLE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="segment-button"
-                aria-pressed={angle === opt.value}
-                onClick={() => onChangeAngle(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="lhv-filter-pills" role="group" aria-label="表示絞り込み">
-            {FILTER_OPTIONS.map((opt) => {
-              const active = filter === opt.value;
-              const count = filterCounts[opt.value];
-              return (
+          <div className="lhv-toolbar-group">
+            <div className="segment-control" role="group" aria-label="表示アングル">
+              {ANGLE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
-                  className={`button secondary lhv-filter-pill${active ? " is-active" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => onChangeFilter(opt.value)}
+                  className="segment-button"
+                  aria-pressed={angle === opt.value}
+                  onClick={() => onChangeAngle(opt.value)}
                 >
-                  <span>{opt.label}</span>
-                  <span className="tab-count">{count}</span>
+                  {opt.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+
+            <select
+              className="select-control lhv-filter-select"
+              aria-label="表示絞り込み"
+              value={filter}
+              onChange={(event) => onChangeFilter(event.target.value as VisualTimelineFilter)}
+            >
+              {FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label} · {filterCounts[opt.value]} 件
+                </option>
+              ))}
+            </select>
+
+            <label className="pa-inactive-toggle lhv-collapse-toggle">
+              <input
+                type="checkbox"
+                checked={collapseSameLook}
+                onChange={(event) => onToggleCollapseSameLook(event.target.checked)}
+              />
+              <span>同じ見た目をまとめる</span>
+            </label>
           </div>
 
-          <label className="pa-inactive-toggle lhv-collapse-toggle">
-            <input
-              type="checkbox"
-              checked={collapseSameLook}
-              onChange={(event) => onToggleCollapseSameLook(event.target.checked)}
-            />
-            <span>同じ見た目をまとめる</span>
-          </label>
+          <div className="lhv-toolbar-group lhv-toolbar-actions">
+            {effectiveAvatarId && onRequestRecapture && (
+              <button
+                type="button"
+                className="button secondary lhv-recapture-btn"
+                disabled={busy}
+                onClick={() => onRequestRecapture(effectiveAvatarId)}
+              >
+                今すぐ再撮影
+              </button>
+            )}
 
-          {effectiveAvatarId && onRequestRecapture && (
-            <button
-              type="button"
-              className="button secondary lhv-recapture-btn"
-              disabled={busy}
-              onClick={() => onRequestRecapture(effectiveAvatarId)}
-            >
-              今すぐ再撮影
-            </button>
-          )}
-
-          {effectiveAvatarId && (
-            <button
-              type="button"
-              className="button secondary lhv-add-photo-btn"
-              disabled={busy}
-              onClick={() => onAttachManualPhoto(effectiveAvatarId)}
-            >
-              お気に入り写真を追加…
-            </button>
-          )}
+            {effectiveAvatarId && (
+              <button
+                type="button"
+                className="button secondary lhv-add-photo-btn"
+                disabled={busy}
+                onClick={() => onAttachManualPhoto(effectiveAvatarId)}
+              >
+                お気に入り写真を追加…
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {pendingCompareFirst && (
+        <div className="lhv-compare-pick-banner" role="status">
+          <span className="meta">
+            <strong>{formatHistoryDate(pendingCompareFirst.capturedAt)}</strong> を比較 A に選択中 · もう 1 件の「比較」を押すと 2 時点比較を開きます
+          </span>
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => onComparePick(pendingCompareFirst.visualId)}
+          >
+            選択を解除
+          </button>
+        </div>
+      )}
 
       {showOverflowAdvisory && effectiveAvatarId && onResetFraming && (
         <div className="lhv-overflow-banner" role="status">
@@ -496,7 +589,7 @@ export function VisualTimelineView({
       )}
 
       {clusters.length === 0 ? (
-        <div className="pa-state lhv-empty-state">
+        <div className="lhv-empty-state">
           <p className="meta">
             {avatarItems.length === 0
               ? "このアバターのビジュアル履歴はまだ記録されていません。"
@@ -507,36 +600,33 @@ export function VisualTimelineView({
               絞り込みを解除
             </button>
           )}
-          {effectiveAvatarId && (
-            <button
-              type="button"
-              className="button secondary"
-              disabled={busy}
-              onClick={() => onAttachManualPhoto(effectiveAvatarId)}
-            >
-              お気に入り写真を追加…
-            </button>
-          )}
         </div>
       ) : (
-        <div className="pa-grid lhv-timeline-grid">
+        <div className="lhv-timeline-grid">
           {clusters.map((cluster) => {
             const item = cluster.primary;
             const slot = compareSlotIndex(compareSelection, item.visualId);
             const isExpanded = Boolean(expandedClusters[cluster.key]);
             const duplicateCount = cluster.duplicates.length;
             const duplicateHasSpecial = cluster.duplicates.some((dup) => dup.starred || dup.protected);
-            const directlyRestorable = isVisualItemDirectlyRestorable(item);
             const isUncapturedCard =
               Boolean(item.uncapturedPoint) ||
               (item.kind === "auto_capture" &&
                 !resolveItemFullBodySrc(item, true) &&
                 !resolveItemFaceSrc(item, true));
+            const stateNote = visualRestoreStateNote(item);
+            const menuOpen = openCardMenuKey === cluster.key;
+            const canPromote =
+              item.restoreState === "working_backup" &&
+              Boolean(item.pointId) &&
+              item.pointStatus !== "missing" &&
+              Boolean(onPromoteWorkingBackup);
+            const canProtect = canProtectItem(item) && Boolean(item.pointId);
 
             return (
               <article
                 key={cluster.key}
-                className={`pa-card lhv-card${slot !== -1 ? " is-compare-selected" : ""}${
+                className={`lhv-card${slot !== -1 ? " is-compare-selected" : ""}${
                   item.kind === "manual_photo" ? " is-manual-photo" : ""
                 }${isUncapturedCard ? " is-uncaptured" : ""}`}
                 tabIndex={0}
@@ -544,34 +634,44 @@ export function VisualTimelineView({
                   label: `${formatHistoryDate(item.capturedAt)} の操作`,
                 })}
               >
-                <VisualCardPreview item={item} angle={angle} compareSlot={slot} />
+                <VisualCardPreview
+                  item={item}
+                  angle={angle}
+                  compareSlot={slot}
+                  busy={busy}
+                  onStarClick={() => handleStarClick(item)}
+                />
 
                 <div className="lhv-card-body">
                   <div className="lhv-card-head">
                     <time className="lhv-card-time" dateTime={item.capturedAt}>
                       {formatHistoryDate(item.capturedAt)}
                     </time>
-                    <div className="lhv-card-meta-inline">
-                      {item.reason && <span className="badge">{historyReasonLabel(item.reason)}</span>}
-                      {item.generation != null && <span className="meta">世代 {item.generation}</span>}
-                    </div>
+                    {item.generation != null && <span className="meta">世代 {item.generation}</span>}
                   </div>
 
-                  {/* 4 状態（復元可否・保護・お気に入り・評価状態）を分離して明示 */}
+                  {/* 重複と括弧を除いた短い状態ラベル群 */}
                   <div className="lhv-badges" aria-label="状態ラベル">
+                    {showSeparateReasonBadge(item) && (
+                      <span className="badge">{historyReasonLabel(item.reason!)}</span>
+                    )}
                     <span className={visualRestoreStateDisplayBadgeClass(item)}>
                       {visualRestoreStateDisplayLabel(item)}
                     </span>
+                    {item.restoreState === "working_backup" && item.pointStatus !== "missing" && (
+                      <span className="badge new-file">復元可</span>
+                    )}
                     {item.protected && <span className="badge new-file lhv-badge-protected">保護済み</span>}
-                    {item.starred && <span className="badge attention lhv-badge-starred">★ お気に入り</span>}
-                    {item.kind === "auto_capture" && !isUncapturedCard && (
+                    {item.kind === "auto_capture" && !isUncapturedCard && item.evalMode !== "saved_assets" && (
                       <span className="badge lhv-badge-eval">{visualEvalModeLabel(item.evalMode)}</span>
                     )}
                   </div>
 
+                  {stateNote && <p className="meta lhv-card-state-note">{stateNote}</p>}
+
                   {isUncapturedCard && (
                     <p className="meta lhv-card-missing-reason">
-                      {item.missingReason?.trim() || "撮影未実施（撮影失敗・Unity 非起動など）"}
+                      {item.missingReason?.trim() || "撮影未実施 · 撮影失敗や Unity 非起動など"}
                     </p>
                   )}
 
@@ -581,13 +681,13 @@ export function VisualTimelineView({
                     <div className="lhv-cluster-box">
                       <button
                         type="button"
-                        className="button secondary lhv-cluster-toggle"
+                        className="lhv-cluster-toggle"
                         aria-expanded={isExpanded}
                         onClick={() => toggleCluster(cluster.key)}
                       >
                         {isExpanded
-                          ? `同じ見た目（${duplicateCount} 件）を閉じる`
-                          : `同じ見た目 +${duplicateCount} 件を表示${duplicateHasSpecial ? "（保護・お気に入り含む）" : ""}`}
+                          ? `同じ見た目 ${duplicateCount} 件を閉じる`
+                          : `同じ見た目 +${duplicateCount} 件${duplicateHasSpecial ? " · ★/保護あり" : ""}`}
                       </button>
 
                       {isExpanded && (
@@ -596,12 +696,14 @@ export function VisualTimelineView({
                             <li key={dup.visualId} className="lhv-cluster-item">
                               <div className="lhv-cluster-item-info">
                                 <time dateTime={dup.capturedAt}>{formatHistoryDate(dup.capturedAt)}</time>
-                                {dup.reason && <span className="badge">{historyReasonLabel(dup.reason)}</span>}
+                                {showSeparateReasonBadge(dup) && (
+                                  <span className="badge">{historyReasonLabel(dup.reason!)}</span>
+                                )}
                                 <span className={visualRestoreStateDisplayBadgeClass(dup)}>
                                   {visualRestoreStateDisplayLabel(dup)}
                                 </span>
                                 {dup.protected && <span className="badge new-file">保護済み</span>}
-                                {dup.starred && <span className="badge attention">★ お気に入り</span>}
+                                {dup.starred && <span className="badge">★ お気に入り</span>}
                               </div>
                               <div className="lhv-cluster-item-actions">
                                 <button
@@ -609,6 +711,13 @@ export function VisualTimelineView({
                                   className="button secondary"
                                   disabled={busy || Boolean(dup.uncapturedPoint)}
                                   aria-pressed={dup.starred}
+                                  aria-label={
+                                    dup.uncapturedPoint
+                                      ? "未撮影の時点にはお気に入りを付けられません"
+                                      : dup.starred
+                                        ? "お気に入りを解除"
+                                        : "お気に入りに登録"
+                                  }
                                   title={
                                     dup.uncapturedPoint
                                       ? "未撮影の時点にはお気に入りを付けられません"
@@ -626,7 +735,7 @@ export function VisualTimelineView({
                                   disabled={busy}
                                   onClick={() => onRestoreFromVisual(dup)}
                                 >
-                                  戻す…
+                                  {visualRestoreActionLabel(dup)}
                                 </button>
                                 {dup.pointId && (
                                   <button
@@ -646,76 +755,108 @@ export function VisualTimelineView({
                     </div>
                   )}
 
-                  <div className="lhv-card-actions">
+                  {/* 全カードで同一位置に固定した 2 主要操作 ＋ ⋯ その他メニュー */}
+                  <div className="lhv-card-actions-bar">
                     <button
                       type="button"
-                      className={`button secondary lhv-star-btn${item.starred ? " is-starred" : ""}`}
-                      disabled={busy || Boolean(item.uncapturedPoint)}
-                      aria-pressed={item.starred}
-                      title={
-                        item.uncapturedPoint
-                          ? "未撮影の時点にはお気に入りを付けられません"
-                          : item.starred
-                            ? "お気に入りを解除"
-                            : item.restoreState === "working_backup"
-                              ? "お気に入りに登録（永続履歴へ昇格するか選択できます）"
-                              : "お気に入りに登録（探しやすさ用のマーク）"
-                      }
-                      onClick={() => handleStarClick(item)}
-                    >
-                      {item.starred ? "★ お気に入り" : "☆ お気に入り"}
-                    </button>
-
-                    {canProtectItem(item) && item.pointId && (
-                      <button
-                        type="button"
-                        className="button secondary"
-                        disabled={busy}
-                        aria-pressed={item.protected}
-                        onClick={() => onProtectPoint(item.pointId!, !item.protected)}
-                      >
-                        {item.protected ? "保護解除" : "保護"}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className={`button secondary${slot !== -1 ? " is-selected" : ""}`}
+                      className={`button secondary lhv-action-compare${slot !== -1 ? " is-selected" : ""}`}
                       disabled={busy}
                       aria-pressed={slot !== -1}
                       onClick={() => onComparePick(item.visualId)}
                     >
-                      {slot === 0 ? "比較 A 選択中" : slot === 1 ? "比較 B 選択中" : "比較に選ぶ"}
+                      {slot === 0 ? "比較 A" : slot === 1 ? "比較 B" : "比較"}
                     </button>
 
                     <button
                       type="button"
-                      className={directlyRestorable ? "button primary" : "button secondary"}
+                      className="button secondary lhv-action-restore"
                       disabled={busy}
                       onClick={() => onRestoreFromVisual(item)}
                     >
-                      この状態に戻す…
+                      {visualRestoreActionLabel(item)}
                     </button>
 
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy}
-                      onClick={() => onAttachManualPhoto(item.avatarId, item.pointId ?? undefined)}
+                    <div
+                      className="lhv-more-wrap"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      写真を追加
-                    </button>
-
-                    {item.pointId && (
                       <button
+                        ref={(el) => {
+                          menuTriggersRef.current[cluster.key] = el;
+                        }}
                         type="button"
-                        className="button secondary"
+                        className="button project-more-btn lhv-more-trigger"
+                        aria-label={`${formatHistoryDate(item.capturedAt)} のその他の操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
                         disabled={busy}
-                        onClick={() => onOpenDetail(item.pointId!)}
+                        onClick={() => setOpenCardMenuKey(menuOpen ? null : cluster.key)}
                       >
-                        変更点
+                        ⋯
                       </button>
-                    )}
+                      {menuOpen && (
+                        <div className="account-popover lhv-card-popover" role="menu">
+                          {canPromote && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                closeCardMenu(cluster.key, true);
+                                onPromoteWorkingBackup!(item.pointId!);
+                              }}
+                            >
+                              履歴に残す
+                            </button>
+                          )}
+                          {canProtect && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                closeCardMenu(cluster.key, true);
+                                onProtectPoint(item.pointId!, !item.protected);
+                              }}
+                            >
+                              {item.protected ? "保護を解除" : "保護する"}
+                            </button>
+                          )}
+                          {item.pointId && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                closeCardMenu(cluster.key, true);
+                                onOpenDetail(item.pointId!);
+                              }}
+                            >
+                              変更点を見る
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              closeCardMenu(cluster.key, true);
+                              onAttachManualPhoto(item.avatarId, item.pointId ?? undefined);
+                            }}
+                          >
+                            写真を追加…
+                          </button>
+                          <div className="project-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={Boolean(item.uncapturedPoint)}
+                            onClick={() => {
+                              closeCardMenu(cluster.key, true);
+                              handleStarClick(item);
+                            }}
+                          >
+                            {item.starred ? "お気に入りを解除" : "お気に入りに登録"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>

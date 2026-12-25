@@ -26,11 +26,11 @@ function formatBytes(bytes: number): string {
 function pointStatusText(status: LocalHistoryPointView["status"]): string {
   switch (status) {
     case "verified":
-      return "確認済み（復元可）";
+      return "復元可";
     case "missing":
-      return "原本不足・破損（復元不可）";
+      return "破損・不足";
     default:
-      return "確認中（未検証）";
+      return "未検証";
   }
 }
 
@@ -510,7 +510,7 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
             </div>
             <div className="project-sync-card">
               <label className="field">
-                <span>復元先フォルダ（元のプロジェクトとは別の新規または空フォルダ）</span>
+                <span>復元先フォルダ</span>
                 <input
                   type="text"
                   value={destinationPath}
@@ -521,17 +521,23 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
                   placeholder="例: C:\Temp\RestoredProject"
                   aria-label="救出先フォルダパス"
                 />
+                <span className="meta">元のプロジェクトとは別の新規または空フォルダを指定します</span>
               </label>
               <div className="row-actions">
                 <button className="button secondary" type="button" disabled={busy} onClick={() => void pickDestination()}>
                   フォルダを選択…
                 </button>
-                <button className="button secondary" type="button" disabled={busy} onClick={() => void pickDestination(true)}>
-                  限定救出の親フォルダを選択…
-                </button>
-                <button className="button secondary" type="button" disabled={busy || !destinationPath.trim()}
-                  onClick={() => void confirmLostSource()}>この新規パスだけ許可…</button>
               </div>
+              <details className="settings-details">
+                <summary>元のプロジェクトが見つからない場合（限定救出）</summary>
+                <div className="row-actions">
+                  <button className="button secondary" type="button" disabled={busy} onClick={() => void pickDestination(true)}>
+                    限定救出の親フォルダを選択…
+                  </button>
+                  <button className="button secondary" type="button" disabled={busy || !destinationPath.trim()}
+                    onClick={() => void confirmLostSource()}>この新規パスだけ許可…</button>
+                </div>
+              </details>
             </div>
           </section>
         )}
@@ -634,7 +640,7 @@ export function LocalHistoryRecovery({ embedded = false, historyEnabled = false 
                         この時点を検証
                       </button>
                       <button
-                        className="button primary"
+                        className="button secondary"
                         type="button"
                         disabled={busy || pt.status === "missing"}
                         onClick={() => void handlePlanExport(pt.pointId)}

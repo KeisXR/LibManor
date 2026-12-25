@@ -2,6 +2,7 @@ export interface LocalHistoryStatus {
   supported: boolean;
   enabled: boolean;
   historyRoot: string;
+  standardHistoryRoot: string;
   standaloneRecovery: boolean;
 }
 
@@ -131,7 +132,7 @@ export function historyReasonLabel(reason: string): string {
     case "initial":
       return "初回保存";
     case "working_backup":
-      return "作業中のバックアップ";
+      return "作業中バックアップ";
     case "saved_backup":
       return "作業内容を保存";
     case "unsaved_material":
@@ -143,18 +144,18 @@ export function historyReasonLabel(reason: string): string {
     case "on_resume":
       return "再開時";
     default:
-      return "手動（区切り）";
+      return "手動保存";
   }
 }
 
 export function trackingStateLabel(state: ProjectTrackingState | "untracked"): string {
   switch (state) {
     case "active":
-      return "記録中（自動）";
+      return "記録中";
     case "paused":
       return "一時停止中";
     case "initializing":
-      return "初回作成中／要確認";
+      return "初回作成中";
     case "needs_relink":
       return "再紐付け待ち";
     default:

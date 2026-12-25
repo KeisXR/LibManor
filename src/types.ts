@@ -320,6 +320,7 @@ export interface ClassificationStatus {
 
 export interface Settings {
   confidenceThreshold: number;
+  localHistoryDefaultRoot: string;
   libraryFolder: string;
   builtinBrowser: boolean;
   /** 内蔵ブラウザの強制ダークモード。背景と文字だけを暗くし、画像・動画・キャンバスは元の色のまま。既定はオフ。 */

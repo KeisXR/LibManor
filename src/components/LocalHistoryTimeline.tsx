@@ -5,14 +5,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   chooseFolder,
-  chooseHistoryMoveDestination,
   chooseHistoryPhoto,
   isTauri,
   listenProgress,
+  type LocalHistoryMoveStoreResult,
 } from "../api";
 import { useOptionalShell } from "../App";
+import { copyWithFeedback } from "../clipboard";
 import { confirmAction } from "../confirm";
-import { productName } from "../desktopProduct";
+import { unityProductName } from "../desktopProduct";
 import {
   formatHistoryBytes,
   formatHistoryDate,
@@ -52,6 +53,7 @@ import { projectProductHref } from "../unityProjects";
 import { ProgressTrack, errorText } from "../ui";
 import { contextMenuProps, useContextMenu } from "./ContextMenu";
 import { HistoryAlbumView } from "./localHistory/HistoryAlbumView";
+import { HistoryBackupLocation } from "./localHistory/HistoryBackupLocation";
 import { HistoryCompareView } from "./localHistory/HistoryCompareView";
 import {
   NearestRestorableDialog,
@@ -63,43 +65,73 @@ import { VisualSettingsPanel } from "./localHistory/VisualSettingsPanel";
 import { VisualTimelineView } from "./localHistory/VisualTimelineView";
 import { ProjectSyncDialog } from "./projectSync/ProjectSyncDialog";
 
-function WorkingBackups({ points, recoveryId, busy, restore, promote, verify }: {
+function WorkingBackups({ points, recoveryId, store, latestHistoryPoint, diffId, busy, restore, promote, verify, onToggleDiff, onProtect }: {
   recoveryId?: string | null;
   points: LocalHistoryPointView[];
+  store: string | null;
+  latestHistoryPoint: LocalHistoryPointView | null;
+  diffId: string | null;
   busy: boolean;
   restore: (pt: LocalHistoryPointView) => void;
   promote: (pt: LocalHistoryPointView) => void;
   verify: (pt: LocalHistoryPointView) => void;
+  onToggleDiff: (pointId: string) => void;
+  onProtect: (pt: LocalHistoryPointView) => void;
 }) {
   const recent = points[0];
   const recovery = points.find((pt) => pt.pointId === recoveryId && pt.status !== "missing");
   const older = points.filter((pt) => pt !== recent && pt !== recovery);
 
+  function olderBaseFor(pt: LocalHistoryPointView): LocalHistoryPointView | null {
+    const idx = points.indexOf(pt);
+    return (idx >= 0 ? points[idx + 1] : null) ?? latestHistoryPoint;
+  }
+
   function row(pt: LocalHistoryPointView) {
+    const compareOlder = olderBaseFor(pt);
+    const expanded = diffId === pt.pointId;
     return (
-      <div className="project-sync-row-head" key={pt.pointId}>
-        <div className="project-sync-row-title">
-          {pt === recovery && <span className="badge attention">復元候補</span>}
-          <time dateTime={pt.capturedAt}>{formatHistoryDate(pt.capturedAt)}</time>
-          <span className={pt.status === "missing" ? "badge attention" : "badge"}>
-            {historyStatusLabel(pt.status)}
-          </span>
-        </div>
-        <div className="row-actions">
-          <button type="button" className="button primary"
-            disabled={busy || pt.status === "missing"} onClick={() => restore(pt)}>
-            別フォルダへ復元…
-          </button>
-          <button type="button" className="button secondary"
-            disabled={busy || pt.status === "missing"} onClick={() => promote(pt)}>
-            履歴に残す
-          </button>
-          {pt.status !== "verified" && (
-            <button type="button" className="button secondary" disabled={busy} onClick={() => verify(pt)}>
-              検証
+      <div className="lhv-backup-row" key={pt.pointId}>
+        <div className="project-sync-row-head">
+          <div className="project-sync-row-title">
+            {pt === recovery && <span className="badge lhv-badge-strong">復元候補</span>}
+            <time dateTime={pt.capturedAt}>{formatHistoryDate(pt.capturedAt)}</time>
+            <span className={pt.status === "missing" ? "badge unity-inspect-stop" : pt.status === "verified" ? "badge new-file" : "badge"}>
+              {historyStatusLabel(pt.status)}
+            </span>
+          </div>
+          <div className="row-actions">
+            <button type="button" className="button secondary"
+              disabled={busy || pt.status === "missing"} onClick={() => restore(pt)}>
+              別フォルダへ復元…
             </button>
-          )}
+            <button type="button" className="button secondary"
+              disabled={busy || pt.status === "missing"} onClick={() => promote(pt)}>
+              履歴に残す
+            </button>
+            {compareOlder && (
+              <button type="button" className="button secondary" aria-expanded={expanded}
+                onClick={() => onToggleDiff(expanded ? "" : pt.pointId)}>
+                {expanded ? "変更点を閉じる" : "変更点を見る"}
+              </button>
+            )}
+            {pt.status !== "verified" && (
+              <button type="button" className="button secondary" disabled={busy} onClick={() => verify(pt)}>
+                検証
+              </button>
+            )}
+          </div>
         </div>
+        {compareOlder && store && expanded && (
+          <HistoryChanges
+            key={compareOlder.pointId + pt.pointId}
+            store={store}
+            older={compareOlder}
+            newer={pt}
+            busy={busy}
+            onProtect={() => onProtect(compareOlder)}
+          />
+        )}
       </div>
     );
   }
@@ -110,12 +142,12 @@ function WorkingBackups({ points, recoveryId, busy, restore, promote, verify }: 
       {recovery && recovery !== recent && row(recovery)}
       {older.length > 0 && (
         <details>
-          <summary>以前のバックアップ（{older.length} 件）</summary>
+          <summary>以前のバックアップ · {older.length} 件</summary>
           {older.map(row)}
         </details>
       )}
       <p className="meta">
-        直近 5 件を残します。「履歴に残す」を選んだ時点は自動整理されません。
+        直近 5 件を残し、古い世代から自動で入れ替わります。「履歴に残す」を選んだ時点は自動整理されません。
       </p>
     </section>
   );
@@ -149,7 +181,9 @@ function HistoryProgress({ label, current = 0, total = 0 }: {
   );
 }
 
-function HistoryCapacity({ store, count, backups, onClose }: { store: string; count: number; backups: number; onClose: () => void }) {
+function HistoryCapacity({ store, count, backups, onClose, embedded = false }: {
+  store: string; count: number; backups: number; onClose?: () => void; embedded?: boolean;
+}) {
   const [size, setSize] = useState<HistoryFolderSize | null>(null);
   const [projectBytes, setProjectBytes] = useState<number | null>();
   const [detail, setDetail] = useState<LocalHistoryCapacityView | null>(null);
@@ -183,17 +217,19 @@ function HistoryCapacity({ store, count, backups, onClose }: { store: string; co
   }
 
   const parts = size ? [
-    { label: "大きなファイル（画像やモデルなど）", bytes: size.largeFileBytes },
+    { label: "大きなファイル · 画像やモデルなど", bytes: size.largeFileBytes },
     { label: "小さなファイルと変更履歴", bytes: size.smallFilesAndVersionsBytes },
     { label: "履歴の検索・管理用データなど", bytes: size.managementBytes },
   ] : [];
   const total = parts.reduce((sum, part) => sum + part.bytes, 0);
-  return (
-    <section className="project-sync-card history-capacity" aria-label="履歴の使用容量">
-      <div className="project-sync-row-head">
-        <h3>プロジェクトと改変履歴の使用容量</h3>
-        <button type="button" className="button secondary" onClick={onClose}>閉じる</button>
-      </div>
+  const content = (
+    <>
+      {!embedded && (
+        <div className="project-sync-row-head">
+          <h3>プロジェクトと改変履歴の使用容量</h3>
+          {onClose && <button type="button" className="button secondary" onClick={onClose}>閉じる</button>}
+        </div>
+      )}
       {!size && !error && <HistoryProgress label="履歴フォルダのサイズを調べています…" />}
       {size && (
         <>
@@ -205,15 +241,15 @@ function HistoryCapacity({ store, count, backups, onClose }: { store: string; co
           )}
           <dl className="history-capacity-legend" aria-live="polite">
             <div className="capacity-project">
-              <dt>プロジェクト本体 <span className="meta">（Unity のキャッシュなどを含む）</span></dt>
+              <dt>プロジェクト本体</dt>
               <dd>{projectBytes === undefined ? "集計中…" : projectBytes === null ? "確認できません" : formatHistoryBytes(projectBytes)}</dd>
             </div>
             <div className="capacity-history">
-              <dt>改変履歴（{count} 件{backups ? "・バックアップ " + backups + " 件" : ""}）</dt>
+              <dt>改変履歴 · {count} 件{backups ? ` · バックアップ ${backups} 件` : ""}</dt>
               <dd>{formatHistoryBytes(total)}</dd>
             </div>
           </dl>
-          <p className="meta">改変履歴には作業中のバックアップも含みます。同じデータは 1 回だけ数えます。ほかの時点と共有するファイルや復旧用のデータが残るため、バックアップが入れ替わっても、すぐに空き容量が増えるとは限りません。</p>
+          <p className="meta">プロジェクト本体には Unity のキャッシュ等を含みます。改変履歴は作業中のバックアップを含め、同じデータを 1 回だけ数えます。共有ファイルや復旧用データが残るため、バックアップが入れ替わってもすぐ空き容量が増えるとは限りません。</p>
           <details className="history-capacity-details">
             <summary>改変履歴の内訳</summary>
             <dl>
@@ -230,7 +266,7 @@ function HistoryCapacity({ store, count, backups, onClose }: { store: string; co
             {checking && <HistoryProgress label="どの履歴が同じデータを使っているか調べています…" />}
             {detail && (
               <>
-                <h3>大きなファイルの内訳</h3>
+                <h4>大きなファイルの内訳</h4>
                 <p>一覧にある {detail.livePointCount} 件の履歴が使う分は、合わせて <strong>{formatHistoryBytes(detail.liveReferencedBytes)}</strong> です。</p>
                 <dl className="history-capacity-subset">
                   <div><dt>うち、複数の履歴で使う分</dt><dd>{formatHistoryBytes(detail.sharedLiveBytes)}</dd></div>
@@ -250,6 +286,14 @@ function HistoryCapacity({ store, count, backups, onClose }: { store: string; co
         </>
       )}
       {error && <p className="meta error-text" role="alert">{error}</p>}
+    </>
+  );
+  if (embedded) {
+    return <section className="history-capacity lhv-embedded-capacity" aria-label="履歴の使用容量">{content}</section>;
+  }
+  return (
+    <section className="project-sync-card history-capacity" aria-label="履歴の使用容量">
+      {content}
     </section>
   );
 }
@@ -442,6 +486,7 @@ export function projectHistoryJobs(board: ProgressBoard | undefined, trackingId?
 }
 
 export interface LocalHistoryTimelineProps {
+  projectId?: string | null;
   projectName: string;
   projectPath: string | null;
   storePath: string | null;
@@ -458,6 +503,7 @@ export interface LocalHistoryTimelineProps {
  * 「プロジェクト詳細 → 改変履歴タブ」と「改変履歴」横断画面の双方で共通利用する。
  */
 export function LocalHistoryTimeline({
+  projectId = null,
   projectName,
   projectPath,
   storePath,
@@ -478,8 +524,12 @@ export function LocalHistoryTimeline({
   const extensionReady = extension?.status === "current" && extension.enabled && extension.supportsHistory;
   const cameraUnavailable = extension && (!extension.enabled || !extension.supportsVisuals);
   const [initPreview, setInitPreview] = useState<LocalHistoryInitPreview | null>(null);
-  const effectiveStorePath = trackedRecord?.storePath ?? storePath ??
+  const registeredStorePath = trackedRecord?.storePath ?? storePath ??
     (trackingState === "untracked" ? initPreview?.existingStorePath : null) ?? null;
+  // 登録一覧の再読込が終わる前でも、移動済みの旧フォルダにはアクセスしない。
+  const [lastMove, setLastMove] = useState<LocalHistoryMoveStoreResult | null>(null);
+  const effectiveStorePath = lastMove && lastMove.oldStorePath === registeredStorePath
+    ? lastMove.newStorePath : registeredStorePath;
   const captureJobs = projectHistoryJobs(shell?.progressBoard, trackedRecord?.trackingId);
   const [initPreviewError, setInitPreviewError] = useState<string | null>(null);
   const [customHistoryRoot, setCustomHistoryRoot] = useState<string | null>(
@@ -491,11 +541,17 @@ export function LocalHistoryTimeline({
   const [showingPrevious, setShowingPrevious] = useState(false);
   const [protectionWarning, setProtectionWarning] = useState<string | null>(null);
   const [incompleteExports, setIncompleteExports] = useState<LocalHistoryIncompleteExportView[]>([]);
-  const [showCapacity, setShowCapacity] = useState(false);
+  const [openPanel, setOpenPanel] = useState<"capacity" | "visual" | null>(null);
+  const capacityTabRef = useRef<HTMLButtonElement>(null);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const headerMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [lastRestoredDest, setLastRestoredDest] = useState<string | null>(null);
   const [diffId, setDiffId] = useState<string | null>(null);
   const [checking, setChecking] = useState<{ done: number; total: number } | null>(null);
   const [task, setTask] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [timelineBusy, setBusy] = useState(false);
+  const [movingStore, setMovingStore] = useState(false);
+  const busy = timelineBusy || movingStore;
   const recovery = useTimelineRecovery(showingPrevious || busy ? null : trackedRecord, points);
   const checkedPoints = recovery ? points.map((pt) => pt.pointId === recovery.point.pointId ? recovery.point : pt) : points;
   const history = checkedPoints.filter((pt) => pt.reason !== "working_backup");
@@ -510,7 +566,6 @@ export function LocalHistoryTimeline({
   const [restoreVisualTarget, setRestoreVisualTarget] = useState<VisualTimelineItem | null>(null);
   const [nearestRestoreSource, setNearestRestoreSource] = useState<VisualTimelineItem | null>(null);
   const [pendingStarBackup, setPendingStarBackup] = useState<VisualTimelineItem | null>(null);
-  const [movingStore, setMovingStore] = useState(false);
   const [restoreDest, setRestoreDest] = useState("");
   const [restorePlan, setRestorePlan] = useState<LocalHistoryExportPlanView | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -524,7 +579,6 @@ export function LocalHistoryTimeline({
   const [visualSettings, setVisualSettings] = useState<VisualSettings | null>(null);
   const [visualStorage, setVisualStorage] = useState<VisualStorageBreakdown | null>(null);
   const [visualBusy, setVisualBusy] = useState(false);
-  const [showVisualSettings, setShowVisualSettings] = useState(false);
   const [userViewMode, setUserViewMode] = useState<HistoryViewMode | null>(null);
   const [selectedAvatarId, setSelectedAvatarId] = useState<string | null>(null);
   const [visualAngle, setVisualAngle] = useState<VisualAngle>("full_body");
@@ -648,7 +702,7 @@ export function LocalHistoryTimeline({
         }
         return;
       }
-      setShowCapacity(false);
+      if (verify) setOpenPanel(null);
       if (!verify) setDiffId(null);
       setChecking(null);
       if (!targetStorePath) {
@@ -784,7 +838,9 @@ export function LocalHistoryTimeline({
     setVisualTimeline(null);
     setVisualSettings(null);
     setVisualStorage(null);
-    setShowVisualSettings(false);
+    setOpenPanel((panel) => panel === "capacity" && effectiveStorePath ? panel : null);
+    setHeaderMenuOpen(false);
+    setLastRestoredDest(null);
     setUserViewMode(null);
     setSelectedAvatarId(null);
     setCompareSelection([null, null]);
@@ -800,7 +856,7 @@ export function LocalHistoryTimeline({
 
   // local-history-changed イベントを受信したとき、開いているモーダルや比較選択を壊さずに最新化する。
   useEffect(() => {
-    if (!effectiveStorePath) return;
+    if (!effectiveStorePath || movingStore) return;
     let alive = true;
     let stop: (() => void) | null = null;
     void api
@@ -820,7 +876,7 @@ export function LocalHistoryTimeline({
       alive = false;
       stop?.();
     };
-  }, [effectiveStorePath, loadPoints, loadVisuals]);
+  }, [effectiveStorePath, loadPoints, loadVisuals, movingStore]);
 
   // 復元モーダルを開いたとき、サムネイルのみ表示中のビジュアル項目はオンデマンドで高解像度キャッシュを取得する。
   useEffect(() => {
@@ -994,7 +1050,7 @@ export function LocalHistoryTimeline({
       reportError("ブラウザ見本では保存先フォルダの選択を開けません。");
       return;
     }
-    const picked = await chooseFolder("履歴データの保存先フォルダを選択（プロジェクトとは別ドライブも可）");
+    const picked = await chooseFolder("このプロジェクトのバックアップ先を選択");
     if (!picked) return;
     setCustomHistoryRoot(picked);
   }
@@ -1183,6 +1239,23 @@ export function LocalHistoryTimeline({
     }
   }
 
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const close = () => setHeaderMenuOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHeaderMenuOpen(false);
+        headerMenuTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [headerMenuOpen]);
+
   async function handleToggleProtect(pt: LocalHistoryPointView) {
     if (!effectiveStorePath) return;
     setBusy(true);
@@ -1190,7 +1263,7 @@ export function LocalHistoryTimeline({
     try {
       const updated = await api.localHistoryProtect(effectiveStorePath, pt.pointId, !pt.protected);
       setPoints((prev) => prev.map((p) => (p.pointId === pt.pointId ? { ...p, protected: updated.protected } : p)));
-      setShowCapacity(false);
+      setOpenPanel(null);
       reportNotice(
         updated.protected
           ? `世代 ${pt.generation} を保護しました`
@@ -1215,7 +1288,7 @@ export function LocalHistoryTimeline({
     try {
       await api.localHistoryLogicalDelete(effectiveStorePath, pt.pointId);
       setDiffId(null);
-      setShowCapacity(false);
+      setOpenPanel(null);
       reportNotice(`世代 ${pt.generation} を履歴の一覧から削除しました。保存したデータは残っています。`);
       onStoresChanged?.();
       await loadPoints(effectiveStorePath, false);
@@ -1503,40 +1576,51 @@ export function LocalHistoryTimeline({
     }
   }
 
-  async function handleMoveStore() {
-    if (!effectiveStorePath || movingStore || busy) return;
-    if (!isTauri()) {
-      reportError("ブラウザ見本では保存先フォルダの移動を開けません。");
-      return;
-    }
-    let dest: string | null = null;
-    try {
-      dest = await chooseHistoryMoveDestination();
-    } catch (err) {
-      reportError(errorText(err));
-      return;
-    }
-    if (!dest) return;
+  async function handleMoveStore(dest: string) {
+    if (!effectiveStorePath || !trackedRecord?.storePath || busy || visualBusy || restoreBusy || incompleteExports.length) return;
     setMovingStore(true);
     setLocalError(null);
     setLocalNotice(null);
     try {
       const res = await api.localHistoryMoveStore(effectiveStorePath, dest);
-      const summary = `履歴の保存先を移動しました（${res.newStorePath} / 復元点 ${res.verifiedPoints} 件・画像 ${res.verifiedVisualBlobs} 件を検証済み）`;
+      setLastMove({ ...res, oldStorePath: effectiveStorePath });
+      const summary = `バックアップ先を変更しました。復元点 ${res.verifiedPoints} 件と画像 ${res.verifiedVisualBlobs} 件を検証済みです。\n${res.newStorePath}`;
       const warning = res.warning?.trim() || null;
-      reportNotice(warning ? `${summary}\n注意: ${warning}` : summary, true);
+      shellRef.current?.notify(warning ? `${summary}\n${warning}` : summary, undefined, { persist: true });
       onStoresChanged?.();
-      await Promise.all([
-        loadPoints(res.newStorePath, false),
-        loadVisuals(res.newStorePath),
-      ]);
-      if (warning) {
-        setLocalError((prev) => prev || warning);
-      }
     } catch (err) {
-      reportError(errorText(err));
+      shellRef.current?.fail(errorText(err));
+      throw err;
     } finally {
       setMovingStore(false);
+    }
+  }
+
+  async function handlePromoteWorkingBackupById(pointId: string) {
+    const target = backups.find((pt) => pt.pointId === pointId);
+    if (target) {
+      await promoteBackup(target);
+      return;
+    }
+    if (!effectiveStorePath || busy) return;
+    const request = ++pointsReqRef.current;
+    setBusy(true);
+    setTask("バックアップを確認して履歴に残しています…");
+    setLocalError(null);
+    try {
+      await api.localHistoryPromoteBackup(effectiveStorePath, pointId);
+      if (request !== pointsReqRef.current) return;
+      reportNotice("バックアップを改変履歴に残しました。自動整理の対象から外れます。");
+      onStoresChanged?.();
+      await loadPoints(effectiveStorePath, false);
+      void loadVisuals(effectiveStorePath);
+    } catch (err) {
+      if (request === pointsReqRef.current) reportError(errorText(err));
+    } finally {
+      if (request === pointsReqRef.current) {
+        setBusy(false);
+        setTask("");
+      }
     }
   }
 
@@ -1634,6 +1718,7 @@ export function LocalHistoryTimeline({
       setRestoreVisualTarget(null);
       setRestorePlan(null);
       setRestoreDest("");
+      setLastRestoredDest(dest);
       reportNotice("別フォルダへ復元しました　" + dest + "　" + (result.vpmNotice ?? ""), true);
     } catch (err) {
       setRestoreError(errorText(err));
@@ -1756,7 +1841,10 @@ export function LocalHistoryTimeline({
       {/* R13: 導入結果未確認アラート（自動再投入なし・導入前時点への救出導線） */}
       {unresolvedImports.length > 0 && (
         <div className="project-sync-card" role="alert">
-          <h3>パッケージ導入の完了を確認できませんでした（要確認）</h3>
+          <div className="project-sync-row-title">
+            <h3>パッケージ導入の完了を確認できませんでした</h3>
+            <span className="badge unity-inspect-stop">要確認</span>
+          </div>
           <p className="meta">
             導入前の履歴は保存済みですが、導入完了の応答を確認できないまま終了・中断しました。安全のため自動再投入は行いません。導入前の時点を別フォルダへ救出して状態を確認してください。
           </p>
@@ -1770,7 +1858,7 @@ export function LocalHistoryTimeline({
                         ? entry.packageNames.join(", ")
                         : `導入 ID ${entry.importId.slice(0, 8)}`}
                     </strong>
-                    <span className="badge attention">
+                    <span className="badge unity-inspect-stop">
                       {entry.phase === "unknown" ? "台帳の修復後、導入結果を確認できません" : entry.phase === "started" ? "導入開始後に応答なし" : "導入予定のまま未完了"}
                     </span>
                   </div>
@@ -1794,7 +1882,7 @@ export function LocalHistoryTimeline({
                   </div>
                 </div>
                 <p className="meta">
-                  導入前時点: <code>{entry.beforePointId.slice(0, 8)}</code> ・ 最終更新:{" "}
+                  導入前時点: <code>{entry.beforePointId.slice(0, 8)}</code> · 最終更新:{" "}
                   {formatHistoryDate(entry.updatedAt)}
                 </p>
               </li>
@@ -1803,155 +1891,192 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
-      {/* プロジェクト状態ヘッダー & 自動記録ライフサイクル操作 */}
-      <div className="project-sync-card">
+      {/* プロジェクト状態ヘッダー & 整理された操作バー */}
+      <div className={`project-sync-card lhv-status-header${activeViewMode === "compare" ? " is-compact" : ""}`}>
         <div className="project-sync-row-head">
           <div className="project-sync-row-title">
             <h3>{projectName}</h3>
             <span
               className={
                 trackingState === "needs_relink" || trackingState === "initializing"
-                  ? "badge attention"
-                  : "badge"
+                  ? "badge lhv-warn-label"
+                  : trackingState === "active"
+                    ? "badge new-file"
+                    : "badge"
               }
             >
               {trackingStateLabel(trackingState)}
             </span>
-            {unityRunning && <span className="badge attention">Unity 起動中</span>}
-            {history.length > 0 && <span className="badge">{history.length} 件の履歴</span>}
+            {unityRunning && <span className="badge">Unity 起動中</span>}
+            {history.length > 0 && <span className="badge">履歴 {history.length} 件</span>}
           </div>
           <div className="row-actions">
-            {trackingState === "active" && trackedRecord && (
-              <>
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleProjectStateAction("pause")}
-                >
-                  一時停止
-                </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleProjectStateAction("untrack")}
-                >
-                  管理を解除
-                </button>
-                {projectPath && (
-                  <button
-                    className="button secondary"
-                    type="button"
-                    disabled={busy || unityRunning}
-                    title={
-                      unityRunning
-                        ? extensionReady
-                          ? `Unity の「Tools > ${productName} > 今の状態を履歴に残す」から記録できます`
-                          : "Unity を閉じてから記録してください"
-                        : "自動記録とは別に、今の状態を区切りとして残します"
-                    }
-                    onClick={() => void handleManualCheckpoint()}
-                  >
-                    今の状態を残す（区切り）
-                  </button>
-                )}
-              </>
+            {trackingState === "active" && trackedRecord && projectPath && activeViewMode !== "compare" && (
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy || unityRunning}
+                title={
+                  unityRunning
+                    ? extensionReady
+                      ? `Unity の「Tools > ${unityProductName()} > 今の状態を履歴に残す」から記録できます`
+                      : "Unity を閉じてから記録してください"
+                    : "自動記録とは別に、今の状態を区切りとして残します"
+                }
+                onClick={() => void handleManualCheckpoint()}
+              >
+                今の状態を残す
+              </button>
             )}
             {trackingState === "paused" && trackedRecord && (
-              <>
-                <button
-                  className="button primary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleProjectStateAction("resume")}
-                >
-                  記録を再開
-                </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleProjectStateAction("untrack")}
-                >
-                  管理を解除
-                </button>
-              </>
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy}
+                onClick={() => void handleProjectStateAction("resume")}
+              >
+                記録を再開
+              </button>
             )}
             {effectiveStorePath && (
-              <>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy}
+                aria-expanded={openPanel !== null}
+                onClick={() => setOpenPanel((cur) => (cur ? null : "capacity"))}
+              >
+                保存先・容量・設定
+              </button>
+            )}
+            {(effectiveStorePath || (trackedRecord && (trackingState === "active" || trackingState === "paused"))) && (
+              <div className="lhv-more-wrap" onClick={(event) => event.stopPropagation()}>
                 <button
-                  className="button secondary"
+                  ref={headerMenuTriggerRef}
+                  className="button project-more-btn lhv-more-trigger"
                   type="button"
+                  aria-label="改変履歴の管理メニュー"
+                  aria-haspopup="menu"
+                  aria-expanded={headerMenuOpen}
                   disabled={busy}
-                  aria-expanded={showCapacity}
-                  onClick={() => setShowCapacity((open) => !open)}
+                  onClick={() => setHeaderMenuOpen((open) => !open)}
                 >
-                  履歴の使用容量
+                  ⋯
                 </button>
-                {visualSettings && (
-                  <button
-                    className="button secondary"
-                    type="button"
-                    disabled={busy}
-                    aria-expanded={showVisualSettings}
-                    onClick={() => setShowVisualSettings((open) => !open)}
-                  >
-                    自動撮影の設定
-                  </button>
+                {headerMenuOpen && (
+                  <div className="account-popover lhv-header-popover" role="menu">
+                    {trackingState === "active" && trackedRecord && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          headerMenuTriggerRef.current?.focus();
+                          void handleProjectStateAction("pause");
+                        }}
+                      >
+                        記録を一時停止
+                      </button>
+                    )}
+                    {effectiveStorePath && (
+                      <>
+                        {trackedRecord?.storePath && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setHeaderMenuOpen(false);
+                              setOpenPanel("capacity");
+                              window.requestAnimationFrame(() => capacityTabRef.current?.focus());
+                            }}
+                          >
+                            バックアップ先を確認・変更
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            headerMenuTriggerRef.current?.focus();
+                            void loadPoints(effectiveStorePath, true);
+                          }}
+                        >
+                          全時点を検証
+                        </button>
+                      </>
+                    )}
+                    {trackedRecord && (trackingState === "active" || trackingState === "paused") && (
+                      <>
+                        <div className="project-menu-sep" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="danger"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            headerMenuTriggerRef.current?.focus();
+                            void handleProjectStateAction("untrack");
+                          }}
+                        >
+                          管理を解除
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void loadPoints(effectiveStorePath, true)}
-                >
-                  全時点を検証
-                </button>
-              </>
+              </div>
             )}
           </div>
         </div>
-        {projectPath && <p className="meta project-sync-path">{projectPath}</p>}
-        {trackingState === "active" && (
-          <p className="meta">
-            Unity 終了後に改変履歴を残します。
-            {extensionReady && (
-              <>拡張からの導入前にも保存し、作業中は編集が止まってから約 30 秒後にバックアップします（最短 5 分間隔）。</>
+        {activeViewMode !== "compare" && (
+          <>
+            {projectPath && <p className="meta project-sync-path">{projectPath}</p>}
+            {trackingState === "active" && (
+              <p className="meta">
+                Unity 終了後に改変履歴を残します。
+                {extensionReady && (
+                  <>拡張からの導入前にも保存し、作業中は編集が止まってから約 30 秒後にバックアップします。</>
+                )}
+                {trackedRecord?.lastCapturedAt && (
+                  <>
+                    {" "}
+                    最終記録: {formatHistoryDate(trackedRecord.lastCapturedAt)} ·{" "}
+                    {historyReasonLabel(trackedRecord.lastReason ?? "manual")}
+                  </>
+                )}
+              </p>
             )}
-            {trackedRecord?.lastCapturedAt && (
-              <>
-                {" "}
-                最終記録: {formatHistoryDate(trackedRecord.lastCapturedAt)}（
-                {historyReasonLabel(trackedRecord.lastReason ?? "manual")}）
-              </>
+            {trackingState === "paused" && (
+              <p className="meta">
+                自動記録を一時停止しています。これまでに残った履歴の確認と別フォルダへの復元はいつでも行えます。
+              </p>
             )}
-          </p>
-        )}
-        {trackingState === "paused" && (
-          <p className="meta">
-            自動記録を一時停止しています。これまでに残った履歴の確認と別フォルダへの復元はいつでも行えます。
-          </p>
-        )}
-        {trackedRecord && (trackingState === "active" || trackingState === "paused") && (
-          <HistoryExtensionNotice check={extensionCheck} trackingId={trackedRecord.trackingId} />
-        )}
-        <BackupWarning project={trackedRecord} />
-        {trackedRecord?.lastError && (
-          <p className="note-strong error-text">{trackedRecord.lastError}</p>
-        )}
-        {unityRunning && trackingState === "active" && (
-          <p className="meta">
-            Unity が起動中です。終了後に自動で履歴を残します。
-            {extensionReady && (
-              <>今すぐ残すには Unity のメニュー「Tools &gt; {productName} &gt; 今の状態を履歴に残す」を使ってください。</>
+            {trackedRecord && (trackingState === "active" || trackingState === "paused") && (
+              <HistoryExtensionNotice
+                check={extensionCheck}
+                trackingId={trackedRecord.trackingId}
+                projectId={projectId}
+              />
             )}
-          </p>
-        )}
-        {!projectPath && (
-          <p className="meta">
-            元のプロジェクトが見つからないか一覧外のため、保存済み履歴の確認と別フォルダ復元のみ行えます。
-          </p>
+            <BackupWarning project={trackedRecord} />
+            {trackedRecord?.lastError && (
+              <p className="note-strong error-text">{trackedRecord.lastError}</p>
+            )}
+            {unityRunning && trackingState === "active" && (
+              <p className="meta">
+                Unity が起動中です。終了後に自動で履歴を残します。
+                {extensionReady && (
+                  <>今すぐ残すには Unity のメニュー「Tools &gt; {unityProductName()} &gt; 今の状態を履歴に残す」を使ってください。</>
+                )}
+              </p>
+            )}
+            {!projectPath && (
+              <p className="meta">
+                元のプロジェクトが見つからないか一覧外のため、保存済み履歴の確認と別フォルダ復元のみ行えます。
+              </p>
+            )}
+          </>
         )}
       </div>
 
@@ -1996,7 +2121,13 @@ export function LocalHistoryTimeline({
           <p className="meta">
             旧履歴からデータを取り出したい場合は、下のタイムラインから「別フォルダへ復元…」を使えます。
           </p>
-          {projectPath && <HistoryExtensionNotice check={extensionCheck} trackingId={trackedRecord.trackingId} />}
+          {projectPath && (
+            <HistoryExtensionNotice
+              check={extensionCheck}
+              trackingId={trackedRecord.trackingId}
+              projectId={projectId}
+            />
+          )}
         </div>
       )}
 
@@ -2016,7 +2147,7 @@ export function LocalHistoryTimeline({
           <p className="meta">
             最初に今の状態を保存し、以降は Unity 終了後に自動で履歴を残します。元のプロジェクトフォルダには書き込みません。
           </p>
-          <HistoryExtensionNotice check={extensionCheck} />
+          <HistoryExtensionNotice check={extensionCheck} projectId={projectId} />
 
           {initPreviewError && (
             <p className="note-strong error-text" role="alert">
@@ -2036,7 +2167,7 @@ export function LocalHistoryTimeline({
                 <strong>除外（保存しません）:</strong> {initPreview.excludedItems.join(" / ")}
               </p>
               <p className="meta project-sync-path">
-                <strong>保存先:</strong> {initPreview.historyRoot}
+                <strong>{customHistoryRoot ? "このプロジェクトのバックアップ先" : "既定のバックアップ先"}</strong>　{initPreview.historyRoot}
                 {initPreview.destinationFreeBytes != null && (
                   <>（空き容量: {formatHistoryBytes(initPreview.destinationFreeBytes)}）</>
                 )}
@@ -2110,8 +2241,13 @@ export function LocalHistoryTimeline({
               disabled={busy}
               onClick={() => void handleChooseCustomRoot()}
             >
-              保存先フォルダを変更…
+              バックアップ先を変更…
             </button>
+            {customHistoryRoot && (
+              <button type="button" className="text-link" disabled={busy} onClick={() => setCustomHistoryRoot(null)}>
+                既定に戻す
+              </button>
+            )}
             {trackingState === "initializing" && trackedRecord && (
               <button
                 className="button secondary"
@@ -2170,7 +2306,8 @@ export function LocalHistoryTimeline({
         ? <HistoryProgress key={job.job} label={job.message} current={job.current} total={job.total} />
         : <p key={job.job} role={job.state === "error" ? "alert" : "status"}>{job.message}</p>)}
 
-      {busy && !restoreTarget && (
+      {movingStore && <HistoryProgress label="履歴と画像をコピーして検証しています…" />}
+      {timelineBusy && !restoreTarget && (
         <div>
           {checking ? (
             <div className="project-sync-card">
@@ -2196,33 +2333,128 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
-      {showCapacity && effectiveStorePath && (
-        <HistoryCapacity
-          key={effectiveStorePath}
-          store={effectiveStorePath}
-          count={history.length}
-          backups={backups.length}
-          onClose={() => setShowCapacity(false)}
-        />
+      {lastRestoredDest && (
+        <div className="project-sync-card lhv-restored-strip" role="status">
+          <div className="project-sync-row-head">
+            <div className="project-sync-row-title">
+              <strong>別フォルダへ復元しました</strong>
+              <span className="meta project-sync-path">{lastRestoredDest}</span>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => copyWithFeedback(lastRestoredDest, "復元先のパスをコピーしました", (msg) => reportNotice(msg), (err) => reportError(err))}
+              >
+                パスをコピー
+              </button>
+              <a className="button secondary" href="#/projects">
+                プロジェクト画面で確認
+              </a>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setLastRestoredDest(null)}
+              >
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
-      {(showCapacity || showVisualSettings) && effectiveStorePath && visualSettings && (
-        <VisualSettingsPanel
-          key={`visual-settings:${effectiveStorePath}`}
-          settings={visualSettings}
-          storage={visualStorage}
-          avatars={visualAvatars}
-          busy={busy || visualBusy}
-          movingStore={movingStore}
-          defaultOpen
-          onSaveSettings={handleSaveVisualSettings}
-          onClearCache={handleClearVisualCache}
-          onResetFraming={cameraUnavailable ? undefined : handleResetFraming}
-          onSetPrimaryAvatar={handleSetPrimaryAvatar}
-          onRequestRecapture={cameraUnavailable ? undefined : handleRequestRecapture}
-          onMoveStore={handleMoveStore}
-          onClose={showVisualSettings ? () => setShowVisualSettings(false) : undefined}
-        />
+      {openPanel && effectiveStorePath && (
+        <section className="project-sync-card lhv-drawer-panel" aria-label="保存先・容量・自動撮影の設定">
+          <div className="project-sync-row-head">
+            <div className="tabs lhv-drawer-tabs" role="tablist" aria-label="容量と設定の切替">
+              <button
+                ref={capacityTabRef}
+                type="button"
+                role="tab"
+                aria-selected={openPanel === "capacity"}
+                className={`tab${openPanel === "capacity" ? " active" : ""}`}
+                onClick={() => setOpenPanel("capacity")}
+              >
+                保存先と使用容量
+              </button>
+              {visualSettings && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={openPanel === "visual"}
+                  disabled={movingStore}
+                  className={`tab${openPanel === "visual" ? " active" : ""}`}
+                  onClick={() => setOpenPanel("visual")}
+                >
+                  自動撮影の設定
+                </button>
+              )}
+            </div>
+            <button type="button" className="button secondary" disabled={movingStore} onClick={() => setOpenPanel(null)}>
+              閉じる
+            </button>
+          </div>
+
+          {openPanel === "capacity" && (
+            <div className="lhv-drawer-body">
+              <HistoryBackupLocation
+                key={effectiveStorePath}
+                store={effectiveStorePath}
+                busy={busy || visualBusy || restoreBusy}
+                blockedReason={!trackedRecord?.storePath
+                  ? "保存先を変更するには、先にこの履歴をプロジェクトに再紐付けしてください。"
+                  : incompleteExports.length ? "先に中断中の復元を再開するか、取り消してください。" : null}
+                onMove={handleMoveStore}
+              />
+              {lastMove && lastMove.newStorePath === effectiveStorePath && (
+                <div className="lhv-settings-stack">
+                  <p role="status">バックアップ先を変更しました。復元点 {lastMove.verifiedPoints} 件と画像 {lastMove.verifiedVisualBlobs} 件を検証済みです。</p>
+                  {lastMove.warning && <p className="error-text" role="alert">{lastMove.warning}</p>}
+                </div>
+              )}
+              <HistoryCapacity
+                key={`capacity:${effectiveStorePath}`}
+                store={effectiveStorePath}
+                count={history.length}
+                backups={backups.length}
+                embedded
+              />
+              {visualSettings && (
+                <VisualSettingsPanel
+                  key={`visual-storage:${effectiveStorePath}`}
+                  settings={visualSettings}
+                  storage={visualStorage}
+                  avatars={visualAvatars}
+                  busy={busy || visualBusy}
+                  embeddedSection="storage"
+                  onClearCache={handleClearVisualCache}
+                />
+              )}
+            </div>
+          )}
+
+          {openPanel === "visual" && visualSettings && (
+            <VisualSettingsPanel
+              key={`visual-settings:${effectiveStorePath}`}
+              settings={visualSettings}
+              storage={visualStorage}
+              avatars={visualAvatars}
+              busy={busy || visualBusy}
+              embeddedSection="settings"
+              cameraUnavailableNotice={
+                cameraUnavailable
+                  ? !extension?.enabled
+                    ? "Unity 連携がオフのため自動撮影は停止中です。上部の案内から連携をオンにしてください。"
+                    : "このプロジェクトの Unity 拡張が自動撮影に未対応、または未導入のため自動撮影は停止中です。"
+                  : null
+              }
+              onSaveSettings={handleSaveVisualSettings}
+              onResetFraming={cameraUnavailable ? undefined : handleResetFraming}
+              onSetPrimaryAvatar={handleSetPrimaryAvatar}
+              onRequestRecapture={cameraUnavailable ? undefined : handleRequestRecapture}
+            />
+          )}
+        </section>
       )}
 
       {incompleteExports.length > 0 && (
@@ -2321,6 +2553,17 @@ export function LocalHistoryTimeline({
         </div>
       )}
 
+      {activeViewMode === "visual" && backups.length > 0 && (trackingState === "active" || trackingState === "paused") && (
+        <div className="lhv-backup-strip" role="status">
+          <span className="meta">
+            未昇格の作業中バックアップが <strong>{backups.length} 件</strong> あります（古い世代から自動で入れ替わります）
+          </span>
+          <button type="button" className="button secondary" onClick={() => setUserViewMode("list")}>
+            一覧で確認
+          </button>
+        </div>
+      )}
+
       {activeViewMode === "visual" && hasVisualItems && (
         <VisualTimelineView
           avatars={visualAvatars}
@@ -2340,6 +2583,7 @@ export function LocalHistoryTimeline({
           onProtectPoint={(pointId, nextProtected) =>
             void handleProtectPointById(pointId, nextProtected)
           }
+          onPromoteWorkingBackup={(pointId) => void handlePromoteWorkingBackupById(pointId)}
           onAttachManualPhoto={(avatarId, targetPointId) =>
             void handleAttachManualPhoto(avatarId, targetPointId)
           }
@@ -2398,10 +2642,15 @@ export function LocalHistoryTimeline({
           <WorkingBackups
             points={backups}
             recoveryId={recovery?.point.pointId}
+            store={effectiveStorePath}
+            latestHistoryPoint={history[0] ?? null}
+            diffId={diffId}
             busy={busy || restoreBusy || showingPrevious}
             restore={(pt) => openRestoreDialog(pt)}
             promote={(pt) => void promoteBackup(pt)}
             verify={(pt) => void handleVerifyPoint(pt.pointId)}
+            onToggleDiff={(id) => setDiffId(id)}
+            onProtect={(pt) => void handleToggleProtect(pt)}
           />
         )}
       {activeViewMode === "list" && showingPrevious && (
@@ -2461,15 +2710,15 @@ export function LocalHistoryTimeline({
                   <div className="project-sync-row-title">
                     <strong>{formatHistoryDate(pt.capturedAt)}</strong>
                     <span className="badge">{historyReasonLabel(pt.reason)}</span>
-                    {pt === recovery?.point && <span className="badge attention">復元候補</span>}
-                    <span className={pt.status === "missing" ? "badge attention" : "badge"}>
+                    {pt === recovery?.point && <span className="badge lhv-badge-strong">復元候補</span>}
+                    <span className={pt.status === "missing" ? "badge unity-inspect-stop" : pt.status === "verified" ? "badge new-file" : "badge"}>
                       {historyStatusLabel(pt.status)}
                     </span>
-                    {pt.protected && <span className="badge">保護中</span>}
+                    {pt.protected && <span className="badge new-file">保護中</span>}
                   </div>
                   <div className="row-actions">
                     <button
-                      className="button primary"
+                      className="button secondary"
                       type="button"
                       disabled={busy || pt.status === "missing"}
                       onClick={() => openRestoreDialog(pt)}
@@ -2592,7 +2841,7 @@ export function LocalHistoryTimeline({
             <summary>フォルダのパスを直接入力する</summary>
             <div className="project-sync-card">
               <label className="field">
-                <span>復元先の空フォルダ（絶対パス）</span>
+                <span>復元先の空フォルダ</span>
                 <input
                   type="text"
                   value={restoreDest}
@@ -2605,6 +2854,7 @@ export function LocalHistoryTimeline({
                   placeholder="例: D:\Restore\MyAvatar_v1"
                   aria-label="復元先フォルダパス"
                 />
+                <span className="meta">新規または空フォルダの絶対パスを入力します</span>
               </label>
               <div className="row-actions">
                 <button

@@ -46,7 +46,7 @@ export function HistoryRegistryError({ message, reload, onRepaired }: {
           </button>
         )}
         <button type="button" className="button secondary" disabled={busy} onClick={() => void reload()}>再確認</button>
-        <SettingsLink section="settings-unity">独立救出の設定を開く</SettingsLink>
+        <SettingsLink section="settings-unity-local-history">独立救出の設定を開く</SettingsLink>
       </div>
     </div>
   );

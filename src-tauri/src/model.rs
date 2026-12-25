@@ -322,6 +322,8 @@ pub enum ImportConfirmation {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub import_confirmation: ImportConfirmation,
+    /// 空文字ならアプリ標準の保存先を使う。新規の改変履歴だけに適用する。
+    pub local_history_default_root: String,
     pub confidence_threshold: f64,
     pub library_folder: String,
     pub builtin_browser: bool,
@@ -423,6 +425,7 @@ fn default_browser_auto_register() -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub import_confirmation: Option<ImportConfirmation>,
+    pub local_history_default_root: Option<String>,
     /// 明示されたときだけ、ほかの設定と同じトランザクションで保存する。
     pub windows_av_scan: Option<bool>,
     pub confidence_threshold: Option<f64>,

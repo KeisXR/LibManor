@@ -188,7 +188,8 @@ let localHistoryTimelineMod;
 
 before(async () => {
   server = await createServer({
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
     appType: "custom",
   });
   visualsMod = await server.ssrLoadModule("/src/localHistoryVisuals.ts");
@@ -357,12 +358,14 @@ test("VisualTimelineView switches angles, warns on framing overflow, separates 4
     const container = document.getElementById("root");
     const text = container.textContent;
 
-    // 1. 4-state separation + badges
-    assert.match(text, /この PC で復元可能/, "shows restorable state");
+    // 1. 4-state separation + badges (short labels without parenthetical noise + honest subnotes)
+    assert.match(text, /復元可/, "shows restorable state");
     assert.match(text, /作業中バックアップ/, "shows working_backup state");
-    assert.match(text, /見た目のみ（復元不可）/, "shows visual_only state");
+    assert.match(text, /古い世代から自動で入れ替わります/, "keeps auto-rotation warning visible");
+    assert.match(text, /復元不可/, "shows visual_only non-restorable state");
+    assert.match(text, /見た目のみ記録/, "shows visual_only detail");
     assert.match(text, /保護済み/, "shows protected badge");
-    assert.match(text, /★ お気に入り/, "shows starred badge");
+    assert.ok(container.querySelector('.lhv-thumb-star-btn.is-starred'), "shows starred state on star button");
 
     // 2. Framing overflow warning & reset button
     assert.match(text, /基準構図からはみ出しています/, "renders framing overflow warning");
@@ -371,7 +374,7 @@ test("VisualTimelineView switches angles, warns on framing overflow, separates 4
     assert.deepEqual(resetCalls, ["avatar-manuka"]);
 
     // 3. Collapsed identical looks can be expanded to access duplicate entries
-    const expandBtn = findButtonByText(container, "同じ見た目 +1 件を表示");
+    const expandBtn = findButtonByText(container, "同じ見た目 +1 件");
     assert.ok(expandBtn, "collapsed duplicate toggle button renders");
     await clickNode(window, expandBtn);
     assert.ok(container.querySelector(".lhv-cluster-list"), "expanded cluster list becomes accessible");
@@ -394,14 +397,14 @@ test("VisualTimelineView switches angles, warns on framing overflow, separates 4
     const cards = [...container.querySelectorAll("article.lhv-card")];
     const wbCard = cards.find((card) => card.textContent.includes("作業中バックアップ"));
     assert.ok(wbCard, "working_backup card exists");
-    const wbStarBtn = findButtonByText(wbCard, "☆ お気に入り");
+    const wbStarBtn = wbCard.querySelector(".lhv-thumb-star-btn");
     await clickNode(window, wbStarBtn);
 
     assert.equal(starCalls.length, 0, "clicking star on working_backup must wait for explicit choice");
     const dialog = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(dialog, "2-choice promotion dialog opens");
     assert.match(dialog.textContent, /お気に入りのみ/);
-    assert.match(dialog.textContent, /永続履歴へ昇格/);
+    assert.match(dialog.textContent, /お気に入りにして履歴にも残す/);
 
     // Choice A: お気に入りのみ -> promoteWorkingBackup MUST be false
     const starOnlyBtn = findButtonByText(dialog, "お気に入りのみ");
@@ -409,11 +412,11 @@ test("VisualTimelineView switches angles, warns on framing overflow, separates 4
     assert.deepEqual(starCalls, [{ visualId: "vis-wb", starred: true, promote: false }]);
     assert.equal(document.getElementById("lhv-star-working-backup-dialog"), null, "dialog closes after choice");
 
-    // Choice B: 永続履歴へ昇格 -> promoteWorkingBackup MUST be true ONLY when explicitly chosen
+    // Choice B: お気に入りにして履歴にも残す -> promoteWorkingBackup MUST be true ONLY when explicitly chosen
     await clickNode(window, wbStarBtn);
     const dialog2 = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(dialog2, "dialog opens again");
-    const promoteBtn = findButtonByText(dialog2, "永続履歴へ昇格");
+    const promoteBtn = findButtonByText(dialog2, "お気に入りにして履歴にも残す");
     await clickNode(window, promoteBtn);
     assert.deepEqual(starCalls, [
       { visualId: "vis-wb", starred: true, promote: false },
@@ -538,7 +541,7 @@ test("HistoryCompareView supports slider & synced zoom modes, framing/eval warni
     assert.match(warningsEl.textContent, /NDMF 評価状態が異なる比較/, "shows eval mode mismatch warning");
 
     // 3. Switch to synced zoom side-by-side mode and verify 200% and 400%
-    const sideBtn = findButtonByText(container, "左右並列（連動ズーム）");
+    const sideBtn = findButtonByText(container, "左右並列");
     await clickNode(window, sideBtn);
     const zoom200 = findButtonByText(container.querySelector('[aria-label="連動ズーム操作"]'), "200%");
     await clickNode(window, zoom200);
@@ -673,8 +676,9 @@ test("HistoryAlbumView separates auto_capture and manual_photo badges, supports 
     await clickNode(window, attachBtn);
     assert.deepEqual(attached, ["avatar-manuka"]);
 
-    // Restore-from-image trigger in gallery mode
-    const restoreBtn = findButtonByText(container, "この状態に戻す…");
+    // Restore-from-image trigger in gallery mode (#143: distinct labels for restorable vs manual_only)
+    const restoreBtn = findButtonByText(container, "別フォルダへ復元…");
+    assert.ok(findButtonByText(container, "前後の復元点を探す…"), "manual_only card uses nearest-restore label");
     await clickNode(window, restoreBtn);
     assert.deepEqual(restored, ["vis-auto-1"]);
 
@@ -900,17 +904,17 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     const text = container.textContent;
 
     // 1. 4-way storage breakdown labels & segments
-    assert.match(text, /改変履歴本体（復元点）/);
-    assert.match(text, /自動撮影画像（比較用）/);
-    assert.match(text, /手動追加写真（アルバム）/);
-    assert.match(text, /サムネイルキャッシュ（再生成可）/);
+    assert.match(text, /改変履歴本体/);
+    assert.match(text, /自動撮影画像/);
+    assert.match(text, /手動追加写真/);
+    assert.match(text, /サムネイルキャッシュ/);
     assert.equal(container.querySelectorAll(".history-capacity-bar span").length, 4);
 
     // 2. Over-limit warning explicitly promises NO automatic physical deletion + shows cleanup estimate
     const overLimitAlert = container.querySelector('[data-capacity-state="over-limit"]');
     assert.ok(overLimitAlert, "renders over-limit alert");
     assert.equal(overLimitAlert.getAttribute("role"), "alert");
-    assert.match(overLimitAlert.textContent, /整理の目安（1024 MiB）に達しました/);
+    assert.match(overLimitAlert.textContent, /整理の目安 1024 MiB に達しました/);
     assert.match(overLimitAlert.textContent, /撮影や復元点の保存は続きます/);
     assert.match(overLimitAlert.textContent, /画像は自動で削除されません/);
     assert.doesNotMatch(overLimitAlert.textContent, /上限/);
@@ -928,10 +932,10 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     assert.deepEqual(framingResets, ["avatar-manuka"]);
 
     // 5. Modify controls and trigger settings save
-    const debounceSelect = container.querySelector('select[aria-label="保存後の待機時間（デバウンス）"]');
+    const debounceSelect = container.querySelector('select[aria-label="保存後の待機時間"]');
     const intervalSelect = container.querySelector('select[aria-label="最小撮影間隔"]');
     const evalSelect = container.querySelector('select[aria-label="NDMF 評価モード"]');
-    const freezeInput = container.querySelector('input[aria-label="Unity 停止時間の上限目安（ms）"]');
+    const freezeInput = container.querySelector('input[aria-label="撮影時の停止時間の上限目安（ms）"]');
     const warnInput = container.querySelector('input[aria-label="画像容量の警告値（MiB）"]');
     const maxInput = container.querySelector('input[aria-label="画像を整理する目安（MiB）"]');
     const autoToggle = container.querySelector('input[aria-label="自動撮影を有効にする"]');
@@ -1003,7 +1007,7 @@ test("HistoryAlbumView gates working_backup starring behind the 2-choice promoti
     });
 
     const container = document.getElementById("root");
-    const starBtn = findButtonByText(container, "☆ お気に入り");
+    const starBtn = container.querySelector(".lhv-thumb-star-btn");
     await clickNode(window, starBtn);
 
     // Must open 2-choice dialog and NOT invoke onToggleStar immediately
@@ -1011,7 +1015,7 @@ test("HistoryAlbumView gates working_backup starring behind the 2-choice promoti
     const dialog = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(dialog, "StarWorkingBackupDialog opens in Album");
     assert.match(dialog.textContent, /お気に入りのみ/);
-    assert.match(dialog.textContent, /お気に入り＋復元できる履歴にも残す/);
+    assert.match(dialog.textContent, /お気に入りにして履歴にも残す/);
 
     await clickNode(window, findButtonByText(dialog, "お気に入りのみ"));
     assert.deepEqual(starCalls, [{ visualId: "vis-album-wb", starred: true, promote: false }]);
@@ -1021,7 +1025,7 @@ test("HistoryAlbumView gates working_backup starring behind the 2-choice promoti
     await clickNode(window, starBtn);
     const dialog2 = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(dialog2, "StarWorkingBackupDialog re-opens");
-    await clickNode(window, findButtonByText(dialog2, "お気に入り＋復元できる履歴にも残す"));
+    await clickNode(window, findButtonByText(dialog2, "お気に入りにして履歴にも残す"));
     assert.deepEqual(starCalls, [
       { visualId: "vis-album-wb", starred: true, promote: false },
       { visualId: "vis-album-wb", starred: true, promote: true },
@@ -1060,8 +1064,8 @@ test("HistoryCompareView disables restore buttons when loading=true or compareRe
     });
 
     const container = document.getElementById("root");
-    const leftBtn1 = findButtonByText(container, "左の状態へ復元…");
-    const rightBtn1 = findButtonByText(container, "右の状態へ復元…");
+    const leftBtn1 = findButtonByText(container, "左を別フォルダへ復元…");
+    const rightBtn1 = findButtonByText(container, "右を別フォルダへ復元…");
     assert.equal(leftBtn1.disabled, true, "left restore button disabled while loading=true");
     assert.equal(rightBtn1.disabled, true, "right restore button disabled while loading=true");
 
@@ -1082,8 +1086,8 @@ test("HistoryCompareView disables restore buttons when loading=true or compareRe
       await delay();
     });
 
-    const leftBtn2 = findButtonByText(container, "左の状態へ復元…");
-    const rightBtn2 = findButtonByText(container, "右の状態へ復元…");
+    const leftBtn2 = findButtonByText(container, "左を別フォルダへ復元…");
+    const rightBtn2 = findButtonByText(container, "右を別フォルダへ復元…");
     assert.equal(leftBtn2.disabled, true, "left restore button disabled on stale compareReply IDs");
     assert.equal(rightBtn2.disabled, true, "right restore button disabled on stale compareReply IDs");
     await clickNode(window, rightBtn2);
@@ -1106,7 +1110,7 @@ test("HistoryCompareView disables restore buttons when loading=true or compareRe
       await delay();
     });
 
-    const rightBtn3 = findButtonByText(container, "右の状態へ復元…");
+    const rightBtn3 = findButtonByText(container, "右を別フォルダへ復元…");
     assert.equal(rightBtn3.disabled, false, "right restore button enabled when IDs match and not loading");
     await clickNode(window, rightBtn3);
     assert.deepEqual(restored, ["vis-c"]);
@@ -1194,14 +1198,16 @@ test("VisualTimelineView distinguishes unverified, verified, missing pointStatus
     const cards = [...container.querySelectorAll("article.lhv-card")];
     assert.equal(cards.length, 4);
 
-    assert.match(cards[0].textContent, /復元候補（未検証）/);
-    assert.match(cards[1].textContent, /この PC で復元可能/);
-    assert.match(cards[2].textContent, /復元不可（破損・欠損）/);
+    assert.match(cards[0].textContent, /未検証/);
+    assert.match(cards[0].textContent, /復元前に内容を検証します/);
+    assert.match(cards[1].textContent, /復元可/);
+    assert.match(cards[2].textContent, /復元不可/);
+    assert.match(cards[2].textContent, /破損または不足/);
 
     const uncapturedCard = cards[3];
     assert.ok(uncapturedCard.classList.contains("is-uncaptured"), "applies is-uncaptured class");
     assert.match(uncapturedCard.textContent, /未撮影/);
-    assert.match(uncapturedCard.textContent, /復元候補（未検証）/);
+    assert.match(uncapturedCard.textContent, /未検証/);
     assert.doesNotMatch(uncapturedCard.textContent, /見た目のみ|復元不可/);
     assert.match(uncapturedCard.textContent, /Unity 非起動中の手動保存のため撮影未実施です/);
     assert.equal(uncapturedCard.querySelector("img"), null, "uncaptured point card never renders a fake img");
@@ -1413,6 +1419,7 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
   };
   api.localHistoryMoveStore = async (oldStorePath, newParentDir) => {
     moveStoreCalls.push({ oldStorePath, newParentDir });
+    if (newParentDir === "D:\\Full") throw new Error("移動先の空き容量が不足しています");
     return {
       oldStorePath,
       newStorePath: `${newParentDir}\\StoreA`,
@@ -1458,17 +1465,18 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
       0,
       "loadVisuals avoids redundant localHistoryVisualStorage IPC when localHistoryVisualList supplies storage",
     );
-    assert.match(container.textContent, /復元候補（未検証）/, "initial unverified point displays 復元候補（未検証）");
+    assert.match(container.textContent, /未検証/, "initial unverified point displays 未検証");
 
     // (a1) Verify all points -> upgrades pointStatus in visualItems immediately
+    await clickNode(window, container.querySelector('button[aria-label="改変履歴の管理メニュー"]'));
     await clickNode(window, findButtonByText(container, "全時点を検証"));
-    assert.match(container.textContent, /この PC で復元可能/, "verified point upgrades badge");
-    assert.match(container.textContent, /復元不可（破損・欠損）/, "missing point upgrades badge");
+    assert.match(container.textContent, /復元可/, "verified point upgrades badge");
+    assert.match(container.textContent, /復元不可/, "missing point upgrades badge");
 
     // (a2) Open restore modal on vis-3 (fullBodyPath=null) -> on-demand full cache fires & upgrades preview;
     // then fire local-history-changed -> refreshes visuals WITHOUT closing open restore modal!
     const firstCard = container.querySelector("article.lhv-card");
-    await clickNode(window, findButtonByText(firstCard, "この状態に戻す…"));
+    await clickNode(window, findButtonByText(firstCard, "別フォルダへ復元…"));
     const restoreDialog = document.getElementById("local-history-restore-dialog");
     assert.ok(restoreDialog, "restore dialog opens");
     assert.deepEqual(
@@ -1521,7 +1529,7 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
       card.textContent.includes("作業中バックアップ"),
     );
     assert.ok(albumWbCard, "working_backup card present in Album");
-    await clickNode(window, findButtonByText(albumWbCard, "☆ お気に入り"));
+    await clickNode(window, albumWbCard.querySelector(".lhv-thumb-star-btn"));
     assert.equal(starApiCalls.length, 0, "shared dialog gates working_backup star in Album");
     const starDialog1 = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(starDialog1, "shared StarWorkingBackupDialog opens from Album");
@@ -1529,15 +1537,15 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
     assert.equal(starApiCalls.length, 1);
     assert.equal(starApiCalls[0].promoteWorkingBackup, false);
 
-    await clickNode(window, findButtonByText(albumWbCard, "☆ お気に入り"));
+    await clickNode(window, albumWbCard.querySelector(".lhv-thumb-star-btn"));
     const starDialog2 = document.getElementById("lhv-star-working-backup-dialog");
     assert.ok(starDialog2, "shared StarWorkingBackupDialog re-opens from Album");
-    await clickNode(window, findButtonByText(starDialog2, "お気に入り＋復元できる履歴にも残す"));
+    await clickNode(window, findButtonByText(starDialog2, "お気に入りにして履歴にも残す"));
     assert.equal(starApiCalls.length, 2);
     assert.equal(starApiCalls[1].promoteWorkingBackup, true);
 
-    // (d) L07 move-store button, recapture button, and cache-clear without visual list reload storm
-    await clickNode(window, findButtonByText(container, "自動撮影の設定"));
+    // (d) L07 move-store button, recapture button, and cache-clear without visual list reload storm (single tabbed drawer)
+    await clickNode(window, findButtonByText(container, "保存先・容量・設定"));
     const listCallsBeforeCacheClear = visualListCalls;
     const storageCallsBeforeCacheClear = visualStorageCalls;
     await clickNode(window, findButtonByText(container, "キャッシュのみクリア"));
@@ -1553,17 +1561,45 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
       "cache clear refreshes visualStorage only",
     );
 
-    await clickNode(window, findButtonByText(container, "今すぐ再撮影"));
-    assert.deepEqual(recaptureCalls, [
-      { targetStore: storePath, avatarId: "avatar-manuka", evalMode: "saved_assets" },
-    ]);
-    assert.match(container.textContent, /Unity に再撮影を予約しました（起動中なら自動で撮影されます）/);
-
+    const locationPanel = () => container.querySelector('section[aria-label="バックアップ先"]');
+    const locationAction = (label) => findButtonByText(locationPanel(), label);
+    const applyMove = "この場所に移動";
+    assert.ok(locationPanel().textContent.includes(storePath));
+    dialogOpenResult = null;
+    await clickNode(window, locationAction("保存先を変更…"));
+    assert.equal(locationAction(applyMove), undefined);
+    dialogOpenResult = "c:\\history\\";
+    await clickNode(window, locationAction("保存先を変更…"));
+    assert.ok(locationAction(applyMove).disabled);
+    dialogOpenResult = "D:\\";
+    await clickNode(window, locationAction("選び直す…"));
+    assert.ok(locationPanel().textContent.includes("D:\\StoreA"));
+    await clickNode(window, locationAction("キャンセル"));
+    assert.equal(locationAction(applyMove), undefined);
+    await clickNode(window, findButtonByText(container, "保存先・容量・設定"));
+    await clickNode(window, container.querySelector('button[aria-label="改変履歴の管理メニュー"]'));
+    await clickNode(window, findButtonByText(container, "バックアップ先を確認・変更"));
+    dialogOpenResult = "D:\\Full";
+    await clickNode(window, locationAction("保存先を変更…"));
+    assert.deepEqual(moveStoreCalls, [], "choosing a folder never starts a move");
+    await clickNode(window, locationAction(applyMove));
+    assert.match(locationPanel().querySelector('[role="alert"]').textContent, /空き容量が不足/);
+    assert.ok(locationPanel().textContent.includes(storePath));
     dialogOpenResult = "D:\\MovedHistory";
-    await clickNode(window, findButtonByText(container, "保存先フォルダを移動…（L07）"));
-    assert.deepEqual(moveStoreCalls, [{ oldStorePath: storePath, newParentDir: "D:\\MovedHistory" }]);
+    await clickNode(window, locationAction("選び直す…"));
+    assert.equal(locationPanel().querySelector('[role="alert"]'), null);
+    const movedStore = "D:\\MovedHistory\\StoreA";
+    assert.ok(locationPanel().textContent.includes(movedStore));
+    assert.ok(locationPanel().textContent.includes("元の履歴フォルダを削除"));
+    assert.deepEqual(moveStoreCalls, [{ oldStorePath: storePath, newParentDir: "D:\\Full" }]);
+    await clickNode(window, locationAction(applyMove));
+    assert.equal(moveStoreCalls.length, 2);
+    assert.deepEqual(moveStoreCalls[1], { oldStorePath: storePath, newParentDir: "D:\\MovedHistory" });
     assert.ok(storesChangedCalls >= 1, "move-store notifies parent onStoresChanged");
-    assert.match(container.textContent, /履歴の保存先を移動しました/);
+    assert.match(container.textContent, /バックアップ先を変更しました/);
+    assert.ok(locationPanel().textContent.includes(movedStore));
+    assert.ok(!locationPanel().textContent.includes(storePath));
+    assert.equal(locationAction(applyMove), undefined);
     assert.match(
       container.textContent,
       /旧保存先の削除に失敗しました/,
@@ -1573,12 +1609,20 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
     assert.ok(alertEl, "L07 move-store warning renders in alert element");
     assert.match(alertEl.textContent, /旧保存先の削除に失敗しました/);
 
+    await clickNode(window, findButtonByText(container, "自動撮影の設定"));
+    await clickNode(window, findButtonByText(container, "今すぐ再撮影"));
+    assert.deepEqual(recaptureCalls, [
+      { targetStore: movedStore, avatarId: "avatar-manuka", evalMode: "saved_assets" },
+    ]);
+    assert.match(container.textContent, /Unity に再撮影を予約しました（起動中なら自動で撮影されます）/);
+
     // (e) Compare stale out-of-order response is discarded
     await clickNode(window, findButtonByText(container, "2時点比較"));
     assert.equal(pendingCompares.length, 1, "initial compare request fired");
-    assert.equal(findButtonByText(container, "右の状態へ復元…").disabled, true, "restore disabled while compare loading");
+    const rightRestoreInitial = findButtonByText(container, "右を別フォルダへ復元…") ?? findButtonByText(container, "右の前後の復元点を探す…");
+    assert.equal(rightRestoreInitial.disabled, true, "restore disabled while compare loading");
 
-    const leftSelect = container.querySelector('select[aria-label="左（前）の比較時点"]');
+    const leftSelect = container.querySelector('select[aria-label="左の比較時点"]');
     await changeControlValue(window, leftSelect, "vis-1");
     assert.equal(pendingCompares.length, 2, "second compare request fired on left selection switch");
 
@@ -1586,7 +1630,7 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
     // Resolve LATEST request first
     await act(async () => {
       latestReq.resolve({
-        storePath,
+        storePath: latestReq.targetStore,
         avatarId: "avatar-manuka",
         left: currentVisualItems.find((i) => i.visualId === latestReq.leftId),
         right: currentVisualItems.find((i) => i.visualId === latestReq.rightId),
@@ -1596,12 +1640,13 @@ test("LocalHistoryTimeline integration: live refresh preserves open restore moda
       await delay();
     });
     assert.match(container.textContent, /LATEST_COMPARE_RESULT/);
-    assert.equal(findButtonByText(container, "右の状態へ復元…").disabled, false);
+    const rightRestoreResolved = findButtonByText(container, "右を別フォルダへ復元…") ?? findButtonByText(container, "右の前後の復元点を探す…");
+    assert.equal(rightRestoreResolved.disabled, false);
 
     // Now resolve STALE out-of-order request -> MUST be discarded!
     await act(async () => {
       staleReq.resolve({
-        storePath,
+        storePath: staleReq.targetStore,
         avatarId: "avatar-manuka",
         left: currentVisualItems.find((i) => i.visualId === staleReq.leftId),
         right: currentVisualItems.find((i) => i.visualId === staleReq.rightId),
@@ -1734,7 +1779,7 @@ test("captureInactiveAvatars defaults OFF, round-trips in VisualSettingsPanel, a
 
     const container = document.getElementById("root");
     const inactiveSwitch = container.querySelector(
-      'input[aria-label="非表示（Inactive）のアバターも撮影する"]',
+      'input[aria-label="非表示のアバターも撮影する"]',
     );
     assert.ok(inactiveSwitch, "inactive avatar capture toggle renders");
     assert.equal(inactiveSwitch.checked, false, "toggle defaults to OFF");
@@ -2045,7 +2090,7 @@ test("Round 2: VisualTimelineView and HistoryAlbumView disable star and cover ac
     const timelineCards = [...container.querySelectorAll("article.lhv-card")];
     const uncapturedTimelineCard = timelineCards.find((c) => c.classList.contains("is-uncaptured"));
     assert.ok(uncapturedTimelineCard, "uncaptured timeline card renders");
-    const timelineStarBtn = findButtonByText(uncapturedTimelineCard, "☆ お気に入り");
+    const timelineStarBtn = uncapturedTimelineCard.querySelector(".lhv-thumb-star-btn");
     assert.equal(timelineStarBtn.disabled, true, "VisualTimelineView disables star button on uncapturedPoint");
     assert.match(timelineStarBtn.getAttribute("title") ?? "", /未撮影の時点にはお気に入りを付けられません/);
     await clickNode(window, timelineStarBtn);
@@ -2092,21 +2137,87 @@ test("Round 2: VisualTimelineView and HistoryAlbumView disable star and cover ac
     const albumCards = [...container.querySelectorAll("article.lhv-album-card")];
     // Chronological order puts uncapturedItem (11:00) first
     const uncapturedAlbumCard = albumCards[0];
-    const albumStarBtn = findButtonByText(uncapturedAlbumCard, "☆ お気に入り");
-    const albumCoverBtn = findButtonByText(uncapturedAlbumCard, "表紙に設定");
+    const albumStarBtn = uncapturedAlbumCard.querySelector(".lhv-thumb-star-btn");
     assert.equal(albumStarBtn.disabled, true, "HistoryAlbumView gallery disables star on uncapturedPoint");
-    assert.equal(albumCoverBtn.disabled, true, "HistoryAlbumView gallery disables 表紙に設定 on uncapturedPoint");
     await clickNode(window, albumStarBtn);
+    // Open card ⋯ menu to inspect 表紙に設定 disabled state
+    await clickNode(window, uncapturedAlbumCard.querySelector(".lhv-more-trigger"));
+    const albumCoverBtn = [...uncapturedAlbumCard.querySelectorAll('[role="menuitem"]')].find((el) =>
+      el.textContent.includes("表紙に設定"),
+    );
+    assert.equal(albumCoverBtn.disabled, true, "HistoryAlbumView gallery disables 表紙に設定 on uncapturedPoint");
     await clickNode(window, albumCoverBtn);
     assert.deepEqual(starCalls, []);
     assert.deepEqual(coverCalls, []);
 
     // Switch to scrub mode (first item is uncapturedItem)
     await clickNode(window, findButtonByText(container, "変遷スクラブ"));
-    const scrubStarBtn = findButtonByText(container.querySelector(".lhv-scrub"), "☆ お気に入り");
+    const scrubStarBtn = container.querySelector(".lhv-scrub .lhv-thumb-star-btn");
     const scrubCoverBtn = findButtonByText(container.querySelector(".lhv-scrub"), "表紙に設定");
     assert.equal(scrubStarBtn.disabled, true, "HistoryAlbumView scrub disables star on uncapturedPoint");
     assert.equal(scrubCoverBtn.disabled, true, "HistoryAlbumView scrub disables 表紙に設定 on uncapturedPoint");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test("Issue #142: HistoryCompareView renders _MainTexHSVG as numeric HSV/gamma changes without color swatches", async () => {
+  setupDom();
+  const root = createRoot(document.getElementById("root"));
+  const { HistoryCompareView } = compareMod;
+
+  const leftItem = makeVisualItem({ visualId: "vis-hsvg-a", pointId: "pt-a", capturedAt: "2026-12-20T10:00:00Z" });
+  const rightItem = makeVisualItem({ visualId: "vis-hsvg-b", pointId: "pt-b", capturedAt: "2026-12-20T11:00:00Z" });
+
+  try {
+    await act(async () => {
+      root.render(
+        createElement(HistoryCompareView, {
+          items: [leftItem, rightItem],
+          leftId: "vis-hsvg-a",
+          rightId: "vis-hsvg-b",
+          onChangeLeft: () => {},
+          onChangeRight: () => {},
+          compareReply: {
+            storePath: "C:\\store",
+            avatarId: "avatar-manuka",
+            left: leftItem,
+            right: rightItem,
+            warnings: [],
+            structuredDiff: {
+              materials: [
+                {
+                  materialPath: "Assets/Hair.mat",
+                  materialName: "Hair",
+                  change: "changed",
+                  colors: [
+                    {
+                      property: "_MainTexHSVG",
+                      label: "色調補正（色相・彩度・明度・ガンマ）",
+                      before: { r: 0, g: 1, b: 1, a: 1, cssHex: "#00ffff" },
+                      after: { r: -0.25, g: 0.61, b: 1, a: 1.5, cssHex: "#009cff" },
+                    },
+                  ],
+                  numbers: [],
+                  textureSlots: [],
+                  rawProperties: [],
+                },
+              ],
+              textures: [],
+              shaders: [],
+            },
+          },
+        }),
+      );
+      await delay();
+    });
+
+    const diffPanel = document.querySelector('[aria-label="設定の構造化差分"]');
+    assert.equal(diffPanel.querySelectorAll(".lhv-swatch").length, 0, "no color swatch for _MainTexHSVG");
+    assert.match(diffPanel.textContent, /色相 0 → -0\.25/);
+    assert.match(diffPanel.textContent, /彩度 1 → 0\.61/);
+    assert.match(diffPanel.textContent, /ガンマ 1 → 1\.5/);
+    assert.doesNotMatch(diffPanel.textContent, /#00FFFF|#009CFF/i);
   } finally {
     await act(async () => root.unmount());
   }

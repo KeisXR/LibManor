@@ -87,6 +87,7 @@ const NAV_ENTRIES: AppSearchEntry[] = [
   { key: "nav:worlds", title: "ワールド", path: [SIDEBAR], keywords: ["ワールド一覧", "ジャンル"], href: "#/worlds" },
   { key: "nav:sets", title: "マイセット", path: [SIDEBAR], keywords: ["セット", "セット一覧", "改変セット", "汎用セット", "派生フォルダ"], href: "#/sets" },
   { key: "nav:projects", title: "プロジェクト", path: [SIDEBAR], keywords: ["Unity", "ALCOM", "VCC", "Unity プロジェクト", "プロジェクトを開く"], href: "#/projects" },
+  { key: "nav:local-history", title: "改変履歴", path: [SIDEBAR], keywords: ["ローカル履歴", "履歴", "タイムライン", "2時点比較", "アルバム", "バックアップ", "バックアップ先を変更", "履歴を移動", "保存先", "復元", "自動撮影"], href: "#/local-history" },
   { key: "nav:purchases", title: PURCHASES, path: [SIDEBAR], keywords: ["注文", "買った"], href: "#/purchases" },
   { key: "nav:log", title: LOG, path: [SIDEBAR], keywords: ["記録", "分類記録", "アセット更新記録"], href: "#/classification-log" },
   { key: "nav:import", title: IMPORT, path: [SIDEBAR], keywords: ["読み込み", "取り込み"], href: "#/import" },
@@ -172,7 +173,8 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-about", "Unity ウィンドウでできること", ["Unity の窓でできること", "エディタ拡張", "サムネイルを撮影", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的", "ペアリングコード", "合言葉", "接続の文字列", "接続文字列"]),
-  setting("settings-unity", "settings-unity-local-history", "ローカル履歴（試験的）", ["改変履歴", "履歴", "バックアップ", "復元", "スナップショット", "試験的"]),
+  setting("settings-unity", "settings-unity-local-history", "改変履歴", ["ローカル履歴", "履歴", "バックアップ", "復元", "救出", "独立救出", "復旧", "自動撮影", "保存先", "移動", "容量", "キャッシュ", "スナップショット", "試験的"]),
+  setting("settings-unity", "settings-unity-history-root", "改変履歴のバックアップ先", ["既定のバックアップ先", "保存先", "全プロジェクト", "共通", "標準", "変更", "一括移動", "まとめて移動"], { fallback: "settings-unity-local-history" }),
   setting("settings-security", "settings-security-inspection", "アセットの事前検査", ["Unity", "静的検査", "静的解析", "スクリプト", "DLL"]),
   ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")
     ? [setting("settings-security", "settings-unity-av-scan", WINDOWS_AV_SCAN_LABEL, ["Microsoft Defender", "マルウェア", "ウイルス", "スキャン"])]

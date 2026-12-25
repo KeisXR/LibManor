@@ -8,6 +8,7 @@ import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../comp
 import { ProjectAvatars } from "../components/ProjectAvatars";
 import { HistoryRegistryError } from "../components/HistoryRegistryError";
 import { LocalHistoryTimeline } from "../components/LocalHistoryTimeline";
+import { SettingsLink } from "../components/SettingsLink";
 import {
   normalizeHistoryPathKey,
   type ImportLedgerEntry,
@@ -421,7 +422,10 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
           {localHistoryEnabled && (
             <a href={projectDetailHref(id, "history")} className={view === "history" ? "tab active" : "tab"} aria-current={view === "history" ? "page" : undefined}>
               改変履歴
-              {historyUnresolvedImports.length > 0 && (
+              {(historyUnresolvedImports.length > 0 ||
+                historyTracked?.state === "needs_relink" ||
+                historyTracked?.state === "initializing" ||
+                historyTracked?.backupRecoveryPending) && (
                 <span className="warn-text">要確認</span>
               )}
             </a>
@@ -437,6 +441,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
       {project && view === "history" && localHistoryEnabled && (
         <LocalHistoryTimeline
           key={project.path}
+          projectId={project.id}
           projectName={project.name}
           projectPath={project.path}
           storePath={historyTracked?.storePath ?? null}
@@ -445,6 +450,15 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
           unityRunning={project.running === "open"}
           onStoresChanged={() => void loadHistoryForProject(project.path)}
         />
+      )}
+
+      {project && view === "history" && !localHistoryEnabled && !historyError && (
+        <div className="project-sync-card">
+          <p className="meta">改変履歴は現在オフです。設定の「Unity」→「改変履歴」から有効にできます。</p>
+          <div className="row-actions">
+            <SettingsLink section="settings-unity-local-history">改変履歴の設定を開く</SettingsLink>
+          </div>
+        </div>
       )}
 
       {project && view === "manage" && (

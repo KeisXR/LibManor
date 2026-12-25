@@ -53,6 +53,8 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         setting(connection, "launch_at_login")?.as_deref() == Some("1"),
     );
     Ok(Settings {
+        local_history_default_root: setting(connection, crate::local_history::DEFAULT_ROOT_KEY)?
+            .unwrap_or_default(),
         show_adult_images: show_adult_images(connection)?,
         import_confirmation: import_confirmation(connection)?,
         confidence_threshold: threshold,
@@ -240,6 +242,9 @@ pub(super) fn save_settings_values(
     }
     let tx = connection.unchecked_transaction().sql()?;
     let connection = &tx;
+    if let Some(root) = patch.and_then(|p| p.local_history_default_root.as_deref()) {
+        set_setting(connection, crate::local_history::DEFAULT_ROOT_KEY, root)?;
+    }
     if let Some(level) = patch.and_then(|p| p.import_confirmation) {
         let value = match level {
             ImportConfirmation::Strict => "strict",

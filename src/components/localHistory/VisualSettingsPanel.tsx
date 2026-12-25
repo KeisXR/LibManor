@@ -22,13 +22,13 @@ export interface VisualSettingsPanelProps {
   busy?: boolean;
   error?: string | null;
   defaultOpen?: boolean;
-  movingStore?: boolean;
+  embeddedSection?: "all" | "storage" | "settings";
+  cameraUnavailableNotice?: string | null;
   onSaveSettings?: (next: VisualSettings) => void | Promise<void>;
   onClearCache?: () => void | Promise<void>;
   onResetFraming?: (avatarId: string) => void | Promise<void>;
   onSetPrimaryAvatar?: (avatarId: string, isPrimary: boolean) => void | Promise<void>;
   onRequestRecapture?: (avatarId: string, evalMode?: "saved_assets" | "post_build") => void | Promise<void>;
-  onMoveStore?: () => void | Promise<void>;
   onClose?: () => void;
 }
 
@@ -51,8 +51,8 @@ type SelectableVisualEvalMode = "saved_assets" | "post_build";
 const DEBOUNCE_OPTIONS = [3, 5, 10] as const;
 const MIN_INTERVAL_OPTIONS = [30, 60, 180, 300] as const;
 const EVAL_MODE_OPTIONS: ReadonlyArray<{ value: SelectableVisualEvalMode; label: string }> = [
-  { value: "saved_assets", label: "保存済み素材（標準・高速）" },
-  { value: "post_build", label: "隔離ビルド後（MA/NDMF 反映）" },
+  { value: "saved_assets", label: "保存済み素材 · 標準・高速" },
+  { value: "post_build", label: "隔離ビルド後 · MA/NDMF 反映" },
 ];
 
 interface DraftSettings {
@@ -116,10 +116,8 @@ function parsePositiveInt(raw: string, fallback: number): number {
 }
 
 /**
- * プロジェクト単位のビジュアル改変履歴設定・4 分離容量内訳パネル。
- * `HistoryCapacity`（LocalHistoryTimeline.tsx）と同じカード・凡例スタイルに従い、
- * 撮影頻度・NDMF 評価モード・容量警告/整理の目安・Unity 停止時間上限（maxFreezeMs）・
- * キャッシュ削除・アバターごとの基準構図再調整を提供する。
+ * プロジェクト単位の自動撮影設定と使用容量内訳パネル。
+ * 単体表示（embeddedSection="all"）と、統合ドロワー内のタブ表示（"storage" / "settings"）の両方に対応する。
  */
 export function VisualSettingsPanel({
   settings,
@@ -128,13 +126,13 @@ export function VisualSettingsPanel({
   busy = false,
   error = null,
   defaultOpen = true,
-  movingStore = false,
+  embeddedSection = "all",
+  cameraUnavailableNotice = null,
   onSaveSettings,
   onClearCache,
   onResetFraming,
   onSetPrimaryAvatar,
   onRequestRecapture,
-  onMoveStore,
   onClose,
 }: VisualSettingsPanelProps) {
   const [open, setOpen] = useState(defaultOpen);
@@ -163,25 +161,25 @@ export function VisualSettingsPanel({
     ? [
         {
           key: "history",
-          label: "改変履歴本体（復元点）",
+          label: "改変履歴本体",
           bytes: Math.max(0, storage.historyBodyBytes),
           colorVar: "var(--account-blue)",
         },
         {
           key: "auto",
-          label: "自動撮影画像（比較用）",
+          label: "自動撮影画像",
           bytes: Math.max(0, storage.autoCaptureBytes),
           colorVar: "var(--account-teal)",
         },
         {
           key: "manual",
-          label: "手動追加写真（アルバム）",
+          label: "手動追加写真",
           bytes: Math.max(0, storage.manualPhotoBytes),
           colorVar: "var(--account-purple)",
         },
         {
           key: "cache",
-          label: "サムネイルキャッシュ（再生成可）",
+          label: "サムネイルキャッシュ",
           bytes: Math.max(0, storage.cacheBytes),
           colorVar: "var(--faint)",
         },
@@ -211,7 +209,7 @@ export function VisualSettingsPanel({
     setSavedNotice(null);
     try {
       await onSaveSettings(fromDraft(draft));
-      setSavedNotice("ビジュアル履歴の設定を保存しました。");
+      setSavedNotice("自動撮影の設定を保存しました。");
     } catch (err) {
       setLocalError(errorText(err));
     } finally {
@@ -286,186 +284,125 @@ export function VisualSettingsPanel({
     }
   }
 
-  async function handleMoveStore() {
-    if (!onMoveStore || busy || movingStore) return;
-    setLocalError(null);
-    setSavedNotice(null);
-    try {
-      await onMoveStore();
-    } catch (err) {
-      setLocalError(errorText(err));
-    }
-  }
-
   const displayedError = localError || error;
   const disabled = busy || saving;
+  const showStorage = embeddedSection === "all" || embeddedSection === "storage";
+  const showSettings = embeddedSection === "all" || embeddedSection === "settings";
+  const isStandalone = embeddedSection === "all";
 
-  return (
-    <section
-      className="project-sync-card history-capacity visual-settings-panel"
-      aria-label="ビジュアル履歴の設定と使用容量"
-    >
-      <div className="project-sync-row-head">
-        <div className="project-sync-row-title">
-          <h3>ビジュアル履歴の設定と使用容量</h3>
-          {showCleanupEstimate && <span className="badge attention">画像の整理目安に到達</span>}
-          {isOverWarnLimit && <span className="badge attention">画像容量警告</span>}
-        </div>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="button secondary"
-            aria-expanded={open}
-            onClick={() => setOpen((prev) => !prev)}
-          >
-            {open ? "折りたたむ" : "設定と容量を開く"}
-          </button>
-          {onClose && (
-            <button type="button" className="button secondary" onClick={onClose}>
-              閉じる
-            </button>
-          )}
-        </div>
-      </div>
-
-      {open && (
-        <div className="visual-settings-body" style={{ display: "grid", gap: "var(--space-4)", marginTop: "var(--space-3)" }}>
-          {/* 4-way capacity breakdown */}
-          <div className="visual-storage-section" aria-label="使用容量の4分離内訳">
-            <div className="project-sync-row-head" style={{ marginBottom: "var(--space-2)" }}>
-              <h4>使用容量の内訳（4 分離）</h4>
-              {storage && (
-                <span className="meta">
-                  合計 {formatHistoryBytes(totalBytes)}（画像合計 {formatHistoryBytes(visualMediaBytes)}）
-                </span>
-              )}
-            </div>
-
-            {storage ? (
-              <>
-                {totalBytes > 0 && (
-                  <div
-                    className="history-capacity-bar"
-                    role="img"
-                    aria-label="改変履歴本体・自動撮影画像・手動追加写真・サムネイルキャッシュの容量比率"
-                  >
-                    {storageSegments.map((part) =>
-                      part.bytes > 0 ? (
-                        <span
-                          key={part.key}
-                          data-segment={part.key}
-                          style={segmentStyle(part.colorVar, part.bytes)}
-                          title={`${part.label}: ${formatHistoryBytes(part.bytes)}`}
-                        />
-                      ) : null,
-                    )}
-                  </div>
-                )}
-
-                <dl className="history-capacity-legend" aria-live="polite" style={{ marginTop: "var(--space-3)" }}>
-                  {storageSegments.map((part) => (
-                    <div key={part.key} data-storage-category={part.key} style={segmentStyle(part.colorVar)}>
-                      <dt>{part.label}</dt>
-                      <dd>{formatHistoryBytes(part.bytes)}</dd>
-                    </div>
-                  ))}
-                </dl>
-
-                {showCleanupEstimate && (
-                  <div
-                    className="history-capacity-note"
-                    role="alert"
-                    data-capacity-state="over-limit"
-                    style={{ marginTop: "var(--space-3)", borderLeft: "3px solid var(--warn)" }}
-                  >
-                    <p style={{ margin: 0 }}>
-                      <strong>画像容量が整理の目安（{draft.cleanupMib} MiB）に達しました</strong>
-                      （現在 {formatHistoryBytes(visualMediaBytes)}）。撮影や復元点の保存は続きます。画像は自動で削除されません。
-                    </p>
-                    {(storage.reclaimableVisualOnlyBytes ?? 0) > 0 && (
-                      <p className="meta" style={{ margin: "var(--space-1) 0 0" }}>
-                        整理試算: 保護・お気に入り以外の「見た目のみ」記録
-                        {typeof storage.reclaimableVisualOnlyCount === "number"
-                          ? `（${storage.reclaimableVisualOnlyCount} 件）`
-                          : ""}
-                        で約 {formatHistoryBytes(storage.reclaimableVisualOnlyBytes ?? 0)} を整理候補にできます。
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {isOverWarnLimit && (
-                  <div
-                    className="history-capacity-note"
-                    role="status"
-                    data-capacity-state="over-warn"
-                    style={{ marginTop: "var(--space-3)", borderLeft: "3px solid var(--warn)" }}
-                  >
-                    <p style={{ margin: 0 }}>
-                      画像容量が警告値（{draft.warnLimitMib} MiB）に達しています（現在 {formatHistoryBytes(visualMediaBytes)}）。画像は自動で削除されません。
-                    </p>
-                  </div>
-                )}
-
-                <div className="row-actions" style={{ marginTop: "var(--space-3)" }}>
-                  <button
-                    type="button"
-                    className="button secondary"
-                    disabled={busy || clearingCache || !onClearCache || storage.cacheBytes <= 0}
-                    onClick={() => void handleClearCache()}
-                  >
-                    {clearingCache ? "キャッシュを削除中…" : "キャッシュのみクリア"}
-                  </button>
-                  {onMoveStore && (
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy || movingStore}
-                      onClick={() => void handleMoveStore()}
-                    >
-                      {movingStore ? "保存先フォルダを移動中…" : "保存先フォルダを移動…（L07）"}
-                    </button>
-                  )}
-                  <span className="meta">
-                    サムネイルと表示用ミラーキャッシュのみ削除します（復元点と元画像は消えません）。
-                  </span>
-                </div>
-              </>
-            ) : (
-              <div style={{ display: "grid", gap: "var(--space-2)" }}>
-                <p className="meta" style={{ margin: 0 }}>
-                  容量内訳を取得中、またはまだ視覚記録がありません。
-                </p>
-                {onMoveStore && (
-                  <div className="row-actions">
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy || movingStore}
-                      onClick={() => void handleMoveStore()}
-                    >
-                      {movingStore ? "保存先フォルダを移動中…" : "保存先フォルダを移動…（L07）"}
-                    </button>
-                  </div>
-                )}
-              </div>
+  const body = (
+    <div className="lhv-settings-body">
+      {showStorage && (
+        <div className="visual-storage-section" aria-label="使用容量の内訳">
+          <div className="project-sync-row-head lhv-settings-subhead">
+            <h4>使用容量の内訳</h4>
+            {storage && (
+              <span className="meta">
+                合計 {formatHistoryBytes(totalBytes)} · 画像 {formatHistoryBytes(visualMediaBytes)}
+              </span>
             )}
           </div>
 
-          {/* Capture & retention settings */}
-          <div
-            className="visual-capture-settings"
-            style={{
-              display: "grid",
-              gap: "var(--space-3)",
-              borderTop: "1px solid var(--divider)",
-              paddingTop: "var(--space-3)",
-            }}
-          >
+          {storage ? (
+            <>
+              {totalBytes > 0 && (
+                <div
+                  className="history-capacity-bar"
+                  role="img"
+                  aria-label="改変履歴本体・自動撮影画像・手動追加写真・サムネイルキャッシュの容量比率"
+                >
+                  {storageSegments.map((part) =>
+                    part.bytes > 0 ? (
+                      <span
+                        key={part.key}
+                        data-segment={part.key}
+                        style={segmentStyle(part.colorVar, part.bytes)}
+                        title={`${part.label}: ${formatHistoryBytes(part.bytes)}`}
+                      />
+                    ) : null,
+                  )}
+                </div>
+              )}
+
+              <dl className="history-capacity-legend lhv-settings-legend" aria-live="polite">
+                {storageSegments.map((part) => (
+                  <div key={part.key} data-storage-category={part.key} style={segmentStyle(part.colorVar)}>
+                    <dt>{part.label}</dt>
+                    <dd>{formatHistoryBytes(part.bytes)}</dd>
+                  </div>
+                ))}
+              </dl>
+
+              {showCleanupEstimate && (
+                <div
+                  className="history-capacity-note lhv-capacity-alert"
+                  role="alert"
+                  data-capacity-state="over-limit"
+                >
+                  <p>
+                    <strong className="warn-text">画像容量が整理の目安 {draft.cleanupMib} MiB に達しました</strong>
+                    {" "}· 現在 {formatHistoryBytes(visualMediaBytes)}。撮影や復元点の保存は続きます。画像は自動で削除されません。
+                  </p>
+                  {(storage.reclaimableVisualOnlyBytes ?? 0) > 0 && (
+                    <p className="meta">
+                      整理試算: 保護・お気に入り以外の見た目のみ記録
+                      {typeof storage.reclaimableVisualOnlyCount === "number"
+                        ? ` ${storage.reclaimableVisualOnlyCount} 件`
+                        : ""}
+                      で約 {formatHistoryBytes(storage.reclaimableVisualOnlyBytes ?? 0)} を整理候補にできます。
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isOverWarnLimit && (
+                <div
+                  className="history-capacity-note lhv-capacity-alert"
+                  role="status"
+                  data-capacity-state="over-warn"
+                >
+                  <p>
+                    <span className="warn-text">画像容量が警告値 {draft.warnLimitMib} MiB に達しています</span>
+                    {" "}· 現在 {formatHistoryBytes(visualMediaBytes)}。画像は自動で削除されません。
+                  </p>
+                </div>
+              )}
+
+              <div className="row-actions lhv-settings-actions">
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={busy || clearingCache || !onClearCache || storage.cacheBytes <= 0}
+                  onClick={() => void handleClearCache()}
+                >
+                  {clearingCache ? "キャッシュを削除中…" : "キャッシュのみクリア"}
+                </button>
+              </div>
+              <p className="meta lhv-settings-footnote">
+                キャッシュクリアは再生成できるサムネイルと表示用ミラーだけを削除します。復元点と元画像は消えません。
+              </p>
+            </>
+          ) : (
+            <div className="lhv-settings-stack">
+              <p className="meta">容量内訳を取得中、またはまだ視覚記録がありません。</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {showSettings && (
+        <>
+          <div className={`visual-capture-settings${showStorage ? " lhv-settings-divided" : ""}`}>
+            {cameraUnavailableNotice && (
+              <p className="history-capacity-note" role="status">
+                {cameraUnavailableNotice}
+              </p>
+            )}
+
             <div className="project-sync-row-head">
               <div>
                 <strong>自動撮影</strong>
-                <p className="meta" style={{ margin: "2px 0 0" }}>
+                <p className="meta lhv-settings-desc">
                   保存や復元点作成時にアバターの正面全身・顔アップを隔離撮影します。ワールド専用プロジェクトでは自動的にスキップされます。
                 </p>
               </div>
@@ -484,16 +421,16 @@ export function VisualSettingsPanel({
 
             <div className="project-sync-row-head">
               <div>
-                <strong>非表示（Inactive）のアバターも撮影する</strong>
-                <p className="meta" style={{ margin: "2px 0 0" }}>
-                  オフのときはシーン上で表示中（Active）のアバターだけを自動撮影します。衣装違いなどの非表示 Prefab もまとめて記録したいときにオンにします。
+                <strong>非表示のアバターも撮影する</strong>
+                <p className="meta lhv-settings-desc">
+                  オフのときはシーン上で表示中のアバターだけを自動撮影します。衣装違いなどの非表示 Prefab もまとめて記録したいときにオンにします。
                 </p>
               </div>
               <label className="switch-label">
                 <input
                   type="checkbox"
                   role="switch"
-                  aria-label="非表示（Inactive）のアバターも撮影する"
+                  aria-label="非表示のアバターも撮影する"
                   disabled={disabled || !draft.enabled}
                   checked={draft.captureInactiveAvatars}
                   onChange={(e) =>
@@ -504,18 +441,12 @@ export function VisualSettingsPanel({
               </label>
             </div>
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: "var(--space-3)",
-              }}
-            >
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
-                <span>保存後の待機時間（デバウンス）</span>
+            <div className="lhv-settings-grid">
+              <label className="field lhv-settings-field">
+                <span>保存後の待機時間</span>
                 <select
                   className="select-control"
-                  aria-label="保存後の待機時間（デバウンス）"
+                  aria-label="保存後の待機時間"
                   disabled={disabled || !draft.enabled}
                   value={draft.debounceSeconds}
                   onChange={(e) =>
@@ -531,9 +462,10 @@ export function VisualSettingsPanel({
                     </option>
                   ))}
                 </select>
+                <span className="meta">編集が落ち着いてから撮影するまでの待ち時間</span>
               </label>
 
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
+              <label className="field lhv-settings-field">
                 <span>最小撮影間隔</span>
                 <select
                   className="select-control"
@@ -555,7 +487,7 @@ export function VisualSettingsPanel({
                 </select>
               </label>
 
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
+              <label className="field lhv-settings-field">
                 <span>NDMF 評価モード</span>
                 <select
                   className="select-control"
@@ -578,70 +510,79 @@ export function VisualSettingsPanel({
                 <span className="meta">隔離ビルド後は明示撮影・節目でのみ実行</span>
               </label>
 
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
-                <span>Unity 停止時間の上限目安（maxFreezeMs / ms）</span>
-                <input
-                  type="number"
-                  aria-label="Unity 停止時間の上限目安（ms）"
-                  min={100}
-                  max={5000}
-                  step={50}
-                  disabled={disabled}
-                  value={draft.maxFreezeMs}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      maxFreezeMs: parsePositiveInt(e.target.value, prev.maxFreezeMs),
-                    }))
-                  }
-                />
+              <label className="field lhv-settings-field">
+                <span>撮影時の停止時間の上限目安</span>
+                <span className="lhv-unit-input">
+                  <input
+                    type="number"
+                    aria-label="撮影時の停止時間の上限目安（ms）"
+                    min={100}
+                    max={5000}
+                    step={50}
+                    disabled={disabled}
+                    value={draft.maxFreezeMs}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        maxFreezeMs: parsePositiveInt(e.target.value, prev.maxFreezeMs),
+                      }))
+                    }
+                  />
+                  <span className="meta">ms</span>
+                </span>
               </label>
 
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
-                <span>画像容量の警告値（MiB）</span>
-                <input
-                  type="number"
-                  aria-label="画像容量の警告値（MiB）"
-                  min={50}
-                  step={50}
-                  disabled={disabled}
-                  value={draft.warnLimitMib}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      warnLimitMib: parsePositiveInt(e.target.value, prev.warnLimitMib),
-                    }))
-                  }
-                />
+              <label className="field lhv-settings-field">
+                <span>画像容量の警告値</span>
+                <span className="lhv-unit-input">
+                  <input
+                    type="number"
+                    aria-label="画像容量の警告値（MiB）"
+                    min={50}
+                    step={50}
+                    disabled={disabled}
+                    value={draft.warnLimitMib}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        warnLimitMib: parsePositiveInt(e.target.value, prev.warnLimitMib),
+                      }))
+                    }
+                  />
+                  <span className="meta">MiB</span>
+                </span>
               </label>
 
-              <label className="field" style={{ display: "grid", gap: "var(--space-1)" }}>
-                <span>画像を整理する目安（MiB）</span>
-                <input
-                  type="number"
-                  aria-label="画像を整理する目安（MiB）"
-                  min={100}
-                  step={64}
-                  disabled={disabled}
-                  value={draft.cleanupMib}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      cleanupMib: parsePositiveInt(e.target.value, prev.cleanupMib),
-                    }))
-                  }
-                />
+              <label className="field lhv-settings-field">
+                <span>画像を整理する目安</span>
+                <span className="lhv-unit-input">
+                  <input
+                    type="number"
+                    aria-label="画像を整理する目安（MiB）"
+                    min={100}
+                    step={64}
+                    disabled={disabled}
+                    value={draft.cleanupMib}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        cleanupMib: parsePositiveInt(e.target.value, prev.cleanupMib),
+                      }))
+                    }
+                  />
+                  <span className="meta">MiB</span>
+                </span>
               </label>
             </div>
 
             {thresholdInverted && (
               <p className="meta error-text" role="alert">
-                警告値（{draft.warnLimitMib} MiB）は整理の目安（{draft.cleanupMib} MiB）以下にしてください。
+                警告値 {draft.warnLimitMib} MiB は整理の目安 {draft.cleanupMib} MiB 以下にしてください。
               </p>
             )}
 
-            <p className="history-capacity-note" style={{ margin: 0 }}>
-              整理の目安は警告と整理試算に使います。この容量を超えても撮影は続き、画像は自動で削除されません。Unity メインスレッド停止時間が {draft.maxFreezeMs} ms を超過した場合は撮影頻度を自動調整します。
+            <p className="history-capacity-note">
+              整理の目安は警告と整理試算に使います。この容量を超えても撮影は続き、画像は自動で削除されません。Unity の停止時間が {draft.maxFreezeMs} ms を超過した場合は撮影頻度を自動調整します。
             </p>
 
             <div className="row-actions">
@@ -657,24 +598,15 @@ export function VisualSettingsPanel({
             </div>
           </div>
 
-          {/* Framing anchor reset per avatar */}
-          <div
-            className="visual-framing-anchors"
-            style={{
-              display: "grid",
-              gap: "var(--space-2)",
-              borderTop: "1px solid var(--divider)",
-              paddingTop: "var(--space-3)",
-            }}
-          >
-            <h4 style={{ margin: 0 }}>アバターごとの基準構図</h4>
-            <p className="meta" style={{ margin: 0 }}>
+          <div className="visual-framing-anchors lhv-settings-divided">
+            <h4>アバターごとの基準構図</h4>
+            <p className="meta">
               初回撮影時の基準構図を固定して比較のズレを防ぎます。衣装やアクセサリーが大きく変わった場合は、次回撮影で再調整できます。
             </p>
             {avatars.length === 0 ? (
-              <p className="meta" style={{ margin: 0 }}>検出されたアバターはまだありません。</p>
+              <p className="meta">検出されたアバターはまだありません。</p>
             ) : (
-              <ul className="project-sync-list" style={{ marginTop: 0 }}>
+              <ul className="project-sync-list lhv-framing-list">
                 {avatars.map((avatar) => (
                   <li key={avatar.avatarId} className="project-sync-row-head">
                     <div className="project-sync-row-title">
@@ -683,7 +615,7 @@ export function VisualSettingsPanel({
                       {avatar.lastActiveInScene === false && <span className="badge">非表示</span>}
                       <span className="badge">構図 Rev.{avatar.framingRevision}</span>
                       {avatar.hasOverflow && (
-                        <span className="badge attention">画角はみ出し検出</span>
+                        <span className="badge lhv-warn-label">画角はみ出し検出</span>
                       )}
                       {avatar.needsFramingReset && (
                         <span className="badge">次回撮影で再調整予定</span>
@@ -744,14 +676,54 @@ export function VisualSettingsPanel({
               </ul>
             )}
           </div>
+        </>
+      )}
 
-          {displayedError && (
-            <p className="meta error-text" role="alert" style={{ margin: 0 }}>
-              {displayedError}
-            </p>
+      {displayedError && (
+        <p className="meta error-text" role="alert">
+          {displayedError}
+        </p>
+      )}
+    </div>
+  );
+
+  if (!isStandalone) {
+    return (
+      <div className="visual-settings-panel is-embedded" aria-label={showSettings ? "自動撮影の設定" : "使用容量の内訳"}>
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      className="project-sync-card history-capacity visual-settings-panel"
+      aria-label="ビジュアル履歴の設定と使用容量"
+    >
+      <div className="project-sync-row-head">
+        <div className="project-sync-row-title">
+          <h3>自動撮影の設定と使用容量</h3>
+          {showCleanupEstimate && <span className="badge lhv-warn-label">画像の整理目安に到達</span>}
+          {isOverWarnLimit && <span className="badge lhv-warn-label">画像容量警告</span>}
+        </div>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="button secondary"
+            aria-expanded={open}
+            onClick={() => setOpen((prev) => !prev)}
+          >
+            {open ? "折りたたむ" : "設定と容量を開く"}
+          </button>
+          {onClose && (
+            <button type="button" className="button secondary" onClick={onClose}>
+              閉じる
+            </button>
           )}
         </div>
-      )}
+      </div>
+
+      {open && body}
     </section>
   );
 }
