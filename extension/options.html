@@ -45,6 +45,7 @@
       <main class="body">
         <section class="card" aria-labelledby="h-link">
           <h2 id="h-link" class="h">アプリとの接続</h2>
+          <p class="note">接続すると、所持表示のため BOOTH の商品 ID を同じ PC のアプリに照会し、取得時は商品・ファイル情報を送ります。自動整理では保存先のパスも送ります。</p>
           <div class="setrow">
             <label class="settext" for="token"><b>ペアリングコード</b><span class="note">アプリの「設定 → BOOTH」（拡張機能を選んでいるとき）やインポート画面の「管理・詳細」に出るコードです。コードを作り直したときは、ここも保存し直します。</span></label>
             <input id="token" class="field auto num" type="text" size="11" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" />
@@ -66,7 +67,7 @@
             </select>
           </div>
           <div class="setrow">
-            <label class="settext" for="auto-purchase"><b>購入完了ページを自動で登録する</b><span class="note">本人が開いた購入完了ページの商品と注文番号だけを読み、アプリの未分類と購入履歴に入れます。購入履歴や注文詳細のページを開いたときも、そのページだけを送ります。</span></label>
+            <label class="settext" for="auto-purchase"><b>開いた購入ページを自動で登録する</b><span class="note">購入完了・購入履歴・注文詳細を開くと、注文番号、日時、商品、ショップ、金額（BOOST 含む）などを同じ PC のアプリの購入履歴に送ります。未送信分はブラウザに保存し、オンの間は再送します。オフでも「記録」から個別に再送・取り消しができます。</span></label>
             <input id="auto-purchase" class="switch" type="checkbox" />
           </div>
         </section>
@@ -106,15 +107,16 @@
             <summary>プライバシー</summary>
             <div>
               <p class="note">本拡張には、利用者の情報を開発者へ送信する機能はありません。</p>
-              <p class="note">操作した BOOTH のページの商品情報・購入情報を、同じ PC の VRCLibMan に送ります。アプリへ送れない場合は JSON ファイルとして保存します。</p>
+              <p class="note">操作した BOOTH のページの商品情報・購入情報を、同じ PC の VRCLibMan に送ります。商品は操作によって JSON ファイルに保存することもあります。</p>
               <p class="note">ライブラリと購入履歴の読み込みでは、ブラウザに既にある BOOTH のログインを使ってページを読みます。商品の説明は、ログインを使わずに公開ページから読みます。パスワードや Cookie はアプリへ送りません。</p>
               <p class="note">サイドパネルのライブラリは、同じ PC の VRCLibMan から登録済みの商品の名前・サムネイル・購入日を受け取って表示します。一覧と画像はブラウザに保存しません。BOOTH の画像サーバーへは通信しません。</p>
-              <p class="note">ペアリングコードと設定、取得中の商品・ファイル情報、未送信通知（保存パスを含む）、最近の取り込みの件数をブラウザ内に保存し、拡張の削除で消せます。書き出した JSON とアプリに送った情報は、拡張を削除しても残ります。</p>
+              <p class="note">ペアリングコード（交換後は接続鍵）と設定、取得中の商品・ファイル情報、未送信の注文・通知（保存パスを含む）、最近の取り込みの件数をブラウザ内に保存します。接続情報、取得中の情報、未送信分と記録は暗号化し、拡張の削除で消せます。書き出した JSON とアプリに送った情報は、拡張を削除しても残ります。</p>
             </div>
           </details>
         </section>
       </main>
     </div>
+    <script src="secure-storage.js"></script>
     <script src="shared.js"></script>
     <script src="request-policy.js"></script>
     <script src="ui.js"></script>

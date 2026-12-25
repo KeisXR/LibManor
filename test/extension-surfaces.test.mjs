@@ -10,6 +10,7 @@ const ticks = async (count = 10) => {
 };
 
 function load(context, files) {
+  context.VrcLibManStorage = context.chrome?.storage;
   for (const file of files) runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
 }
 
@@ -128,8 +129,8 @@ test("the settings page puts each result under the card that was used, after the
     h.change("#auto-purchase", false);
     await ticks();
     assert.equal(h.local.autoPurchase, false);
-    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
-    assert.deepEqual(h.notes(), ["購入完了ページの自動登録をオフにしました"]);
+    assert.equal(h.cardNote("#auto-purchase"), "購入の自動登録と自動再送をオフにしました");
+    assert.deepEqual(h.notes(), ["購入の自動登録と自動再送をオフにしました"]);
     h.change("#route-downloads", true);
     await ticks();
     assert.equal(h.cardNote("#route-downloads"), "ダウンロードしたファイルを自動整理します");
@@ -214,10 +215,10 @@ test("the settings page auto-dismisses good notices after 3s, pauses on hover/fo
     h.change("#auto-purchase", false);
     await ticks();
     assert.equal(statusBar.hidden, false);
-    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+    assert.equal(h.cardNote("#auto-purchase"), "購入の自動登録と自動再送をオフにしました");
     await h.advance(2999);
     assert.equal(statusBar.hidden, false);
-    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+    assert.equal(h.cardNote("#auto-purchase"), "購入の自動登録と自動再送をオフにしました");
     await h.advance(1);
     assert.equal(statusBar.hidden, true);
     assert.deepEqual(h.notes(), []);

@@ -85,6 +85,7 @@ test("A-07: sidepanel log shows a failed download even when pendingDeliveries is
       },
     },
   });
+  context.VrcLibManStorage = context.chrome.storage;
   for (const file of ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]) {
     runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
   }

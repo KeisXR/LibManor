@@ -1791,6 +1791,7 @@ test("extension settings show the manifest version, and local requests carry it"
       },
     },
   });
+  context.VrcLibManStorage = context.chrome.storage;
   for (const file of ["shared.js", "request-policy.js", "ui.js", "options.js"]) {
     vm.runInContext(readFileSync(`extension/${file}`, "utf8"), context);
   }

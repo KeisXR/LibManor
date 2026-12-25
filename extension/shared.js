@@ -25,7 +25,7 @@
     { url: "https://accounts.booth.pm/library/gifts", label: "ギフト" },
     { url: "https://accounts.booth.pm/library/free_downloads", label: "無料ダウンロード" },
   ];
-  // chrome.storage.local の既定値。購入完了ページの登録と BOOTH 上の表示は既定でオン。
+  // 旧版も利用者がスイッチを操作したときだけ autoPurchase を保存する。
   const DEFAULTS = {
     // 入力されたペアリングコード。アプリから接続鍵を受け取ったら消す（以後コードは送らない）。
     pairingToken: "",
@@ -37,7 +37,7 @@
     extensionKeyObtained: false,
     routeDownloads: false,
     boothIntervalMs: 1000,
-    autoPurchase: true,
+    autoPurchase: false,
     showBadges: true,
     // サイドパネルで、見ている商品に対応する所持アバターを先頭に出して選ぶ。
     followPageAvatar: true,
@@ -170,6 +170,16 @@
 
   function validKey(value) {
     return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+  }
+
+  // 配布 ZIP には開発用 key を入れない。展開してテストした場合も更新はブラウザに任せる。
+  async function usesFolderUpdates() {
+    try {
+      return Boolean(chrome.runtime.getManifest().key) &&
+        (await chrome.management.getSelf()).installType === "development";
+    } catch {
+      return false;
+    }
   }
 
   function isPaired(stored) {
@@ -327,6 +337,7 @@
     NOT_APP_MESSAGE,
     validKey,
     isPaired,
+    usesFolderUpdates,
     connectionIdentity,
     serverProof,
     connectionId,

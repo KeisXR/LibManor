@@ -12,7 +12,6 @@
     "128": "icons/icon-128.png"
   },
   "permissions": [
-    "activeTab",
     "scripting",
     "downloads",
     "storage",
@@ -22,7 +21,6 @@
     "contextMenus"
   ],
   "host_permissions": [
-    "https://booth.pm/*",
     "https://*.booth.pm/*",
     "http://127.0.0.1:17321/*"
   ],
@@ -48,7 +46,6 @@
   "content_scripts": [
     {
       "matches": [
-        "https://booth.pm/*",
         "https://*.booth.pm/*"
       ],
       "js": [
