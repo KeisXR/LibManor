@@ -65,11 +65,11 @@ import { VisualSettingsPanel } from "./localHistory/VisualSettingsPanel";
 import { VisualTimelineView } from "./localHistory/VisualTimelineView";
 import { ProjectSyncDialog } from "./projectSync/ProjectSyncDialog";
 
-function WorkingBackups({ points, recoveryId, store, latestHistoryPoint, diffId, busy, restore, promote, verify, onToggleDiff, onProtect }: {
+function WorkingBackups({ points, recoveryId, store, allPoints, diffId, busy, restore, promote, verify, onToggleDiff, onProtect }: {
   recoveryId?: string | null;
   points: LocalHistoryPointView[];
   store: string | null;
-  latestHistoryPoint: LocalHistoryPointView | null;
+  allPoints: LocalHistoryPointView[];
   diffId: string | null;
   busy: boolean;
   restore: (pt: LocalHistoryPointView) => void;
@@ -82,13 +82,9 @@ function WorkingBackups({ points, recoveryId, store, latestHistoryPoint, diffId,
   const recovery = points.find((pt) => pt.pointId === recoveryId && pt.status !== "missing");
   const older = points.filter((pt) => pt !== recent && pt !== recovery);
 
-  function olderBaseFor(pt: LocalHistoryPointView): LocalHistoryPointView | null {
-    const idx = points.indexOf(pt);
-    return (idx >= 0 ? points[idx + 1] : null) ?? latestHistoryPoint;
-  }
-
   function row(pt: LocalHistoryPointView) {
-    const compareOlder = olderBaseFor(pt);
+    // 全時点は世代の降順。通常履歴も含めて、直前に残っている世代から比較する。
+    const compareOlder = allPoints.find((candidate) => candidate.generation < pt.generation);
     const expanded = diffId === pt.pointId;
     return (
       <div className="lhv-backup-row" key={pt.pointId}>
@@ -2643,7 +2639,7 @@ export function LocalHistoryTimeline({
             points={backups}
             recoveryId={recovery?.point.pointId}
             store={effectiveStorePath}
-            latestHistoryPoint={history[0] ?? null}
+            allPoints={checkedPoints}
             diffId={diffId}
             busy={busy || restoreBusy || showingPrevious}
             restore={(pt) => openRestoreDialog(pt)}

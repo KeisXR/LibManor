@@ -1154,6 +1154,14 @@ test("working backups stay outside history counts and diffs and can be restored 
     const { formatHistoryDate } = await server.ssrLoadModule("/src/localHistory.ts");
     assert.equal(card().querySelector("time").textContent, formatHistoryDate(points[0].capturedAt));
     assert.equal(card().querySelector("details").hasAttribute("open"), false);
+    const rows = [...card().querySelectorAll(".lhv-backup-row")];
+    const changes = (row) => [...row.querySelectorAll("button")].find((b) => b.textContent === "変更点を見る");
+    await act(async () => changes(rows.at(-1)).click());
+    assert.deepEqual(comparisons.at(-1), ["id1", "id2"], "the oldest backup must not compare backwards from the later exit");
+    await act(async () => changes(rows[0]).click());
+    assert.deepEqual(comparisons.at(-1), ["id6", "id7"], "a normal point between backups is the nearest predecessor");
+    await act(async () => changes(rows[1]).click());
+    assert.deepEqual(comparisons.at(-1), ["id4", "id5"], "adjacent backups compare in generation order");
     await act(async () => button("別フォルダへ復元…").click());
     assert.match(document.body.textContent, /作業中のバックアップから/);
     assert.equal(kept, null);
@@ -1330,6 +1338,7 @@ test("the recovery card opens the verified edit, and a backup warning clears ind
     await render();
     assert.match(card().textContent, /手動で残した履歴/);
     assert.doesNotMatch(backups().textContent, /復元候補/);
+    assert.doesNotMatch(backups().textContent, /変更点を見る/, "the first generation has no comparison base");
     assert.match(document.body.textContent, /新規シーンを保存してください/);
     assert.ok(document.body.textContent.includes("最後に成功したバックアップ　" + formatHistoryDate(project.lastBackupAt)));
     await act(async () => card().querySelector("button").click());
