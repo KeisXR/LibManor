@@ -38,12 +38,12 @@ test('download requires a unique exact downloadable id; names and recommendation
 });
 
 // orders-page.js をページの見本で動かす。auto-register.js と purchase-extract.js は本物を読む。
-function ordersPage(url, document) {
+function ordersPage(url, document, state = { paired: true, autoPurchase: true }) {
   const sent = [];
   let listener;
   const context = createContext({
     URL, document, location: { href: url },
-    chrome: { runtime: { sendMessage: async (message) => { sent.push(message); }, onMessage: { addListener: (fn) => { listener = fn; } } } },
+    chrome: { runtime: { sendMessage: async (message) => { if (message.type === "page-state") return state; sent.push(message); }, onMessage: { addListener: (fn) => { listener = fn; } } } },
   });
   context.globalThis = context;
   for (const file of ['auto-register.js', 'purchase-extract.js', 'orders-page.js']) runInContext(readFileSync(`extension/${file}`, 'utf8'), context, { filename: file });
@@ -51,9 +51,10 @@ function ordersPage(url, document) {
   return { sent, ask };
 }
 
-test('a checkout URL ending in a slash is still read, and the popup can ask for it by hand', () => {
+test('a checkout URL ending in a slash is still read, and the popup can ask for it by hand', async () => {
   const url = 'https://checkout.booth.pm/orders/123456/';
   const run = ordersPage(url, page(item('123456')));
+  await new Promise(setImmediate);
   assert.equal(run.sent.length, 1);
   assert.equal(run.sent[0].type, 'checkout');
   assert.equal(run.sent[0].orderId, '123456');
@@ -79,4 +80,15 @@ test('an order detail page answers the single-order request with its own detail 
   assert.deepEqual([...reply.detail.items].map((row) => row.boothId), ['1234567']);
   assert.equal(JSON.stringify(reply).includes('見本の支払方法'), false);
   assert.equal(run.ask('manual-checkout'), undefined);
+});
+
+test('without pairing and opt-in, the checkout DOM is not inspected automatically', async () => {
+  for (const state of [{paired:true}, {paired:false, autoPurchase:true}, {paired:true, autoPurchase:false}]) {
+    let reads = 0;
+    const doc = new Proxy({}, {get() { reads++; throw Error("unexpected read"); }});
+    const run = ordersPage('https://checkout.booth.pm/orders/123456', doc, state);
+    await new Promise(setImmediate);
+    assert.equal(reads, 0);
+    assert.deepEqual(run.sent, []);
+  }
 });

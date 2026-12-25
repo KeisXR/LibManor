@@ -115,6 +115,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
         tabs:{async query(){return [{id:1,url:'https://booth.pm/ja/items/123456',windowId:1}];},async sendMessage(){return {products:[product]};},create(){}}
       };
       document.querySelector('#main').replaceChildren();
+      window.VrcLibManStorage=window.chrome.storage;
       ${source('shared.js')}
       ${source('companion.js')}
       ${source('ui.js')}
@@ -170,6 +171,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
           downloads:{async search(){return [];}}
         };
         window.fetch=async(url,options)=>{window.fetched.push({url,body:options.body,auth:options.headers.Authorization,credentials:options.credentials});return {ok:true,async blob(){return new Blob(['x'],{type:'image/png'});}};};
+        window.VrcLibManStorage=window.chrome.storage;
         ${source('shared.js')}
         ${source('companion.js')}
         ${source('ui.js')}

@@ -1,6 +1,7 @@
 // ポップアップ。接続の状態と、開いているページでできる主な操作だけを出す。
 // 長い読み込みはサービスワーカーと offscreen 文書が受け持つので、閉じても続く。
 const shared = globalThis.VrcLibManShared;
+const vault = globalThis.VrcLibManStorage;
 const companion = globalThis.VrcLibManCompanion;
 const ui = globalThis.VrcLibManUi;
 const cards = globalThis.VrcLibManPageCards;
@@ -85,7 +86,7 @@ function setOpening(id, active) {
 }
 
 async function loadStored() {
-  state.stored = await chrome.storage.local.get({
+  state.stored = await vault.local.get({
     ...shared.DEFAULTS,
     pendingDeliveries: [],
     downloadIntents: [],
@@ -200,7 +201,7 @@ function pairingCard() {
       state.pairingDraft = null;
       // 入力し直したコードで接続し直す。前の接続鍵は捨て、サービスワーカーが新しいコードを鍵に替える。
       const pairing = { pairingToken: value, extensionKey: "", connectionId: "" };
-      await chrome.storage.local.set(pairing);
+      await vault.local.set(pairing);
       Object.assign(state.stored, pairing);
       state.connection = undefined;
       say("");
@@ -276,7 +277,7 @@ function render() {
   if (!status.paired) {
     parts.push(pairingCard(), jsonButton());
   } else {
-    parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "ポップアップ"));
+    if (state.folderUpdates) parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "ポップアップ"));
     if (running()) parts.push(jobCard());
     else if (state.kind === "item") parts.push(cards.itemCard(state, act, cards.purchaseLines(state, act)));
     else if (state.kind === "library") parts.push(cards.libraryCard(state, act, cards.pageCountLine(state)));
@@ -307,7 +308,7 @@ document.querySelector("#open-settings").addEventListener("click", () => {
   window.close();
 });
 
-chrome.storage.onChanged.addListener(async (changes, area) => {
+vault.onChanged.addListener(async (changes, area) => {
   if (area === "session" && changes.job) state.job = changes.job.newValue || null;
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
@@ -317,6 +318,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 });
 
 async function init() {
+  state.folderUpdates = await shared.usesFolderUpdates();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   state.tab = tab || null;
   state.kind = shared.pageKind(tab?.url || "");

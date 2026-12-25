@@ -183,6 +183,7 @@
 
   // ダウンロードの完了通知に題と無料の印を付けるためのメモ。サービスワーカーが保存する。
   function rememberPage() {
+    if (!pageState.paired) return;
     const notes = pageNotes();
     if (notes.length) send({ type: "page-notes", notes }).catch(() => {});
   }
@@ -575,7 +576,18 @@
         clearFiles();
         return;
       }
+      // 注文の手動操作は extract-page で応答する。自動登録オフの閲覧だけでは照会しない。
+      if (pageState.autoPurchase !== true &&
+          /^https:\/\/(?:checkout|accounts)\.booth\.pm\/orders(?:[/?#]|$)/.test(location.href)) {
+        clearBadges();
+        clearFiles();
+        return;
+      }
       decorateFiles();
+      if (lastNoted !== location.href) {
+        lastNoted = location.href;
+        rememberPage();
+      }
       const rows = cards();
       const ids = [...new Set([...rows.map((row) => row.id), ...[...files.values()].map((info) => info.productId)])];
       const next = new Map();
@@ -632,12 +644,11 @@
 
   // Observe the original click; do not cancel, replace, or repeat the download.
   document.addEventListener("click", (event) => {
-    if (modified(event)) return;
+    if (modified(event) || !pageState.paired) return;
     const anchor = event.target.closest?.("a[href], [data-href]");
     const id = downloadIdOf(anchor);
     if (!id) return;
     send({ type: "remember-download", downloadableId: id }).catch(() => {});
-    if (!pageState.paired) return;
     showFileStatus(anchor, `${APP_NAME} を開いています…`);
     send({ type: "import-download", downloadableId: id })
       .then((result) => showFileStatus(anchor, result?.error || `${APP_NAME} へ送りました`, !result?.error))
@@ -645,6 +656,7 @@
   }, true);
 
   let timer;
+  let lastNoted = "";
   let signature = "";
   const observer = new MutationObserver((records) => {
     if (records.every((record) => [...record.addedNodes, ...record.removedNodes].every((node) => node.nodeType === 1 && node.hasAttribute?.("data-vrclibman")))) return;
@@ -653,7 +665,6 @@
       const urlChanged = location.href !== lastHref;
       if (urlChanged) {
         lastHref = location.href;
-        rememberPage();
       }
       const rows = cards();
       const next = rows.map((row) => row.id).join(",");
@@ -668,12 +679,10 @@
   window.addEventListener("popstate", () => {
     if (location.href !== lastHref) {
       lastHref = location.href;
-      rememberPage();
       refresh();
     }
   });
   window.addEventListener("focus", () => refresh());
 
-  rememberPage();
   refresh();
 })();

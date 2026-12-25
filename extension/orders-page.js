@@ -44,18 +44,25 @@
     return undefined;
   });
 
-  if (url.hostname === "checkout.booth.pm") {
-    const products = readCheckout();
-    if (products.length) send({ type: "checkout", href, orderId: checkoutId, products });
-    return;
-  }
-  const purchases = globalThis.VrcLibManPurchases;
-  if (url.hostname !== "accounts.booth.pm" || !purchases) return;
-  if (path === "/orders") {
-    const listed = purchases.orderList(document, href);
-    if (listed.orders.length) send({ type: "orders-page", kind: "list", href, orders: listed.orders });
-  } else if (detailId) {
-    const detail = readDetail();
-    if (detail) send({ type: "orders-page", kind: "detail", href, detail });
+  // 手動の応答は上で登録し、自動登録が有効になるまでは注文の DOM を解析しない。
+  send({ type: "page-state" }).then((state) => {
+    if (state?.paired && state.autoPurchase === true && location.href === href) registerPage();
+  }).catch(() => {});
+
+  function registerPage() {
+    if (url.hostname === "checkout.booth.pm") {
+      const products = readCheckout();
+      if (products.length) send({ type: "checkout", href, orderId: checkoutId, products });
+      return;
+    }
+    const purchases = globalThis.VrcLibManPurchases;
+    if (url.hostname !== "accounts.booth.pm" || !purchases) return;
+    if (path === "/orders") {
+      const listed = purchases.orderList(document, href);
+      if (listed.orders.length) send({ type: "orders-page", kind: "list", href, orders: listed.orders });
+    } else if (detailId) {
+      const detail = readDetail();
+      if (detail) send({ type: "orders-page", kind: "detail", href, detail });
+    }
   }
 })();

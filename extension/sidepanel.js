@@ -1,6 +1,7 @@
 // サイドパネル。「ライブラリ」は開いているページのカードと、アバターとジャンルで並べた登録済みの商品。
 // 「記録」は取得したファイル、アプリへの未送信、最近の取り込み。読み込みの進み具合はどちらにも出す。
 const shared = globalThis.VrcLibManShared;
+const vault = globalThis.VrcLibManStorage;
 const companion = globalThis.VrcLibManCompanion;
 const ui = globalThis.VrcLibManUi;
 const cards = globalThis.VrcLibManPageCards;
@@ -139,9 +140,9 @@ const library = globalThis.VrcLibManLibrary.create({
   getToken: thumbToken,
   onThumbFailed: () => thumbVerifier.forget(),
   openItem,
-  onScope: (scope) => chrome.storage.local.set({ panelScope: scope }),
+  onScope: (scope) => vault.local.set({ panelScope: scope }),
   getSavedScope: () => state.stored.panelScope,
-  onFilters: (patch) => chrome.storage.local.set(patch),
+  onFilters: (patch) => vault.local.set(patch),
   openLibrary: () => chrome.tabs.create({ url: shared.LIBRARY_URL }),
   getRouteDownloads: () => state.stored.routeDownloads === true,
   getDownloadIntents: () => state.stored.downloadIntents || [],
@@ -196,7 +197,7 @@ const act = {
 function boothBar(view) {
   return h("section", { class: "booth-bar" },
     h("div", { class: "booth-bar-head" },
-      h("span", { class: "note grow", text: "このまま新着や購入履歴を取り込めます（個別ページ・注文の送信は BOOTH の対象ページで行います）。" }),
+      h("span", { class: "note grow", text: "BOOTH のログイン状態で商品を読み、同じ PC のアプリに送ります。購入履歴には注文番号・日時・金額（BOOST 含む）も含まれます。" }),
       h("button", { class: "btn secondary small", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
     ),
     h("div", { class: "booth-bar-actions" },
@@ -415,11 +416,14 @@ function pendingRows() {
           ? (entry.path === "/purchases/detail" ? `注文の詳細（#${entry.body?.detail?.orderId || ""}）` : "購入履歴のページ")
           : entry.notice?.filename || "ダウンロードしたファイル";
     const otherToken = entry.token !== token;
+    const paused = (entry.kind === "checkout" || entry.kind === "orders-page") && state.stored.autoPurchase !== true;
     const reason = otherToken
       ? "前のペアリングコードのときの記録です。別の接続先へ自動では送りません"
-      : entry.permanentError
-        ? `アプリが受け付けませんでした：${entry.permanentError}。自動では再送しません`
-        : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
+      : paused
+        ? "購入の自動登録はオフです。この記録だけ再送するか、取り消せます"
+        : entry.permanentError
+          ? `アプリが受け付けませんでした：${entry.permanentError}。自動では再送しません`
+          : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
     return h("div", { class: "item", "data-delivery": entry.id },
       h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { class: entry.permanentError ? "warn" : "", text: reason })),
       h("div", { class: "row" },
@@ -534,7 +538,7 @@ function render() {
         state.pairingDraft = null;
         // 入力し直したコードで接続し直す。前の接続鍵は捨て、サービスワーカーが新しいコードを鍵に替える。
         const pairing = { pairingToken: value, extensionKey: "", connectionId: "" };
-        await chrome.storage.local.set(pairing);
+        await vault.local.set(pairing);
         Object.assign(state.stored, pairing);
         state.connection = undefined;
         say("");
@@ -544,7 +548,7 @@ function render() {
       message: act.message,
     }));
   } else {
-    parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "サイドパネル"));
+    if (state.folderUpdates) parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "サイドパネル"));
   }
   parts.push(...jobSection());
   if (state.view === "library" && status.paired) parts.push(...pageCards());
@@ -628,7 +632,7 @@ for (const [name, button] of Object.entries(viewButtons)) {
   });
 }
 
-chrome.storage.onChanged.addListener((changes, area) => {
+vault.onChanged.addListener((changes, area) => {
   if (area === "session") {
     if (changes.job) state.job = changes.job.newValue || null;
     // コンテキストメニューからの検索・確認要求を受け取る。
@@ -689,7 +693,8 @@ window.addEventListener("focus", () => {
 });
 
 async function init() {
-  state.stored = await chrome.storage.local.get(state.stored);
+  state.folderUpdates = await shared.usesFolderUpdates();
+  state.stored = await vault.local.get(state.stored);
   const session = (await chrome.storage.session?.get?.({ job: null, panelView: "", panelSearch: "" })) || { job: null, panelView: "", panelSearch: "" };
   state.job = session.job || null;
   if (session.panelSearch) {

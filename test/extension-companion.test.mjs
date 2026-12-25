@@ -42,7 +42,7 @@ function worker(initial={}, previousItems=[], options={}) {
   const app=options.app||{};
   const changes=event();const erased=event();const messages=event();const filenames=event();const alarms=event();const startup=event();const installed=event();
   const area=(store)=>({async get(defaults){const base=typeof defaults==='string'?{[defaults]:undefined}:defaults;return {...base,...structuredClone(store)};},async set(values){Object.assign(store,structuredClone(values));}});
-  const chrome={runtime:{id:EXT,onMessage:messages,onStartup:startup,onInstalled:installed,getManifest:()=>({version:'0.8.3'}),getURL:p=>`chrome-extension://${EXT}/${p}`,reload(){reloads.push(true);},
+  const chrome={runtime:{id:EXT,onMessage:messages,onStartup:startup,onInstalled:installed,getManifest:()=>({key:"dev",version:'0.8.3'}),getURL:p=>`chrome-extension://${EXT}/${p}`,reload(){reloads.push(true);},
       async getContexts(){return offscreen?[{contextType:'OFFSCREEN_DOCUMENT'}]:[];},
       async sendMessage(message){offscreenMessages.push(message);if(!offscreen)throw new Error('Receiving end does not exist.');
         if(message.type==='blob-url')return {url:'blob:chrome-extension://test/1'};
@@ -50,6 +50,7 @@ function worker(initial={}, previousItems=[], options={}) {
         if(message.type==='walk-cancel')return {ok:true};
         if(message.type==='order-detail')return {value:{href:`https://accounts.booth.pm/orders/${message.orderId}`,detail:{orderId:message.orderId}}};
         return {ok:true};}},
+    management:{async getSelf(){return {installType:"development"};}},
     offscreen:{async createDocument(){offscreen=true;},async closeDocument(){offscreen=false;}},
     storage:{local:area(data),session:area(session)},
     alarms:{onAlarm:alarms,create(){}},
@@ -78,7 +79,8 @@ function worker(initial={}, previousItems=[], options={}) {
       const reply=app[path]?app[path](body):{ok:true,products:[]};
       return {ok:status===200,status,async json(){return reply;}};}});
   const loadScript=name=>vm.runInContext(readFileSync(join(options.extensionDir??extensionDir,name),'utf8'),context);
-  context.importScripts=(...paths)=>{for(const p of paths)loadScript(p);};
+  context.VrcLibManStorage=chrome.storage; // Test the worker above the storage boundary.
+  context.importScripts=(...paths)=>{for(const p of paths)if(p!=='secure-storage.js')loadScript(p);};
   loadScript('background.js');
   return {data,session,items,erased,sent,all,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
     offline(){online=false;},online(){online=true;},status(value){httpStatus=value;},reject(value){rejectId=value;},setAppKey(value){appKey=value;},
@@ -222,7 +224,7 @@ test('status queries come from our BOOTH page or our own pages, and the token ne
   assert.equal(await w.message({type:'product-status',ids:['123456']},{...page(),url:'https://booth.pm.evil.test/'}),undefined);
   assert.equal((await w.message({type:'product-status',ids:['123456']})).products.length,1);
   const state=await w.message({type:'page-state'},page());
-  assert.deepEqual(structuredClone(state),{paired:true,routeDownloads:true,showBadges:true,autoPurchase:true});
+  assert.deepEqual(structuredClone(state),{paired:true,routeDownloads:true,showBadges:true,autoPurchase:false});
 });
 
 test('duplicate complete events keep one stable receipt even after successful delivery',async()=>{
@@ -232,6 +234,27 @@ test('duplicate complete events keep one stable receipt even after successful de
   const notices=w.sent.filter(row=>row.path==='/download-finished');
   assert.equal(notices[1].body.notificationId,first);
 });
+
+test('two enabled extensions can both suggest a filename and report the same browser download under separate receipt IDs',async()=>{
+  const item={id:42,url:'https://booth.pm/downloadables/555555',filename:'/Downloads/sample.zip',state:'in_progress',mime:'application/zip'};
+  const receipts=[];
+  for(const id of ['ljogdbanapchdibbojckfaifjceffigj','gngehcinnoepbclfdenmnicbdbhpchol']){
+    const w=worker();
+    w.chrome.runtime.id=id;
+    await w.message({type:'remember-download',downloadableId:'555555'},{...page(),id});
+    const decision=await new Promise(resolve=>w.chrome.downloads.onDeterminingFilename.listeners[0](item,resolve));
+    await w.idle();
+    assert.equal(decision.filename,'VRCLibMan/123456/sample.zip');
+    assert.equal(w.items.length,0,'neither observer starts a second download');
+    w.items.push({...item,filename:`/Downloads/${decision.filename}`});
+    await w.finish();
+    const notices=w.sent.filter(row=>row.path==='/download-finished');
+    assert.equal(notices.length,1);
+    receipts.push(notices[0].body.notificationId);
+  }
+  assert.notEqual(receipts[0],receipts[1],'the receiver cannot deduplicate different profiles by notification ID');
+});
+
 test('native user click mapping follows filename determination without starting another download',async()=>{
   const w=worker();
   await w.message({type:'remember-download',downloadableId:'555555'},page());
@@ -279,7 +302,7 @@ const checkout={type:'checkout',href:'https://checkout.booth.pm/orders/90000003'
 const checkoutPage={id:EXT,url:'https://checkout.booth.pm/orders/90000003',tab:{id:2}};
 
 test('a checkout page sends only page-extracted data once without starting extra authenticated reads',async()=>{
-  const w=worker({},[],{app:{'/purchases/checkout':()=>({recorded:true,registered:1,needsDetail:true})}});
+  const w=worker({autoPurchase:true},[],{app:{'/purchases/checkout':()=>({recorded:true,registered:1,needsDetail:true})}});
   await w.chrome.offscreen.createDocument();
   await w.message(checkout,checkoutPage);
   const posted=w.sent.find(row=>row.path==='/purchases/checkout');
@@ -295,7 +318,7 @@ test('a checkout page sends only page-extracted data once without starting extra
 });
 
 test('a checkout waits for the app and is not read when automatic registration is off or the page does not match',async()=>{
-  const w=worker({},[],{online:false});
+  const w=worker({autoPurchase:true},[],{online:false});
   await w.message(checkout,checkoutPage);
   assert.equal(w.data.pendingDeliveries[0].kind,'checkout');
   w.online();await w.retry();
@@ -303,14 +326,14 @@ test('a checkout waits for the app and is not read when automatic registration i
   const off=worker({autoPurchase:false});
   await off.message(checkout,checkoutPage);
   assert.equal(off.sent.length,0);
-  const elsewhere=worker();
+  const elsewhere=worker({autoPurchase:true});
   assert.equal((await elsewhere.message(checkout,{...checkoutPage,url:'https://checkout.booth.pm/orders/90000004'})).ok,false);
   assert.equal((await elsewhere.message({...checkout,href:'https://booth.pm/orders/90000003'},{...checkoutPage,url:'https://booth.pm/orders/90000003'})).ok,false);
   assert.equal(elsewhere.sent.length,0);
 });
 
 test('an order history page the user opened is passed on once, only while registration is on',async()=>{
-  const w=worker();
+  const w=worker({autoPurchase:true});
   const sender={id:EXT,url:'https://accounts.booth.pm/orders?page=2',tab:{id:3}};
   await w.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders?page=2',orders:[{orderId:'90000001',state:'confirmed',orderedAt:null,title:''}]},sender);
   assert.equal(w.sent.at(-1).path,'/purchases/list');
@@ -329,7 +352,7 @@ test('an order history page is relayed only from the orders pages, with checked 
     {orderId:'90000003',state:'cancelled',orderedAt:'not a date',title:42},
     ...Array.from({length:300},(_,i)=>({orderId:String(91000000+i),state:'pending',orderedAt:null,title:''})),
   ]};
-  const w=worker();
+  const w=worker({autoPurchase:true});
   const sender={id:EXT,url:'https://accounts.booth.pm/orders',tab:{id:3}};
   assert.equal((await w.message(list,sender)).ok,true);
   const sent=w.sent.filter(row=>row.path==='/purchases/list');
@@ -349,7 +372,7 @@ test('an order history page is relayed only from the orders pages, with checked 
     ['https://accounts.booth.pm/orders','https://accounts.booth.pm/orders/90000002'],
     ['https://accounts.booth.pm.evil.test/orders','https://accounts.booth.pm.evil.test/orders'],
   ]) {
-    const other=worker();
+    const other=worker({autoPurchase:true});
     const answer=await other.message({...list,href},{...sender,url});
     assert.notEqual(answer?.ok,true,href);
     assert.equal(other.sent.filter(row=>row.path.startsWith('/purchases/')).length,0,href);
@@ -365,7 +388,7 @@ test('an order history page is relayed only from the orders pages, with checked 
       {boothId:'7654322',name:'個数が変',shop:'',priceYen:1.5,boostYen:Infinity,quantity:0},
     ],
   }};
-  const d=worker();
+  const d=worker({autoPurchase:true});
   assert.equal((await d.message(detail,detailPage)).ok,true);
   const posted=d.sent.find(row=>row.path==='/purchases/detail').body;
   assert.equal(posted.href,'https://accounts.booth.pm/orders/90000001');
@@ -374,10 +397,10 @@ test('an order history page is relayed only from the orders pages, with checked 
     {boothId:'7654322',name:'個数が変',shop:'',priceYen:null,boostYen:null,quantity:1},
   ]});
   // A detail whose order number is not the page's own is dropped.
-  const mismatch=worker();
+  const mismatch=worker({autoPurchase:true});
   await mismatch.message({...detail,detail:{...detail.detail,orderId:'90000009'}},detailPage);
   assert.equal(mismatch.sent.filter(row=>row.path.startsWith('/purchases/')).length,0);
-  const listAsDetail=worker();
+  const listAsDetail=worker({autoPurchase:true});
   await listAsDetail.message({...detail,href:'https://accounts.booth.pm/orders'},{...detailPage,url:'https://accounts.booth.pm/orders'});
   assert.equal(listAsDetail.sent.filter(row=>row.path.startsWith('/purchases/')).length,0);
 });
@@ -961,4 +984,118 @@ test('onInstalled migrates legacy 500ms/250ms/unknown boothIntervalMs to 1000ms 
   await wFast.message({ type: 'job-start', kind: 'library' });
   const walkMsg = wFast.offscreenMessages.find((m) => m.type === 'walk');
   assert.equal(walkMsg?.job?.intervalMs, 750);
+});
+
+test('browser-managed, unpacked CWS, unknown and unavailable install types never offer or reload a folder',async()=>{
+  for (const type of ['normal','admin','unpacked-cws','missing','error',undefined]) {
+    const w=worker({extensionUpdate:{stuck:true,version:'0.9.0'},reloadedFor:'0.9.0'},[],{app:{'/health':()=>({extension:'0.9.0'})}});
+    if(type==='missing') delete w.chrome.management;
+    else if(type==='unpacked-cws') w.chrome.runtime.getManifest=()=>({version:'0.8.3'});
+    else w.chrome.management.getSelf=async()=>{if(type==='error') throw Error();return {installType:type};};
+    await w.message({type:'connection'});
+    assert.equal(w.data.extensionUpdate,null);
+    assert.equal(w.data.reloadedFor,'');
+    w.data.extensionUpdate={version:'0.9.0'};
+    await w.message({type:'reload-extension'});
+    await w.retry();await settle();
+    assert.equal(w.data.extensionUpdate,null);
+    assert.deepEqual(w.reloads,[]);
+  }
+});
+
+test('no default consent, opt-out pauses queued orders through restarts, only an explicit single retry sends',async()=>{
+  for (const initial of [{},{autoPurchase:false},{...UNPAIRED,autoPurchase:true}]) {
+    const w=worker(initial);
+    await w.message(checkout,checkoutPage);
+    assert.equal(w.sent.length,0);
+    assert.equal(w.data.pendingDeliveries,undefined);
+  }
+  const first=worker({autoPurchase:true},[],{online:false});
+  await first.message(checkout,checkoutPage);
+  const w=worker({...first.data,autoPurchase:false});
+  await w.retry();
+  assert.equal(local(w).length,0);
+  assert.equal(w.data.pendingDeliveries.length,1);
+  await w.message({type:'retry-delivery',id:w.data.pendingDeliveries[0].id});
+  assert.deepEqual(local(w).map(row=>row.path),['/purchases/checkout']);
+  assert.equal(w.data.pendingDeliveries.length,0);
+});
+
+test('a change of consent or connection while verifying the receiver stops the queued purchase',async()=>{
+  for (const change of [{autoPurchase:false},{connectionId:'other'}]) {
+    const w=worker({autoPurchase:true});
+    const fetch=w.context.fetch;
+    w.context.fetch=async(...args)=>{const res=await fetch(...args);Object.assign(w.data,change);return res;};
+    await w.message(checkout,checkoutPage);
+    assert.equal(local(w).length,0);
+    assert.equal(w.data.pendingDeliveries.length,1);
+  }
+});
+
+test('a non-BOOTH download cannot use a BOOTH referrer, final URL or folder to trigger recording',async()=>{
+  const item={id:5,url:'https://example.org/file.zip',referrer:page().url,finalUrl:'https://booth.pm/downloadables/555555',filename:'/Downloads/VRCLibMan/123456/file.zip',state:'complete'};
+  const w=worker({},[item]);
+  const before=structuredClone(w.data);
+  const decision=await new Promise(resolve=>w.chrome.downloads.onDeterminingFilename.listeners[0](item,resolve));
+  assert.equal(decision,undefined);
+  await w.finish();
+  assert.deepEqual(w.data,before);
+  assert.equal(w.all.length,0);
+});
+
+test('an offline order is held while disabled, isolated across pairing changes and resumed once with consent',async()=>{
+  const href='https://accounts.booth.pm/orders?page=2&private=omit';
+  const sender=page(href);
+  const msg={type:'orders-page',kind:'list',href,orders:[{orderId:'90000001',state:'confirmed',title:'見本'}]};
+  const w=worker({autoPurchase:true},[],{online:false});
+  await w.message(msg,sender);
+  await w.message(msg,sender);
+  assert.equal(w.data.pendingDeliveries.length,1);
+  assert.equal(w.data.pendingDeliveries[0].body.href,'https://accounts.booth.pm/orders');
+  const next=worker({...w.data,autoPurchase:false});
+  await next.retry();
+  assert.equal(local(next).length,0);
+  next.data.autoPurchase=true;
+  next.data.connectionId='different';
+  await next.retry();
+  assert.equal(local(next).length,0);
+  next.data.connectionId=CID;
+  await next.retry();await next.retry();
+  assert.deepEqual(local(next).map(r=>r.path),['/purchases/list']);
+});
+
+test('the first exchange covers both product and completion in the same delivery and later notices',async()=>{
+  const rows=['old-1','old-2'].map(id=>({id,token:'ABCD2345',product,notice:{notificationId:id}}));
+  const w=worker({...LEGACY,pendingDeliveries:rows});
+  await w.retry();
+  assert.equal(w.data.pendingDeliveries.length,0);
+  assert.deepEqual(local(w).map(r=>r.path),['/import','/download-finished','/import','/download-finished']);
+});
+
+test('sending a held checkout manually removes its automatic duplicate',async()=>{
+  const w=worker({autoPurchase:true},[],{online:false,tabUrl:checkout.href,tabReply:()=>checkout});
+  await w.message(checkout,checkoutPage);
+  assert.equal(w.data.pendingDeliveries.length,1);
+  w.online();
+  assert.equal((await w.message({type:'manual-checkout',tabId:1})).ok,true);
+  assert.equal(w.data.pendingDeliveries.length,0);
+  await w.retry();
+  assert.equal(local(w).filter(r=>r.path==='/purchases/checkout').length,1);
+});
+
+test('revisiting the same order on a different connection preserves the first queue and coalesces its own',async()=>{
+  const href='https://accounts.booth.pm/orders';
+  const message={type:'orders-page',kind:'list',href,orders:[{orderId:'90000002',state:'confirmed',title:'見本'}]};
+  const w=worker({autoPurchase:true},[],{online:false});
+  await w.message(message,page(href));
+  w.data.connectionId=OTHER_CID;
+  await w.message(message,page(href));
+  await w.message(message,page(href));
+  assert.equal(w.data.pendingDeliveries.length,2);
+  w.online();
+  await w.message(message,page(href));
+  await w.retry();
+  assert.equal(w.data.pendingDeliveries.length,1);
+  assert.equal(w.data.pendingDeliveries[0].token,CID);
+  assert.equal(local(w).length,1);
 });

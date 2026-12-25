@@ -121,6 +121,7 @@ async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm
       },
     },
   });
+  context.VrcLibManStorage = context.chrome.storage;
   for (const file of ["shared.js", "companion.js", "ui.js", "pagecards.js", "popup.js"]) {
     runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
   }

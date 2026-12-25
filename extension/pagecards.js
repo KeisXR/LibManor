@@ -158,6 +158,7 @@
     return h("section", { class: "card" },
       h("span", { class: "title", text: `${shared.APP_NAME} に接続する` }),
       h("p", { class: `note ${hasToken ? "warn" : ""}`, text: status.message }),
+      h("p", { class: "note", text: "接続すると、所持表示のためBOOTHの商品IDを同じPCのアプリに照会し、取得時は商品・ファイル情報（整理時は保存先も）を送ります。購入の自動登録は設定で選べます。" }),
       input,
       h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: () => onSave?.(input.value) } }),
       onOpenSettings ? h("button", { class: "btn secondary block", type: "button", text: "設定を開く", on: { click: onOpenSettings } }) : null,
@@ -447,6 +448,7 @@
       h("span", { class: "label", text: "開いているページ" }),
       h("span", { class: "title", text: shared.librarySectionLabel(view.tab.url) }),
       extra || null,
+      h("p", { class: "note", text: "BOOTH のログイン状態で商品を読み、同じ PC のアプリへ送ります。購入履歴には注文番号・日時・金額（BOOST 含む）も含まれます。" }),
       lastImport(view, ["library", "library-new"]),
       h("button", { class: "btn primary block", type: "button", text: "新しい購入を送る", disabled: view.busy, on: { click: () => act.startJob("library-new") } }),
       h("div", { class: "row" },
@@ -465,6 +467,7 @@
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いているページ" }),
       h("span", { class: "title", text: detail ? "注文の詳細" : "購入履歴" }),
+      h("p", { class: "note", text: "注文番号・日時・商品・金額（BOOST 含む）を同じ PC のアプリに送ります。履歴の読み込みには BOOTH のログイン状態を使います。" }),
       lastImport(view, ["purchases", "purchases-full", "manual-order-detail"]),
       detail
         ? h("button", { class: "btn primary block", type: "button", text: "この注文だけを送る", disabled: view.busy, on: { click: () => manualAction(act, "manual-order-detail", view.tab?.id) } })
@@ -483,9 +486,9 @@
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いているページ" }),
       h("span", { class: "title", text: "購入完了ページ" }),
-      h("p", { class: "note", text: view.stored.autoPurchase !== false
+      h("p", { class: "note", text: view.stored.autoPurchase === true
         ? "購入完了ページは自動で登録します。届いていないときは、ここから送れます。"
-        : `購入した商品を ${shared.APP_NAME} に登録します。` }),
+        : `このページの商品と注文番号を同じ PC の ${shared.APP_NAME} に送ります。` }),
       h("button", { class: "btn primary block", type: "button", text: "この購入を登録", disabled: view.busy, on: { click: () => manualAction(act, "manual-checkout", view.tab?.id) } }),
       act.message(),
     );
@@ -495,7 +498,7 @@
     const booth = view.kind === "booth";
     return h("section", { class: "card" },
       h("span", { class: "title", text: booth ? "BOOTH" : "購入ライブラリ・履歴の取り込み" }),
-      h("p", { class: "note", text: `このページのまま新着確認・全件・購入履歴の読み込みを始めて ${shared.APP_NAME} へ商品情報を送れます。このページだけの送信や個別の注文送信は、対象ページを開いて行います。` }),
+      h("p", { class: "note", text: `BOOTH のログイン状態で商品を読み、同じ PC の ${shared.APP_NAME} へ送ります。購入履歴には注文番号・日時・金額（BOOST 含む）も含まれます。` }),
       lastImport(view, ["library", "library-new", "purchases", "purchases-full"]),
       h("button", { class: "btn primary block", type: "button", text: "新しい購入を送る", disabled: view.busy, on: { click: () => act.startJob("library-new") } }),
       h("div", { class: "row" },

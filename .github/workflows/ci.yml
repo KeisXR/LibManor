@@ -60,6 +60,11 @@ jobs:
       - name: type check
         run: npx tsc --noEmit
 
+      - name: validate Chrome Web Store package
+        run: |
+          npm run build:extension:cws
+          python3 -B -m unittest discover -s test -p 'test_cws*.py'
+
       - name: test Unity VPM package and listing
         run: python3 -B -m unittest discover -s test -p 'test_vpm.py'
 

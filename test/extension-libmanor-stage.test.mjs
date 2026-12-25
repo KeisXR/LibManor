@@ -195,7 +195,8 @@ test("staged LibManor runtime shows LibManor strings and logo while keeping prot
   );
   assert.match(pairing.textContent, /LibManor に接続する/);
   const other = sharedCtx.VrcLibManPageCards.otherCard({ kind: "other" }, { openUrl() {}, message: () => null });
-  assert.match(other.textContent, /LibManor へ商品情報を送れます/);
+  assert.match(other.textContent, /同じ PC の LibManor へ送ります/);
+  assert.match(other.textContent, /注文番号・日時・金額/);
 
   // content.js: LibManor のボタン文言と SVG マークを出しつつ、data-vrclibman / vrclibman-avatar を維持する。
   const page = parseHTML(`<!doctype html><html><body><ul id="grid">

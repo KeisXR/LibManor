@@ -237,7 +237,6 @@ test("extension manifest and background.js register contextMenus without adding 
   assert.equal(manifest.version, pkg.version);
   assert.ok(manifest.permissions.includes("contextMenus"));
   assert.deepEqual(manifest.host_permissions, [
-    "https://booth.pm/*",
     "https://*.booth.pm/*",
     "http://127.0.0.1:17321/*",
   ]);
@@ -328,6 +327,7 @@ test("extension manifest and background.js register contextMenus without adding 
   vm.createContext(sandbox);
   vm.runInContext(sharedCode, sandbox);
   vm.runInContext(companionCode, sandbox);
+  sandbox.VrcLibManStorage = sandbox.chrome.storage;
   vm.runInContext(bgCode, sandbox);
 
   assert.ok(typeof clickListener === "function", "contextMenus.onClicked listener should be registered");

@@ -1,9 +1,10 @@
 // VRCLibMan のサービスワーカー。設定・状態の保存、アプリへの送信、ファイル取得の追跡を受け持つ。
 // BOOTH のページを読む長い処理は offscreen 文書（offscreen.js）で動かし、ここでは結果だけを扱う。
 // Cookie やパスワードは読み出さず、アプリにもページにも渡さない。ペアリングコードと接続鍵はページへのメッセージに載せない。
-importScripts("shared.js", "request-policy.js", "download-route.js", "companion.js");
+importScripts("secure-storage.js", "shared.js", "request-policy.js", "download-route.js", "companion.js");
 
 const shared = globalThis.VrcLibManShared;
+const vault = globalThis.VrcLibManStorage;
 const policy = globalThis.VrcLibManRequestPolicy;
 const companion = globalThis.VrcLibManCompanion;
 const route = globalThis.VrcLibManRoute;
@@ -41,7 +42,7 @@ function samePage(left, right) {
   return bare(left).replace(/\/+$/, "") === bare(right).replace(/\/+$/, "");
 }
 async function settings() {
-  return chrome.storage.local.get({
+  return vault.local.get({
     ...shared.DEFAULTS,
     routeDownloadsDirty: false,
     routeDownloadsDirtyToken: "",
@@ -66,7 +67,7 @@ async function updateActionBadge() {
       await chrome.action.setBadgeBackgroundColor?.({ color: "#a6361f" });
       return;
     }
-    const { pendingDeliveries } = await chrome.storage.local.get({ pendingDeliveries: [] });
+    const { pendingDeliveries } = await vault.local.get({ pendingDeliveries: [] });
     const count = Array.isArray(pendingDeliveries) ? pendingDeliveries.length : 0;
     if (count > 0) {
       await chrome.action.setBadgeText({ text: count > 99 ? "99+" : String(count) });
@@ -86,7 +87,7 @@ function noteSeen(status) {
   const now = Date.now();
   if (now - lastSeenWrite < 30000) return;
   lastSeenWrite = now;
-  chrome.storage.local.set({ lastConnection: { at: new Date(now).toISOString(), status } }).catch(() => {});
+  vault.local.set({ lastConnection: { at: new Date(now).toISOString(), status } }).catch(() => {});
 }
 
 // ---- 接続鍵（ペアリングコードは 1 回だけ送る） ----
@@ -102,10 +103,10 @@ const PAIR_RETRY_MS = 10 * 60 * 1000;
 let legacyUntil = 0;
 
 function linkState() {
-  return chrome.storage.local.get({ pairingToken: "", extensionKey: "", connectionId: "", extensionKeyObtained: false });
+  return vault.local.get({ pairingToken: "", extensionKey: "", connectionId: "", extensionKeyObtained: false });
 }
 
-// コードを鍵に替える。"paired" / "legacy"（古いアプリ）/ null（つながらない）/ HTTP の状態 / UNVERIFIED。
+// コードを鍵に替える。{ from, id } / "legacy"（古いアプリ）/ null（つながらない）/ HTTP の状態 / UNVERIFIED。
 async function exchangeCode(stored, timeoutMs) {
   let response;
   try {
@@ -125,7 +126,7 @@ async function exchangeCode(stored, timeoutMs) {
   const id = await shared.connectionId(crypto.subtle, data.key);
   // そのコードのときに記録した未送信の通知と取得の対応は、この鍵の接続のものとして引き継ぐ。
   const from = normalized(stored.pairingToken);
-  const current = await chrome.storage.local.get({
+  const current = await vault.local.get({
     pendingDeliveries: [],
     downloadIntents: [],
     pairingToken: "",
@@ -138,7 +139,7 @@ async function exchangeCode(stored, timeoutMs) {
   const dirtyTokenPatch = current.routeDownloadsDirty && current.routeDownloadsDirtyToken === from
     ? { routeDownloadsDirtyToken: id }
     : {};
-  await chrome.storage.local.set({
+  await vault.local.set({
     extensionKey: data.key,
     connectionId: id,
     extensionKeyObtained: true,
@@ -147,21 +148,23 @@ async function exchangeCode(stored, timeoutMs) {
     downloadIntents: current.downloadIntents.map(retag),
     ...dirtyTokenPatch,
   });
-  return "paired";
+  return { from, id };
 }
 
 // Bearer に載せる値を決める。{ token, key } か、送れないときは { status }（null はつながらない）。
 async function authorize(timeoutMs = 4000) {
+  let exchange;
   let stored = await linkState();
   if (!stored.extensionKey && stored.pairingToken && Date.now() >= legacyUntil) {
     const result = await exchangeCode(stored, timeoutMs);
     if (result === "legacy") legacyUntil = Date.now() + PAIR_RETRY_MS;
-    else if (result !== "paired") return { status: result };
+    else if (result?.id) exchange = result;
+    else return { status: result };
     stored = await linkState();
   }
   if (stored.extensionKey) {
     const checked = await verifier.verify(stored.extensionKey);
-    if (checked === "ok") return { token: stored.extensionKey, key: true };
+    if (checked === "ok") return { token: stored.extensionKey, key: true, exchange };
     return { status: checked === "unreachable" ? null : checked === "busy" ? 503 : shared.UNVERIFIED };
   }
   if (stored.pairingToken && !stored.extensionKeyObtained) return { token: stored.pairingToken, key: false };
@@ -171,8 +174,8 @@ async function authorize(timeoutMs = 4000) {
 // 確かめたあとの 401 は、アプリでコードを作り直して鍵が無効になったということ。鍵を捨てて入力を待つ。
 async function dropKey(key) {
   verifier.forget();
-  const stored = await chrome.storage.local.get({ extensionKey: "" });
-  if (stored.extensionKey === key) await chrome.storage.local.set({ extensionKey: "", connectionId: "" });
+  const stored = await vault.local.get({ extensionKey: "" });
+  if (stored.extensionKey === key) await vault.local.set({ extensionKey: "", connectionId: "" });
 }
 
 // 鍵を付けた要求がつながらなかったか 401 なら、確かめた結果は使わない。確かめた相手が答えた 404 などでは
@@ -197,9 +200,20 @@ function linkError(status) {
 
 // Chrome は、ホスト権限で送る拡張の GET に Origin を付けない。アプリは Origin で拡張を見分けるので、
 // 読み取りも POST で送る（本文なし）。
-async function appRequest(path, { body, timeoutMs } = {}) {
+async function appRequest(path, { body, timeoutMs, destination, automaticPurchase = false } = {}) {
   const auth = await authorize();
   if (!auth.token) throw linkError(auth.status);
+  // hello を待つ間の切断・接続先変更・自動登録の解除を送信直前に再確認する。
+  if (destination) {
+    const current = await vault.local.get(shared.DEFAULTS);
+    if (automaticPurchase && current.autoPurchase !== true) throw new Error("購入の自動登録はオフです");
+    // 同じ通知で商品登録と完了報告の2回送る場合も、この交換だけは後続に引き継ぐ。
+    if (auth.exchange && auth.exchange.from === destination.identity) destination.identity = auth.exchange.id;
+    if (!destination.identity || shared.connectionIdentity(current) !== destination.identity ||
+        (current.extensionKey || current.pairingToken) !== auth.token) {
+      throw new Error("接続が変わりました。記録から送信先を確認してください");
+    }
+  }
   let response;
   try {
     response = await fetch(`${shared.LOCAL_BASE}${path}`, {
@@ -268,38 +282,41 @@ function compareVersions(left, right) {
 
 // An unpacked extension reloads from its own folder. If that folder is not the app's, the version stays
 // the same after one reload; then we stop and tell the user where to load it from, instead of looping.
+async function browserUpdates() {
+  if (await shared.usesFolderUpdates()) return false;
+  const old = await vault.local.get({ extensionUpdate: null, reloadedFor: "" });
+  if (old.extensionUpdate || old.reloadedFor) await vault.local.set({ extensionUpdate: null, reloadedFor: "" });
+  return true;
+}
+
 async function applyUpdate(latest, { reload }) {
+  if (await browserUpdates()) return { managed: true };
   const own = version();
   if (typeof latest !== "string" || !/^\d+(\.\d+){0,3}$/.test(latest) || compareVersions(latest, own) <= 0) {
-    await chrome.storage.local.set({ extensionUpdate: null });
+    await vault.local.set({ extensionUpdate: null });
     return { current: true };
   }
-  const { reloadedFor } = await chrome.storage.local.get({ reloadedFor: "" });
+  const { reloadedFor } = await vault.local.get({ reloadedFor: "" });
   if (reloadedFor === latest) {
-    await chrome.storage.local.set({ extensionUpdate: { version: latest, stuck: true } });
+    await vault.local.set({ extensionUpdate: { version: latest, stuck: true } });
     return { stuck: true };
   }
   const job = await readJob();
   if (!reload || job?.state === "running") {
-    await chrome.storage.local.set({ extensionUpdate: { version: latest, stuck: false } });
+    await vault.local.set({ extensionUpdate: { version: latest, stuck: false } });
     return { pending: true };
   }
-  // Only an unpacked (developer mode) extension reads its folder again on reload.
-  const self = chrome.management?.getSelf ? await chrome.management.getSelf().catch(() => null) : null;
-  if (self && self.installType !== "development") {
-    await chrome.storage.local.set({ extensionUpdate: { version: latest, stuck: true } });
-    return { stuck: true };
-  }
-  await chrome.storage.local.set({ reloadedFor: latest, extensionUpdate: { version: latest, stuck: false } });
+  await vault.local.set({ reloadedFor: latest, extensionUpdate: { version: latest, stuck: false } });
   chrome.runtime.reload();
   return { reloading: true };
 }
 
 async function checkForUpdate({ force = false } = {}) {
-  const stored = await chrome.storage.local.get({ pairingToken: "", extensionKey: "", lastVersionCheck: 0 });
+  if (await browserUpdates()) return null;
+  const stored = await vault.local.get({ pairingToken: "", extensionKey: "", lastVersionCheck: 0 });
   if (!shared.isPaired(stored)) return null;
   if (!force && Date.now() - stored.lastVersionCheck < VERSION_CHECK_MS) return null;
-  await chrome.storage.local.set({ lastVersionCheck: Date.now() });
+  await vault.local.set({ lastVersionCheck: Date.now() });
   if (!reachable(await probe())) return null;
   return applyUpdate(lastHealth?.extension, { reload: true });
 }
@@ -415,8 +432,8 @@ function finishJob(id, patch) {
   return updateJob(id, (job) => ({ ...job, ...patch, finishedAt: new Date().toISOString() }));
 }
 async function addHistory(entry) {
-  const { importHistory } = await chrome.storage.local.get({ importHistory: [] });
-  await chrome.storage.local.set({
+  const { importHistory } = await vault.local.get({ importHistory: [] });
+  await vault.local.set({
     importHistory: [{ at: new Date().toISOString(), ...entry }, ...importHistory].slice(0, 20),
   });
 }
@@ -838,17 +855,17 @@ function cleanCheckout(message, sender) {
       title: String(product.title).slice(0, 1000),
       shop: String(product.shop || "").slice(0, 300),
     }));
-  return products.length ? { href: url.href, orderId, products } : null;
+  return products.length ? { href: bare(url.href), orderId, products } : null;
 }
 
 async function queueCheckout(message, sender) {
   const checkout = cleanCheckout(message, sender);
   if (!checkout) return { ok: false };
   const stored = await settings();
-  if (!stored.autoPurchase || !shared.isPaired(stored)) return { ok: true, skipped: true };
+  if (stored.autoPurchase !== true || !shared.isPaired(stored)) return { ok: true, skipped: true };
   if (stored.checkoutSeen.includes(checkout.orderId)) return { ok: true, skipped: true };
   const id = `checkout-${checkout.orderId}`;
-  await chrome.storage.local.set({
+  await vault.local.set({
     checkoutSeen: [checkout.orderId, ...stored.checkoutSeen].slice(0, 200),
     pendingDeliveries: [...stored.pendingDeliveries.filter((row) => row.id !== id), {
       id,
@@ -911,7 +928,7 @@ function cleanOrdersPage(message, sender) {
   if (message.kind === "list") {
     if (path !== "/orders") return null;
     const orders = (Array.isArray(message.orders) ? message.orders : []).slice(0, 100).map(cleanListedOrder).filter(Boolean);
-    return orders.length ? { path: "/purchases/list", body: { href: url.href, orders, passive: true } } : null;
+    return orders.length ? { path: "/purchases/list", body: { href: bare(url.href), orders, passive: true } } : null;
   }
   if (message.kind === "detail") {
     const orderId = /^\/orders\/(\d{4,12})$/.exec(path)?.[1];
@@ -928,7 +945,7 @@ function cleanOrdersPage(message, sender) {
       items,
     };
     if (!clean.orderedAt && items.length === 0) return null;
-    return { path: "/purchases/detail", body: { href: url.href, detail: clean } };
+    return { path: "/purchases/detail", body: { href: bare(url.href), detail: clean } };
   }
   return null;
 }
@@ -945,6 +962,15 @@ async function askTab(tabId, type) {
   }
 }
 
+// 手動送信・再閲覧で送れた注文を次のアラームで再送しない。呼び出し元は exclusive 内。
+async function forgetDeliveredOrder(id, identity) {
+  const current = await settings();
+  const pendingDeliveries = current.pendingDeliveries.filter(row => (row.orderKey || row.id) !== id || row.token !== identity);
+  if (pendingDeliveries.length !== current.pendingDeliveries.length) {
+    await vault.local.set({ pendingDeliveries });
+  }
+}
+
 // 本人が押した「この購入を登録」。自動登録の設定に関わらず、開いている購入完了ページの 1 件だけを送る。
 async function manualCheckout(tabId) {
   const tab = await chrome.tabs.get(tabId);
@@ -957,10 +983,12 @@ async function manualCheckout(tabId) {
   if (!checkout) throw new Error("このページから購入した商品を読めませんでした。購入完了ページで押してください");
   const status = await ensureApp();
   if (!reachable(status)) throw connectError(status);
-  const result = await appRequest("/purchases/checkout", { body: checkout, timeoutMs: 8000 });
+  const destination = { identity: shared.connectionIdentity(await linkState()) };
+  const result = await appRequest("/purchases/checkout", { body: checkout, timeoutMs: 8000, destination });
+  await forgetDeliveredOrder(`checkout-${checkout.orderId}`, destination.identity);
   const current = await settings();
   if (!current.checkoutSeen.includes(checkout.orderId)) {
-    await chrome.storage.local.set({ checkoutSeen: [checkout.orderId, ...current.checkoutSeen].slice(0, 200) });
+    await vault.local.set({ checkoutSeen: [checkout.orderId, ...current.checkoutSeen].slice(0, 200) });
   }
   await addHistory({ kind: "manual-checkout", products: checkout.products.length, inserted: result.registered || 0 });
   return { ok: true, text: `購入を登録しました（商品 ${checkout.products.length} 件）` };
@@ -985,7 +1013,9 @@ async function manualOrderDetail(tabId) {
   }
   const status = await ensureApp();
   if (!reachable(status)) throw connectError(status);
-  await appRequest(cleaned.path, { body: cleaned.body, timeoutMs: 8000 });
+  const destination = { identity: shared.connectionIdentity(await linkState()) };
+  await appRequest(cleaned.path, { body: cleaned.body, timeoutMs: 8000, destination });
+  await forgetDeliveredOrder(`orders-detail-${orderId}`, destination.identity);
   const parts = ["この注文を購入履歴に送りました"];
   let products = [];
   if (cleaned.body.detail.gift !== true) {
@@ -1003,33 +1033,38 @@ async function manualOrderDetail(tabId) {
 
 async function ordersPage(message, sender) {
   const stored = await settings();
-  if (!stored.autoPurchase || !shared.isPaired(stored)) return { ok: true };
+  if (stored.autoPurchase !== true || !shared.isPaired(stored)) return { ok: true };
+  const destination = { identity: shared.connectionIdentity(stored) };
   const page = cleanOrdersPage(message, sender);
   if (!page) return { ok: false };
   const job = await readJob();
   if (job?.state === "running" && (job.kind === "purchases" || job.kind === "purchases-full")) return { ok: true };
   const { path, body } = page;
+  const id = message.kind === "detail"
+    ? `orders-detail-${body.detail.orderId}`
+    : `orders-list-${body.orders[0].orderId}`;
   try {
-    await appRequest(path, { body, timeoutMs: 8000 });
+    await appRequest(path, { body, timeoutMs: 8000, destination, automaticPurchase: true });
+    await forgetDeliveredOrder(id, destination.identity);
   } catch (error) {
     if (error?.unreachable) {
-      await exclusive(async () => {
-        const current = await settings();
-        if (!shared.isPaired(current)) return;
-        const id = message.kind === "detail"
-          ? `orders-detail-${body.detail.orderId}`
-          : `orders-list-${bare(body.href)}`;
-        const entry = {
-          id,
-          kind: "orders-page",
-          token: shared.connectionIdentity(current),
-          path,
-          body,
-          lastError: error.message,
-        };
-        await chrome.storage.local.set({
-          pendingDeliveries: [...current.pendingDeliveries.filter((row) => row.id !== id), entry],
-        });
+      const current = await settings();
+      if (current.autoPurchase !== true || !destination.identity || shared.connectionIdentity(current) !== destination.identity) return { ok: true };
+      const previous = current.pendingDeliveries.find(row =>
+        (row.orderKey || row.id) === id && row.token === destination.identity);
+      const conflict = current.pendingDeliveries.some(row => row.id === id);
+      // 他の接続で同じページを開いても、その保留分を置き換えない。
+      const entry = {
+        id: previous?.id || (conflict ? crypto.randomUUID() : id),
+        orderKey: id,
+        kind: "orders-page",
+        token: destination.identity,
+        path,
+        body,
+        lastError: error.message,
+      };
+      await vault.local.set({
+        pendingDeliveries: [...current.pendingDeliveries.filter(row => row.id !== entry.id), entry],
       });
       updateActionBadge().catch(() => {});
     }
@@ -1041,17 +1076,17 @@ async function ordersPage(message, sender) {
 
 async function markLog(notificationId, state, message) {
   if (!notificationId) return;
-  const { downloadLog } = await chrome.storage.local.get({ downloadLog: [] });
+  const { downloadLog } = await vault.local.get({ downloadLog: [] });
   if (!downloadLog.some((row) => row.id === notificationId)) return;
-  await chrome.storage.local.set({
+  await vault.local.set({
     downloadLog: downloadLog.map((row) => row.id === notificationId ? { ...row, state, message, at: new Date().toISOString() } : row),
   });
 }
 
 async function addDownloadErrorLog(id, filename, variation, boothId, message) {
-  const { downloadLog } = await chrome.storage.local.get({ downloadLog: [] });
+  const { downloadLog } = await vault.local.get({ downloadLog: [] });
   const filtered = downloadLog.filter((row) => row.id !== id);
-  await chrome.storage.local.set({
+  await vault.local.set({
     downloadLog: [{
       id,
       filename: filename || "ダウンロードしたファイル",
@@ -1081,40 +1116,45 @@ async function flush({ ids = null, includePermanent = false } = {}) {
   let failure = "";
   // 通知は記録したときの接続（鍵から作った印、古い経路ではコード）にだけ送る。別の接続のものは保留する。
   const identity = shared.connectionIdentity(stored);
+  const destination = { identity };
   for (const entry of stored.pendingDeliveries) {
     if (entry.kind === "order-detail") {
       // 以前の版で残った注文詳細の自動再取得は BOOTH へ取りに行かず未送信から外す。
       const current = await settings();
-      await chrome.storage.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
+      await vault.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
       continue;
     }
     if (entry.token !== identity) continue;
     if (ids && !ids.includes(entry.id)) continue;
+    // 「再送」で個別に選んだ注文だけは自動登録オフでも送れる。一括再試行は対象外。
+    const automaticPurchase = isNonDownloadEntry(entry) && !ids;
+    if (automaticPurchase && stored.autoPurchase !== true) continue;
     if (entry.permanentError && !includePermanent) continue;
+    const delivery = { timeoutMs: 8000, destination, automaticPurchase };
     try {
       if (entry.kind === "checkout") {
-        const result = await appRequest("/purchases/checkout", { body: entry.checkout, timeoutMs: 8000 });
+        const result = await appRequest("/purchases/checkout", { body: entry.checkout, ...delivery });
         await addHistory({ kind: "checkout", products: entry.checkout.products.length, inserted: result.registered || 0 });
       } else if (entry.kind === "orders-page") {
         if (!["/purchases/list", "/purchases/detail"].includes(entry.path)) throw new Error("送信先が不正です");
-        await appRequest(entry.path, { body: entry.body, timeoutMs: 8000 });
+        await appRequest(entry.path, { body: entry.body, ...delivery });
       } else {
         if (entry.product) {
-          await appRequest("/import", { body: { format: "vrclibman.booth-export", version: 1, products: [entry.product] }, timeoutMs: 8000 });
+          await appRequest("/import", { body: { format: "vrclibman.booth-export", version: 1, products: [entry.product] }, ...delivery });
         }
-        await appRequest("/download-finished", { body: entry.notice, timeoutMs: 8000 });
+        await appRequest("/download-finished", { body: entry.notice, ...delivery });
         if (entry.notice?.bridgeCommandId) {
           activeBridgeCommands.delete(String(entry.notice.bridgeCommandId));
         }
         await markLog(entry.notice?.notificationId, "done", "ライブラリに移しました");
       }
       const current = await settings();
-      await chrome.storage.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
+      await vault.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
     } catch (error) {
       failure ||= error.message;
       const current = await settings();
       const permanent = permanentRejection(error);
-      await chrome.storage.local.set({
+      await vault.local.set({
         pendingDeliveries: current.pendingDeliveries.map((row) => {
           if (row.id !== entry.id) return row;
           const next = { ...row, lastError: error.message };
@@ -1126,7 +1166,7 @@ async function flush({ ids = null, includePermanent = false } = {}) {
       if (!isNonDownloadEntry(entry)) await markLog(entry.notice?.notificationId, "pending", error.message);
     }
   }
-  await chrome.storage.local.set({ deliveryError: failure });
+  await vault.local.set({ deliveryError: failure });
   updateActionBadge().catch(() => {});
 }
 
@@ -1140,7 +1180,7 @@ async function retryDelivery(id, { forceCurrent = false } = {}) {
   if (forceCurrent && shared.isPaired(stored)) {
     const identity = shared.connectionIdentity(stored);
     if (target.token !== identity) {
-      await chrome.storage.local.set({
+      await vault.local.set({
         pendingDeliveries: stored.pendingDeliveries.map((row) => row.id === key ? { ...row, token: identity } : row),
       });
     }
@@ -1157,7 +1197,7 @@ async function dismissDelivery(id) {
   const stored = await settings();
   const entry = stored.pendingDeliveries.find((row) => row.id === key);
   if (!entry) return { ok: true };
-  await chrome.storage.local.set({ pendingDeliveries: stored.pendingDeliveries.filter((row) => row.id !== key) });
+  await vault.local.set({ pendingDeliveries: stored.pendingDeliveries.filter((row) => row.id !== key) });
   if (!isNonDownloadEntry(entry)) await markLog(entry.notice?.notificationId, "error", "送らずに取り消しました");
   if (entry.notice?.bridgeCommandId) {
     reportBridgeResult({
@@ -1173,13 +1213,13 @@ async function dismissDelivery(id) {
 
 async function queueNotice(notice, intent, downloadId) {
   const stored = await settings();
-  const profile = await chrome.storage.local.get({ deliveryProfile: "" });
+  const profile = await vault.local.get({ deliveryProfile: "" });
   const namespace = profile.deliveryProfile || crypto.randomUUID();
-  if (!profile.deliveryProfile) await chrome.storage.local.set({ deliveryProfile: namespace });
+  if (!profile.deliveryProfile) await vault.local.set({ deliveryProfile: namespace });
   const id = `${namespace}-${downloadId}`;
   const skipImport = Boolean(intent?.bridgeCommandId || intent?.recordedOnly);
   if (!stored.pendingDeliveries.some((row) => row.id === id)) {
-    await chrome.storage.local.set({
+    await vault.local.set({
       pendingDeliveries: [...stored.pendingDeliveries, {
         id,
         token: intent?.token || shared.connectionIdentity(stored),
@@ -1195,7 +1235,7 @@ async function queueNotice(notice, intent, downloadId) {
     });
   }
   if (!stored.downloadLog.some((row) => row.id === id)) {
-    await chrome.storage.local.set({
+    await vault.local.set({
       downloadLog: [{
         id,
         filename: notice.filename,
@@ -1208,7 +1248,7 @@ async function queueNotice(notice, intent, downloadId) {
     });
   }
   // Remove an intent only once its completed notice is durable.
-  if (intent) await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+  if (intent) await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
   updateActionBadge().catch(() => {});
 }
 
@@ -1270,7 +1310,7 @@ async function findUnroutedByDownloadableId(downloadableId) {
 async function upsertUnroutedLog(entry, meta = {}) {
   if (!entry || entry.downloadId == null) return;
   const logId = `unrouted-${entry.downloadId}`;
-  const { downloadLog } = await chrome.storage.local.get({ downloadLog: [] });
+  const { downloadLog } = await vault.local.get({ downloadLog: [] });
   const existing = downloadLog.find((row) => row.id === logId);
   const nextRow = {
     id: logId,
@@ -1285,7 +1325,7 @@ async function upsertUnroutedLog(entry, meta = {}) {
     message: UNROUTED_MESSAGE,
     at: new Date().toISOString(),
   };
-  await chrome.storage.local.set({
+  await vault.local.set({
     downloadLog: [nextRow, ...downloadLog.filter((row) => row.id !== logId)].slice(0, 30),
   });
 }
@@ -1298,7 +1338,12 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       decision ? suggest(decision) : suggest();
     }
   };
+  if (!companion.boothUrl(item.url)) {
+    suggest();
+    return;
+  }
   settings().then((stored) => {
+    if (!shared.isPaired(stored)) return finish(null);
     const id = companion.downloadId(item.url);
     const intents = stored.downloadIntents.filter((row) => row.file.downloadableId === id && (row.downloadId == null || row.downloadId === item.id));
     if (intents.length === 1) {
@@ -1308,7 +1353,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         finish({ filename: `VRCLibMan/${intent.product.boothId}/${intent.file.filename}`, conflictAction: "uniquify" });
         exclusive(async () => {
           const current = await settings();
-          await chrome.storage.local.set({
+          await vault.local.set({
             downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: item.id } : row),
           });
         }).catch(() => {});
@@ -1318,7 +1363,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
           finish({ filename: `VRCLibMan/${intent.product.boothId}/${actualName}`, conflictAction: "uniquify" });
           exclusive(async () => {
             const current = await settings();
-            await chrome.storage.local.set({
+            await vault.local.set({
               downloadIntents: current.downloadIntents.map((row) => row.id === intent.id
                 ? { ...row, downloadId: item.id, file: { ...row.file, filename: actualName } }
                 : row),
@@ -1329,7 +1374,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
           finish(null);
           exclusive(async () => {
             const current = await settings();
-            await chrome.storage.local.set({
+            await vault.local.set({
               downloadIntents: current.downloadIntents.map((row) => row.id === intent.id
                 ? { ...row, downloadId: item.id, unsupportedActualName: actualName || String(item.filename || "") }
                 : row),
@@ -1379,6 +1424,7 @@ function downloadErrorKind(item) {
 }
 
 async function handleDownload(item, { skipFlush = false } = {}) {
+  if (!companion.boothUrl(item?.url)) return;
   if (item?.state === "interrupted") {
     const stored = await settings();
     const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
@@ -1387,7 +1433,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
       // `deliveryError` はアプリへの送信の失敗だけに使う（ここで書くと、送るものが無いあいだ消えずに残るため）。
       if (!item.canResume) {
         stopBridgeDownloadMonitor(item.id);
-        await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== item.id) });
+        await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== item.id) });
         await addDownloadErrorLog(
           `interrupted-${item.id}`,
           intent.file.filename,
@@ -1412,7 +1458,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
   if (intent?.bridgeCommandId) stopBridgeDownloadMonitor(item.id);
   if (/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(item.mime || "")) {
     if (intent) {
-      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
     }
     const notice = route.completionNotice(item);
     if (intent || (notice && stored.routeDownloads && shared.isPaired(stored))) {
@@ -1436,7 +1482,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
   if (intent) {
     const actualName = route.safeDownloadName(item.filename || "");
     if (!actualName || !companion.isAsset(actualName)) {
-      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
       await addDownloadErrorLog(
         `unsupported-${item.id}`,
         actualName || intent.file.filename || "ダウンロードしたファイル",
@@ -1458,7 +1504,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
   let notice = route.completionNotice(item);
   if (!notice || (!intent && (!stored.routeDownloads || !shared.isPaired(stored)))) {
     if (intent?.bridgeCommandId) {
-      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
       await reportBridgeResult({
         commandId: intent.bridgeCommandId,
         ok: false,
@@ -1479,7 +1525,7 @@ async function handleDownload(item, { skipFlush = false } = {}) {
   // Staged product ID must agree with the exact clicked file's product.
   if (intent && intent.product.boothId !== notice.boothId) {
     if (intent.bridgeCommandId) {
-      await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
+      await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent.id) });
       await reportBridgeResult({
         commandId: intent.bridgeCommandId,
         ok: false,
@@ -1526,7 +1572,7 @@ async function reconcile({ includePermanent = false } = {}) {
     if (items.length === 1) {
       if (intent.downloadId == null) {
         const current = await settings();
-        await chrome.storage.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: items[0].id } : row) });
+        await vault.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: items[0].id } : row) });
       }
       await handleDownload(items[0]);
     }
@@ -1562,7 +1608,7 @@ async function pruneIntents({ flushNow = true } = {}) {
   }
   if (stale.size > 0) {
     const current = await settings();
-    await chrome.storage.local.set({ downloadIntents: current.downloadIntents.filter((row) => !stale.has(row.id)) });
+    await vault.local.set({ downloadIntents: current.downloadIntents.filter((row) => !stale.has(row.id)) });
   }
   if (flushNow && queued) await flush().catch(() => {});
 }
@@ -1573,7 +1619,7 @@ chrome.downloads.onErased?.addListener((downloadId) => {
     const removed = stored.downloadIntents.filter((row) => row.downloadId === downloadId);
     if (removed.length === 0) return;
     stopBridgeDownloadMonitor(downloadId);
-    await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== downloadId) });
+    await vault.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== downloadId) });
     for (const intent of removed) {
       if (intent.bridgeCommandId) {
         reportBridgeResult({ commandId: intent.bridgeCommandId, ok: false, errorKind: "cancelled" }).catch(() => {});
@@ -1651,16 +1697,16 @@ async function startDownload(tabId, downloadableId) {
   }
   const url = `https://booth.pm/downloadables/${file.downloadableId}`;
   const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), product, file, url, startedAt: new Date().toISOString() };
-  await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
+  await vault.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   let id;
   try {
     id = await chrome.downloads.download(downloadOptionsFor(url, product.boothId, file.filename));
   } catch {
-    await chrome.storage.local.set({ downloadIntents: stored.downloadIntents });
+    await vault.local.set({ downloadIntents: stored.downloadIntents });
     throw new Error("取得を開始できません。BOOTHへのログイン状態を確認してください");
   }
   const current = await settings();
-  await chrome.storage.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: id } : row) });
+  await vault.local.set({ downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId: id } : row) });
   return { ok: true };
 }
 
@@ -1708,17 +1754,17 @@ async function startRecordedDownload({
     url,
     startedAt: new Date().toISOString(),
   };
-  await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
+  await vault.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   let downloadId;
   try {
     downloadId = await chrome.downloads.download(downloadOptionsFor(url, boothId, safeName));
   } catch {
     const current = await settings();
-    await chrome.storage.local.set({ downloadIntents: current.downloadIntents.filter((row) => row.id !== intent.id) });
+    await vault.local.set({ downloadIntents: current.downloadIntents.filter((row) => row.id !== intent.id) });
     return { ok: false, errorKind: "failed", error: "取得を開始できません。BOOTH へのログイン状態を確認してください" };
   }
   const current = await settings();
-  await chrome.storage.local.set({
+  await vault.local.set({
     downloadIntents: current.downloadIntents.map((row) => row.id === intent.id ? { ...row, downloadId } : row),
   });
   if (bridgeCommandId) startBridgeDownloadMonitor(downloadId, bridgeCommandId);
@@ -1759,11 +1805,12 @@ async function rememberDownload(tabId, downloadableId) {
   }
   if (stored.downloadIntents.some((row) => row.file.downloadableId === downloadableId)) return { ok: true };
   const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), ...selected, url: `https://booth.pm/downloadables/${downloadableId}`, startedAt: new Date().toISOString() };
-  await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
+  await vault.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   return { ok: true };
 }
 
 async function rememberNotes(notes) {
+  if (!shared.isPaired(await linkState())) return;
   const clean = (Array.isArray(notes) ? notes : [])
     .filter((note) => /^\d{4,12}$/.test(String(note?.boothId || "")))
     .slice(0, 40)
@@ -1808,7 +1855,7 @@ function isRouteWriteInFlight() {
 async function getBridgeClientId() {
   if (cachedBridgeClientId) return cachedBridgeClientId;
   try {
-    const stored = await chrome.storage.local.get({ bridgeClientId: "" });
+    const stored = await vault.local.get({ bridgeClientId: "" });
     const existing = typeof stored.bridgeClientId === "string" ? stored.bridgeClientId.trim() : "";
     if (existing && existing.length <= 64 && /^[A-Za-z0-9._-]+$/.test(existing)) {
       cachedBridgeClientId = existing;
@@ -1816,7 +1863,7 @@ async function getBridgeClientId() {
     }
     const generated = crypto.randomUUID();
     cachedBridgeClientId = generated;
-    await chrome.storage.local.set({ bridgeClientId: generated });
+    await vault.local.set({ bridgeClientId: generated });
     return generated;
   } catch {
     if (!cachedBridgeClientId) cachedBridgeClientId = crypto.randomUUID();
@@ -2064,7 +2111,7 @@ async function syncConnectionIdentity(stored) {
     routeCursor = null;
     bridgeLibraryRev = null;
     bridgePurchasesRev = null;
-    await chrome.storage.local.set({ lastRouteRev: 0, lastRouteInstance: "" });
+    await vault.local.set({ lastRouteRev: 0, lastRouteInstance: "" });
   }
   if (identity) activeConnectionIdentity = identity;
   return identity;
@@ -2106,11 +2153,11 @@ async function applyRemoteRoute(enabled, routeRev, stored, instanceId = "", requ
       return stored.routeDownloads === true;
     }
     const revision = recordRouteRevision({ instanceId, routeRev }, stored);
-    await chrome.storage.local.set({ routeDownloads: enabled, ...revision });
+    await vault.local.set({ routeDownloads: enabled, ...revision });
     return enabled;
   }
   if (stored.routeDownloads !== enabled) {
-    await chrome.storage.local.set({ routeDownloads: enabled });
+    await vault.local.set({ routeDownloads: enabled });
   }
   return enabled;
 }
@@ -2122,7 +2169,7 @@ async function syncDirtyRoute(stored) {
   // 別のペアリング先へ切り替わっていたら未同期変更を破棄し、新しい接続先の設定を読む（別接続へ絶対に送らない）。
   if (!dirtyToken || dirtyToken !== identity) {
     routeCursor = null;
-    await chrome.storage.local.set({
+    await vault.local.set({
       routeDownloadsDirty: false,
       routeDownloadsDirtyToken: "",
       lastRouteRev: 0, lastRouteInstance: "",
@@ -2140,7 +2187,7 @@ async function syncDirtyRoute(stored) {
     const data = await appRequest("/route-downloads", { body: { enabled: stored.routeDownloads === true }, timeoutMs: 4000 });
     const enabled = typeof data.enabled === "boolean" ? data.enabled : stored.routeDownloads === true;
     const revPatch = recordRouteRevision(data, stored);
-    await chrome.storage.local.set({
+    await vault.local.set({
       routeDownloads: enabled,
       routeDownloadsDirty: false,
       routeDownloadsDirtyToken: "",
@@ -2153,7 +2200,7 @@ async function syncDirtyRoute(stored) {
         const state = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
         const enabled = state.enabled === true;
         const revPatch = recordRouteRevision(state, stored);
-        await chrome.storage.local.set({
+        await vault.local.set({
           routeDownloads: enabled,
           routeDownloadsDirty: false,
           routeDownloadsDirtyToken: "",
@@ -2307,7 +2354,7 @@ async function connection() {
       // アプリの設定が読めないときは、拡張に保存した値のままにする。
     }
   }
-  await chrome.storage.local.set({ lastConnection: { at: new Date().toISOString(), status } });
+  await vault.local.set({ lastConnection: { at: new Date().toISOString(), status } });
   if (reachable(status)) {
     await applyUpdate(lastHealth?.extension, { reload: false });
     wakeBridge();
@@ -2322,13 +2369,13 @@ async function setRoute(enabled) {
     await syncConnectionIdentity(before);
     const prev = before.routeDownloads === true;
     const identity = shared.connectionIdentity(before);
-    await chrome.storage.local.set({ routeDownloads: enabled });
+    await vault.local.set({ routeDownloads: enabled });
     if (!shared.isPaired(before)) return { ok: true, enabled };
     try {
       const data = await appRequest("/route-downloads", { body: { enabled }, timeoutMs: 4000 });
       const next = typeof data.enabled === "boolean" ? data.enabled : enabled;
       const revPatch = recordRouteRevision(data, before);
-      await chrome.storage.local.set({
+      await vault.local.set({
         routeDownloads: next,
         routeDownloadsDirty: false,
         routeDownloadsDirtyToken: "",
@@ -2337,14 +2384,14 @@ async function setRoute(enabled) {
       return { ok: true, enabled: next };
     } catch (error) {
       if (error.unreachable || error.status === undefined || error.status === shared.UNVERIFIED) {
-        await chrome.storage.local.set({
+        await vault.local.set({
           routeDownloadsDirty: true,
           routeDownloadsDirtyToken: identity,
         });
         const note = error.status === shared.UNVERIFIED ? error.message : "アプリに接続できないため、拡張機能側に設定を保存しました";
         return { ok: true, enabled, note };
       }
-      await chrome.storage.local.set({
+      await vault.local.set({
         routeDownloads: prev,
         routeDownloadsDirty: false,
         routeDownloadsDirtyToken: "",
@@ -2458,7 +2505,7 @@ async function pageState() {
     paired: shared.isPaired(stored),
     routeDownloads: stored.routeDownloads === true,
     showBadges: stored.showBadges !== false,
-    autoPurchase: stored.autoPurchase !== false,
+    autoPurchase: stored.autoPurchase === true,
     ...(activeDownloads.length ? { activeDownloads } : {}),
   };
 }
@@ -2510,11 +2557,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       case "checkout":
         return answer(exclusive(async () => {
           const result = await queueCheckout(message, sender);
-          await flush();
+          if (result.ok && !result.skipped) await flush();
           return result;
         }), respond);
       case "orders-page":
-        return answer(ordersPage(message, sender), respond);
+        return answer(exclusive(() => ordersPage(message, sender)), respond);
       case "open-in-app":
         // BOOTH ページからは boothId（4..12 桁数字）指定のみ許可する（拡張自身の画面用 { id } 経路は開けない）。
         if (typeof message.boothId !== "string") return undefined;
@@ -2560,9 +2607,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return answer(savePageJson(message.tabId), respond);
       case "reload-extension":
         return answer((async () => {
+          if (await browserUpdates()) return { managed: true };
           const job = await readJob();
           if (job?.state === "running") throw new Error("読み込みが終わってから、もう一度押してください");
-          const stored = await chrome.storage.local.get({ extensionUpdate: null });
+          const stored = await vault.local.get({ extensionUpdate: null });
           if (!stored.extensionUpdate?.version) return { ok: true };
           return applyUpdate(stored.extensionUpdate.version, { reload: true });
         })(), respond);
@@ -2600,10 +2648,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate().catch(() => {}));
 });
 async function migrateBoothInterval() {
-  const stored = await chrome.storage.local.get("boothIntervalMs");
+  const stored = await vault.local.get("boothIntervalMs");
   const normalized = policy.normalizeIntervalMs(stored.boothIntervalMs);
   if (stored.boothIntervalMs !== normalized) {
-    await chrome.storage.local.set({ boothIntervalMs: normalized });
+    await vault.local.set({ boothIntervalMs: normalized });
   }
 }
 // ---- 右クリックメニュー（選択テキストの検索、BOOTH 商品の確認・取り込み） ----
@@ -2752,6 +2800,7 @@ function handleContextMenuClick(info, tab) {
 chrome.contextMenus?.onClicked?.addListener(handleContextMenuClick);
 
 function initialize() {
+  browserUpdates().catch(() => {});
   migrateBoothInterval().catch(() => {});
   setupContextMenus();
   chrome.alarms.create("retry-deliveries", { periodInMinutes: 1 });

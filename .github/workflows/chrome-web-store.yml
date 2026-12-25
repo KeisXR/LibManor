@@ -1,0 +1,79 @@
+name: Chrome Web Store
+
+# Publishing the desktop release is the gate. Drafts and tag builds never submit.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-web-store-libmanor
+  cancel-in-progress: false
+
+jobs:
+  extension:
+    if: >-
+      github.repository == 'KeisXR/LibManor' &&
+      vars.LIBMANOR_CHANNEL == 'libmanor' &&
+      (vars.CWS_MODE == 'check' || vars.CWS_MODE == 'submit') &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v') &&
+        !github.event.release.draft && !github.event.release.prerelease))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: chrome-web-store
+    permissions:
+      contents: read
+      statuses: write
+      id-token: write
+    env:
+      LIBMANOR_CHANNEL: ${{ vars.LIBMANOR_CHANNEL }}
+      CWS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'check' || vars.CWS_MODE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify main ancestry and stable tag before running repository code
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build and verify the store ZIP without third-party dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            node scripts/check-release-version.mjs --tag "$GITHUB_REF_NAME"
+          fi
+          npm run build:extension:cws
+          python3 -B -m unittest discover -s test -p 'test_cws*.py'
+      - name: Get a short-lived Chrome Web Store token
+        id: google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.CWS_WIF_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          create_credentials_file: false
+          export_environment_variables: false
+          token_format: access_token
+          access_token_lifetime: 600s
+          access_token_scopes: ${{ env.CWS_MODE == 'submit' && 'https://www.googleapis.com/auth/chromewebstore' || 'https://www.googleapis.com/auth/chromewebstore.readonly' }}
+      - name: Compare with the published package and submit only changed content
+        env:
+          CWS_TOKEN: ${{ steps.google.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_BASELINE: ${{ vars.CWS_BASELINE }}
+          CWS_REVIEWED: ${{ vars.CWS_REVIEWED }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.cws_submit --release

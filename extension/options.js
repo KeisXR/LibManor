@@ -1,5 +1,6 @@
 // 設定ページ。変更はその場で chrome.storage.local に保存する。自動整理はアプリ側の設定とそろえる。
 const shared = globalThis.VrcLibManShared;
+const vault = globalThis.VrcLibManStorage;
 const policy = globalThis.VrcLibManRequestPolicy;
 const $ = (selector) => document.querySelector(selector);
 const statusBar = $("#status-bar");
@@ -131,16 +132,16 @@ function showConnection(result, stored) {
 }
 
 async function load() {
-  const stored = await chrome.storage.local.get({ ...shared.DEFAULTS, lastConnection: null });
+  const stored = await vault.local.get({ ...shared.DEFAULTS, lastConnection: null });
   // 接続鍵を受け取ったあとはコードを持たない。入力し直すと、そのコードで接続し直す。
   tokenInput.value = stored.pairingToken ? shared.displayToken(stored.pairingToken) : "";
   tokenInput.placeholder = stored.extensionKey ? "接続済み" : "XXXX-XXXX";
   const normalizedInterval = policy.normalizeIntervalMs(stored.boothIntervalMs);
   intervalInput.value = String(normalizedInterval);
   if (stored.boothIntervalMs !== normalizedInterval) {
-    chrome.storage.local.set({ boothIntervalMs: normalizedInterval }).catch(() => {});
+    vault.local.set({ boothIntervalMs: normalizedInterval }).catch(() => {});
   }
-  $("#auto-purchase").checked = stored.autoPurchase !== false;
+  $("#auto-purchase").checked = stored.autoPurchase === true;
   $("#route-downloads").checked = stored.routeDownloads === true;
   $("#show-badges").checked = stored.showBadges !== false;
   $("#follow-page-avatar").checked = stored.followPageAvatar !== false;
@@ -157,7 +158,7 @@ async function checkConnection() {
 $("#save-token").addEventListener("click", async (event) => {
   // await のあとは event.currentTarget が null になるので、先に取っておく（カード直下に結果を出すため）。
   const source = event.currentTarget;
-  await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value), extensionKey: "", connectionId: "" });
+  await vault.local.set({ pairingToken: shared.displayToken(tokenInput.value), extensionKey: "", connectionId: "" });
   say("");
   const status = await checkConnection();
   say(status.reachable ? `ペアリングコードを保存し、${shared.APP_NAME} に接続しました` : status.message || "接続を確認できませんでした", status.reachable ? "good" : "warn", source);
@@ -169,7 +170,7 @@ tokenInput.addEventListener("keydown", (event) => {
 intervalInput.addEventListener("change", async (event) => {
   const source = event.currentTarget;
   const next = policy.normalizeIntervalMs(intervalInput.value);
-  await chrome.storage.local.set({ boothIntervalMs: next });
+  await vault.local.set({ boothIntervalMs: next });
   intervalInput.value = String(next);
   const label = next === policy.FAST_INTERVAL_MS ? "高速" : "通常";
   say(`BOOTH へのアクセス速度を「${label}」にしました`, "good", source);
@@ -177,19 +178,19 @@ intervalInput.addEventListener("change", async (event) => {
 
 $("#auto-purchase").addEventListener("change", async (event) => {
   const source = event.currentTarget;
-  await chrome.storage.local.set({ autoPurchase: source.checked });
-  say(source.checked ? "購入完了ページを自動で登録します" : "購入完了ページの自動登録をオフにしました", "good", source);
+  await vault.local.set({ autoPurchase: source.checked });
+  say(source.checked ? "次に開く購入ページを登録し、未送信の購入も再送します" : "購入の自動登録と自動再送をオフにしました", "good", source);
 });
 
 $("#show-badges").addEventListener("change", async (event) => {
   const source = event.currentTarget;
-  await chrome.storage.local.set({ showBadges: source.checked });
+  await vault.local.set({ showBadges: source.checked });
   say("開いている BOOTH のページは、再読み込みすると反映されます", "good", source);
 });
 
 $("#follow-page-avatar").addEventListener("change", async (event) => {
   const source = event.currentTarget;
-  await chrome.storage.local.set({ followPageAvatar: source.checked });
+  await vault.local.set({ followPageAvatar: source.checked });
   say(source.checked ? "見ている商品の対応アバターを先頭に出して選びます" : "ページを移っても、選んだアバターのままにします", "good", source);
 });
 
@@ -232,8 +233,9 @@ $("#diagnose").addEventListener("click", async (event) => {
   }
 });
 
-chrome.storage.onChanged.addListener((changes, area) => {
+vault.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes.autoPurchase) $("#auto-purchase").checked = changes.autoPurchase.newValue === true;
   if (changes.routeDownloads) $("#route-downloads").checked = changes.routeDownloads.newValue === true;
 });
 
