@@ -1,0 +1,60 @@
+# Microsoft Store への自動提出と手動公開
+
+LibManor の Windows 11 x64 版が対象です。初期状態では Microsoft に接続せず、[release](../.github/workflows/release.yml) で MSIX を生成・検査して Artifacts に保存します。自動提出を有効にすると、正式タグのビルド後、GitHub Release が下書きの段階で審査に出せます。**公開するには Partner Center で「Publish now」を押します。** GitHub Release の公開とは独立しています。
+
+## いつ何が動くか
+
+| 操作 | 条件 | 結果 |
+| --- | --- | --- |
+| release を main で手動実行 | [ビルド用の変数](updater.md#配布チャンネル)を設定済み | 提出しない。MSIX の検査と SHA-256 の記録まで |
+| 正式タグ `vX.Y.Z` を push | 自動提出がオフ | 従来どおり下書き Release と MSIX を作成 |
+| 正式タグ `vX.Y.Z` を push | `MSSTORE_AUTO_SUBMIT=true` | MSIX と両 OS の更新情報の生成成功後、審査に提出。合格後は公開保留 |
+| Microsoft Store status を main で手動実行 | `MSSTORE_STATUS_CHECK=true` または自動提出がオン | Microsoft の提出と GitHub 公開版の確認のみ |
+| 6 時間ごと | 自動提出がオン | 同じ状態確認を実行。結果は Actions の Summary に表示 |
+
+`release` の再実行も元のイベントで動きます。過去のタグの再実行時にも、現在の設定と提出状況を確認してください。GitHub の通常の push や Pull Request、Release の公開操作からは提出しません。
+
+## 初期設定
+
+1. 初回の製品登録、年齢区分と制限付き機能の申告、初回公開は Partner Center で済ませます。初回審査中は自動提出をオフのままにします。対象は製品 ID `9NSVWXFJN8ZS`、パッケージ名 `KeisXR.LibManor`、日本語の掲載情報（ja-JP）、既存の単一 x64 MSIX です。
+2. [Microsoft の認証手順](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services)に沿って Partner Center と Microsoft Entra ID を関連付け、提出専用アプリを Manager として登録します。この権限でアクセスできる範囲を確認します。
+3. GitHub の Settings → Environments で `microsoft-store` を作成します。Deployment branches and tags を Selected branches and tags にし、ブランチ `main` とタグ `v*` に限定します。タグ作成・変更権限もリリース担当者に絞ります。下表の 3 件をこの Environment の Secrets に登録し、更新署名用の `release-signing` と分けます。
+
+   | Environment Secret | 登録する値 |
+   | --- | --- |
+   | `MSSTORE_TENANT_ID` | ディレクトリ（テナント）ID |
+   | `MSSTORE_CLIENT_ID` | アプリケーション（クライアント）ID |
+   | `MSSTORE_CLIENT_SECRET` | クライアントシークレットの値。期限前に更新 |
+
+4. ビルド用の既存のリポジトリ変数を確認します。リポジトリ変数 `MSSTORE_STATUS_CHECK` だけを `true` にして [Microsoft Store status](../.github/workflows/msstore-status.yml) を main で手動実行し、製品・発行元・公開版・進行中の提出を照合します。このジョブは認証後に Store の GET だけを使います。認証に使うアプリ自体には Manager 権限があります。
+5. 初回公開後、次版の更新内容を準備したら、リポジトリ変数 `MSSTORE_AUTO_SUBMIT` を小文字の `true` にします。main で release を手動実行してからタグを作成します。新規の自動提出と定期確認を止めるにはこの変数を削除します。実行中の処理や提出済みの審査は取り消されません。
+
+認証情報や署名付きアップロード URL をソース、ログ、問い合わせに貼らないでください。API が非対応の設定で 409 を返す場合は、進行中の提出を確認し、運用を手動に戻します。
+
+## 版ごとの準備と公開
+
+- [版番号と同梱物](updater.md#版を公開する)を揃え、`.github/msstore-notes/<版>.txt` に日本語の変更点をプレーンテキストで用意します。[2.2.2 の例](../.github/msstore-notes/2.2.2.txt)を参照してください。上限は UTF-16 で 1,500 コード単位です。GitHub 版だけの改変履歴や GitHub 更新の説明は含めません。
+- [提出スクリプト](../scripts/msstore_submit.py)は同じ実行の MSIX を取得し、ハッシュ、製品、版、発行元、CPU、制限付き機能、同梱物を確認します。公開版より新しい版だけを扱い、下書き・審査中・公開待ちの提出があると停止します。別の提出は削除しません。
+- [MSIX の提出 API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)で公開版を複製し、日本語の更新内容と x64 パッケージを差し替えます。既存パッケージの `PendingDelete` は新しい下書き内だけの指定です。価格、掲載画像、配布設定などは引き継ぎます。公開設定を `Manual` にして保存し、アップロード後に再取得します。設定を確認できなければ審査に送りません。
+- Actions の Summary に表示された MSIX の SHA-256、提出番号、実行番号を控えます。提出ジョブの成功は審査の受付を示します。審査結果は状態確認で追跡します。
+- `PendingPublication` になったら、対象の提出番号・版を照合し、GitHub 版の公開に合わせて [Partner Center で公開を開始](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/manage-submission-options)します。公開処理には時間差があります。Store 公開後は実機で旧版からの更新、設定の配布元、既存ライブラリの保持を確認します。
+
+## 途中で止まった場合
+
+| 状況 | 対応 |
+| --- | --- |
+| 既存の提出あり | 状態確認で番号と進行状況を確認します。手動申請や審査中の提出には触れません。先の版の公開後に次のタグの失敗ジョブを再実行できます。 |
+| 下書き作成後の中断、`PendingCommit` | 自動で再利用・削除しません。作成した提出番号と対象版を確認します。API が作った未送信の下書きは画面で編集せず、[Microsoft の注意事項](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)に従って復旧します。不要と確認した下書きを担当者が取り消した後で再実行します。 |
+| `CommitStarted` が続く、通信エラー | 重複を避けるため再送せず、状態確認を手動実行します。受付後ならそのまま審査を待ちます。 |
+| `CertificationFailed` などの失敗 | Partner Center の認定レポートを確認します。アプリを修正する場合は版を上げます。自動で再提出しません。 |
+
+## オフライン検証
+
+Python 3.11 以降の標準ライブラリで動きます。リポジトリ直下で実行します。
+
+```sh
+python -B -m unittest discover -s test -p 'test_msstore*.py'
+node --test test/msstore.test.mjs test/updater-release.test.mjs
+```
+
+ビルド用の変数と現在の版の MSIX が揃っていれば `python -X utf8 -B -m scripts.msstore_submit check` で検査できます。自動提出がオンの設定では版別の更新内容も確認します。検査は Microsoft に接続しません。

@@ -305,7 +305,7 @@ test("partial or mixed releases never produce a manifest", () => {
 // Release jobs hold the updater signing key or release write access. Every action, including
 // actions maintained by GitHub, must use immutable code and checkout must not retain a token.
 test("release workflows pin every action and drop checkout credentials", () => {
-  for (const name of ["release.yml", "finalize-updater.yml", "chrome-web-store.yml"]) {
+  for (const name of ["release.yml", "finalize-updater.yml", "chrome-web-store.yml", "msstore-status.yml"]) {
     const workflow = readFileSync(
       new URL(`../.github/workflows/${name}`, import.meta.url),
       "utf8",
@@ -345,6 +345,28 @@ test("release workflows pin every action and drop checkout credentials", () => {
       assert.match(step[1], /^\s+toolchain: stable$/m, name);
     }
   }
+});
+
+test("only opted-in release tags can submit MSIX and status checks never submit", () => {
+  const readWorkflow = (name) => readFileSync(
+    new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8",
+  ).replaceAll("\r\n", "\n");
+  const release = readWorkflow("release");
+  const build = release.split("\n  msstore:\n")[1].split("\n  msstore-submit:\n")[0];
+  assert.match(build, /scripts\.msstore_submit check/);
+  assert.doesNotMatch(build, /secrets\.|msstore_submit submit/);
+  const submit = release.split("\n  msstore-submit:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(submit, /needs: \[verify, msstore, updater-manifest\]/);
+  assert.match(submit, /github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)/);
+  assert.match(submit, /vars\.MSSTORE_AUTO_SUBMIT == 'true'/);
+  assert.match(submit, /environment: microsoft-store/);
+  assert.match(submit, /needs\.msstore\.outputs\.msix_sha256/);
+  assert.match(submit, /scripts\.msstore_submit submit/);
+  assert.equal(release.match(/scripts\.msstore_submit submit/g)?.length, 1);
+  const status = readWorkflow("msstore-status");
+  assert.match(status, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(status, /scripts\.msstore_submit status/);
+  assert.doesNotMatch(status, /msstore_submit submit/);
 });
 
 test("manual release dry-runs gate signing jobs to main", () => {

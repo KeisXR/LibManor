@@ -1,0 +1,40 @@
+name: Microsoft Store status
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    if: >-
+      github.repository == 'KeisXR/LibManor' && github.ref == 'refs/heads/main' &&
+      vars.LIBMANOR_CHANNEL == 'libmanor' &&
+      (vars.MSSTORE_AUTO_SUBMIT == 'true' ||
+       (github.event_name == 'workflow_dispatch' && vars.MSSTORE_STATUS_CHECK == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: microsoft-store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the latest published GitHub version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/KeisXR/LibManor/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "LATEST_RELEASE=$tag" >> "$GITHUB_ENV"
+      - name: Read submission and publication status
+        env:
+          MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: python3 -B -m scripts.msstore_submit status
