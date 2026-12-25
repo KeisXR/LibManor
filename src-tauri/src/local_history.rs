@@ -2154,9 +2154,8 @@ mod engine {
         let mut opts = unity_open_options(git_exe, cancel_flag, progress);
         if reason == CaptureReason::WorkingBackup {
             // Read only for new backups. Recovery uses the policy recorded with the operation.
-            opts.working_backup_limit =
-                crate::local_history_visuals::load_settings(&store_path)?.working_backup_limit
-                    as usize;
+            opts.working_backup_limit = crate::local_history_visuals::load_settings(&store_path)?
+                .working_backup_limit as usize;
         }
         let create = match &registered {
             Some(rec) => initial.is_some() && !rec.pending_relink,
@@ -10375,10 +10374,12 @@ mod tests {
             }
             let result = list_points_in_roots(&[root], test_git_exe(), &store, true).unwrap();
             assert_eq!(result.points.len(), 100);
-            assert!(result
-                .points
-                .iter()
-                .all(|p| p.available && ids[1..].contains(&p.point_id)));
+            assert!(
+                result
+                    .points
+                    .iter()
+                    .all(|p| p.available && ids[1..].contains(&p.point_id))
+            );
         }
 
         #[test]
