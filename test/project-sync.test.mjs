@@ -180,7 +180,7 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     };
     api.projectSyncConnect = async (...args) => {
       calls.push(["connect", ...args]);
-      throw "接続の文字列の形が違います。";
+      throw "接続文字列の形が違います。";
     };
     api.projectSyncTokenForget = async () => {
       calls.push(["forget"]);
@@ -213,7 +213,7 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     );
     // Stage 5 added background running and OS notifications; what is still missing is said on the page.
     assert.match(document.body.textContent, /「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き/);
-    assert.match(document.body.textContent, /競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます/);
+    assert.match(document.body.textContent, /競合と、手を入れるまで同期が止まるエラーは OS の通知でもお知らせします/);
     assert.doesNotMatch(document.body.textContent, /常駐・トレイ・OS の通知はまだありません/);
     assert.match(document.body.textContent, /Unity エディタ拡張からの同期操作には現在対応していません/);
     assert.doesNotMatch(document.body.textContent, /次の段階でこの画面に追加します/);
@@ -260,7 +260,7 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     await wait(() => banner("notice").includes("vcc-git-sync-pc-a"), "for the success");
     assert.deepEqual(calls.shift(), ["pair", "http://forgejo.example.test:3000/", "alice", "ABCDE-FGHJK", true]);
     assert.equal(passInput.value, "", "the passphrase is cleared after success");
-    assert.match(banner("notice"), /この PC のトークン「vcc-git-sync-pc-a」を登録しました。合言葉はもう要りません。/);
+    assert.match(banner("notice"), /この PC のトークン「vcc-git-sync-pc-a」を登録しました。ペアリングコードはもう要りません。/);
     assert.match(banner("notice"), /暗号化されていません/, "the unencrypted note is shown");
     assert.match(banner("notice"), /サーバーのアドレスの設定も合っています。/, "the access report is shown");
     assert.match(document.querySelector("#project-sync-registered").textContent, /登録済みです/);
@@ -268,12 +268,12 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
 
     // Failure: the engine's text as-is, and the passphrase is cleared again.
     pairAnswer = () => {
-      throw "合言葉の形が違います。サーバーの setup.sh が表示した、英字と数字の合言葉（例: ABCDE-FGHJK）を入れてください。";
+      throw "ペアリングコードの形が違います。サーバーの setup.sh が表示した、英字と数字のペアリングコード（例: ABCDE-FGHJK）を入れてください。";
     };
     await typeInto(passInput, "not-a-passphrase");
     await typeInto(userInput, "");
     await submit(form);
-    await wait(() => banner("error").includes("合言葉の形が違います"), "for the failure");
+    await wait(() => banner("error").includes("ペアリングコードの形が違います"), "for the failure");
     assert.deepEqual(calls.shift(), ["pair", "http://forgejo.example.test:3000/", null, "not-a-passphrase", true], "an empty user name is sent as null");
     assert.equal(passInput.value, "", "the passphrase is cleared after a failure");
     assert.equal(document.querySelector('.banner.error')?.getAttribute("role"), "alert");
@@ -284,7 +284,7 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.equal(connectInput.getAttribute("type"), "password");
     await typeInto(connectInput, "vccsync1:example");
     await submit(connectForm);
-    await wait(() => banner("error").includes("接続の文字列の形が違います。"), "for the connect failure");
+    await wait(() => banner("error").includes("接続文字列の形が違います。"), "for the connect failure");
     assert.deepEqual(calls.shift(), ["connect", "vccsync1:example", true]);
     assert.equal(connectInput.value, "");
 
@@ -425,11 +425,11 @@ test("a late first answer does not undo what was typed or registered meanwhile",
 test("a failed environment check does not stay at 確認中", async () => {
   const window = setupDom("http://127.0.0.1:1420/#/project-sync");
   const page = await renderPage(window, (api) => {
-    api.projectSyncEnvironment = async () => { throw "Git を確かめられませんでした。"; };
+    api.projectSyncEnvironment = async () => { throw "Git を確認できませんでした。"; };
     api.projectSyncTokenState = async () => ({ ...blankToken });
   });
   try {
-    await page.wait(() => document.body.textContent.includes("Git を確かめられませんでした。"), "for the error");
+    await page.wait(() => document.body.textContent.includes("Git を確認できませんでした。"), "for the error");
     for (const id of ["#project-sync-git", "#project-sync-git-lfs"]) {
       const badge = document.querySelector(`${id} .badge`);
       assert.equal(badge.textContent, "確認失敗", id);

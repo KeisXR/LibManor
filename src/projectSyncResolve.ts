@@ -6,7 +6,36 @@
  * 履歴と戻す操作の言い方はエンジンの CLI（`sync history` / `show` / `restore`）に合わせている。
  */
 
+import { ownString } from "./lookup";
 import { formatSize, formatLocalTime } from "./projectSyncProjects";
+
+const PHASE_LABELS: Record<string, string> = {
+  synced: "同期済み",
+  "pending-push": "送信待ち",
+  "sent-resolve-incomplete": "反映未完了",
+  "release-pending": "ロック解除待ち",
+  "open-unsynced": "同期途中で停止",
+  "paused-open-unsynced": "同期途中で停止",
+  "lfs-incomplete": "LFS 取得未完了",
+  "paused-conflict": "競合で停止中",
+  conflict: "競合",
+  "paused-offline": "オフライン",
+  offline: "オフライン",
+  "paused-locked": "ほかの PC が使用中",
+  locked: "ほかの PC が使用中",
+  "lock-lost": "ロック喪失",
+  "paused-lock-lost": "ロック喪失",
+  "paused-missing": "フォルダなし",
+  error: "エラー",
+  refused: "中止",
+  nothing: "変更なし",
+  restored: "復元済み",
+};
+
+/** 同期エンジンの phase / outcome 値を日本語ラベルに変換する（未知の値はそのまま）。 */
+export function phaseLabel(phase: string): string {
+  return ownString(PHASE_LABELS, phase) ?? phase;
+}
 
 /** 片方の PC での変更（`engine::PathChange`）。`kind` は `追加`・`変更`・`削除`。 */
 export interface ProjectSyncPathChange {
@@ -152,7 +181,7 @@ export const HISTORY_PAGE = 20;
 
 export const CONFLICT_LOADING = "競合の内容を読み込んでいます。数秒かかることがあります…";
 export const CONFLICT_NOTE =
-  "ファイルごとに、このPCと相手のPCのどちらを採用するか選びます。採用しない側も退避ブランチと履歴に残ります。ファイルの中身は混ぜません。";
+  "ファイルごとに、この PC と相手の PC のどちらを採用するか選びます。採用しない側もバックアップ用ブランチと履歴に残ります。ファイルの中身は混ぜません。";
 export const CONFLICT_APPLYING = "選んだ内容を適用しています。取得・復元・送信が終わるまでお待ちください。";
 export const CONFLICT_MISSING = "まだ選んでいないファイルがあります。";
 
@@ -169,7 +198,7 @@ export function sideLines(change: ProjectSyncPathChange | null, label: string): 
 
 /** 片側だけの変更で、エンジンが決めた採用（同期エンジンの画面と同じ文）。 */
 export function defaultTakeText(take: string | null): string {
-  return take === "local" ? "このPCの変更を反映" : "相手の変更を反映";
+  return take === "local" ? "この PC の変更を反映" : "相手の変更を反映";
 }
 
 /** 確定の前の確認。 */
@@ -178,8 +207,8 @@ export function conflictConfirmText(name: string, view: ProjectSyncConflictView,
   const remote = choices.length - local;
   const oneSided = view.files.length - view.conflict_count;
   const lines = [
-    `「${name}」の競合を、選んだ内容で確定します（このPCを採用 ${local} 件・相手を採用 ${remote} 件${oneSided > 0 ? `・片方だけの変更 ${oneSided} 件はそのまま反映` : ""}）。`,
-    `採用しない側も退避ブランチ${view.branch ? `（${view.branch}）` : ""}と履歴に残ります。ファイルの中身は混ぜません。`,
+    `「${name}」の競合を、選んだ内容で確定します（この PC を採用 ${local} 件・相手を採用 ${remote} 件${oneSided > 0 ? `・片方だけの変更 ${oneSided} 件はそのまま反映` : ""}）。`,
+    `採用しない側もバックアップ用ブランチ${view.branch ? `（${view.branch}）` : ""}と履歴に残ります。ファイルの中身は混ぜません。`,
     "確定すると、取得・復元・送信まで続けて行います。",
   ];
   return lines.join("\n");
@@ -201,28 +230,29 @@ export function engineMessages(report: Pick<ProjectSyncEngineReport, "messages">
  */
 export function conflictResultText(report: ProjectSyncEngineReport): { ok: boolean; text: string; done: boolean } {
   const messages = engineMessages(report);
+  const phase = phaseLabel(report.phase);
   if (!["synced", "pending-push"].includes(report.phase) && !report.pushed) {
-    return { ok: false, done: false, text: [`適用は完了していません（${report.phase}）。`, ...messages].join("\n") };
+    return { ok: false, done: false, text: [`適用は完了していません（${phase}）。`, ...messages].join("\n") };
   }
   if (report.phase === "synced") {
     return {
       ok: true,
       done: true,
-      text: report.pushed ? "選んだ内容で確定し、送信しました。" : `確定しました（${report.phase}）。${lastMessage(report)}`,
+      text: report.pushed ? "選んだ内容で確定し、送信しました。" : `確定しました（${phase}）。${lastMessage(report)}`,
     };
   }
-  const head = report.pushed ? `選んだ内容で確定し、送信しました（${report.phase}）。` : `確定しました（${report.phase}）。`;
+  const head = report.pushed ? `選んだ内容で確定し、送信しました（${phase}）。` : `確定しました（${phase}）。`;
   return { ok: false, done: true, text: [head, ...messages].join("\n") };
 }
 
 // ---- 同期の途中で Unity が開かれたときの復帰（同期エンジンの画面と同じ言い方） ----
 
 export const RECOVER_NOTE =
-  "前回の同期は、Unity が開かれたところで止めています。Unity を閉じてから、どちらかを選んでください。自動では commit しません。どちらの場合も、次に開いたときに Unity が Library を作り直す（再インポートする）ことがあります。";
+  "前回の同期は、Unity が開かれたところで止めています。Unity を閉じてから、どちらかを選んでください。自動ではコミットしません。どちらの場合も、次に開いたときに Unity が Library を作り直す（再インポートする）ことがあります。";
 export const RECOVER_RETRY_NOTE =
   "同期をやり直す：途中だった LFS の取得とパッケージの復元をやり直します（何度行っても同じ結果になります）。そのあと自動同期に戻ります。";
 export const RECOVER_RECORD_NOTE =
-  "この状態を記録する：いまのフォルダの内容を、このPCの変更として記録（commit）します。そのあと自動同期に戻り、サーバーへ送ります。";
+  "この状態を記録する：いまのフォルダの内容を、この PC の変更として記録（コミット）します。そのあと自動同期に戻り、サーバーへ送ります。";
 export const RECOVER_GONE = "復帰が必要な状態ではなくなっています。閉じてください。";
 export const RECOVER_UNITY_OPEN = "Unity が開いています。閉じてから選んでください（開いている間は実行しません）。";
 
@@ -237,7 +267,7 @@ export function recoverProgress(choice: "retry" | "record"): string {
  * （記録は、いまのフォルダの内容をサーバーとほかの PC へ送るので、押し間違いを確認で止める）。
  */
 export function recoverConfirmText(name: string, changes: number): string {
-  return `「${name}」のいまのフォルダの内容を、このPCの変更として記録（commit）します${changes > 0 ? `（${changes} 件）` : ""}。\nそのあと自動同期に戻り、サーバーへ送ります。`;
+  return `「${name}」のいまのフォルダの内容を、この PC の変更として記録（コミット）します${changes > 0 ? `（${changes} 件）` : ""}。\nそのあと自動同期に戻り、サーバーへ送ります。`;
 }
 
 /** 復帰の結果。完了していないときは ok: false（画面を閉じない）。 */
@@ -257,7 +287,7 @@ export function recoverResultText(choice: "retry" | "record", report: ProjectSyn
     ok: true,
     text: report.phase === "synced"
       ? "同期をやり直し、最新になりました。自動同期に戻りました。"
-      : `同期をやり直しました（${report.phase}）。自動同期に戻り、続きはそちらで行います。${lastMessage(report)}`,
+      : `同期をやり直しました（${phaseLabel(report.phase)}）。自動同期に戻り、続きはそちらで行います。${lastMessage(report)}`,
   };
 }
 
@@ -356,7 +386,7 @@ export function restoreResultText(report: ProjectSyncRestoreReport, viewed?: Pro
     const lines = clean ? messages.slice(-1) : [...messages];
     return { ok: clean, text: lines.join("\n") || "選んだ時点と同じなので、何も変えませんでした。" };
   }
-  return { ok: false, text: messages.join("\n") || `戻していません（${report.report?.phase ?? report.outcome}）。` };
+  return { ok: false, text: messages.join("\n") || `戻していません（${phaseLabel(report.report?.phase || report.outcome)}）。` };
 }
 
 function sameCounts(left: ProjectSyncRestorePlan, right: ProjectSyncRestorePlan): boolean {
@@ -364,29 +394,29 @@ function sameCounts(left: ProjectSyncRestorePlan, right: ProjectSyncRestorePlan)
 }
 
 /**
- * エンジンが戻す直前に確かめ直した件数が、画面で確かめた件数と違ったとき。ほかの PC の変更ではもう起きない
+ * エンジンが戻す直前に再確認した件数が、画面で確認した件数と違ったとき。ほかの PC の変更ではもう起きない
  * （エンジンが確認の先頭で断る）。確認は最後の記録と比べ、未記録の変更は別に数える（`uncommitted`）ので、
  * 戻す前の同期がこの PC の未記録の変更を記録すると、件数が変わることがある（記録した変更が戻す範囲の中なら、
  * それも戻す対象に入る）。そのときに、実際に戻した件数を伝える。
  */
 export function restoreCountsChangedText(plan: ProjectSyncRestorePlan): string {
-  return `確かめたあとに状態が変わったため、戻す直前に確かめ直した内容で戻しました（${countsLine(plan)}）。`;
+  return `確認したあとに状態が変わったため、戻す直前に再確認した内容で戻しました（${countsLine(plan)}）。`;
 }
 
-/** 戻す直前に読んだ履歴の先頭が、確かめたときと違うとき（何も送らない）。 */
+/** 戻す直前に読んだ履歴の先頭が、確認したときと違うとき（何も送らない）。 */
 export const RESTORE_HEAD_MOVED =
-  "確かめたあとに履歴が進んだため、戻していません。履歴を読み直したので、もう一度「この時点といまを比べる」から確かめてください。";
+  "確認したあとに履歴が進んだため、戻していません。履歴を再読み込みしたので、もう一度「この時点といまを比べる」から確認してください。";
 
 /** 確認に、比べた履歴の先頭が無いとき（エンジンに「この先頭のときだけ戻す」を渡せないので、戻すボタンを出さない）。 */
 export const RESTORE_NO_HEAD =
-  "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を読み直してから、もう一度確かめてください。";
+  "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を再読み込みしてから、もう一度確認してください。";
 
-/** 確認のダイアログの間に、確かめた内容・範囲が変わったとき（何も送らない）。 */
+/** 確認のダイアログの間に、確認した内容・範囲が変わったとき（何も送らない）。 */
 export const RESTORE_VIEW_CHANGED =
-  "確認の間に表示している内容が変わったため、戻していません。いま出ている内容を確かめてから、もう一度押してください。";
+  "確認の間に表示している内容が変わったため、戻していません。いま出ている内容を確認してから、もう一度押してください。";
 
 /** 次のページを読む間に履歴が進んだとき。 */
-export const HISTORY_MOVED = "読んでいる間に履歴が進んだため、最初から読み直しました。";
+export const HISTORY_MOVED = "読んでいる間に履歴が進んだため、最初から再読み込みしました。";
 
 /**
  * 行の状態から、戻す操作をエンジンが必ず断ると分かるときの理由（言い方はエンジンの断る理由に合わせた）。

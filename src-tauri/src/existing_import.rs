@@ -164,7 +164,7 @@ fn source(root: &Path, s: &Selection) -> Result<PathBuf, String> {
     }
     let meta = std::fs::metadata(&current).map_err(|_| "ファイルを確認できません")?;
     if !meta.is_file() || meta.len() != s.size {
-        return Err("ファイルが変更されました。再度調べてください".into());
+        return Err("ファイルが変更されました。再スキャンしてください".into());
     }
     let disk_name = current.file_name().and_then(|v| v.to_str()).unwrap_or("");
     if disk_name != s.filename && browser_name(disk_name).as_deref() != Some(s.filename.as_str()) {
@@ -179,7 +179,7 @@ fn validate(rows: &[Choice], s: &Selection) -> Result<(), String> {
             && c.filename == s.filename
             && c.size_bytes.is_none_or(|n| n == s.size)
     }) {
-        return Err("候補またはサイズが変わりました。再度調べてください".into());
+        return Err("候補またはサイズが変わりました。再スキャンしてください".into());
     }
     Ok(())
 }

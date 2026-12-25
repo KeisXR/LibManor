@@ -117,7 +117,7 @@ const RULES: &[RuleSpec] = &[
     RuleSpec {
         bit: RULE_EDITOR_SCRIPT,
         kind: "editor_script",
-        label: "エディター用スクリプト",
+        label: "エディタ用スクリプト",
         review: true,
     },
     RuleSpec {

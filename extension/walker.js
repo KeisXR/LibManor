@@ -9,7 +9,7 @@
   const LOGIN_NOTICE = "BOOTH のログインが切れているようです。BOOTH にログインしてから、もう一度読み込んでください";
   const AGE_GATE_NOTICE = "年齢確認は自動では通過しません。ブラウザで自分で確認してから、もう一度押してください";
   const LIST_UNREADABLE = "購入履歴の一覧を読めませんでした。時間を空けてもう一度お試しください";
-  const DETAIL_UNREADABLE = "注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります";
+  const DETAIL_UNREADABLE = "注文の詳細を読めませんでした。BOOTH のページ構造が変わった可能性があります";
   const MAX_CONSECUTIVE_DETAIL_SKIPS = 3;
   const MAX_PAGE = 200;
   const TRUNCATED_NOTICE = "一覧が 200 ページを超えていたため、200 ページ目までで止めました。それより古いものは読んでいません";

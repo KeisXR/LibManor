@@ -147,11 +147,11 @@ export function ProjectSyncRecover({
         {view?.unity_open && <p className="note-strong error-text" id="project-sync-recover-unity-open">{RECOVER_UNITY_OPEN}</p>}
         {view && changes.length > 0 && (
           <>
-            <h4>このPCの変更（「この状態を記録する」で記録されるもの）</h4>
+            <h4>この PC の変更（「この状態を記録する」で記録されるもの）</h4>
             <ul className="project-sync-lines">{changes.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
           </>
         )}
-        {view && changes.length === 0 && <p className="meta">このPCに未記録の変更はありません。</p>}
+        {view && changes.length === 0 && <p className="meta">この PC に未記録の変更はありません。</p>}
       </div>
       {error && (
         <div className="project-sync-dialog-alert" id="project-sync-recover-error" role="alert">

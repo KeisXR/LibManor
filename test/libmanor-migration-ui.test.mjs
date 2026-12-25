@@ -960,9 +960,9 @@ test("Unity UI labels follow product edition (LibManor for LibManor/Preview, VRC
       assert.ok(body.includes(`${appName} を更新すると`), `${appName}: app update note uses ${appName}`);
       assert.match(body, /ALCOM や VCC で導入した拡張は自動で置き換わりません/);
       assert.match(body, /「ユーザーパッケージ」→「パッケージを登録」/);
-      assert.match(body, /版番号が同じでも通信手順が異なる場合/);
+      assert.match(body, /バージョン番号が同じでも通信手順が異なる場合/);
       assert.ok(body.includes(`「${expectedUnity}」のメニューから「パッケージを入れ直す」`));
-      assert.match(body, /「読み直す」を押し、一覧が表示/);
+      assert.match(body, /「再読み込み」を押し、一覧が表示/);
       assert.ok(body.includes(`ファイルのダウンロードは ${appName} 本体で行います`), `${appName}: download note uses ${appName}`);
       if (expectedUnity === "LibManor") {
         assert.equal(body.includes("Tools > VRCLibMan"), false, `${appName}: no legacy Tools > VRCLibMan`);
@@ -991,7 +991,7 @@ test("Unity UI labels follow product edition (LibManor for LibManor/Preview, VRC
     assert.doesNotMatch(projectsPage, /Tools > VRCLibMan/);
     assert.match(assetSetsPage, /<strong>\{unityProductName\(\)\} → このアバターからマイセットを作る…<\/strong>/);
     assert.doesNotMatch(assetSetsPage, /VRCLibMan → このアバターからマイセットを作る/);
-    assert.match(settingsPage, /Unity の中の \{unityProductName\(\)\} の窓を設定します。/);
+    assert.match(settingsPage, /Unity の中の \{unityProductName\(\)\} ウィンドウを設定します。/);
     assert.match(settingsPage, /ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。/);
   } finally {
     await act(async () => {

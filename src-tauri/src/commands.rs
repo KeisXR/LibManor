@@ -952,7 +952,7 @@ fn apply_presence_on_ui(
             launch_at_login,
         ));
     })
-    .map_err(|err| format!("画面の処理を予約できません: {err}"))?;
+    .map_err(|err| format!("画面の処理を開始できません: {err}"))?;
     receiver
         .recv()
         .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
@@ -2156,7 +2156,7 @@ impl Destination {
                 app.opener()
                     .open_path(package.display().to_string(), None::<&str>)
                     .map_err(|_| {
-                        "関連付けで開けませんでした。設定を確かめてください".to_string()
+                        "関連付けで開けませんでした。設定を確認してください".to_string()
                     })?;
                 sent = 1;
                 Ok(unity::LaunchResult {
@@ -2564,7 +2564,7 @@ pub(crate) fn agent_project(
         )),
         (None, _) => Err((
             404,
-            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、アプリの「プロジェクト」で追加したものだけを調べられます".into(),
+            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、アプリの「プロジェクト」で追加したものだけをスキャンできます".into(),
         )),
     }
 }
@@ -2629,7 +2629,7 @@ fn resolve_project_target(
         _ => Err((
             409,
             format!(
-                "プロジェクト「{}」の Unity が複数開いています。不要な窓を閉じてからもう一度お試しください",
+                "プロジェクト「{}」の Unity が複数開いています。不要なウィンドウを閉じてからもう一度お試しください",
                 project.name
             ),
         )),
@@ -2658,7 +2658,7 @@ pub(crate) fn agent_import_to_unity(
         .map_err(|err| (400, err))?;
     let mut list = crate::unity_import::list_packages(&allowed).map_err(|err| (400, err))?;
     if list.truncated {
-        return Err((400, "書庫の一覧を最後まで確認できません".into()));
+        return Err((400, "圧縮ファイルの一覧を最後まで確認できません".into()));
     }
     if !matches!(list.kind, "zip" | "looseZip") && !plan.entries.is_empty() {
         return Err((400, "単体ファイルには entries を指定できません".into()));
@@ -2700,7 +2700,7 @@ pub(crate) fn agent_import_to_unity(
                         return Err((
                             400,
                             format!(
-                                "指定されたパッケージが見つかりません: {entry}。product_files で entry を確かめてください"
+                                "指定されたパッケージが見つかりません: {entry}。product_files で entry を確認してください"
                             ),
                         ));
                     }
@@ -3760,7 +3760,7 @@ pub async fn open_local_path(
             return Err("ライブラリに登録されていない場所は開けません".to_string());
         }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            return Err("ファイルが見つかりません。フォルダを調べ直してください".to_string());
+            return Err("ファイルが見つかりません。フォルダを再スキャンしてください".to_string());
         };
         // 開くと実行される種類（プログラム、スクリプト、ショートカット）は既定のアプリへ渡さない。
         // 登録済みでも、押しただけで動かさないため。代わりに保存先のフォルダで示す。
@@ -4011,7 +4011,7 @@ pub fn reresolve(state: State<'_, AppState>) -> Result<u32, String> {
 pub(crate) async fn run_library_scan(app: &AppHandle, path: &str) -> Result<ScanReport, String> {
     let root = path.to_string();
     let progress = ProgressGuard::new(app.clone(), "scan");
-    progress.update(0, 0, "フォルダを調べています");
+    progress.update(0, 0, "フォルダをスキャンしています");
     let outcome =
         match tauri::async_runtime::spawn_blocking(move || scan::scan_folder(Path::new(&root)))
             .await
@@ -4037,7 +4037,7 @@ pub(crate) async fn run_library_scan(app: &AppHandle, path: &str) -> Result<Scan
     progress.done_with(
         report.indexed,
         format!(
-            "{} 件を調べ、{} 件を商品と紐づけました",
+            "{} 件をスキャンし、{} 件を商品と紐づけました",
             report.indexed, report.linked
         ),
     );
@@ -4902,7 +4902,7 @@ pub async fn preview_existing_import(
         crate::existing_import::preview(rows, Path::new(&path))
     })
     .await
-    .map_err(|_| "フォルダを調べられません")?
+    .map_err(|_| "フォルダをスキャンできません")?
 }
 #[tauri::command]
 pub async fn register_existing_import(

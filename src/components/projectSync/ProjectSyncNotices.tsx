@@ -29,7 +29,7 @@ export function ProjectSyncNotices({
     <section className="settings-section" aria-labelledby="project-sync-notices-title">
       <header>
         <h2 id="project-sync-notices-title">通知</h2>
-        <p>競合・ロック・オフライン・エラーになったときの知らせです。アプリを閉じると消えます。</p>
+        <p>競合・ロック・オフライン・エラーが発生したときの通知です。アプリを閉じると消えます。</p>
       </header>
       <ul className="project-sync-list" id="project-sync-notices" aria-live="polite">
         {notices.length === 0 && <li className="meta">通知はありません。</li>}

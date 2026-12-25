@@ -52,7 +52,7 @@ interface ResolvePanel {
 }
 
 const CLONING = "clone しています。LFS と VPM の復元まで続けて行います。終わるまでお待ちください。";
-const SWITCHING_ON = "同期を再開しています（取得して、オフの間に履歴が分かれていないか確かめます）…";
+const SWITCHING_ON = "同期を再開しています（取得して、オフの間に履歴が分かれていないか確認します）…";
 const BUSY_RETRY = "ほかの操作が動いています。終わってから、もう一度押してください。";
 
 /** 起動が相手のロックで止まったあと、そのロックの見方（引き継ぎ・待機のボタン）をやめる行の状態。 */
@@ -249,7 +249,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     closeOnboard();
     const heading = document.getElementById("project-sync-register");
     if (!heading) {
-      say("「サーバーに登録」の欄が見つかりません。プロジェクト同期のタブの上のほうを確かめてください。", false);
+      say("「サーバーに登録」の欄が見つかりません。プロジェクト同期のタブの上のほうを確認してください。", false);
       return;
     }
     const section = anchorTarget(heading);
@@ -433,8 +433,8 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
       return;
     }
     if (!folder) return;
-    if (!await confirmAction(`「${row.name}」の新しい場所として、次のフォルダを記録します。同じプロジェクトか（サーバーの場所とプロジェクトの ID）を確かめてから記録し、ファイルは移動も削除もしません。\n${folder}`)) return;
-    if (!begin(row.path, "新しい場所を確かめています…")) return;
+    if (!await confirmAction(`「${row.name}」の新しい場所として、次のフォルダを記録します。同じプロジェクトか（サーバーの場所とプロジェクトの ID）を確認してから記録し、ファイルは移動も削除もしません。\n${folder}`)) return;
+    if (!begin(row.path, "新しい場所を確認しています…")) return;
     try {
       const payload = await api.projectSyncRelocate(row.path, folder);
       showRegistry(payload.registry);
@@ -528,7 +528,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     }
     const timeText = heartbeatAt ? `（最後の応答：${formatLocalTime(heartbeatAt)}）` : "";
     const confirmed = await confirmAction(
-      `「${row.name}」のロックを ${owner}${timeText} から引き継ぎます。\n${owner} で Unity が確実に閉じていることを確かめた場合だけ実行してください（自動では奪いません）。`,
+      `「${row.name}」のロックを ${owner}${timeText} から引き継ぎます。\n${owner} で Unity が確実に閉じていることを確認した場合だけ実行してください（自動では奪いません）。`,
     );
     if (!confirmed) return;
     if (!beginRow(row.path, "ロックを引き継いでいます…")) return;
@@ -539,7 +539,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     } catch (err) {
       // 見たロックはもう当てにならない（外れた・変わった・まだ応答がある）。ボタンを下げ、確かめ直し方を書く。
       clearBlockedLock(row.path);
-      say(`${localTimesInText(errorText(err))}\n「同期してから Unity を開く」をもう一度押すと、いまのロックを確かめ直します。`, false);
+      say(`${localTimesInText(errorText(err))}\n「同期してから Unity を開く」をもう一度押すと、現在のロックを再確認します。`, false);
     } finally {
       end();
       void refreshSync();
@@ -575,7 +575,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
       setServerError(null);
     } catch (err) {
       if (quiet) {
-        say(`サーバーの一覧を読み直せませんでした: ${errorText(err)}`, false);
+        say(`サーバーの一覧を再読み込みできませんでした: ${errorText(err)}`, false);
       } else {
         setServerError(errorText(err));
       }
@@ -702,7 +702,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           <div className="project-sync-section-copy">
             <h2 id="project-sync-projects-title">プロジェクト</h2>
             <p>
-              ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、{productName} が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
+              ALCOM / VCC の一覧と、手動で追加したフォルダです。スイッチをオンにしたプロジェクトは、{productName} が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
             </p>
           </div>
           <div className="button-row project-sync-section-actions">
@@ -710,7 +710,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
               フォルダを追加…
             </button>
             <button className="button secondary" type="button" id="project-sync-reload" disabled={anyBusy} onClick={() => void reload()}>
-              一覧を読み直す
+              一覧を再読み込み
             </button>
           </div>
         </header>
@@ -764,7 +764,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
         {panel && renderPanel(panel)}
         <ul className="project-sync-list" id="project-sync-projects" aria-label="同期するプロジェクト">
           {registry && rows.length === 0 && (
-            <li className="meta">プロジェクトはありません。フォルダを追加するか、ALCOM の一覧を確かめてください。</li>
+            <li className="meta">プロジェクトはありません。フォルダを追加するか、ALCOM の一覧を確認してください。</li>
           )}
           {rows.map((row, index) => {
             const rowProgress = progressForRow(progressMap, row.path, row.normalized_path);

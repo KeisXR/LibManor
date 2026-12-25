@@ -6,22 +6,22 @@ import { confirmAction } from "./confirm";
 export type CopyDirection = "push" | "pull";
 
 function size(value: number | null): string {
-  return value == null ? "大きさ不明" : formatBytes(value);
+  return value == null ? "サイズ不明" : formatBytes(value);
 }
 
 /** 同じ名前の別のファイルがあったときに、上書きしてよいかを尋ねる文。 */
 export function conflictQuestion(direction: CopyDirection, filename: string, result: CopyResult): string {
   return direction === "push"
-    ? `リモートに「${filename}」という別のファイルがあります（リモート ${size(result.existingSize)}、手元 ${size(result.sourceSize)}）。\nリモートのファイルを手元のファイルで置き換えますか？置き換えたファイルは元に戻せません。`
-    : `手元のフォルダに「${filename}」という別のファイルがあります（手元 ${size(result.existingSize)}、リモート ${size(result.sourceSize)}）。\n手元のファイルをリモートのファイルで置き換えますか？置き換えたファイルは元に戻せません。`;
+    ? `リモートに「${filename}」という別のファイルがあります（リモート ${size(result.existingSize)}、ローカル ${size(result.sourceSize)}）。\nリモートのファイルをローカルのファイルで置き換えますか？置き換えたファイルは元に戻せません。`
+    : `ローカルのフォルダに「${filename}」という別のファイルがあります（ローカル ${size(result.existingSize)}、リモート ${size(result.sourceSize)}）。\nローカルのファイルをリモートのファイルで置き換えますか？置き換えたファイルは元に戻せません。`;
 }
 
 export function copyDoneMessage(direction: CopyDirection, filename: string, result: CopyResult): string {
   if (result.status === "already") {
-    return direction === "push" ? `${filename} はリモートに同じファイルがあります` : `${filename} は手元のフォルダに同じファイルがあります`;
+    return direction === "push" ? `${filename} はリモートに同じファイルがあります` : `${filename} はローカルのフォルダに同じファイルがあります`;
   }
   if (result.status === "conflict") return `${filename} はコピーしませんでした。同じ名前の別のファイルを残しています`;
-  return direction === "push" ? `${filename} をリモートへコピーしました` : `${filename} を手元のフォルダへコピーしました`;
+  return direction === "push" ? `${filename} をリモートへコピーしました` : `${filename} をローカルのフォルダへコピーしました`;
 }
 
 /**

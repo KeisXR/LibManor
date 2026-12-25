@@ -154,9 +154,9 @@ function AvatarPicker({ project, busy, cancelling, prepare, back, close, reload,
   return <>
     <div className="saved-picker-head">
       <strong title={project.path}>{project.name}</strong>
-      {value && <button type="button" disabled={busy} className="button secondary" onClick={reload}>読み直す</button>}
+      {value && <button type="button" disabled={busy} className="button secondary" onClick={reload}>再読み込み</button>}
     </div>
-    <p className="meta">最後に保存した状態を調べます。編集中の未保存の変更は含まれません。</p>
+    <p className="meta">最後に保存した状態を確認します。編集中の未保存の変更は含まれません。</p>
     <div className="saved-picker-filter">
       <input type="search" aria-label="保存済みアバターを検索" placeholder="アバター名・シーン名・ファイル名で検索"
         value={query} disabled={busy} onChange={e => filter(e.target.value, kind)} />

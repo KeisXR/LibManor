@@ -127,8 +127,8 @@ test("project contents are grouped and missing products are not listed", async (
     assert.equal(projectProductHref(product("9", "installed", { link: { kind: "avatar", avatarId: "plum" } })), "#/avatar/plum");
     assert.equal(projectProductHref(product("9", "installed", { link: null })), null);
     const now = Date.UTC(2026, 10, 27, 12);
-    assert.equal(scannedLabel(null, now), "まだ調べていません");
-    assert.equal(scannedLabel(now / 1000 - 300, now), "5 分前に調べました");
+    assert.equal(scannedLabel(null, now), "まだスキャンしていません");
+    assert.equal(scannedLabel(now / 1000 - 300, now), "5 分前にスキャンしました");
     assert.equal(needsScan(null), true);
     assert.equal(needsScan({ scannedAt: null, complete: false, stale: false, products: [] }), true);
     assert.equal(needsScan({ scannedAt: 1, complete: true, stale: true, products: [] }), true);
@@ -284,14 +284,14 @@ test("version notes say older or different only from what Rust decided, and coun
   await withModules(["/src/unityProjects.ts"], ({ versionLines }) => {
     assert.deepEqual(versionLines({ adjusted: 0 }), { note: null, adjusted: null });
     const older = versionLines({ version: { kind: "older", newer: "Outfit_v2.zip" }, adjusted: 0 });
-    assert.match(older.note, /古い版/);
+    assert.match(older.note, /古いバージョン/);
     assert.match(older.note, /Outfit_v2\.zip/);
     // 手元に版が 1 つだけなら、古い版か改変かを決めつけない。
     const single = versionLines({ version: { kind: "differs", files: 3, versions: 1 }, adjusted: 0 });
     assert.match(single.note, /3 個/);
-    assert.match(single.note, /古い版か、改変した可能性/);
+    assert.match(single.note, /古いバージョンか、改変した可能性/);
     const many = versionLines({ version: { kind: "differs", files: 1, versions: 2 }, adjusted: 0 });
-    assert.match(many.note, /どの版とも違う/);
+    assert.match(many.note, /どのバージョンとも違う/);
     // マテリアルの違いは改変と言わずに数だけ。
     const adjusted = versionLines({ adjusted: 4 }).adjusted;
     assert.match(adjusted, /4 個/);

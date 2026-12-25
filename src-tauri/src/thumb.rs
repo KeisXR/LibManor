@@ -168,7 +168,7 @@ pub(crate) fn ensure_allowed_host(url: &Url) -> Result<(), String> {
     if allowed {
         Ok(())
     } else {
-        Err("サムネイルの配布元がBoothではありません".into())
+        Err("サムネイルの配布元がBOOTHではありません".into())
     }
 }
 

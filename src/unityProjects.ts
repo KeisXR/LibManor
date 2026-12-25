@@ -183,12 +183,12 @@ export function versionLines(product: Pick<ProjectProduct, "version" | "adjusted
   const version = product.version;
   let note: string | null = null;
   if (version?.kind === "older") {
-    note = `古い版が入っています。新しいファイル（${version.newer}）があります`;
+    note = `古いバージョンが入っています。新しいファイル（${version.newer}）があります`;
   } else if (version?.kind === "differs") {
     note =
       version.versions >= 2
-        ? `手元のどの版とも違うテクスチャ・モデルなどが ${version.files} 個あります。改変したか、手元に無い版です`
-        : `手元のファイルと違うテクスチャ・モデルなどが ${version.files} 個あります。古い版か、改変した可能性があります`;
+        ? `ローカルのどのバージョンとも違うテクスチャ・モデルなどが ${version.files} 個あります。改変したか、ローカルにないバージョンです`
+        : `ローカルのファイルと違うテクスチャ・モデルなどが ${version.files} 個あります。古いバージョンか、改変した可能性があります`;
   }
   const adjusted =
     product.adjusted > 0
@@ -224,13 +224,13 @@ export function projectProductHref(product: Pick<ProjectProduct, "link" | "booth
 
 /** 調べた日時の言い方。 */
 export function scannedLabel(scannedAt: number | null, now: number = Date.now()): string {
-  if (scannedAt == null) return "まだ調べていません";
+  if (scannedAt == null) return "まだスキャンしていません";
   const minutes = Math.floor((now / 1000 - scannedAt) / 60);
-  if (minutes < 1) return "いま調べました";
-  if (minutes < 60) return `${minutes} 分前に調べました`;
+  if (minutes < 1) return "たった今スキャンしました";
+  if (minutes < 60) return `${minutes} 分前にスキャンしました`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 時間前に調べました`;
-  return `${modifiedLabel(scannedAt, now)}に調べました`;
+  if (hours < 24) return `${hours} 時間前にスキャンしました`;
+  return `${modifiedLabel(scannedAt, now)} にスキャンしました`;
 }
 
 /** 開いたときに調べ直すか。結果が無い・古いとき。 */

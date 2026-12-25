@@ -85,8 +85,8 @@ export function SidebarUpdaterBadge({ onOpenSettings, compact = false, workInPro
             type="button"
             className="sidebar-updater-dismiss"
             onClick={() => void dismiss()}
-            aria-label="この版は通知しない"
-            title="この版は通知しない"
+            aria-label="このバージョンは通知しない"
+            title="このバージョンは通知しない"
           >
             ×
           </button>

@@ -353,9 +353,9 @@ where
         step += 1;
         let mut out = tempfile::NamedTempFile::new_in(&dest).map_err(|_| failed)?;
         let copied = std::io::copy(&mut reader.take(*size + 1), &mut out)
-            .map_err(|_| "圧縮ファイルから取り出せません。破損や空き容量を確かめてください")?;
+            .map_err(|_| "圧縮ファイルから取り出せません。破損や空き容量を確認してください")?;
         if copied != *size {
-            return Err("圧縮ファイルの大きさが記録と合いません".into());
+            return Err("圧縮ファイルのサイズが記録と一致しません".into());
         }
         out.flush().map_err(|_| failed)?;
         *temp = Some(out.into_temp_path());
@@ -700,7 +700,7 @@ pub(crate) struct UnityTarget {
 const TARGET_GONE: &str = "選んだ Unity が見つかりません。閉じられたか、別のプロジェクトに切り替わりました。もう一度選んでください";
 const STILL_IMPORTING: &str = "Unity が前のパッケージの画面を開いています。Unity の Import 画面を閉じてから、もう一度押してください";
 const TARGET_BUSY: &str =
-    "選んだ Unity が応答しません。Unity の画面を確かめてから、もう一度押してください";
+    "選んだ Unity が応答しません。Unity の画面を確認してから、もう一度押してください";
 
 /// Unity の窓のタイトル（`Project - Scene - Platform - Unity 2022.3.22f1* <DX11>`）から、
 /// プロジェクト名・シーン名・版を読む。Unity のメインの窓の形でなければ `None`。
@@ -1072,7 +1072,7 @@ pub(crate) fn launch_with_editor_tracked(
     };
     verify(0)?;
     let mut child = openfile_command(editor, package).spawn().map_err(|_| {
-        "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
+        "Unity を起動できませんでした。設定の「Unity」を確認してください".to_string()
     })?;
     *retained += 1;
     let started = std::time::Instant::now();
@@ -1081,7 +1081,7 @@ pub(crate) fn launch_with_editor_tracked(
             Ok(Some(status)) if status.success() => break true,
             Ok(Some(_)) => {
                 return Err(
-                    "Unity が異常終了しました。Unity の起動状態と設定を確かめてください".into(),
+                    "Unity が異常終了しました。Unity の起動状態と設定を確認してください".into(),
                 );
             }
             Ok(None) if started.elapsed() >= handoff_timeout => break false,
@@ -1091,7 +1091,7 @@ pub(crate) fn launch_with_editor_tracked(
                     let _ = child.wait();
                 });
                 return Err(
-                    "Unity の起動状態を確認できませんでした。Unity の画面を確かめてください".into(),
+                    "Unity の起動状態を確認できませんでした。Unity の画面を確認してください".into(),
                 );
             }
         }

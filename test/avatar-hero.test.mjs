@@ -101,7 +101,7 @@ test("settings keep a design subsection for avatar hero only", () => {
   const page = readFileSync("src/pages/SettingsPage.tsx", "utf8");
   assert.match(page, /id="settings-design"/);
   // 画像の大きさの説明は「見出し画像について」の折りたたみに入れ、基準の大きさは定数から出す。
-  assert.match(page, /おすすめの大きさは \{AVATAR_HERO_BASE\.width\}×\{AVATAR_HERO_BASE\.height\}/);
+  assert.match(page, /推奨サイズは \{AVATAR_HERO_BASE\.width\}×\{AVATAR_HERO_BASE\.height\}/);
   assert.match(page, /id="settings-avatar-hero-about"/);
   assert.doesNotMatch(page, /\bappearance\b|Liquid|テーマの切替|theme-liquid/);
   const types = readFileSync("src/types.ts", "utf8");
@@ -171,7 +171,7 @@ test("avatar detail passes the custom image and places its menu inside the hero"
 test("hero image menu stays quiet until hover or focus and draws no accent", () => {
   const menu = readFileSync("src/components/AvatarHeroMenu.tsx", "utf8");
   assert.match(menu, /画像を変更/);
-  assert.match(menu, /サムネに戻す/);
+  assert.match(menu, /サムネイルに戻す/);
   assert.match(menu, /disabled=\{!hasCustomImage\}/);
   assert.match(menu, /chooseHeroImage/);
   assert.match(menu, /role="menu"/);

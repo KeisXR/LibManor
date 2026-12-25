@@ -225,7 +225,7 @@ test("E-2: SearchPage and AvatarDetailPage use useProgressiveCount, and AddAvata
   assert.doesNotMatch(imp, /表示中をすべて選択|すべて取り込まない/);
   // 結び付けられるものだけを前に出し、登録済み・候補なしは「対象外」に畳む。
   assert.match(imp, /selectMatchedExisting\(existingPreview\.entries, groups\.matched/);
-  assert.match(imp, /新しく結び付けるファイルはありませんでした/);
+  assert.match(imp, /新しく紐づけるファイルはありませんでした/);
   assert.match(imp, /<details className="settings-details existing-others">/);
 });
 

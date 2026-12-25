@@ -270,7 +270,7 @@ pub(crate) fn message(selected: &[&StoredNotice]) -> Option<(String, String)> {
             lines.push(CLICK_LINE.to_string());
             Some((
                 format!(
-                    "プロジェクト同期：確認が必要な知らせが {} 件あります",
+                    "プロジェクト同期：確認が必要な通知が {} 件あります",
                     many.len()
                 ),
                 lines.join("\n"),
@@ -638,7 +638,7 @@ mod tests {
         ];
         let selected: Vec<&StoredNotice> = items.iter().collect();
         let (title, body) = message(&selected).unwrap();
-        assert_eq!(title, "プロジェクト同期：確認が必要な知らせが 4 件あります");
+        assert_eq!(title, "プロジェクト同期：確認が必要な通知が 4 件あります");
         assert_eq!(
             body,
             "[競合] MyWorld：競合しました\n[エラー] MyAvatar：フォルダが見つかりません\n[エラー] Room：同期できませんでした\nほか 1 件\nクリックすると「プロジェクト同期」を開きます"

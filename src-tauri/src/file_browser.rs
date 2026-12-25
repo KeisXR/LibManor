@@ -594,7 +594,7 @@ pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<ZipInput>, String>
     })
     .map_err(|_| NOT_A_ZIP)?;
     if archive.len() != dir.entries {
-        return Err("zip 内に同じ名前に復号される項目があり、区別できません".into());
+        return Err("ZIP 内に同じ名前として読み込まれる項目があり、区別できません".into());
     }
     Ok(archive)
 }

@@ -29,7 +29,7 @@ export function ProjectSyncSwitchOffPanel({
 }) {
   const busy = Boolean(busyText) || disabled;
   const lines = [switchOffText(result)];
-  if (result.conflict) lines.push("競合で一時停止中のため、送信はできません。退避ブランチと競合の情報は残ります。");
+  if (result.conflict) lines.push("競合で一時停止中のため、送信はできません。バックアップ用ブランチと競合の情報は残ります。");
   const failed = result.state === "failed";
   return (
     <ProjectSyncDialog

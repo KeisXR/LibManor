@@ -750,7 +750,7 @@ pub(crate) fn mark_owned_body(
         links
             .into_iter()
             .next()
-            .ok_or_else(|| "結び付いたアバターがありません".to_string())?
+            .ok_or_else(|| "紐づいたアバターがありません".to_string())?
     } else {
         let avatars = load_avatars(connection)?;
         let threshold = settings(connection)?.confidence_threshold;

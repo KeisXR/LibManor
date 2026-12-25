@@ -104,7 +104,7 @@ export function SidebarAssetUpdateButton({ compact, status, running, run }: {
       },
     },
     {
-      label: "アセット更新ログを開く",
+      label: "アセット更新記録を開く",
       restoreFocus: false,
       onSelect: () => {
         window.location.hash = "#/asset-update-log";

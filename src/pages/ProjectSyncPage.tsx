@@ -25,10 +25,10 @@ function withNote(text: string, note: string | null | undefined): string {
 /**
  * 「プロジェクト同期」（docs/project-sync.md）。設定でオンにしたときだけサイドバーに出る。
  * プロジェクトの一覧・同期・受け取り・同期の設定（`components/projectSync/`）と、環境の確認、
- * サーバーへの登録（合言葉・接続の文字列）と、その状態の確認。
- * 合言葉と接続の文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま、
+ * サーバーへの登録（ペアリングコード・接続文字列）と、その状態の確認。
+ * ペアリングコードと接続文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま、
  * 上部のポップアップ帯に出す。
- * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
+ * `focus` は通知などから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
  * もう一度届いた回数（OS の通知を続けて押したとき）。
  */
 export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: string | null; focusRequest?: number } = {}) {
@@ -212,12 +212,12 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
           <header>
             <h2 id="project-sync-register">サーバーに登録</h2>
             <p>
-              サーバーで setup.sh pair（Windows のサーバーは setup.ps1 pair）を実行すると、アドレスと合言葉が表示されます。合言葉は1回だけ、10 分だけ使えます。
-              登録すると、この PC 専用のトークンが OS の資格情報ストアに入り、合言葉はもう要りません。合言葉はこのアプリに保存しません。
+              サーバーで setup.sh pair（Windows のサーバーは setup.ps1 pair）を実行すると、アドレスとペアリングコードが表示されます。ペアリングコードは1回だけ、10 分だけ使えます。
+              登録すると、この PC 専用のトークンが OS の資格情報ストアに入り、ペアリングコードはもう要りません。ペアリングコードはこのアプリに保存しません。
             </p>
           </header>
           <form className="project-sync-card" id="project-sync-pair" onSubmit={(event) => void pair(event)}>
-            <h3>アドレスと合言葉で登録</h3>
+            <h3>アドレスとペアリングコードで登録</h3>
             <label className="field">
               <span>サーバーのアドレス</span>
               <input
@@ -234,7 +234,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
               />
             </label>
             <label className="field">
-              <span>合言葉</span>
+              <span>ペアリングコード</span>
               <input
                 type="password"
                 spellCheck={false}
@@ -259,15 +259,15 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             </label>
             <div>
               <button className="button primary" type="submit" disabled={busy || serverUrl.trim() === "" || passphrase === ""}>
-                {busy ? "登録しています…" : "合言葉で登録"}
+                {busy ? "登録しています…" : "ペアリングコードで登録"}
               </button>
             </div>
           </form>
           <details className="settings-details" id="project-sync-connect">
-            <summary>接続の文字列で登録</summary>
+            <summary>接続文字列で登録</summary>
             <form className="project-sync-card" onSubmit={(event) => void connect(event)}>
               <label className="field">
-                <span>接続の文字列（サーバーの初回起動のログ、または登録済みの PC で得られる vccsync1: で始まる1行）</span>
+                <span>接続文字列（サーバーの初回起動のログ、または登録済みの PC で得られる vccsync1: で始まる1行）</span>
                 <input
                   type="password"
                   spellCheck={false}
@@ -278,10 +278,10 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
                   onChange={(event) => setConnection(event.target.value)}
                 />
               </label>
-              <p className="meta">接続の文字列はトークンを含むので、パスワードと同じく秘密です。</p>
+              <p className="meta">接続文字列はトークンを含むので、パスワードと同じく秘密です。</p>
               <div>
                 <button className="button secondary" type="submit" disabled={busy || connection.trim() === ""}>
-                  {busy ? "登録しています…" : "接続の文字列で登録"}
+                  {busy ? "登録しています…" : "接続文字列で登録"}
                 </button>
               </div>
             </form>
@@ -319,7 +319,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
                 setAllowPlainHttp(event.target.checked);
               }}
             />
-            <span>このサーバーに限って、暗号化されていない http:// で合言葉やトークンを送ることを許可する（LAN・VPN の中のアドレスや名前なら不要）</span>
+            <span>このサーバーに限って、暗号化されていない http:// でペアリングコードやトークンを送ることを許可する（LAN・VPN の中のアドレスや名前なら不要）</span>
           </label>
         </section>
 
@@ -355,10 +355,10 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
 
         <section className="settings-section" aria-labelledby="project-sync-later">
           <header>
-            <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
+            <h2 id="project-sync-later">制限事項・機能の無効化</h2>
             <p>
               同期は {productName} が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
-              競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます（ロック待ち・オフラインはこのタブの「通知」だけ）。
+              競合と、手を入れるまで同期が止まるエラーは OS の通知でもお知らせします（ロック待ち・オフラインはこのタブの「通知」だけ）。
               Unity エディタ拡張からの同期操作には現在対応していません。
             </p>
           </header>

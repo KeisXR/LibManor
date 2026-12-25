@@ -308,7 +308,7 @@ fn is_unity_openable(filename: &str) -> bool {
 /// 登録済みの手元ファイル一覧。ローカルパスは一切返さず、安全な行 ID・ファイル名・サイズ・
 /// Unity で開けるかだけを返す。
 fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Value>, String> {
-    let failed = |_| "手元のファイルを読めません".to_string();
+    let failed = |_| "ローカルファイルを読めません".to_string();
     let excluded: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
@@ -498,7 +498,7 @@ fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
     if !matches!(req.action.as_str(), "reveal" | "unity") {
         return Ok(Reply::error(400, "操作の指定が不正です"));
     }
-    let failed = |_| "手元のファイルを読めません".to_string();
+    let failed = |_| "ローカルファイルを読めません".to_string();
     let excluded: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
@@ -553,7 +553,7 @@ fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Ok(Reply::error(
             404,
-            "ファイルが見つかりません。フォルダを調べ直してください",
+            "ファイルが見つかりません。フォルダを再スキャンしてください",
         ));
     };
     if meta.file_type().is_symlink() {

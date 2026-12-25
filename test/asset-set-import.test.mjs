@@ -250,7 +250,7 @@ test("assetSetImport pure helpers: normalization, send order, deduplication, met
     assert.equal(merged.bundled[0].key, assetSetImportEntryKey(0, 0, 0));
 
     assert.match(stoppedBatchMessage("failed", 1, 3), /残りの受け渡しを停止.*3 件中 1 件目まで渡し、残り 2 件は未送信/);
-    assert.match(stoppedBatchMessage("manual_cancel", 2, 4), /4 件中 2 件を渡済み、残り 2 件は未送信/);
+    assert.match(stoppedBatchMessage("manual_cancel", 2, 4), /4 件中 2 件を渡し済み、残り 2 件は未送信/);
   } finally {
     await server.close();
   }
@@ -391,7 +391,7 @@ test("set import UI: shows all 5 statuses, target switching discards stale plans
     const text = document.body.textContent;
     assert.match(text, /マイセットを Unity に渡す/);
     assert.match(text, /ManukaProject/);
-    assert.match(text, /結び付けたプロジェクト/);
+    assert.match(text, /紐づけたプロジェクト/);
     assert.match(text, /送信候補 1/);
     assert.match(text, /要確認 1/);
     assert.match(text, /判定不能 1/);
@@ -860,7 +860,7 @@ test("set import stop states: cancel during prepare, failure/manual cancel mid-b
       await wait();
     });
     assert.equal(document.querySelector(".unity-open-overlay"), null);
-    assert.match(notices.at(-1), /2 件中 1 件を渡済み、残り 1 件は未送信/);
+    assert.match(notices.at(-1), /2 件中 1 件を渡し済み、残り 1 件は未送信/);
 
     // 4. Unity reports "cancelled" mid-batch -> stops immediately with clear state
     api.unityImportStatus = async () => "cancelled";

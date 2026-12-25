@@ -106,7 +106,7 @@ test("sidebar opens release changes without navigating, downloading or dismissin
     await click("あとで");
     assert.equal(document.querySelector("dialog"), null);
     assert.deepEqual(actions, []);
-    await act(async () => document.querySelector('[aria-label="この版は通知しない"]').click());
+    await act(async () => document.querySelector('[aria-label="このバージョンは通知しない"]').click());
     assert.deepEqual(actions, [{ uiUpdateDismissedVersion: "99.0.0" }]);
     assert.equal(document.querySelector(".sidebar-updater-main"), null);
 

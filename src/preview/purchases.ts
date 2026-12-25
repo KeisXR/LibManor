@@ -388,7 +388,7 @@ function labelName(raw: unknown): string {
   const name = String(raw ?? "").split(/\s+/).filter(Boolean).join(" ");
   if (!name) throw new Error("ラベルの名前を入力してください");
   if ([...name].length > 30) throw new Error("ラベルの名前は30文字までです");
-  if (name === GIFT_LABEL) throw new Error("その名前はギフトの印で使っています");
+  if (name === GIFT_LABEL) throw new Error("その名前はギフト用のラベルで使っています");
   return name;
 }
 

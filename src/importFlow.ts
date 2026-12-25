@@ -60,7 +60,7 @@ export function importTargetTab(targetId?: string | null): ImportTab | null {
 export function walkResultSummary(result: LibraryWalkReport): string {
   const counts = `追加 ${result.inserted} 件、更新 ${result.updated} 件`;
   const linked = result.linkedFiles ?? 0;
-  const scanNote = linked > 0 ? `、手元ファイル ${linked} 件を結び付け` : "";
+  const scanNote = linked > 0 ? `、ローカルファイル ${linked} 件を紐づけ` : "";
   const earlyNote = result.incremental && result.stoppedEarly ? "（登録済みまで確認）" : "";
   if (result.notice) return `${counts}${scanNote}。${result.notice}`;
   if (result.cancelled) return `中止しました。${counts}`;

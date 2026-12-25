@@ -214,17 +214,17 @@ function EditForm({
       </div>
       <div className="field">
         <span>購入した対応版</span>
-        <p className="meta">アバターごとに分けて売られている商品で、あなたが買った版です。対応範囲の中から選びます。アバター詳細での振り分けと、購入履歴のアバター別の集計に使います。</p>
+        <p className="meta">アバターごとに分けて売られている商品で、購入した対応版です。対応範囲の中から選びます。アバター詳細での振り分けと、購入履歴のアバター別の集計に使います。</p>
         <select aria-label="購入した対応版" value={editions.mode} onChange={e => setEditions({ mode: e.target.value as PurchasedEditions["mode"], avatarIds: [] })}>
           <option value="auto">購入情報から判定</option>
           <option value="specific">個別の対応版を指定</option>
-          <option value="all">全対応版セット・1版で全アバター対応（商品の対応範囲に従う）</option>
+          <option value="all">全対応版セット・1種類で全アバター対応（商品の対応範囲に従う）</option>
           <option value="unknown">対応版未設定</option>
         </select>
         {editions.mode === "specific" && (() => {
           const candidates = editionCandidates(avatarIndex, selected, editions.avatarIds);
           if (candidates.length === 0) {
-            return <p className="note-strong" role="status">先に上の「商品の対応範囲」でアバターを選んでください。買った版はその中から選びます。</p>;
+            return <p className="note-strong" role="status">先に上の「商品の対応範囲」でアバターを選んでください。購入した対応版はその中から選びます。</p>;
           }
           return <div className="picker edition-avatar-list" aria-label="購入した対応版のアバター">
             {candidates.map(({ avatar: a, outside }) => <label key={a.id}>

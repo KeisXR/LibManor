@@ -201,7 +201,7 @@ export function SetupWizard({
       // 商品がすでにあるとき（再表示など）だけ即スキャンする。0 件の初回は全取得の完了後に自動でスキャンされる。
       if (patch.libraryFolder && stats && stats.products > 0) {
         void api.scanLibrary(patch.libraryFolder).then(
-          (report) => notify(`${report.indexed} 件を調べ、${report.linked} 件を商品と結び付けました`),
+          (report) => notify(`${report.indexed} 件をスキャンし、${report.linked} 件を商品と紐づけました`),
           (err: unknown) => fail(errorText(err)),
         );
       }
@@ -300,25 +300,25 @@ export function SetupWizard({
             : step === "extension"
               ? "BOOTH の購入リストをどう取り込みますか？"
               : step === "storage"
-                ? "ダウンロードしたファイルの置き場所"
+                ? "ダウンロードしたファイルの保存先"
                 : step === "security" ? "Unity に渡す前のセキュリティ" : "終了と起動の設定"}
         </h1>
         {step === "intro" && <>
-          <p>BOOTH の購入リストをもとに、手元のアセットをアバターごとに整理できるアプリです。最初に次の流れで準備します。</p>
+          <p>BOOTH の購入リストをもとに、ローカルのアセットをアバターごとに整理できるアプリです。最初に次の流れで準備します。</p>
           <div className="setup-flow-grid">
             <div className="setup-flow-card">
               <div className="setup-flow-head">
                 <span className="setup-flow-num" aria-hidden="true">1</span>
                 <strong>購入リストを取り込む</strong>
               </div>
-              <p className="meta">BOOTH の商品情報だけを読み込みます（ファイル本体は落としません）。</p>
+              <p className="meta">BOOTH の商品情報だけを読み込みます（ファイル本体はダウンロードしません）。</p>
             </div>
             <div className="setup-flow-card">
               <div className="setup-flow-head">
                 <span className="setup-flow-num" aria-hidden="true">2</span>
-                <strong>手元のファイルと照合</strong>
+                <strong>ローカルのファイルと照合</strong>
               </div>
-              <p className="meta">PC にある ZIP や unitypackage を、取り込んだ商品と結び付けます。</p>
+              <p className="meta">PC にある ZIP や unitypackage を、取り込んだ商品と紐づけます。</p>
             </div>
             <div className="setup-flow-card">
               <div className="setup-flow-head">
@@ -355,7 +355,7 @@ export function SetupWizard({
         )}
         {step === "storage" && (
           <>
-            <p>BOOTH から落とすファイルをまとめるフォルダを決めます。すでにアセットを入れているフォルダも選べます。</p>
+            <p>BOOTH からダウンロードするファイルをまとめるフォルダを決めます。すでにアセットを入れているフォルダも選べます。</p>
             <p>ライブラリのフォルダ</p>
             <div className="inline-control setup-folder">
               <input aria-label="ライブラリのフォルダ" value={storageFolder} placeholder="未設定" readOnly />

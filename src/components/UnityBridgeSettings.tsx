@@ -44,7 +44,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
   }
 
   async function regenerate() {
-    if (!await confirmAction("接続用のコードを作り直します。開いている Unity の窓は、次の操作から新しいコードを使います。")) return;
+    if (!await confirmAction("接続用のコードを作り直します。開いている Unity のウィンドウは、次の操作から新しいコードを使います。")) return;
     setBusy(true);
     try {
       await api.regenerateUnityBridgeToken();
@@ -81,11 +81,11 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         )}
         {status.folder && (
           <details className="settings-details" id="settings-unity-bridge-alcom">
-            <summary>ALCOM での追加と、取り込み手順の版が異なるとき</summary>
+            <summary>ALCOM での追加と、取り込み手順のバージョンが異なるとき</summary>
             <p>ALCOM の「パッケージ&テンプレート」→「ユーザーパッケージ」→「パッケージを登録」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「{unityProductName()}」を追加してください。</p>
-            <p>{productName} を更新すると、このフォルダも新しい版になります。プロジェクト画面から直接追加した場合は、Unity を閉じてこの設定を開き、プロジェクトを開き直してください。</p>
-            <p>ALCOM や VCC で導入した拡張は自動で置き換わりません。Unity を閉じ、パッケージ管理画面で対象プロジェクトの「{unityProductName()}」を更新してください。版番号が同じでも通信手順が異なる場合は、ALCOM で上のフォルダを登録し、プロジェクトの「管理」で「{unityProductName()}」のメニューから「パッケージを入れ直す」を選び、適用してください。</p>
-            <p>更新後は Unity の「Tools &gt; {unityProductName()}」で「読み直す」を押し、一覧が表示されることを確認してください。</p>
+            <p>{productName} を更新すると、このフォルダも新しいバージョンになります。プロジェクト画面から直接追加した場合は、Unity を閉じてこの設定を開き、プロジェクトを開き直してください。</p>
+            <p>ALCOM や VCC で導入した拡張は自動で置き換わりません。Unity を閉じ、パッケージ管理画面で対象プロジェクトの「{unityProductName()}」を更新してください。バージョン番号が同じでも通信手順が異なる場合は、ALCOM で上のフォルダを登録し、プロジェクトの「管理」で「{unityProductName()}」のメニューから「パッケージを入れ直す」を選び、適用してください。</p>
+            <p>更新後は Unity の「Tools &gt; {unityProductName()}」で「再読み込み」を押し、一覧が表示されることを確認してください。</p>
           </details>
         )}
         <SettingRow
@@ -104,12 +104,12 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
             />
           </label>
         </SettingRow>
-        <SettingRow id="settings-unity-bridge-code" label="接続用のコード" help="Unity の窓は、このアプリが用意したコードで接続します。作り直すと、開いている Unity の窓は次の操作から新しいコードを使います。">
+        <SettingRow id="settings-unity-bridge-code" label="接続用のコード" help="Unity のウィンドウは、このアプリが用意したコードで接続します。作り直すと、開いている Unity のウィンドウは次の操作から新しいコードを使います。">
           <button className="button secondary" type="button" disabled={busy} onClick={() => void regenerate()}>接続用のコードを作り直す</button>
         </SettingRow>
         <details className="settings-details" id="settings-unity-bridge-about">
-          <summary>Unity の窓でできること</summary>
-          <p>入っている商品と版・改変の知らせ、結び付けたアバターの未導入アセットを Unity 内で確認できます。</p>
+          <summary>Unity ウィンドウでできること</summary>
+          <p>入っている商品のバージョン・改変の通知、紐づけたアバターの未導入アセットを Unity 内で確認できます。</p>
           <p>「サムネイルを撮影」を押すと、いまのシーンをプロジェクト一覧のサムネイル（4:3）として送れます。</p>
           <p>「取り込む…」でパッケージを選ぶと、足りないシェーダーやツールを確認してから Unity の Import 画面を開きます。実際の取り込みは Import 画面で判断できます。</p>
           <p>ファイルのダウンロードは {productName} 本体で行います（ブラウザや他アプリからは使えません）。</p>

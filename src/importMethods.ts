@@ -81,7 +81,7 @@ export const IMPORT_COMPARISON: ReadonlyArray<{ group: string; rows: readonly Co
     rows: [
       { label: "アプリの商品カードからダウンロードする", browser: yes("アプリ内で完結"), extension: yes("ブラウザ起動中。保存時に確認が出る場合あり"), both: yes() },
       { label: "BOOTH のページで選んだファイルを取得して整理する", browser: yes(), extension: yes(), both: yes() },
-      { label: "アセット更新の「今すぐ確認」でライブラリを読み直す", browser: yes(), extension: yes("ブラウザ起動中"), both: yes() },
+      { label: "アセット更新の「今すぐ確認」でライブラリを再読み込みする", browser: yes(), extension: yes("ブラウザ起動中"), both: yes() },
     ],
   },
   {

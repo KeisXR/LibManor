@@ -1736,7 +1736,7 @@ function UnityOpenDialog({
         <h2 id="unity-open-title">{displayEntry(check.projectName)} に渡す前に</h2>
         {check.installed && (
           <p className="meta">
-            この商品は、このプロジェクトにもう入っています（前に調べた結果）。もう一度渡すと、Unity の Import 画面で同じファイルを上書きするかを選べます。
+            この商品は、このプロジェクトにもう入っています（前回のスキャン結果）。もう一度渡すと、Unity の Import 画面で同じファイルを上書きするかを選べます。
           </p>
         )}
         {needs.packages && (
@@ -1746,7 +1746,7 @@ function UnityOpenDialog({
         )}
         {needs.versions && (
           <p className="note note-strong unity-open-needs">
-            このプロジェクトの {sanitizeDisplayText(needs.versions)} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。
+            このプロジェクトの {sanitizeDisplayText(needs.versions)} には、このパッケージが使っているファイルがありません。入っているバージョンが違う可能性があります。商品の説明で必要なバージョンを確認し、ALCOM でそのバージョンに変更してから取り込んでください。
           </p>
         )}
         {productNeeds.length > 0 && (
@@ -1791,7 +1791,7 @@ function UnityOpenDialog({
             })}
           </ul>
         )}
-        <p className="meta">渡すのは止めません。Unity の Import 画面で中身を確かめてから取り込めます。</p>
+        <p className="meta">渡すのは止めません。Unity の Import 画面で中身を確認してから取り込めます。</p>
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={onSendReviewed}>
             {check.installed ? "もう一度 Unity に渡す" : "Unity に渡す"}
@@ -1898,7 +1898,7 @@ function UnityOpenDialog({
                   <span className="download-name" title={displayEntry(instance.editorPath || "") || undefined}>
                     {displayEntry(instance.project)}
                   </span>
-                  {isPreferred && <span className="badge">結び付けたプロジェクト</span>}
+                  {isPreferred && <span className="badge">紐づけたプロジェクト</span>}
                 </label>
                 {detail && <span className="meta">{sanitizeDisplayText(detail)}</span>}
               </li>
@@ -1991,7 +1991,7 @@ function UnityOpenDialog({
         <p className="meta unity-open-label">Unity の中で入る場所</p>
         <p className="unity-open-destination" title={destination}>{destination}</p>
         <p className="meta">
-          Unity パッケージにして Unity に渡します。Unity の Import 画面で確かめてから取り込まれます。
+          Unity パッケージにして Unity に渡します。Unity の Import 画面で確認してから取り込まれます。
           同じファイルをもう一度渡しても、同じ場所のものとして扱われ、重複して増えることはありません。
         </p>
         {state.mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
@@ -2197,7 +2197,7 @@ export function UnityOpenButton({
         disabled={unity.busy}
         title={
           isUnityLooseName(target.path)
-            ? "Unity パッケージにして Unity に渡します。入る場所は次の画面で確かめられます"
+            ? "Unity パッケージにして Unity に渡します。入る場所は次の画面で確認できます"
             : "Unity パッケージを開きます。パッケージのない圧縮ファイルでは PNG などの素材を選んでまとめて渡せます"
         }
         onClick={(event) => {

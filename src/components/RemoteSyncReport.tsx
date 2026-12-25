@@ -48,11 +48,11 @@ export function RemoteSyncReport({
           <summary className="note-strong">同じ名前の別のファイルがリモートにあるため、コピーしなかった: {status.conflicts} 件</summary>
           <ul>
             {status.conflictFiles.map((item) => (
-              <li key={item.file}>{item.file}（手元 {formatBytes(item.localSize)}、リモート {formatBytes(item.remoteSize)}）</li>
+              <li key={item.file}>{item.file}（ローカル {formatBytes(item.localSize)}、リモート {formatBytes(item.remoteSize)}）</li>
             ))}
           </ul>
           {more(status.conflicts, status.conflictFiles.length) && <p className="meta">{more(status.conflicts, status.conflictFiles.length)}</p>}
-          <p className="meta">リモートのファイルは変更していません。手元のファイルで置き換えるときは、アバター詳細のファイル一覧で「リモートへコピー」を押し、上書きを確認してください。リモートのファイルを移すか消すと、次の確認でコピーします。</p>
+          <p className="meta">リモートのファイルは変更していません。ローカルのファイルで置き換えるときは、アバター詳細のファイル一覧で「リモートへコピー」を押し、上書きを確認してください。リモートのファイルを移すか消すと、次の確認でコピーします。</p>
         </details>
       )}
       {status && status.failed > 0 && (
@@ -68,19 +68,19 @@ export function RemoteSyncReport({
       )}
       {status && status.sourceMissing > 0 && (
         <details className="sync-problem">
-          <summary className="note-strong">手元のファイルが見つからないため、コピーできなかった: {status.sourceMissing} 件</summary>
+          <summary className="note-strong">ローカルのファイルが見つからないため、コピーできなかった: {status.sourceMissing} 件</summary>
           <ul>
             {status.sourceMissingFiles.map((file) => <li key={file}>{file}</li>)}
           </ul>
           {more(status.sourceMissing, status.sourceMissingFiles.length) && <p className="meta">{more(status.sourceMissing, status.sourceMissingFiles.length)}</p>}
-          <p className="meta">移動や名前の変更をした場合は、保存先フォルダをスキャンし直すか、インポート画面の「PC のファイルを結び付ける」で登録し直してください。</p>
+          <p className="meta">移動や名前の変更をした場合は、保存先フォルダをスキャンし直すか、インポート画面の「PC のファイルを紐づける」で登録し直してください。</p>
           <div className="row-actions">
             <button
               className="button secondary"
               type="button"
               onClick={() => openPageSection("#/import", "import-existing-files")}
             >
-              インポートの「PC のファイルを結び付ける」へ
+              インポートの「PC のファイルを紐づける」へ
             </button>
           </div>
         </details>

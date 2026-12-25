@@ -117,7 +117,7 @@ fn parse_current_version(raw: &str) -> Option<((u64, u64, u64), bool)> {
 
 fn is_strictly_newer(current: &str, target: &str) -> Result<bool, String> {
     let (current_core, current_prerelease) = parse_current_version(current)
-        .ok_or_else(|| "現在のアプリ版を確認できませんでした。".to_string())?;
+        .ok_or_else(|| "現在のアプリのバージョンを確認できませんでした。".to_string())?;
     let target_core = parse_release_version(target)
         .ok_or_else(|| "移行先のバージョン形式が正しくありません。".to_string())?;
     Ok(target_core > current_core || (target_core == current_core && current_prerelease))
@@ -166,7 +166,7 @@ fn validate_migration_target(
     download_url: &Url,
 ) -> Result<(), String> {
     if !is_strictly_newer(current_version, target_version)? {
-        return Err("移行先の版が現在の版以下です。古い版や同じ版へは移行できません。".into());
+        return Err("移行先のバージョンが現在のバージョン以下です。古いバージョンや同じバージョンへは移行できません。".into());
     }
     let expected = expected_download_url(platform, target_version)?;
     if download_url.scheme() != "https"
@@ -625,7 +625,7 @@ pub(crate) async fn start_libmanor_migration(
 
     let current_version = app.package_info().version.to_string();
     if parse_current_version(&current_version).is_none() {
-        return Err("現在のアプリ版を確認できませんでした。".into());
+        return Err("現在のアプリのバージョンを確認できませんでした。".into());
     }
 
     let endpoint = Url::parse(MIGRATION_ENDPOINT)
@@ -640,10 +640,14 @@ pub(crate) async fn start_libmanor_migration(
         .check()
         .await
         .map_err(|err| migration_update_error("移行先を確認できませんでした", &err))?
-        .ok_or_else(|| "移行できる新しい版の LibManor が見つかりませんでした。".to_string())?;
+        .ok_or_else(|| {
+            "移行できる新しいバージョンの LibManor が見つかりませんでした。".to_string()
+        })?;
 
     if update.current_version != current_version {
-        return Err("現在のアプリ版と移行情報が一致しません。安全のため停止しました。".into());
+        return Err(
+            "現在のアプリのバージョンと移行情報が一致しません。安全のため停止しました。".into(),
+        );
     }
     validate_migration_target(
         platform,

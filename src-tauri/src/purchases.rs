@@ -1561,7 +1561,7 @@ fn label_name(name: &str) -> Result<String, String> {
         return Err(format!("ラベルの名前は{LABEL_MAX_CHARS}文字までです"));
     }
     if name == GIFT_LABEL {
-        return Err("その名前はギフトの印で使っています".into());
+        return Err("その名前はギフト用のラベルで使っています".into());
     }
     Ok(name)
 }

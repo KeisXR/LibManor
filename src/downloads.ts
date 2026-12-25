@@ -284,7 +284,7 @@ export function updateResultMessage(requested: VanishedFile[], started: Download
   const found = new Set(started.map((target) => target.boothId));
   const missing = new Set(requested.filter((file) => !found.has(file.boothId)).map((file) => file.boothId));
   if (started.length === 0) {
-    return "ライブラリを読み直しましたが、新しいファイルは見つかりませんでした。BOOTH の商品ページで、まだ配布されているか確かめてください";
+    return "ライブラリを再読み込みしましたが、新しいファイルは見つかりませんでした。BOOTH の商品ページで、まだ配布されているか確認してください";
   }
   const head = `新しいファイル ${started.length} 件のダウンロードを始めました`;
   return missing.size > 0 ? `${head}。${missing.size} 件のアセットは新しいファイルが見つかりませんでした` : head;

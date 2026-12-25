@@ -90,7 +90,7 @@ namespace VRCLibMan.Editor
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            throw new BridgeException("アプリの「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
+            throw new BridgeException("アプリの「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「再読み込み」を押してください。");
         }
 
         /// POST して本文を返す。別のスレッドから呼ぶ（Unity の窓を止めない）。
@@ -155,7 +155,7 @@ namespace VRCLibMan.Editor
             catch (Exception) { }
         }
 
-        const string ConnectFailed = Bridge.ProductName + " に接続できません。アプリを起動してから「読み直す」を押してください。";
+        const string ConnectFailed = Bridge.ProductName + " に接続できません。アプリを起動してから「再読み込み」を押してください。";
 
         /// token が null なら Authorization を付けない（hello）。HTTP のエラーは WebException のまま投げる。
         static byte[] Send(string route, string token, string json, int timeoutMs)
@@ -186,7 +186,7 @@ namespace VRCLibMan.Editor
         const long VerifyWindowMs = 3000;
         /// 応答の上限。いちばん大きいのはプロジェクト・検索の JSON で、サムネイル（96px の PNG）はずっと小さい。
         const int MaxResponseBytes = 8 * 1024 * 1024;
-        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは " + Bridge.ProductName + " ではない可能性があります。" + Bridge.ProductName + " を起動し直してから「読み直す」を押してください（古い版の " + Bridge.ProductName + " なら、アプリを更新してください）。";
+        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは " + Bridge.ProductName + " ではない可能性があります。" + Bridge.ProductName + " を起動し直してから「再読み込み」を押してください（古いバージョンの " + Bridge.ProductName + " なら、アプリを更新してください）。";
 
         static readonly object verifyLock = new object();
         static string verifiedToken;
@@ -225,7 +225,7 @@ namespace VRCLibMan.Editor
                 var status = (int)response.StatusCode;
                 response.Close();
                 if (status == 403) throw new BridgeException(Bridge.ProductName + " の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
-                if (status == 429 || status == 503) throw new BridgeException(Bridge.ProductName + " が混み合っています。少し待ってから「読み直す」を押してください。");
+                if (status == 429 || status == 503) throw new BridgeException(Bridge.ProductName + " が混み合っています。少し待ってから「再読み込み」を押してください。");
                 throw new BridgeException(NotVrcLibMan);
             }
             catch (WebException)
@@ -261,7 +261,7 @@ namespace VRCLibMan.Editor
         internal static void CheckImportProtocol(int appProtocol)
         {
             if (appProtocol == ImportProtocol) return;
-            var reason = $"取り込み手順の版が異なります（本体 {appProtocol}、拡張 {ImportProtocol}）。";
+            var reason = $"取り込み手順のバージョンが異なります（本体 {appProtocol}、拡張 {ImportProtocol}）。";
             if (appProtocol < ImportProtocol)
                 throw new BridgeException(reason + "Unity を閉じて " + ProductName + " 本体を更新してください。");
             throw new BridgeException(reason + "Unity を閉じて本体の「設定 → Unity」で拡張の更新手順を確認してください。ALCOM や VCC で追加した場合は、そちらで更新してください。");

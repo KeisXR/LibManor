@@ -514,7 +514,7 @@ export function ProductExclusions({
   return (
     <div className="product-exclusions">
       <p>
-        除外した商品は表示・分類・ファイル整理の対象から外れます。再読み込み後も維持され、いつでも元に戻せます。手元のファイルは削除しません。
+        除外した商品は表示・分類・ファイル整理の対象から外れます。再読み込み後も維持され、いつでも元に戻せます。ローカルのファイルは削除しません。
       </p>
       <div className="exclusion-filters">
         <label className="field">

@@ -210,7 +210,7 @@ export function useDownloadBoard({
                 }),
               );
             } else if (isFileGone(message)) {
-              failFor(key, `${target.filename}: 更新したファイルも BOOTH にありませんでした。商品ページで確かめてください`);
+              failFor(key, `${target.filename}: 更新したファイルも BOOTH にありませんでした。商品ページで確認してください`);
             } else {
               failFor(key, message);
             }
@@ -280,10 +280,10 @@ export function useDownloadBoard({
           const lastForAccount = rereadKey !== null ? (lastReread.current.get(rereadKey) ?? null) : null;
           if (needsLibraryReread(chosen, lastForAccount)) {
             if (activeDownloads(boardRef.current) > 0) {
-              notify("ほかのダウンロードが終わってから、BOOTH のライブラリを読み直します");
+              notify("ほかのダウンロードが終わってから、BOOTH のライブラリを再読み込みします");
               await new Promise<void>((resolve) => idleWaiters.current.push(resolve));
             }
-            notify("BOOTH のライブラリを読み直しています。終わったら新しいファイルをダウンロードします");
+            notify("BOOTH のライブラリを再読み込みしています。終わったら新しいファイルをダウンロードします");
             const began = Date.now();
             const report = await api.importBoothLibrary(false, resolvedAccount, targetGeneration);
             refresh();
@@ -292,7 +292,7 @@ export function useDownloadBoard({
               return;
             }
             if (report.cancelled) {
-              notify("ライブラリの読み直しを中止したので、アセットは更新しませんでした");
+              notify("ライブラリの再読み込みを中止したので、アセットは更新しませんでした");
               return;
             }
             if (rereadKey !== null) {

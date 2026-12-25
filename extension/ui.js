@@ -34,7 +34,7 @@
     const bar = h("div", {
       class: known ? "track" : "track indeterminate",
       role: "progressbar",
-      "aria-label": label || "進み具合",
+      "aria-label": label || "進捗",
       "aria-valuemin": known ? "0" : undefined,
       "aria-valuemax": known ? "100" : undefined,
       "aria-valuenow": known ? String(percent) : undefined,

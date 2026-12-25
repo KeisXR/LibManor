@@ -829,7 +829,7 @@ test("the side panel shows a refused delivery with its reason, and resends or di
   load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]);
   await ticks(20);
   const row = (id) => window.document.querySelector(`[data-delivery="${id}"]`);
-  assert.match(row("bad").textContent, /受け付けませんでした.*自動では送り直しません/);
+  assert.match(row("bad").textContent, /受け付けませんでした.*自動では再送しません/);
   assert.match(row("wait").textContent, /アプリに接続できません/);
   row("bad").querySelector('[data-action="retry-delivery"]').dispatchEvent(new window.Event("click"));
   row("wait").querySelector('[data-action="dismiss-delivery"]').dispatchEvent(new window.Event("click"));
@@ -1063,7 +1063,7 @@ test("UX proposals: panel file drawer redownload vs open, non-BOOTH walk entry, 
   assert.ok(drawer, "product file drawer opens");
   assert.match(drawer.textContent, /保存先を開く/);
   assert.match(drawer.textContent, /Unity で開く/);
-  assert.match(drawer.textContent, /実名が未確認/);
+  assert.match(drawer.textContent, /ファイル名が未確認/);
   const redownloadBtn = drawer.querySelector('button[data-action="redownload-recorded"]');
   assert.ok(redownloadBtn, "missing physical file offers redownload");
   redownloadBtn.dispatchEvent(new window.Event("click", { bubbles: true }));

@@ -76,7 +76,7 @@ namespace VRCLibMan.Editor
                 return;
             }
             if (selected != root && !EditorUtility.DisplayDialog(Title,
-                "「" + ShortName(root.name) + "」のアセットを調べます。保存する商品は " + Bridge.ProductName + " で確認できます。", "調べる", "キャンセル")) return;
+                "「" + ShortName(root.name) + "」のアセットをスキャンします。保存する商品は " + Bridge.ProductName + " で確認できます。", "スキャン", "キャンセル")) return;
             running = new AvatarSetTransfer(root);
             EditorApplication.update += running.Tick;
             EditorApplication.hierarchyChanged += running.Abort;
@@ -215,7 +215,7 @@ namespace VRCLibMan.Editor
                     token.ThrowIfCancellationRequested();
                     started = true;
                     if (JsonUtility.FromJson<Reply>(post(Route, chunks[i]))?.ok != true)
-                        throw new BridgeException(Bridge.ProductName + " の応答を確認できません。アプリと拡張のバージョンを確かめてください。");
+                        throw new BridgeException(Bridge.ProductName + " の応答を確認できません。アプリとエディタ拡張のバージョンを確認してください。");
                     token.ThrowIfCancellationRequested();
                 }
             }

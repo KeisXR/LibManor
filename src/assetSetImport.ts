@@ -422,7 +422,7 @@ export function stoppedBatchMessage(
   const remaining = Math.max(0, totalCount - sentCount);
   if (reason === "manual_cancel") {
     if (sentCount > 0) {
-      return `受け渡しを途中で止めました（${totalCount} 件中 ${sentCount} 件を渡済み、残り ${remaining} 件は未送信です。すでに Unity へ渡した分は自動では戻りません）`;
+      return `受け渡しを途中で止めました（${totalCount} 件中 ${sentCount} 件を渡し済み、残り ${remaining} 件は未送信です。すでに Unity へ渡した分は自動では戻りません）`;
     }
     return "Unity への受け渡しを中止しました（まだ何も渡していません）";
   }

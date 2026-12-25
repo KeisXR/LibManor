@@ -535,7 +535,7 @@ pub(crate) fn record_extension_download(
         let Some(resolved) =
             resolve_download_filename_for_id(connection, booth_id, &variation, id)?
         else {
-            return Err("どのファイルか確かめられません".into());
+            return Err("どのファイルか確認できません".into());
         };
         if !filename_is_placeholder(&resolved, id) {
             migrate_placeholder_rows_to_real_filename(
@@ -1582,7 +1582,7 @@ pub(crate) fn local_source_for(
         .sql()?;
     scanned
         .map(std::path::PathBuf::from)
-        .ok_or_else(|| "手元にファイルがありません".into())
+        .ok_or_else(|| "ローカルにファイルがありません".into())
 }
 
 pub(crate) fn remember_file_size(

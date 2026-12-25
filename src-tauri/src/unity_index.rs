@@ -329,8 +329,9 @@ fn read_package_within<R: Read>(reader: R, budget: &mut Budget) -> Result<Packag
 }
 
 fn read_tar<R: Read>(mut reader: R, budget: &mut Budget) -> Result<PackageIndex, String> {
-    let broken =
-        |_: io::Error| "Unity パッケージを読めません（壊れているか、形が違います）".to_string();
+    let broken = |_: io::Error| {
+        "Unity パッケージを読めません（壊れているか、形式が正しくありません）".to_string()
+    };
     let mut entries: HashMap<Guid, Entry> = HashMap::new();
     let mut refs: HashSet<Guid> = HashSet::new();
     let mut complete = true;
@@ -361,7 +362,7 @@ fn read_tar<R: Read>(mut reader: R, budget: &mut Budget) -> Result<PackageIndex,
         if header.iter().all(|byte| *byte == 0) {
             break;
         }
-        let size = octal(&header[124..136]).ok_or("Unity パッケージの大きさを読めません")?;
+        let size = octal(&header[124..136]).ok_or("Unity パッケージのサイズを読めません")?;
         // ヘッダーも数える（中身の無い項目を延々と並べた tar でも、上限に届くように）。
         budget.unpacked = budget.unpacked.saturating_add(size).saturating_add(512);
         if budget.unpacked > budget.max_unpacked {

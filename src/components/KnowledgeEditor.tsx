@@ -331,7 +331,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
 
   async function removeAvatarRecord(record: { id: string; displayName: string; isBuiltin: boolean }) {
     if (!record.id || record.isBuiltin) return;
-    if (!await confirmAction("「" + record.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
+    if (!await confirmAction("「" + record.displayName + "」を対応表から削除します。このアバターに紐づいた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
     void run(async () => {
       await api.deleteAvatar(record.id);
       if (avatar.id === record.id) {
@@ -346,7 +346,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
 
   async function removeAvatar() {
     if (!avatar.id || avatar.builtin) return;
-    if (!await confirmAction("「" + avatarBase.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
+    if (!await confirmAction("「" + avatarBase.displayName + "」を対応表から削除します。このアバターに紐づいた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
     void run(async () => {
       await api.deleteAvatar(avatar.id);
       setAvatar(NEW_AVATAR);
@@ -686,7 +686,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
               <input
                 aria-labelledby="knowledge-alias-label"
                 value={aliasInput}
-                placeholder={avatar.aliases.length ? "別名を足す" : "例：Lime、らいむ"}
+                placeholder={avatar.aliases.length ? "別名を追加" : "例：Lime、らいむ"}
                 onChange={(event) => setAliasInput(event.target.value)}
                 onKeyDown={aliasKey}
                 onBlur={() => { if (aliasInput.trim()) addAliases(aliasInput); }}
@@ -696,7 +696,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
                 }}
               />
             </div>
-            <p className="meta">商品名や説明にこの名前があると、このアバターに結び付けます。Enter か読点で区切って足します。</p>
+            <p className="meta">商品名や説明にこの名前があると、このアバターに紐づけます。Enter か読点で区切って追加します。</p>
           </div>
           <label className="field">
             <span>素体</span>

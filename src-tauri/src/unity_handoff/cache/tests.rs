@@ -277,7 +277,7 @@ fn explicit_comparison_and_retry_keeps_previous_version() {
     let delta = page.items[0].changes.as_ref().unwrap().join(" ");
     assert!(
         delta.contains("C# の内容")
-            && delta.contains("Editor フォルダー")
+            && delta.contains("Editor フォルダ")
             && delta.contains("DLL を追加")
             && delta.contains("所見"),
         "{delta}"

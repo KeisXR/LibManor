@@ -267,10 +267,10 @@ export function onboardChoiceItems(choices: ProjectSyncOnboardChoices): OnboardC
     ...choices.extra_lfs.map((path) => ({ kind: "add-lfs" as const, target: path, label: `${path} を LFS で送る`, meta: ".gitattributes" })),
     ...choices.extra_ignore.map((path) => ({ kind: "add-ignore" as const, target: path, label: `${path} を送らない`, meta: ".gitignore" })),
     ...(choices.append_gitignore_template
-      ? [{ kind: "append-gitignore-template" as const, target: null, label: ".gitignore に Unity 用の雛形を足す" }]
+      ? [{ kind: "append-gitignore-template" as const, target: null, label: ".gitignore に Unity 用の雛形を追加する" }]
       : []),
     ...(choices.append_gitattributes_template
-      ? [{ kind: "append-gitattributes-template" as const, target: null, label: ".gitattributes に LFS の雛形を足す" }]
+      ? [{ kind: "append-gitattributes-template" as const, target: null, label: ".gitattributes に LFS の雛形を追加する" }]
       : []),
   ];
 }
@@ -558,13 +558,13 @@ export function isLockLostStatus(status: Pick<ProjectSyncLiveStatus, "state" | "
  */
 export function pausedText(state: string): string | null {
   if (state === "paused-conflict") {
-    return "競合しているため、このプロジェクトの同期を止めています（このPCと相手のPCの両方の内容は残っています）。「競合を解決する」で、ファイルごとにどちらを採用するか選んでください。選ぶまで止めたままです。";
+    return "競合しているため、このプロジェクトの同期を止めています（この PC と相手の PC の両方の内容は残っています）。「競合を解決する」で、ファイルごとにどちらを採用するか選んでください。選ぶまで止めたままです。";
   }
   if (state === "paused-open-unsynced") {
     return "Unity を閉じてから「復帰の操作を選ぶ」で、「同期をやり直す」か「この状態を記録する」を選んでください。選ぶまで自動同期は止めたままです。";
   }
   if (state === "lock-lost" || state === "paused-lock-lost") {
-    return "Unity を開いている間に別の PC にロックが移ったため、この PC の変更は送らずに残してあります。相手の PC の変更を確かめたあと「確認して同期を再開…」を押すと同期を再開します（同じファイルを両方が変えていた場合は競合の解決画面が出ます）。";
+    return "Unity を開いている間に別の PC にロックが移ったため、この PC の変更は送らずに残してあります。相手の PC の変更を確認したあと「確認して同期を再開…」を押すと同期を再開します（同じファイルを両方が変えていた場合は競合の解決画面が出ます）。";
   }
   return null;
 }
@@ -710,7 +710,7 @@ export function defaultCloneDest(root: string, name: string): string {
 
 export function ignoredLabel(entry: { path: string; kind: string }): string {
   if (entry.kind === "unity") return `${entry.path}（Unity が作り直すもの）`;
-  if (entry.kind === "packages") return `${entry.path}（各PCで vrc-get resolve が復元するもの）`;
+  if (entry.kind === "packages") return `${entry.path}（各 PC で vrc-get resolve が復元するもの）`;
   return entry.path;
 }
 
@@ -741,12 +741,12 @@ export function onboardConfirm(mode: string): string {
 
 /** オフにする前の確認（同期エンジンの画面のオフの欄の説明と同じ）。 */
 export const SWITCH_OFF_NOTE =
-  "オフにしても、ファイル、.git、未送信の commit、退避ブランチ、サーバーのデータは消しません。このPCが持っているロックは、未送信の有無にかかわらず解放します（他のPCのロックは消しません）。";
+  "オフにしても、ファイル、.git、未送信のコミット、バックアップ用ブランチ、サーバーのデータは消しません。この PC が持っているロックは、未送信の有無にかかわらず解放します（他の PC のロックは消しません）。";
 
-/** オフにしようとして未送信があったときの問い。最終の commit の時刻はこの PC の時刻で出す。 */
+/** オフにしようとして未送信があったときの問い。最終のコミットの時刻はこの PC の時刻で出す。 */
 export function switchOffText(result: ProjectSyncSwitchOff): string {
   if (result.state === "choose" && result.unpushed > 0 && result.last_commit_at) {
-    return `このPCに未送信の変更が ${result.unpushed} 件あります（最終：${formatLocalTime(result.last_commit_at)}）。`;
+    return `この PC に未送信の変更が ${result.unpushed} 件あります（最終：${formatLocalTime(result.last_commit_at)}）。`;
   }
   return result.message;
 }

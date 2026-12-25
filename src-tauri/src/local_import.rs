@@ -1037,7 +1037,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 .flatten()
             });
             if resolved.is_none() {
-                let err = "どのファイルか確かめられません。ページを再読み込みしてください";
+                let err = "どのファイルか確認できません。ページを再読み込みしてください";
                 if let Some(cmd_id) = bridge_command_id.as_deref() {
                     state
                         .extension_bridge

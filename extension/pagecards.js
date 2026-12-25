@@ -41,7 +41,7 @@
     });
     if (act.setDownloadState) act.setDownloadState(id, result?.ok ? "started" : "idle");
     act.say(
-      result?.ok ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。" : result?.error || "取得を開始できません",
+      result?.ok ? "ブラウザでダウンロードを開始しました。完了するとアプリへ通知します。" : result?.error || "取得を開始できません",
       result?.ok ? "good" : "warn",
       { target: "files", fileId: id },
     );
@@ -242,10 +242,10 @@
       if (file.exists === false) {
         const matched = matchDownloadFile(downloadFiles, file);
         const sub = [file.variation, file.isDir ? "フォルダ" : shared.formatBytes(file.size), "保存記録あり（実体なし）"].filter(Boolean).join("・");
-        const notes = [h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" })];
+        const notes = [h("span", { class: "file-sub-note warn", text: "ローカルにファイルが見当たりません" })];
         let redownloadBtn = null;
         if (matched?.placeholderName) {
-          notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+          notes.push(h("span", { class: "file-sub-note", text: "ファイル名が未確認です（購入ライブラリの再読み込みで確認できます）" }));
         }
         if (matched && !matched.ambiguous && matched.downloadableId && matched.supported) {
           if (routeOn) {
@@ -272,7 +272,7 @@
             notes.push(h("span", { class: "file-sub-note", text: "自動整理をオンにすると再取得できます" }));
           }
         } else if (matched && (matched.ambiguous || !matched.downloadableId)) {
-          notes.push(h("span", { class: "file-sub-note", text: "ライブラリを読み直して確認してください" }));
+          notes.push(h("span", { class: "file-sub-note", text: "購入ライブラリを再読み込みして確認してください" }));
         } else if (matched && !matched.supported && !matched.placeholderName) {
           notes.push(h("span", { class: "file-sub-note", text: "自動整理の対象外形式です" }));
         }
@@ -399,7 +399,7 @@
               const result = await act.send({ type: "start-download", tabId: view.tab.id, downloadableId: file.downloadableId });
               if (act.setDownloadState) act.setDownloadState(id, result?.ok ? "started" : "idle");
               act.say(
-                result?.ok ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。" : result?.error || "取得を開始できません",
+                result?.ok ? "ブラウザでダウンロードを開始しました。完了するとアプリへ通知します。" : result?.error || "取得を開始できません",
                 result?.ok ? "good" : "warn",
                 { target: "files", fileId: id },
               );
@@ -411,7 +411,7 @@
         h("div", { class: "file" },
           h("b", { text: file.filename, title: file.filename }),
           sub ? h("span", { text: sub }) : null,
-          missingLocal ? h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }) : null,
+          missingLocal ? h("span", { class: "file-sub-note warn", text: "ローカルにファイルが見当たりません" }) : null,
         ),
         action,
       );

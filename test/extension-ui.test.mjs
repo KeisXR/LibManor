@@ -127,7 +127,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     await press("[...document.querySelectorAll('#main button')].find(b=>b.textContent==='取得')");
     await wait("window.started.some(message=>message.type==='start-download')");
     assert.deepEqual(await evaluate("window.started.filter(message=>message.type==='start-download')"),[{type:'start-download',tabId:1,downloadableId:'555555'}]);
-    await wait("document.querySelector('[data-card=\"files\"]')?.textContent.includes('取得を始めました')");
+    await wait("document.querySelector('[data-card=\"files\"]')?.textContent.includes('ダウンロードを開始しました')");
     assert.equal(await evaluate("document.querySelector('[data-card=\"files\"] button')?.disabled"),true,'download button stays disabled after starting');
 
     // The real side panel, opened with the given saved settings and tab.

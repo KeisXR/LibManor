@@ -117,14 +117,14 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
 
       assert.match(projectsPage, /Packages\/manifest\.json に \$\{productName\} の Unity エディタ拡張を追加/);
       assert.match(projectsPage, /を一覧から消しますか/);
-      assert.match(projectsPage, /の結び付けを外しました/);
-      assert.match(projectsPage, /の結び付けを元に戻しました/);
+      assert.match(projectsPage, /の紐づけを外しました/);
+      assert.match(projectsPage, /の紐づけを元に戻しました/);
 
       assert.match(unityProjects, /Packages\/manifest\.json に \$\{productName\} の Unity エディタ拡張を追加/);
-      assert.match(unityProjects, /の結び付けを外しました/);
-      assert.match(unityProjects, /の結び付けを元に戻しました/);
+      assert.match(unityProjects, /の紐づけを外しました/);
+      assert.match(unityProjects, /の紐づけを元に戻しました/);
 
-      assert.match(agentClients, /設定ファイルに \$\{productName\} を足します/);
+      assert.match(agentClients, /設定ファイルに \$\{productName\} を追加します/);
       assert.match(agentClients, /設定ファイルから \$\{productName\} を外します/);
       assert.match(agentClients, /\$\{productName\} の手順書（SKILL）を入れます/);
       assert.match(agentClients, /\$\{productName\} の手順書（SKILL）を外します/);

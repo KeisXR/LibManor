@@ -163,7 +163,7 @@ function list(context: PreviewProjectContext): UnityProjectList {
 
 function find(id: unknown): PreviewProject {
   const project = projects.find((item) => item.id === id);
-  if (!project) throw new Error("プロジェクトが見つかりません。一覧を読み直してください");
+  if (!project) throw new Error("プロジェクトが見つかりません。一覧を再読み込みしてください");
   return project;
 }
 
@@ -210,7 +210,7 @@ export function previewUnityProjectDispatch(
       const project = find(args.projectId);
       const { avatars, avatarId } = savedAvatarSamples(project, context);
       const saved = avatars.find(a => a.key === args.avatarKey);
-      if (!saved) throw new Error("アバターが見つかりません。読み直してください");
+      if (!saved) throw new Error("アバターが見つかりません。再読み込みしてください");
       const bodyId = avatarId === "plum" ? "7770415" : avatarId === "lime" ? "4876459" : avatarId === "manuka" ? "5058077" : "";
       const ids = [bodyId, "8800120", saved.kind === "scene" ? "8800101" : "8800111", "8800103"];
       const draft: Omit<AvatarSetDraft, "id"> = {
@@ -339,7 +339,7 @@ export function previewUnityProjectDispatch(
       if (project.state === "missing") throw new Error("プロジェクトのフォルダが見つかりません");
       if (project.running === "open") return { value: { alreadyOpen: true } };
       if (!project.editorAvailable) {
-        throw new Error(`このプロジェクトは Unity ${project.version} で作られています。同じ版の Unity が見つからないので、ALCOM か Unity Hub で開いてください`);
+        throw new Error(`このプロジェクトは Unity ${project.version} で作られています。同じバージョンの Unity が見つからないので、ALCOM か Unity Hub で開いてください`);
       }
       project.running = "open";
       return { value: { alreadyOpen: false } };

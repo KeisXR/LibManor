@@ -14,7 +14,7 @@ const MAX_NAME_CHARS: usize = 1000;
 const MAX_YEN: i64 = 100_000_000;
 pub const LOGIN_NOTICE: &str = "ログインの期限が切れているか、購入履歴のページではありません。内蔵ブラウザでログインしてから、もう一度読み込んでください";
 pub const DETAIL_UNREADABLE: &str =
-    "注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります";
+    "注文の詳細を読めませんでした。BOOTH のページの構造が変わった可能性があります";
 pub const LIST_UNREADABLE: &str =
     "購入履歴の一覧を読めませんでした。時間を空けてもう一度お試しください";
 pub const TRUNCATED_NOTICE: &str = "購入履歴が 200 ページを超えていたため、201 ページ目以降の注文は読み込めていません。読み込めた分だけを記録しました";

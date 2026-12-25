@@ -232,7 +232,7 @@ export function SetPlanView({
                         <span className="download-name" title={displayEntry(instance.editorPath || "") || undefined}>
                           {displayEntry(instance.project)}
                         </span>
-                        {isPreferred && <span className="badge">結び付けたプロジェクト</span>}
+                        {isPreferred && <span className="badge">紐づけたプロジェクト</span>}
                       </label>
                       {detail && <span className="meta">{sanitizeDisplayText(detail)}</span>}
                     </li>
@@ -648,7 +648,7 @@ export function SetReviewView({
         )}
         {needs.versions && (
           <p className="note note-strong unity-open-needs">
-            このプロジェクトの {sanitizeDisplayText(needs.versions)} には、選択したパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。
+            このプロジェクトの {sanitizeDisplayText(needs.versions)} には、選択したパッケージが使っているファイルがありません。入っているバージョンが違う可能性があります。商品の説明で必要なバージョンを確認し、ALCOM でそのバージョンに変更してから取り込んでください。
           </p>
         )}
         {productNeeds.length > 0 && (
@@ -700,7 +700,7 @@ export function SetReviewView({
           </ul>
         )}
         <p className="meta">
-          渡すのは止めません。このあと静的検査を行い、Unity の Import 画面で中身を確かめてから取り込めます。
+          渡すのは止めません。このあと静的検査を行い、Unity の Import 画面で中身を確認してから取り込めます。
         </p>
       </div>
       <div className="row-actions">

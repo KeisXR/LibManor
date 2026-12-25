@@ -213,13 +213,13 @@ test("the conflict screen shows both sides, fills one-sided files, and needs a c
   await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the view");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncConflictView"), ["projectSyncConflictView", shared.path]);
   assert.match(a.text("#project-sync-conflict-title"), /競合の解決：SharedWorld/);
-  assert.match(a.text("#project-sync-conflict"), /採用しない側も退避ブランチと履歴に残ります。ファイルの中身は混ぜません。/);
+  assert.match(a.text("#project-sync-conflict"), /採用しない側もバックアップ用ブランチと履歴に残ります。ファイルの中身は混ぜません。/);
   const files = [...document.querySelectorAll("#project-sync-conflict-body > li")];
   assert.equal(files.length, 3);
-  assert.match(files[0].textContent, /このPC：pc-b/);
+  assert.match(files[0].textContent, /この PC：pc-b/);
   assert.match(files[0].textContent, /相手：pc-a/);
   assert.match(files[0].textContent, /コミット 4f2c9a1e/);
-  assert.match(files[2].textContent, /このPC：変更なし/);
+  assert.match(files[2].textContent, /この PC：変更なし/);
   assert.match(files[2].textContent, /採用：相手の変更を反映/);
   assert.equal(files[2].querySelectorAll("input").length, 0, "a one-sided file needs no choice");
 
@@ -235,8 +235,8 @@ test("the conflict screen shows both sides, fills one-sided files, and needs a c
 
   await a.click(document.querySelector("#project-sync-conflict-apply"));
   await a.wait(() => a.count("projectSyncConflictApply") === 1, "for the apply");
-  assert.match(asked, /「SharedWorld」の競合を、選んだ内容で確定します（このPCを採用 1 件・相手を採用 1 件・片方だけの変更 1 件はそのまま反映）/);
-  assert.match(asked, /退避ブランチ（conflict\/pc-b-20261201）と履歴に残ります/);
+  assert.match(asked, /「SharedWorld」の競合を、選んだ内容で確定します（この PC を採用 1 件・相手を採用 1 件・片方だけの変更 1 件はそのまま反映）/);
+  assert.match(asked, /バックアップ用ブランチ（conflict\/pc-b-20261201）と履歴に残ります/);
   // Only the user's choices are sent; the one-sided file uses the engine's default.
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncConflictApply"), ["projectSyncConflictApply", shared.path, [
     { path: "Assets/Scenes/Main.unity", take: "local" },
@@ -325,12 +325,12 @@ test("a failed or locked apply keeps the choices and permits a retry", async (t)
   assert.deepEqual([...document.querySelectorAll("#project-sync-conflict-body input")].filter((node) => node.checked).map((node) => node.value), ["local"]);
   reply = () => ({ phase: "locked", messages: ["pc-a が編集中です"] });
   await a.click(document.querySelector("#project-sync-conflict-apply"));
-  await a.wait(() => a.text("#project-sync-conflict-error").includes("適用は完了していません（locked）。pc-a が編集中です"), "for the locked reply");
+  await a.wait(() => a.text("#project-sync-conflict-error").includes("適用は完了していません（ほかの PC が使用中）。pc-a が編集中です"), "for the locked reply");
   assert.ok(document.querySelector("#project-sync-conflict"));
   reply = () => ({ phase: "pending-push", pushed: false, messages: ["つながったら送ります。"] });
   await a.click(document.querySelector("#project-sync-conflict-apply"));
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the panel to close");
-  assert.match(a.banner("error"), /確定しました（pending-push）。\s*つながったら送ります。/);
+  assert.match(a.banner("error"), /確定しました（送信待ち）。\s*つながったら送ります。/);
   assert.equal(a.count("projectSyncConflictApply"), 3);
 });
 
@@ -475,7 +475,7 @@ test("a confirmed resolve that did not end cleanly shows the engine's words and 
   await a.click(document.querySelector("#project-sync-conflict-apply"));
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the screen to close (the choice was applied)");
   assert.deepEqual(a.banner("error").split("\n"), [
-    "選んだ内容で確定し、送信しました（sent-resolve-incomplete）。",
+    "選んだ内容で確定し、送信しました（反映未完了）。",
     "送信しました。",
     "解決の記録を送り切れていません。次の同期で続けます。",
   ]);
@@ -510,7 +510,7 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   assert.ok(document.querySelector("#project-sync-recover-retry"));
   assert.ok(document.querySelector("#project-sync-recover-record"));
   assert.match(a.text("#project-sync-recover"), /同期をやり直す：途中だった LFS の取得とパッケージの復元をやり直します/);
-  assert.match(a.text("#project-sync-recover"), /この状態を記録する：いまのフォルダの内容を、このPCの変更として記録（commit）します/);
+  assert.match(a.text("#project-sync-recover"), /この状態を記録する：いまのフォルダの内容を、この PC の変更として記録（コミット）します/);
 
   // Refused while Unity is open: the screen stays, says why, and can be pressed again.
   await a.click(document.querySelector("#project-sync-recover-retry"));
@@ -524,7 +524,7 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   await a.click(document.querySelector("#project-sync-recover-record"));
   await a.wait(() => a.count("projectSyncRecoverOpen") === 2, "for the record");
   assert.equal(asked.length, 1);
-  assert.match(asked[0], /「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）/);
+  assert.match(asked[0], /「MyWorld」のいまのフォルダの内容を、この PC の変更として記録（コミット）します（3 件）/);
   assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
   assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
   assert.match(a.text("#project-sync-recover-progress"), /記録しています/);
@@ -647,7 +647,7 @@ test("recording asks first with the project and the change count; no sends nothi
   const asked = [];
   const { a, world } = await openRecover(t, { projectSyncRecoverOpen: () => ({ phase: "pending-push", committed: true, messages: [] }) });
   a.window.confirm = (message) => { asked.push(message); return answer; };
-  const expected = "「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）。\nそのあと自動同期に戻り、サーバーへ送ります。";
+  const expected = "「MyWorld」のいまのフォルダの内容を、この PC の変更として記録（コミット）します（3 件）。\nそのあと自動同期に戻り、サーバーへ送ります。";
 
   await a.click(document.querySelector("#project-sync-recover-record"));
   await a.act(delay);
@@ -680,7 +680,7 @@ test("a recovery that is no longer needed offers no choice", async (t) => {
 
 // ---- 履歴と、過去の状態に戻す ----
 
-test("the history pages by twenty with もっと読む and marks the current and unsent records", async (t) => {
+test("the history pages by twenty with さらに表示 and marks the current and unsent records", async (t) => {
   const world = row("MyWorld", ROOT);
   const pages = {
     0: { entries: [entry(HEAD, "2026-12-02 08:45", { current: true, sent: false })], skip: 0, limit: 20, next_skip: 20, head: HEAD, unsent: 1, behind: 2, messages: ["サーバーには、この PC がまだ取り込んでいない変更が 2 件あります（最後に確かめた時点）。一覧には入っていません。"] },
@@ -753,14 +753,14 @@ test("restoring needs the view first, names project, point and counts, and sends
   // Picking a file asks for a new view before anything can be restored.
   await a.check(document.querySelector('.project-sync-restore-pick[data-path="Assets/Prefabs/cube.prefab"]'));
   assert.ok(document.querySelector("#project-sync-restore-apply").disabled);
-  assert.match(a.text("#project-sync-restore-pending"), /「選んだものだけで確かめる」を押してから/);
+  assert.match(a.text("#project-sync-restore-pending"), /「選んだ項目だけで確認」を押してから/);
   await a.typeInto(document.querySelector("#project-sync-restore-paths"), "Assets/Prefabs\n");
   await a.click(document.querySelector("#project-sync-restore-view-selected"));
   await a.wait(() => document.querySelector("#project-sync-restore-selected"), "for the partial view");
   assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRestoreView")[1], ["projectSyncRestoreView", world.path, FIRST, ["Assets/Prefabs/cube.prefab", "Assets/Prefabs"]]);
   assert.match(a.text("#project-sync-restore"), /（\.meta とフォルダの中身を含めて 2 件）/);
   assert.match(a.text("#project-sync-restore-selected"), /cube\.prefab\.meta/);
-  assert.equal(a.text("#project-sync-restore-apply"), "選んだものをこの時点に戻す…");
+  assert.equal(a.text("#project-sync-restore-apply"), "選んだ項目をこの時点に戻す…");
 
   answer = true;
   await a.click(document.querySelector("#project-sync-restore-apply"));
@@ -974,7 +974,7 @@ test("if the history moved after the comparison, nothing is restored and it has 
   head = MOVED;
   await a.click(document.querySelector("#project-sync-restore-apply"));
   await a.wait(() => a.text("#project-sync-restore-result").includes("履歴が進んだため"), "for the refusal");
-  assert.equal(a.text("#project-sync-restore-result"), "確かめたあとに履歴が進んだため、戻していません。履歴を読み直したので、もう一度「この時点といまを比べる」から確かめてください。");
+  assert.equal(a.text("#project-sync-restore-result"), "確認したあとに履歴が進んだため、戻していません。履歴を再読み込みしたので、もう一度「この時点といまを比べる」から確認してください。");
   assert.equal(a.count("projectSyncRestoreApply"), 0);
   assert.equal(document.querySelector("#project-sync-restore"), null);
   await a.wait(() => document.querySelector(`#project-sync-history-list li[data-id="${MOVED}"]`), "for the history read again");
@@ -1073,7 +1073,7 @@ test("a plan without a head offers no restore and sends nothing", async (t) => {
   await a.wait(() => document.querySelector("#project-sync-restore"), "for the plan");
   assert.match(a.text("#project-sync-restore-counts"), /増える 2 件/, "the comparison itself is shown");
   assert.equal(document.querySelector("#project-sync-restore-apply"), null);
-  assert.equal(a.text("#project-sync-restore-blocked"), "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を読み直してから、もう一度確かめてください。");
+  assert.equal(a.text("#project-sync-restore-blocked"), "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を再読み込みしてから、もう一度確認してください。");
   assert.equal(asked.length, 0);
   assert.equal(a.count("projectSyncRestoreApply"), 0);
 });
@@ -1174,7 +1174,7 @@ test("paging after the history moved reads it again from the top, without duplic
   head = MOVED;
   await a.click(document.querySelector("#project-sync-history-more"));
   await a.wait(() => document.querySelector("#project-sync-history-moved"), "for the restart");
-  assert.equal(a.text("#project-sync-history-moved"), "読んでいる間に履歴が進んだため、最初から読み直しました。");
+  assert.equal(a.text("#project-sync-history-moved"), "読んでいる間に履歴が進んだため、最初から再読み込みしました。");
   assert.deepEqual(ids(), [MOVED, HEAD, FIRST]);
   assert.equal([...document.querySelectorAll("#project-sync-history-list li")].filter((node) => /いまの状態/.test(node.textContent)).length, 1);
   assert.equal(document.querySelector("#project-sync-restore"), null, "the plan compared with the old head is gone");
@@ -1188,7 +1188,7 @@ test("pure helpers: result and confirmation texts keep the engine's words", asyn
     const m = await server.ssrLoadModule("/src/projectSyncResolve.ts");
     assert.deepEqual(m.restoreResultText({ outcome: "nothing", plan: plan(FIRST), before: HEAD, commit: null, report: { phase: "synced", messages: ["選んだ時点と同じなので、何も変えませんでした。"] } }),
       { ok: true, text: "選んだ時点と同じなので、何も変えませんでした。" });
-    assert.equal(m.restoreResultText({ outcome: "refused", plan: plan(FIRST), before: null, commit: null, report: { phase: "locked", messages: [] } }).text, "戻していません（locked）。");
+    assert.equal(m.restoreResultText({ outcome: "refused", plan: plan(FIRST), before: null, commit: null, report: { phase: "locked", messages: [] } }).text, "戻していません（ほかの PC が使用中）。");
     const text = m.restoreConfirmText("MyWorld", plan(FIRST, [], { uncommitted: ["Assets/note.txt"], target: entry(FIRST, "2026-12-02 08:44", { host: "" }) }));
     assert.match(text, /「MyWorld」を、2026-12-02 08:44（ca6f5e6）の状態に戻します。/);
     assert.match(text, /未記録の変更 1 件は、戻す前に記録して送ります。/);
@@ -1199,16 +1199,16 @@ test("pure helpers: result and confirmation texts keep the engine's words", asyn
     assert.match(m.relativePathProblem("Assets\\..\\x"), /\.\./);
     assert.match(m.relativePathProblem("  "), /空/);
     assert.deepEqual(m.typedPaths(" Assets/A \r\n\r\nAssets/B\n"), ["Assets/A", "Assets/B"]);
-    assert.deepEqual(m.sideLines(null, "このPC"), ["このPC：変更なし"]);
+    assert.deepEqual(m.sideLines(null, "この PC"), ["この PC：変更なし"]);
     assert.equal(m.conflictResultText({ phase: "synced", pushed: true, messages: [] }).text, "選んだ内容で確定し、送信しました。");
     assert.deepEqual(m.conflictResultText({ phase: "synced", pushed: true, messages: [] }), { ok: true, done: true, text: "選んだ内容で確定し、送信しました。" });
     // Sent, but not a clean end: the engine's words are kept and it is not plain success.
     assert.deepEqual(m.conflictResultText({ phase: "release-pending", pushed: true, messages: ["unity: x", "ロックを返せていません。次の同期で返します。"] }),
-      { ok: false, done: true, text: "選んだ内容で確定し、送信しました（release-pending）。\nロックを返せていません。次の同期で返します。" });
+      { ok: false, done: true, text: "選んだ内容で確定し、送信しました（ロック解除待ち）。\nロックを返せていません。次の同期で返します。" });
     assert.deepEqual(m.conflictResultText({ phase: "pending-push", pushed: false, messages: ["a", "つながったら送ります。"] }),
-      { ok: false, done: true, text: "確定しました（pending-push）。\na\nつながったら送ります。" });
+      { ok: false, done: true, text: "確定しました（送信待ち）。\na\nつながったら送ります。" });
     assert.deepEqual(m.conflictResultText({ phase: "locked", messages: ["a", "pc-a が編集中です"] }),
-      { ok: false, done: false, text: "適用は完了していません（locked）。\na\npc-a が編集中です" });
+      { ok: false, done: false, text: "適用は完了していません（ほかの PC が使用中）。\na\npc-a が編集中です" });
     // A restore that ended anywhere but synced shows every engine line and is not plain success.
     const done = (phase, messages) => ({ outcome: "restored", plan: plan(FIRST), before: "8635ce4bbbb", commit: "6857737cccc", report: { phase, messages } });
     assert.deepEqual(m.restoreResultText(done("synced", ["pull: 取り込みました", "2026-12-02 08:44 の状態に戻しました。"])),
@@ -1222,8 +1222,8 @@ test("pure helpers: result and confirmation texts keep the engine's words", asyn
       { ok: false, text: "pc-a が使用中のため、戻していません。\n退避ブランチを送信した。" });
     // When the engine planned again with other counts just before restoring, the result says so.
     assert.match(m.restoreResultText(done("synced", ["の状態に戻しました。"]), plan(FIRST, [], { appear: 5 })).text,
-      /確かめたあとに状態が変わったため、戻す直前に確かめ直した内容で戻しました（いまと比べて：増える 2 件・減る 0 件・変わる 1 件）。/);
-    assert.doesNotMatch(m.restoreResultText(done("synced", ["の状態に戻しました。"]), plan(FIRST)).text, /確かめ直した/);
+      /確認したあとに状態が変わったため、戻す直前に再確認した内容で戻しました（いまと比べて：増える 2 件・減る 0 件・変わる 1 件）。/);
+    assert.doesNotMatch(m.restoreResultText(done("synced", ["の状態に戻しました。"]), plan(FIRST)).text, /再確認した/);
     // Paths: the same refusals as the Rust side (`relative_path`).
     for (const bad of ["./C:\\Windows", ".\\C:\\Windows\\System32", ".\\C:foo", "./C:foo", "Assets/a:b", "Assets/x\0y", "/Assets", "\\Assets"]) {
       assert.match(m.relativePathProblem(bad), /相対パスで指定/, bad);
@@ -1295,7 +1295,7 @@ test("the preview shows a fictional conflict and history, and refuses to resolve
     assert.match(view.head, /^[0-9a-f]{40}$/);
     for (const expectedHead of [undefined, null, "", "20177a5", "HEAD", `${view.head}0`]) {
       await assert.rejects(dispatch("project_sync_restore_apply", { path: "x", target: "ca6f5e6", paths: [], expectedHead }),
-        /確かめたときの履歴の先頭が分からないため、戻していません。/, String(expectedHead));
+        /確認したときの履歴の先頭が分からないため、戻していません。/, String(expectedHead));
     }
     await dispatch("project_sync_set_enabled", { enabled: false });
   } finally {

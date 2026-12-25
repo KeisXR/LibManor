@@ -20,7 +20,7 @@ function configText(config: AgentClient["config"]): string {
     case "manual":
       return "手動で設定します";
     case "unknown":
-      return "確かめられません";
+      return "確認できません";
   }
 }
 
@@ -118,7 +118,7 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
     const names = pending.map((item) => item.label).join("、");
     if (
       !(await confirmAction(
-        `${pending.length} 件の AI エージェント（${names}）の設定ファイルに ${productName} を足します。書き換える前の内容は「.vrclibman-backup」として残します。続けますか？`,
+        `${pending.length} 件の AI エージェント（${names}）の設定ファイルに ${productName} を追加します。書き換える前の内容は「.vrclibman-backup」として残します。続けますか？`,
       ))
     ) {
       return;
@@ -145,7 +145,7 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
   async function updateConfig(target: AgentClient, enable: boolean) {
     const pathNote = target.configPath ? `\n対象: ${target.configPath}` : "";
     const message = enable
-      ? `${target.label} の設定ファイルに ${productName} を足します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`
+      ? `${target.label} の設定ファイルに ${productName} を追加します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`
       : `${target.label} の設定ファイルから ${productName} を外します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`;
     if (!(await confirmAction(message))) return;
     void run(async () =>
@@ -173,14 +173,14 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
 
   return (
     <>
-      <SettingRow id="settings-ai-agent-clients" label="AI エージェントへの登録" help={`選んだエージェントの設定ファイルに ${productName} を足します。ほかの設定はそのまま残し、書き換える前の内容は「.vrclibman-backup」として隣に残します。`}>
+      <SettingRow id="settings-ai-agent-clients" label="AI エージェントへの登録" help={`選んだエージェントの設定ファイルに ${productName} を追加します。ほかの設定はそのまま残し、書き換える前の内容は「.vrclibman-backup」として隣に残します。`}>
         <div className="inline-control">
           <button className={pending.length ? "button primary" : "button secondary"} type="button" disabled={busy || !pending.length} onClick={() => void configureAll()}>
             {configureAllLabel(agents)}
           </button>
         </div>
       </SettingRow>
-      <SettingRow id="settings-ai-agent-client" label="エージェント" help="入っていないものには「見つかりません」、この PC で動作を確かめていないものには「試験対応」の印を付けています。">
+      <SettingRow id="settings-ai-agent-client" label="エージェント" help="入っていないものには「見つかりません」、この PC で動作を確認していないものには「試験対応」のバッジを付けています。">
         <select aria-label="エージェント" value={selected} disabled={!agents} onChange={(e) => setSelected(e.target.value)}>
           {agents?.map((item) => <option key={item.id} value={item.id}>{optionLabel(item)}</option>)}
         </select>

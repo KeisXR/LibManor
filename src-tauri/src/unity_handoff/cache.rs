@@ -557,7 +557,7 @@ fn compare(old: &Saved, new: &Saved) -> Option<Vec<String>> {
         if base.path != asset.path {
             record(
                 if asset.editor && !base.editor {
-                    format!("{kind} を Editor フォルダーへ移動")
+                    format!("{kind} を Editor フォルダへ移動")
                 } else {
                     format!("{kind} の配置先を変更")
                 },

@@ -598,7 +598,7 @@ where
         app.run_on_main_thread(move || {
             let _ = sender.send(work(&handle));
         })
-        .map_err(|err| format!("画面の処理を予約できません: {err}"))?;
+        .map_err(|err| format!("画面の処理を開始できません: {err}"))?;
         receiver
             .recv()
             .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
@@ -949,7 +949,7 @@ fn destroy_session_windows_for(app: &AppHandle, account_id: &str) -> bool {
         browser_log(
             app,
             &format!(
-                "ログアウトのため窓を閉じます ({})",
+                "ログアウトのためウィンドウを閉じます ({})",
                 account_log_tag(account_id)
             ),
         );
@@ -1871,7 +1871,7 @@ fn open_profile_probe(
     // Windows の二本目抑止は同一枠の表示中タブだけを判定する（別枠 A の窓があっても B は作れる）。
     let host_open = crate::browser_surface::has_live_tab_for_account(app, account_id);
     if !account_probe_alongside_browser(alongside, host_open) {
-        return Err("表示中のブラウザがあるので、別の窓は作りません".into());
+        return Err("表示中のブラウザがあるので、別のウィンドウは作りません".into());
     }
     let label = probe_label_for(account_id);
     if let Some(window) = app.get_webview_window(&label) {
@@ -3014,7 +3014,7 @@ pub async fn read_booth_account_for(
                             set_account_identity_confirmed(&account_id, false);
                             let _ = app.emit(
                                 "booth-account-notice",
-                                "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
+                                "別の BOOTH アカウントでログインされたため、このアカウントの取り込み履歴をリセットしました。ライブラリを再取得してください",
                             );
                         } else {
                             set_account_identity_confirmed(&account_id, true);
@@ -3301,7 +3301,7 @@ async fn read_settled_account(
     }
 }
 
-const WALK_DIFFERENT_USER_NOTICE: &str = "別の BOOTH アカウントでログインされていたため、この枠の取り込み履歴をリセットしました。もう一度やり直してください";
+const WALK_DIFFERENT_USER_NOTICE: &str = "別の BOOTH アカウントでログインされていたため、このアカウントの取り込み履歴をリセットしました。もう一度やり直してください";
 const WALK_IDENTITY_UNVERIFIED_NOTICE: &str = "ログイン中の BOOTH アカウントを確認できなかったため、保存せずに中止しました。時間をおいてもう一度お試しください";
 const WALK_INCOMPLETE_GAP_NOTICE: &str = "一部のページを読み取れなかったため、既存の所有情報は維持しました。時間をおいてもう一度お試しください";
 const WALK_SKIPPED_PRODUCTS_NOTICE: &str =
@@ -3462,7 +3462,7 @@ async fn verify_walk_identity(
                 set_account_identity_confirmed(&walk_target.account_id, false);
                 let _ = app.emit(
                     "booth-account-notice",
-                    "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
+                    "別の BOOTH アカウントでログインされたため、このアカウントの取り込み履歴をリセットしました。ライブラリを再取得してください",
                 );
                 let _ = refresh_account_cache(app);
                 return WalkIdentityCheck::DifferentUser(WALK_DIFFERENT_USER_NOTICE.to_string());

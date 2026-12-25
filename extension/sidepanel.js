@@ -418,7 +418,7 @@ function pendingRows() {
     const reason = otherToken
       ? "前のペアリングコードのときの記録です。別の接続先へ自動では送りません"
       : entry.permanentError
-        ? `アプリが受け付けませんでした：${entry.permanentError}。自動では送り直しません`
+        ? `アプリが受け付けませんでした：${entry.permanentError}。自動では再送しません`
         : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
     return h("div", { class: "item", "data-delivery": entry.id },
       h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { class: entry.permanentError ? "warn" : "", text: reason })),
@@ -480,7 +480,7 @@ function logParts() {
         h("button", {
           class: "btn secondary block",
           type: "button",
-          text: "アプリへ送り直す",
+          text: "アプリへ再送",
           on: {
             click: async () => {
               const result = await send({ type: "retry-deliveries" });

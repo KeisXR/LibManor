@@ -36,7 +36,7 @@ const MAX_LISTED_ARCHIVES: usize = 8;
 const MAX_IMPORT_ENTRIES: usize = 20;
 pub(crate) const BODY_LIMIT: usize = 4096;
 const WRONG_TOKEN_ERROR: &str =
-    "接続用のコードが違います。VRCLibMan の「設定 → AI エージェント」を確かめてください";
+    "接続用のコードが違います。VRCLibMan の「設定 → AI エージェント」を確認してください";
 const DISABLED_ERROR: &str = "VRCLibMan の設定で「AI エージェント連携」をオンにしてください";
 
 use crate::{format_product_text, product_name};
@@ -757,7 +757,7 @@ fn handle_for_product(
             let Some(avatar) = find_avatar(&snapshot, &body.avatar) else {
                 return Ok(Reply::error(
                     404,
-                    "アバターが見つかりません。list_avatars で名前を確かめてください",
+                    "アバターが見つかりません。list_avatars で名前を確認してください",
                 ));
             };
             let Some(sections) = view::panel_avatar_sections(&snapshot, &avatar.id) else {
@@ -807,7 +807,7 @@ fn handle_for_product(
         Route::ProductFiles => {
             if !perms.allow_files {
                 let message = format_product_text(
-                    "VRCLibMan の設定で「手元ファイル・パスの閲覧」がオフです",
+                    "VRCLibMan の設定で「ローカルファイル・パスの閲覧」がオフです",
                     product,
                 );
                 return Ok(Reply::error(403, &message));
@@ -890,7 +890,7 @@ fn plan_download(
     match rows.as_slice() {
         [] => Ok(Reply::error(
             404,
-            "そのファイルはこの商品のダウンロード一覧にありません。product_files で名前を確かめてください",
+            "そのファイルはこの商品のダウンロード一覧にありません。product_files で名前を確認してください",
         )),
         [row] => Ok(Reply::Download(DownloadPlan {
             booth_id: id,
@@ -1035,7 +1035,7 @@ pub(crate) fn resolve_import_source(plan: &UnityImportPlan) -> Result<PathBuf, (
         [] => {
             return Err((
                 404,
-                "そのファイルはこの商品に見つかりません。product_files で名前を確かめてください"
+                "そのファイルはこの商品に見つかりません。product_files で名前を確認してください"
                     .into(),
             ));
         }
@@ -1049,7 +1049,7 @@ pub(crate) fn resolve_import_source(plan: &UnityImportPlan) -> Result<PathBuf, (
         }
     };
     let Some((raw, _)) = row.found.as_ref() else {
-        return Err((404, "このファイルはまだ手元にありません".into()));
+        return Err((404, "このファイルはまだローカルにありません".into()));
     };
     inside_roots(raw, &roots).ok_or_else(|| {
         (
@@ -1334,7 +1334,7 @@ fn unity_project_reply_for_product(
         None => {
             value["note"] = json!(
                 format_product_text(
-                    "このプロジェクトはまだ調べていません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べます。調べるまでは、入っていないとは言えません。",
+                    "このプロジェクトはまだスキャンしていません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くとスキャンします。スキャンするまでは、入っていないとは言えません。",
                     product,
                 )
                 .as_ref()
@@ -1343,7 +1343,7 @@ fn unity_project_reply_for_product(
         Some(_) if contents.stale => {
             value["note"] = json!(
                 format_product_text(
-                    "前に調べたあとにライブラリかプロジェクトが変わったので、入っている商品は返していません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと調べ直します。",
+                    "前回のスキャン後にライブラリかプロジェクトが変わったので、入っている商品は返していません。VRCLibMan の「プロジェクト」でこのプロジェクトを開くと再スキャンします。",
                     product,
                 )
                 .as_ref()
@@ -1351,7 +1351,7 @@ fn unity_project_reply_for_product(
         }
         Some(_) if !contents.complete => {
             value["note"] = json!(
-                "プロジェクトが大きいか読めないファイルがあり、途中までしか調べられませんでした。installed に無い商品も、入っていないとは限りません。"
+                "プロジェクトが大きいか読めないファイルがあり、途中までしかスキャンできませんでした。installed に無い商品も、入っていないとは限りません。"
             )
         }
         _ => {}
@@ -1503,7 +1503,7 @@ fn search_inner(
             None => {
                 return Ok(Reply::error(
                     404,
-                    "アバターが見つかりません。list_avatars で名前を確かめてください",
+                    "アバターが見つかりません。list_avatars で名前を確認してください",
                 ));
             }
         },
@@ -1885,7 +1885,7 @@ mod tests {
             value["note"]
                 .as_str()
                 .unwrap()
-                .contains("まだ調べていません")
+                .contains("まだスキャンしていません")
         );
         // 古い結果からは、入っている商品を返さず、調べ直すよう伝える。
         let stale = ProjectContents {

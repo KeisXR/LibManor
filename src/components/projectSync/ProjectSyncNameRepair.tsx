@@ -131,8 +131,8 @@ export function ProjectSyncNameRepair({
       <div className="project-sync-plan" id="project-sync-names-body">
         {!plan && (
           <div className="project-sync-dialog-progress">
-            <p className="meta" role="status">確かめています…</p>
-            <ProgressTrack current={0} total={0} label="確かめています" />
+            <p className="meta" role="status">確認しています…</p>
+            <ProgressTrack current={0} total={0} label="確認しています" />
           </div>
         )}
         {empty && <p className="note-strong">同じ名前に見えるファイルはありません。閉じてください。</p>}

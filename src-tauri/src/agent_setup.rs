@@ -371,7 +371,7 @@ const CLIENTS: &[Client] = &[
         skills: &[],
         detect: &[&[".openclaw"]],
         verified: false,
-        note: "OpenClaw は openclaw-mcp-bridge プラグイン経由で MCP を使います。プラグインの設定に下の内容を足してください。",
+        note: "OpenClaw は openclaw-mcp-bridge プラグイン経由で MCP を使います。プラグインの設定に下の内容を追加してください。",
     },
     Client {
         id: "pi",
@@ -605,7 +605,7 @@ fn merge_json(
         .entry(key.to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(servers) = container else {
-        return Err(format!("設定ファイルの「{key}」が想定と違う形です"));
+        return Err(format!("設定ファイルの「{key}」が想定と違う形式です"));
     };
     let changed = match entry {
         Some(entry) => {
@@ -897,7 +897,7 @@ fn find(id: &str) -> Result<&'static Client, String> {
     CLIENTS
         .iter()
         .find(|client| client.id == id)
-        .ok_or_else(|| "知らないエージェントです".to_string())
+        .ok_or_else(|| "不明なエージェントです".to_string())
 }
 
 /// 設定を書く（`add`）か外す。

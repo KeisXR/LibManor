@@ -37,8 +37,8 @@ use super::{ProjectSyncState, blocking};
 
 const EMPTY_PATH: &str = "ファイル・フォルダのパスが空です。";
 const BAD_TARGET: &str = "戻す時点が分かりません。履歴から選び直してください。";
-const BAD_HEAD: &str = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
-const BAD_FINGERPRINT: &str = "確かめた内容が分からないため、まとめていません。もう一度「名前の重複を直す…」から確かめてください。";
+const BAD_HEAD: &str = "確認したときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確認してください。";
+const BAD_FINGERPRINT: &str = "確認した内容が分からないため、まとめていません。もう一度「名前の重複を直す…」から確認してください。";
 
 fn not_relative(path: &str) -> String {
     format!("プロジェクトのフォルダの中の相対パスで指定してください: {path}")
