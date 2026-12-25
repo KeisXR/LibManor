@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
+import { api, chooseFolder, chooseProjectThumbnail, listenLocalHistoryChanged, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { copyWithFeedback } from "../clipboard";
 import { contextMenuProps, useContextMenu, type ContextMenuEntry } from "../components/ContextMenu";
 import { UnityBridgePrompt, repairUnityBridge, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
 import { productName, unityProductName } from "../desktopProduct";
+import { normalizeHistoryPathKey, trackingStateLabel, type TrackedProjectRecord } from "../localHistory";
 import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
@@ -48,6 +49,8 @@ export function ProjectsPage() {
     writeViewState("projects", { query, kind, groupMode, showHidden });
   }, [query, kind, groupMode, showHidden]);
   const [allAvatars, setAllAvatars] = useState<AvatarCard[]>([]);
+  const [localHistoryEnabled, setLocalHistoryEnabled] = useState(false);
+  const [trackedByPath, setTrackedByPath] = useState<ReadonlyMap<string, TrackedProjectRecord>>(new Map());
   const [busy, setBusy] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => {
@@ -74,8 +77,43 @@ export function ProjectsPage() {
       },
       () => undefined,
     );
+    const loadHistoryState = () => {
+      api.localHistoryStatus().then(
+        (st) => {
+          if (!live) return;
+          if (!st.supported || !st.enabled) {
+            setLocalHistoryEnabled(false);
+            setTrackedByPath(new Map());
+            return;
+          }
+          setLocalHistoryEnabled(true);
+          return api.localHistoryTrackedProjects().then(
+            (reply) => {
+              if (!live) return;
+              const next = new Map<string, TrackedProjectRecord>();
+              for (const rec of reply.projects) {
+                next.set(normalizeHistoryPathKey(rec.projectPath), rec);
+              }
+              setTrackedByPath(next);
+            },
+            () => {
+              if (live) setTrackedByPath(new Map());
+            },
+          );
+        },
+        () => {
+          if (live) {
+            setLocalHistoryEnabled(false);
+            setTrackedByPath(new Map());
+          }
+        },
+      );
+    };
+    loadHistoryState();
+    const stopHistory = listenLocalHistoryChanged(() => { if (live) loadHistoryState(); });
     return () => {
       live = false;
+      void stopHistory.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -441,6 +479,8 @@ export function ProjectsPage() {
                   viewMode={viewMode}
                   avatars={allAvatars}
                   avatarsById={avatarsById}
+                  localHistoryEnabled={localHistoryEnabled}
+                  historyTracked={trackedByPath.get(normalizeHistoryPathKey(project.path)) ?? null}
                   busy={busy === project.id}
                   opening={opening === project.id}
                   menuOpen={openMenuId === project.id}
@@ -449,6 +489,7 @@ export function ProjectsPage() {
                   onOpen={() => void open(project)}
                   onInspect={() => (window.location.hash = projectDetailHref(project.id))}
                   onOpenAssets={() => (window.location.hash = projectDetailHref(project.id, "assets"))}
+                  onOpenHistory={() => (window.location.hash = projectDetailHref(project.id, "history"))}
                   onRescan={() => void rescanProject(project)}
                   onCopyPath={() => copyWithFeedback(project.path, "プロジェクトのパスをコピーしました", notify, fail)}
                   onCopyName={() => copyWithFeedback(project.name, "プロジェクト名をコピーしました", notify, fail)}
@@ -475,6 +516,8 @@ function ProjectEntry({
   viewMode,
   avatars,
   avatarsById,
+  localHistoryEnabled,
+  historyTracked,
   busy,
   opening,
   menuOpen,
@@ -483,6 +526,7 @@ function ProjectEntry({
   onOpen,
   onInspect,
   onOpenAssets,
+  onOpenHistory,
   onRescan,
   onCopyPath,
   onCopyName,
@@ -498,6 +542,8 @@ function ProjectEntry({
   viewMode: ProjectViewMode;
   avatars: AvatarCard[];
   avatarsById: ReadonlyMap<string, AvatarCard>;
+  localHistoryEnabled: boolean;
+  historyTracked: TrackedProjectRecord | null;
   busy: boolean;
   opening: boolean;
   menuOpen: boolean;
@@ -506,6 +552,7 @@ function ProjectEntry({
   onOpen: () => void;
   onInspect: () => void;
   onOpenAssets: () => void;
+  onOpenHistory: () => void;
   onRescan: () => void;
   onCopyPath: () => void;
   onCopyName: () => void;
@@ -537,6 +584,19 @@ function ProjectEntry({
   const repairBadge = canInspect && project.bridgeNeedsRepair && (
     <span className="badge attention">Unity 拡張の参照切れ</span>
   );
+  const historyBadge = localHistoryEnabled && historyTracked && (
+    <span
+      className={
+        historyTracked.state === "needs_relink" || historyTracked.state === "initializing"
+          ? "badge lhv-warn-label"
+          : historyTracked.state === "active"
+            ? "badge new-file"
+            : "badge"
+      }
+    >
+      履歴 {trackingStateLabel(historyTracked.state)}
+    </span>
+  );
 
   const buildContextMenu = (): ContextMenuEntry[] => [
     canInspect && {
@@ -548,6 +608,11 @@ function ProjectEntry({
       label: "導入済みアセットを見る",
       restoreFocus: false,
       onSelect: onOpenAssets,
+    },
+    canInspect && localHistoryEnabled && {
+      label: "改変履歴を開く",
+      restoreFocus: false,
+      onSelect: onOpenHistory,
     },
     canOpen && {
       label: "Unityで開く",
@@ -643,6 +708,16 @@ function ProjectEntry({
 
   const actionMenu = (
     <div className="project-menu-wrap" ref={menuWrapRef} onClick={(event) => event.stopPropagation()}>
+      {canInspect && localHistoryEnabled && historyTracked && (
+        <a
+          className="button secondary project-history-link"
+          href={projectDetailHref(project.id, "history")}
+          aria-label={`${project.name} の改変履歴を開く`}
+          title="改変履歴を開く"
+        >
+          履歴
+        </a>
+      )}
       {canInspect && (
         <a className="button secondary project-installed-link" href={projectDetailHref(project.id, "assets")}
           aria-label={`${project.name} の導入済みアセットを確認`} title="導入済みアセットを確認">
@@ -680,6 +755,18 @@ function ProjectEntry({
               }}
             >
               中身を見る
+            </button>
+          )}
+          {canInspect && localHistoryEnabled && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCloseMenu();
+                onOpenHistory();
+              }}
+            >
+              改変履歴を開く
             </button>
           )}
           {linkable.length > 0 &&
@@ -865,8 +952,9 @@ function ProjectEntry({
             {project.state === "ok" && <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>}
           </div>
           <p className="meta project-meta">{metaParts.join("・")}</p>
-          {(project.source !== "alcom" || project.hidden || repairBadge) && (
+          {(project.source !== "alcom" || project.hidden || repairBadge || historyBadge) && (
             <div className="project-flags">
+              {historyBadge}
               {repairBadge}
               {project.source !== "alcom" && (
                 <span className="badge">{project.source === "manual" ? "手動追加" : "ALCOM の一覧に無し"}</span>
@@ -915,6 +1003,7 @@ function ProjectEntry({
             <span className="badge">{project.source === "manual" ? "手動追加" : "ALCOM の一覧に無し"}</span>
           )}
           {project.hidden && <span className="badge">隠しています</span>}
+          {historyBadge}
           {repairBadge}
           {avatarChips}
         </div>

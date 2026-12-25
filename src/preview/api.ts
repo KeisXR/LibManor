@@ -191,6 +191,7 @@ const extensionPackage: ExtensionPackage = {
 const store: Store = {
   settings: {
     confidenceThreshold: 0.6,
+    localHistoryDefaultRoot: "",
     libraryFolder: "C:\\Assets",
     builtinBrowser: false,
     browserForceDark: false,
@@ -2244,7 +2245,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
   if (project) return project.value as T;
   const projectSync = previewProjectSyncDispatch(command, args);
   if (projectSync) return projectSync.value as T;
-  const localHistory = previewLocalHistoryDispatch(command, args);
+  const localHistory = previewLocalHistoryDispatch(command, args, store.settings.localHistoryDefaultRoot);
   if (localHistory) return localHistory.value as T;
   switch (command) {
     case "list_asset_sets": return listSets() as T;

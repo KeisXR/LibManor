@@ -41,6 +41,7 @@ use crate::local_history_registry::{ImportLedgerEntry, TrackedProjectRecord};
 
 /// `library.sqlite` の設定行。端末ごとの設定で、既定はオフ（プレビュー・移行コピー時は除外）。
 pub(crate) const ENABLED_KEY: &str = "local_history_enabled";
+pub(crate) const DEFAULT_ROOT_KEY: &str = "local_history_default_root";
 
 const HISTORY_SUBDIR: &str = "local-history";
 const RECOVERY_WINDOW_LABEL: &str = "local-history-recovery";
@@ -447,6 +448,7 @@ pub struct LocalHistoryStatus {
     pub supported: bool,
     pub enabled: bool,
     pub history_root: String,
+    pub standard_history_root: String,
     pub standalone_recovery: bool,
 }
 
@@ -736,6 +738,7 @@ fn resolve_app_data_dir(app: &AppHandle, history: &LocalHistoryState) -> Result<
         .map_err(|err| format!("アプリデータの保存先を取得できません: {err}"))
 }
 
+/// 従来の標準領域。既存履歴の探索・独立救出は DB の既定値に依存させない。
 fn resolve_history_root(app: &AppHandle, history: &LocalHistoryState) -> Result<PathBuf, String> {
     #[cfg(all(
         windows,
@@ -746,6 +749,57 @@ fn resolve_history_root(app: &AppHandle, history: &LocalHistoryState) -> Result<
         return Ok(PathBuf::from(over));
     }
     Ok(resolve_app_data_dir(app, history)?.join(HISTORY_SUBDIR))
+}
+
+/// 保存時と新規記録の開始時に確認する。取り外されたドライブに代わりの領域を作らない。
+pub(crate) fn validate_default_root(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let path = Path::new(value);
+        if !path.is_absolute() || engine::has_parent_traversal(path) {
+            return Err("バックアップ先には絶対パスでフォルダを指定してください。".into());
+        }
+        engine::reject_reparse_ancestors_absolute(path)?;
+        if !path.is_dir() {
+            return Err("既定のバックアップ先が見つかりません。ドライブの接続を確認するか、別の保存先を選んでください。".into());
+        }
+        for parent in path.ancestors() {
+            if parent.join("store.json").is_file() {
+                return Err(
+                    "既存の履歴フォルダの中は選べません。親フォルダを選んでください。".into(),
+                );
+            }
+            if parent.join("ProjectSettings/ProjectVersion.txt").is_file()
+                || parent
+                    .join("ProjectSettings/ProjectSettings.asset")
+                    .is_file()
+            {
+                return Err("Unity プロジェクトの外にあるフォルダを選んでください。".into());
+            }
+        }
+        Ok(value.to_string())
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    Err(UNSUPPORTED_MSG.into())
+}
+
+/// 新規記録のみ、プロジェクトで明示した保存先を共通設定より優先する。
+/// 選択結果は開始時に個別の保存先として登録するため、後の設定変更では動かない。
+#[cfg(all(windows, feature = "experimental-local-history"))]
+fn initial_history_root(
+    custom_root: Option<&str>,
+    configured: Option<String>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(root) = custom_root.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(Some(PathBuf::from(root)));
+    }
+    configured
+        .filter(|root| !root.is_empty())
+        .map(|root| validate_default_root(&root).map(PathBuf::from))
+        .transpose()
 }
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
@@ -3316,7 +3370,7 @@ mod engine {
         Ok(())
     }
 
-    fn reject_reparse_ancestors_absolute(path: &Path) -> Result<(), String> {
+    pub(super) fn reject_reparse_ancestors_absolute(path: &Path) -> Result<(), String> {
         use crate::local_history_visuals::is_link_or_reparse_point;
         let mut cur = PathBuf::new();
         for comp in path.components() {
@@ -5259,21 +5313,26 @@ pub fn local_history_status(
     history: State<'_, LocalHistoryState>,
 ) -> Result<LocalHistoryStatus, String> {
     let standalone = history.standalone_recovery.load(Ordering::SeqCst);
-    let is_enabled = if standalone {
-        false
-    } else if let Some(state) = app.try_state::<AppState>() {
-        let connection = database(&state)?;
-        enabled(&connection)?
-    } else {
-        false
-    };
-    let root = resolve_history_root(&app, &history)
+    let standard = resolve_history_root(&app, &history)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let (is_enabled, configured) = match app.try_state::<AppState>() {
+        Some(state) if !standalone && supported() => {
+            let connection = database(&state)?;
+            (
+                enabled(&connection)?,
+                db::setting(&connection, DEFAULT_ROOT_KEY)?,
+            )
+        }
+        _ => (false, None),
+    };
     Ok(LocalHistoryStatus {
         supported: supported(),
         enabled: is_enabled,
-        history_root: root,
+        history_root: configured
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| standard.clone()),
+        standard_history_root: standard,
         standalone_recovery: standalone,
     })
 }
@@ -5301,15 +5360,8 @@ pub fn local_history_set_enabled(
         history.epoch.fetch_add(1, Ordering::SeqCst);
         maybe_start_watcher(&app);
     }
-    let root = resolve_history_root(&app, &history)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(LocalHistoryStatus {
-        supported: supported(),
-        enabled,
-        history_root: root,
-        standalone_recovery: false,
-    })
+    drop(_order);
+    local_history_status(app, history)
 }
 
 #[tauri::command(async)]
@@ -5431,11 +5483,8 @@ pub async fn local_history_preview_init(
         let default_root = resolve_history_root(&app, &history)?;
         let allowed_roots = allowed_history_roots(&app, &history)?;
         let proj = PathBuf::from(project_path.trim());
-        let custom = custom_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
+        let configured = db::setting(&*database(&state)?, DEFAULT_ROOT_KEY)?;
+        let custom = initial_history_root(custom_root.as_deref(), configured)?;
         let conflict = crate::project_sync::project_conflict_note(&app, &proj);
         let git = engine::resolve_git_executable_strict(&app)?;
         blocking(move || {
@@ -5490,11 +5539,13 @@ pub async fn local_history_start_project(
         let allowed_roots = allowed_history_roots(&app, &history)?;
         let git_exe = engine::resolve_git_executable_strict(&app)?;
         let proj = PathBuf::from(project_path.trim());
-        let custom = custom_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
+        // 再紐付けでは旧ストアの親を使い、現在の既定値や初回画面の選択は記録しない。
+        let custom = if mode.as_deref() == Some("relink") {
+            None
+        } else {
+            let configured = db::setting(&*database(&state)?, DEFAULT_ROOT_KEY)?;
+            initial_history_root(custom_root.as_deref(), configured)?
+        };
         let relink_sp = relink_store_path
             .as_deref()
             .map(str::trim)
@@ -11943,6 +11994,99 @@ mod tests {
             assert_eq!(project_usage(&data, &store), Some(original + 50));
             make_unity_project(&root, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "other");
             assert_eq!(project_usage(&data, &store), None);
+        }
+
+        #[test]
+        fn local_history_default_root_applies_only_to_new_projects() {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path().join("appdata");
+            let standard = data.join(HISTORY_SUBDIR);
+            let chosen = tmp.path().join("履歴");
+            let project = tmp.path().join("Avatar");
+            fs::create_dir(&chosen).unwrap();
+            make_unity_project(&project, "aaaaaaaa11111111aaaaaaaa11111111", "mat: v1");
+            let db = db::open_memory().unwrap();
+            let read = |custom| initial_history_root(custom, db::setting(&db, DEFAULT_ROOT_KEY)?);
+            let save = |root: &Path| {
+                let value = validate_default_root(root.to_str().unwrap()).unwrap();
+                db::update_settings(
+                    &db,
+                    &crate::model::SettingsPatch {
+                        local_history_default_root: Some(value),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            assert_eq!(read(None).unwrap(), None);
+            assert_eq!(
+                save(&chosen).local_history_default_root,
+                chosen.to_str().unwrap()
+            );
+            db::update_settings(&db, &Default::default()).unwrap();
+            assert_eq!(read(None).unwrap().as_ref(), Some(&chosen));
+            assert_eq!(read(standard.to_str()).unwrap().as_ref(), Some(&standard));
+            let git = test_git_exe();
+            let root = read(None).unwrap();
+            let preview =
+                preview_init_for_project(&git, &[], &standard, &project, root.as_deref(), None)
+                    .unwrap();
+            assert_eq!(Path::new(&preview.history_root), chosen);
+            let started = start_project_in_root(
+                &Mutex::new(()),
+                &data,
+                &standard,
+                &[],
+                git.clone(),
+                &project,
+                None,
+                root.as_deref(),
+                "new",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let store = PathBuf::from(started.project.store_path.unwrap());
+            assert_eq!(store.parent(), Some(chosen.as_path()));
+            assert!(validate_default_root(store.to_str().unwrap()).is_err());
+            save(Path::new(""));
+            assert_eq!(read(None).unwrap(), None);
+            let record = ProjectRegistry::load(&data).unwrap().projects.remove(0);
+            assert_eq!(record.custom_history_root.as_deref(), chosen.to_str());
+            assert!(store.join("store.json").is_file());
+            assert_eq!(
+                list_stores_in_roots(&[standard, chosen], git)
+                    .unwrap()
+                    .stores
+                    .len(),
+                1
+            );
+        }
+
+        #[test]
+        fn local_history_default_root_rejects_unavailable_and_unsafe_paths() {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().join("Avatar");
+            make_unity_project(&project, "aaaaaaaa11111111aaaaaaaa11111111", "mat: v1");
+            for invalid in [
+                PathBuf::from("relative"),
+                tmp.path().join("missing"),
+                project.join(".."),
+                project.join("Assets"),
+                project.join("ProjectSettings/ProjectVersion.txt"),
+            ] {
+                assert!(validate_default_root(invalid.to_str().unwrap()).is_err());
+            }
+            let missing = tmp.path().join("unplugged").to_string_lossy().into_owned();
+            assert!(initial_history_root(None, Some(missing.clone())).is_err());
+            assert_eq!(
+                initial_history_root(tmp.path().to_str(), Some(missing))
+                    .unwrap()
+                    .as_deref(),
+                Some(tmp.path()),
+            );
         }
 
         #[test]

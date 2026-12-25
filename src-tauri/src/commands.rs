@@ -980,9 +980,13 @@ pub fn update_settings(
     view: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
-    patch: crate::model::SettingsPatch,
+    mut patch: crate::model::SettingsPatch,
 ) -> Result<Settings, String> {
     main_view_only(&view)?;
+    // ドライブの確認は DB ロックを取る前に行う。
+    if let Some(root) = &mut patch.local_history_default_root {
+        *root = crate::local_history::validate_default_root(root)?;
+    }
     if let Some(remote) = &patch.remote_library_folder {
         remote_outside_app_data(&app, remote)?;
     }

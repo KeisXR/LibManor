@@ -147,7 +147,7 @@ test("the shell wires the search page, collapsed nav icon and sidebar box", () =
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /href: "#\/search", label: "検索"/, "search nav item exists for collapsed rail");
   assert.match(app, /!sidebarSearchVisible \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/, "expanded sidebar omits duplicate search link");
-  assert.match(app, /route\.page === "search" && <SearchPage \/>/, "route renders the search page");
+  assert.match(app, /route\.page === "search" && <SearchPage localHistoryEnabled=\{localHistoryEnabled === true\} \/>/, "route passes the history availability to search");
   assert.match(app, /className="sidebar-search"/, "sidebar search box");
   assert.match(app, /onKeyDown/, "sidebar box handles Enter key");
   assert.match(app, /onCompositionStart/, "sidebar box tracks IME composition");
@@ -363,7 +363,7 @@ test("the search page lists screens and settings first, notes hidden ones and ex
     api.searchProductIds = async () => [];
     api.integrationStatus = async () => ({ mode: "extension" });
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const render = async (searchQuery) => {
+    const render = async (searchQuery, localHistoryEnabled = false) => {
       const shell = {
         revision: 0,
         refresh() {},
@@ -376,7 +376,7 @@ test("the search page lists screens and settings first, notes hidden ones and ex
         setSearchQuery() {},
       };
       await act(async () => {
-        root.render(createElement(ShellProvider, { value: shell }, createElement(SearchPage)));
+        root.render(createElement(ShellProvider, { value: shell }, createElement(SearchPage, { localHistoryEnabled })));
         await wait(20);
       });
       await act(async () => { await wait(20); });
@@ -392,6 +392,13 @@ test("the search page lists screens and settings first, notes hidden ones and ex
     assert.ok(text.includes("内蔵ブラウザを有効にすると表示されます"), "a setting hidden in this mode is noted");
     const link = [...document.querySelectorAll(".app-search-link")].find((node) => node.textContent.includes("強制ダークモード"));
     assert.equal(link.getAttribute("href"), "#/settings");
+
+    await render("改変履歴");
+    const historyLink = () => document.querySelector('.app-search-link[href="#/local-history"]');
+    assert.equal(historyLink(), null, "history page is hidden while off");
+    assert.ok(document.querySelector('.app-search-link[href="#/settings"]'), "history settings remain available");
+    await render("改変履歴", true);
+    assert.ok(historyLink(), "enabled history opens directly from search");
 
     await render("設定");
     const shown = () => document.querySelectorAll(".app-search-link").length;

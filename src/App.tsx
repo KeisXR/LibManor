@@ -814,7 +814,7 @@ export default function App() {
             : <ProjectsPage />)}
           {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
           {route.page === "local-history" && localHistoryEnabled === true && <LocalHistoryPage key={route.focus} focus={route.focus} />}
-          {route.page === "search" && <SearchPage />}
+          {route.page === "search" && <SearchPage localHistoryEnabled={localHistoryEnabled === true} />}
           {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
           {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
             <a className={route.page === "classification-log" ? "tab active" : "tab"} href="#/classification-log" aria-current={route.page === "classification-log" ? "page" : undefined}>分類記録</a>

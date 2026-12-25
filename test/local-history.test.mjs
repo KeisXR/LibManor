@@ -6,6 +6,15 @@ import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 
 const delay = () => new Promise((resolve) => setTimeout(resolve, 10));
 
+// SSR のみ。開発版の依存キャッシュを更新せず、ファイル監視や WebSocket も開始しない。
+function createHistoryTestServer() {
+  return createServer({
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: "custom",
+  });
+}
+
 function setupDom(url = "http://127.0.0.1:1420/") {
   const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   window.location = new URL(url);
@@ -25,7 +34,7 @@ function setupDom(url = "http://127.0.0.1:1420/") {
 }
 
 test("local history preview stub is off by default and refuses operations until enabled", async () => {
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   try {
     const { dispatch } = await server.ssrLoadModule("/src/preview/api.ts");
     const { resetPreviewLocalHistory } = await server.ssrLoadModule("/src/preview/localHistory.ts");
@@ -48,6 +57,12 @@ test("local history preview stub is off by default and refuses operations until 
 
     const on = await dispatch("local_history_set_enabled", { enabled: true });
     assert.equal(on.enabled, true);
+    await dispatch("update_settings", { patch: { localHistoryDefaultRoot: "D:\\History" } });
+    assert.equal((await dispatch("local_history_status", {})).historyRoot, "D:\\History");
+    assert.equal((await dispatch("local_history_preview_init", {})).historyRoot, "D:\\History");
+    assert.equal((await dispatch("local_history_preview_init", { customRoot: "E:\\A" })).historyRoot, "E:\\A");
+    await dispatch("update_settings", { patch: { localHistoryDefaultRoot: "" } });
+    assert.equal((await dispatch("local_history_status", {})).historyRoot, initial.historyRoot);
     assert.deepEqual(await dispatch("local_history_stores", {}), {
       stores: [],
       unreadableStores: [],
@@ -61,9 +76,152 @@ test("local history preview stub is off by default and refuses operations until 
   }
 });
 
+test("default backup folder is independent of the switch and only changes after a successful save", async () => {
+  const window = setupDom();
+  const server = await createHistoryTestServer();
+  const { createElement, act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const standardHistoryRoot = "C:\\Data\\local-history";
+  const patches = [];
+  let chosen = null;
+  let error = "";
+  mockIPC((cmd, args) => {
+    if (cmd === "local_history_status") return {
+      supported: true, enabled: false, historyRoot: standardHistoryRoot, standardHistoryRoot,
+    };
+    if (cmd === "plugin:dialog|open") return chosen;
+    if (cmd === "update_settings") {
+      patches.push(args.patch);
+      if (args.patch.localHistoryDefaultRoot === "D:\\Missing") throw new Error("ドライブを確認してください");
+      return args.patch;
+    }
+    throw new Error(cmd);
+  });
+  try {
+    const { LocalHistorySettings, useLocalHistorySettings } = await server.ssrLoadModule("/src/components/LocalHistorySettings.tsx");
+    const fail = (message) => { error = message; };
+    function Settings() {
+      const history = useLocalHistorySettings(fail, () => {});
+      return createElement(LocalHistorySettings, { history });
+    }
+    await act(async () => root.render(createElement(Settings)));
+    const row = document.getElementById("settings-unity-history-root");
+    const button = (text) => [...row.querySelectorAll("button")].find((b) => b.textContent === text);
+    const change = () => act(async () => button("既定の保存先を変更…").click());
+    assert.ok(row.textContent.includes(standardHistoryRoot));
+    await change();
+    assert.deepEqual(patches, []);
+    chosen = "D:\\Missing";
+    await change();
+    assert.match(error, /ドライブ/);
+    assert.ok(row.textContent.includes(standardHistoryRoot));
+    chosen = "E:\\履歴";
+    await change();
+    assert.ok(row.textContent.includes(chosen));
+    await act(async () => button("標準に戻す").click());
+    assert.ok(row.textContent.includes(standardHistoryRoot));
+    assert.equal(button("標準に戻す"), undefined);
+    assert.deepEqual(patches, [
+      { localHistoryDefaultRoot: "D:\\Missing" },
+      { localHistoryDefaultRoot: chosen },
+      { localHistoryDefaultRoot: "" },
+    ]);
+    assert.equal(document.querySelector('input[aria-label="改変履歴"]').checked, false);
+  } finally {
+    await act(async () => root.unmount());
+    clearMocks();
+    delete window.__TAURI_INTERNALS__;
+    await server.close();
+  }
+});
+
+test("backup moves require selection, save first, and report each failure without replaying successful moves", async () => {
+  const window = setupDom();
+  const server = await createHistoryTestServer();
+  const { createElement, act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const calls = [];
+  let rejectSave = false;
+  let resume;
+  const records = [
+    ["A", "active", "C:\\Old\\a"], ["B", "paused", "D:\\Other\\b"],
+    ["C", "active", "e:/New/c"], ["D", "needs_relink", "D:\\Other\\d"],
+    ["E", "initializing", null],
+  ].map(([trackingId, state, storePath]) => ({ trackingId, displayName: "Project" + trackingId, state, storePath }));
+  mockIPC(async (cmd, args) => {
+    if (cmd === "local_history_status") return {
+      supported: true, enabled: true, historyRoot: "C:\\Old", standardHistoryRoot: "C:\\Old",
+    };
+    if (cmd === "plugin:dialog|open") return "E:\\New";
+    if (cmd === "local_history_tracked_projects") return { projects: records };
+    if (cmd === "update_settings") {
+      calls.push(args.patch.localHistoryDefaultRoot);
+      if (rejectSave) throw new Error("保存失敗");
+      return args.patch;
+    }
+    if (cmd === "local_history_move_store") {
+      calls.push([args.storePath, args.newParentDir]);
+      if (resume !== null && args.storePath === records[1].storePath) throw new Error("Unity を閉じてください");
+      if (resume === null) await new Promise((resolve) => { resume = resolve; });
+      return { warning: "元のコピーが残っています" };
+    }
+    throw new Error(cmd);
+  });
+  try {
+    const { useLocalHistorySettings } = await server.ssrLoadModule("/src/components/LocalHistorySettings.tsx");
+    const { HistoryStorageSettings } = await server.ssrLoadModule("/src/components/localHistory/HistoryStorageSettings.tsx");
+    function Settings() {
+      return createElement(HistoryStorageSettings, { history: useLocalHistorySettings(assert.fail, () => {}) });
+    }
+    await act(async () => root.render(createElement(Settings)));
+    const click = (label) => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === label).click());
+    const dialog = () => document.querySelector("dialog");
+    await click("既定の保存先を変更…");
+    assert.equal(dialog().querySelectorAll('input[type="checkbox"]').length, 2);
+    assert.match(dialog().textContent, /ProjectB/);
+    assert.doesNotMatch(dialog().textContent, /Project[CDE]/);
+    await click("キャンセル");
+    assert.deepEqual(calls, []);
+    await click("既定の保存先を変更…");
+    await click("すべて選択");
+    rejectSave = true;
+    await click("変更して 2 件を移動");
+    assert.deepEqual(calls, ["E:\\New"]);
+    assert.match(dialog().textContent, /保存失敗/);
+    rejectSave = false;
+    await click("選択を解除");
+    await click("既定のみ変更");
+    assert.equal(dialog(), null);
+    assert.deepEqual(calls, ["E:\\New", "E:\\New"]);
+    await click("既存の履歴をまとめて移動…");
+    await click("すべて選択");
+    await click("2 件を移動");
+    assert.deepEqual(calls.slice(2), [["C:\\Old\\a", "E:\\New"], ["D:\\Other\\b", "E:\\New"]]);
+    assert.match(dialog().textContent, /2 件中 1 件/);
+    assert.match(dialog().textContent, /ProjectB を移動できませんでした/);
+    assert.match(dialog().textContent, /元のコピーが残っています/);
+    await click("閉じる");
+    resume = null;
+    await click("標準に戻す");
+    await click("すべて選択");
+    await click("変更して 2 件を移動");
+    await click("この項目の後で停止");
+    await act(async () => resume());
+    assert.deepEqual(calls.slice(4), ["", ["D:\\Other\\b", "C:\\Old"]]);
+    assert.match(dialog().textContent, /残り 1 件/);
+  } finally {
+    await act(async () => root.unmount());
+    clearMocks();
+    delete window.__TAURI_INTERNALS__;
+    await server.close();
+  }
+});
+
 test("sidebar shows ローカル履歴 only when enabled and redirects when turned back off", async () => {
   const window = setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   try {
     const { createElement } = await import("react");
@@ -108,8 +266,8 @@ test("sidebar shows ローカル履歴 only when enabled and redirects when turn
     await wait(() => location.hash === "#/", "fallback to home when off");
 
     await route("#/settings");
-    await wait(() => document.querySelector('input[aria-label="ローカル履歴（試験的）"]:not([disabled])'), "for switch");
-    const toggle = document.querySelector('input[aria-label="ローカル履歴（試験的）"]');
+    await wait(() => document.querySelector('input[aria-label="改変履歴"]:not([disabled])'), "for switch");
+    const toggle = document.querySelector('input[aria-label="改変履歴"]');
     assert.equal(toggle.checked, false);
 
     toggle.checked = true;
@@ -118,11 +276,23 @@ test("sidebar shows ローカル履歴 only when enabled and redirects when turn
 
     await route("#/local-history");
     await wait(() => document.body.textContent.includes("プロジェクト別の改変履歴"), "local history page renders project-first view");
+    await click([...document.querySelectorAll('a[href="#/settings"]')].find((a) => a.textContent === "バックアップ先の変更・一括移動"));
+    assert.equal(location.hash, "#/settings");
+    // linkedom の URL はブラウザと違い、hash を書き換えても hashchange を送らない。
+    await route(location.hash);
+    const storage = () => document.querySelector('#settings-unity:not([hidden]) #settings-unity-history-root');
+    await wait(storage, "history link selects Unity");
+    assert.ok(storage().textContent.includes("既存の履歴をまとめて移動…"));
+    await click(document.querySelector('button[data-target="settings-library"]'));
+    const library = document.querySelector('#settings-library:not([hidden])');
+    assert.ok(library);
+    assert.ok(!library.textContent.includes("既定の保存先を変更…"));
+    await click(library.querySelector('#settings-library-folder a[href="#/settings"]'));
+    await wait(storage, "library shortcut selects Unity");
 
     // Disable again -> sidebar item disappears and hash leaves local-history.
-    await route("#/settings");
-    await wait(() => document.querySelector('input[aria-label="ローカル履歴（試験的）"]:not([disabled])'), "for switch off");
-    const again = document.querySelector('input[aria-label="ローカル履歴（試験的）"]');
+    await wait(() => document.querySelector('input[aria-label="改変履歴"]:not([disabled])'), "for switch off");
+    const again = document.querySelector('input[aria-label="改変履歴"]');
     assert.equal(again.checked, true);
     again.checked = false;
     await click(again);
@@ -211,10 +381,12 @@ test("LibManor 2.1.0 app search indexes ローカル履歴 and standalone recove
     { shouldMockEvents: true },
   );
 
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   try {
     const { APP_SEARCH_ENTRIES, filterAppEntries } = await server.ssrLoadModule("/src/appSearchIndex.ts");
     const hits = filterAppEntries(APP_SEARCH_ENTRIES, "ローカル履歴");
+    assert.ok(filterAppEntries(APP_SEARCH_ENTRIES, "既定のバックアップ先")
+      .some((entry) => entry.target === "settings-unity-history-root" && entry.path.at(-1) === "Unity"));
     assert.ok(
       hits.some((entry) => entry.target === "settings-unity-local-history"),
       "LibManor 2.1.0 search finds settings-unity-local-history",
@@ -366,13 +538,14 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
         if (!extension) throw new Error("check unavailable");
         return extension;
       }
+      if (cmd === "plugin:dialog|open") return "E:\\AvatarBackup";
       if (cmd === "local_history_preview_init") {
         return {
           projectPath: "D:\\Projects\\AvatarA",
           displayName: "AvatarA",
           targetFolders: ["Assets", "Packages", "ProjectSettings"],
           excludedItems: ["Library", "Temp", "Logs"],
-          historyRoot: "C:\\Temp\\local-history",
+          historyRoot: args.customRoot ?? "C:\\Temp\\local-history",
           estimatedBytes: 10 * 1024 * 1024,
           estimatedFiles: 42,
           destinationFreeBytes: 50 * 1024 * 1024 * 1024,
@@ -429,7 +602,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     { shouldMockEvents: true },
   );
 
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   try {
     const { createElement } = await import("react");
@@ -460,7 +633,14 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     }
     assert.ok(document.body.textContent.includes("この PC で履歴を残す"));
     assert.ok(document.body.textContent.includes("導入前保存の保証範囲外となる操作について"));
-    assert.ok(document.body.textContent.includes("保存先フォルダを変更…"));
+    assert.ok(document.body.textContent.includes("バックアップ先を変更…"));
+    const locationButton = (label) => [...document.querySelectorAll("button")].find((button) => button.textContent === label);
+    assert.equal(locationButton("既定に戻す"), undefined);
+    await act(async () => locationButton("バックアップ先を変更…").click());
+    assert.ok(document.body.textContent.includes("このプロジェクトのバックアップ先　E:\\AvatarBackup"));
+    await act(async () => locationButton("既定に戻す").click());
+    assert.ok(document.body.textContent.includes("既定のバックアップ先　C:\\Temp\\local-history"));
+    assert.equal(locationButton("既定に戻す"), undefined);
 
     const startButton = () => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("この PC で履歴を残す"));
     assert.ok(startButton().disabled);
@@ -492,7 +672,7 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     assert.match(document.body.textContent, /本体の更新を確認/);
     extension = { ...extension, status: "older", version: "2.1.0" };
     await checkAgain();
-    assert.match(document.body.textContent, /古いバージョンです（導入済み 2.1.0 ／ 同梱版 2.2.0）/);
+    assert.match(document.body.textContent, /古いバージョンです · 導入済み 2\.1\.0 \/ 同梱版 2\.2\.0/);
     assert.match(document.body.textContent, /拡張の更新手順を見る/);
     const start = () => act(async () => startButton().click());
     await start();
@@ -552,22 +732,28 @@ test("LocalHistoryTimeline renders first-time opt-in preview, R13 unresolved imp
     for (let i = 0; i < 40 && !document.body.textContent.includes("導入前の時点を別フォルダへ救出…"); i++) {
       await act(delay);
     }
-    assert.ok(document.body.textContent.includes("記録中（自動）"));
+    assert.ok(document.body.textContent.includes("記録中"));
+    assert.ok(document.body.textContent.includes("パッケージ導入の完了を確認できませんでした"));
+    assert.ok(document.body.textContent.includes("要確認"));
+    const headerMenuBtn = () => document.querySelector('button[aria-label="改変履歴の管理メニュー"]');
+    assert.ok(headerMenuBtn());
+    await act(async () => headerMenuBtn().click());
     assert.ok(document.body.textContent.includes("一時停止"));
     assert.ok(document.body.textContent.includes("管理を解除"));
-    assert.ok(document.body.textContent.includes("パッケージ導入の完了を確認できませんでした（要確認）"));
+    await act(async () => headerMenuBtn().click());
     assert.ok(document.body.textContent.includes("Outfit.unitypackage"));
     assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
     const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
     assert.doesNotMatch(document.body.textContent, /このままでも開始できます/);
     assert.match(document.body.textContent, /古いバージョンです/);
-    await act(async () => button("この版の警告を閉じる").click());
+    await act(async () => button("この案内を閉じる").click());
     assert.doesNotMatch(document.body.textContent, /古いバージョンです/);
     assert.ok(document.body.textContent.includes("ProjectVersion.txt が必要です"));
     assert.ok(!button("不足パッケージを確認して取得"));
     validVersion = true;
     await act(async () => button("復元先を再検査").click());
     assert.ok(button("不足パッケージを確認して取得"));
+    await act(async () => headerMenuBtn().click());
     await act(async () => button("一時停止").click());
     await act(async () => button("不足パッケージを確認して取得").click());
     assert.ok(document.body.textContent.includes("D:\\Restore\\Previous"));
@@ -635,7 +821,7 @@ test("history renders a verified point before the last reply, updates same-store
   const window = setupDom();
   window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
   window.getSelection = () => ({ toString: () => "" });
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   const { createElement, act } = await import("react");
   try {
@@ -709,7 +895,8 @@ test("history renders a verified point before the last reply, updates same-store
         deadOnlyReclaimableBytes: mib,
       };
     };
-    await act(async () => button("履歴の使用容量").click());
+    await act(async () => button("保存先・容量・設定").click());
+    assert.ok(document.querySelector('section[aria-label="バックアップ先"]').textContent.includes("D:/Store"));
     const capacity = document.querySelector('section[aria-label="履歴の使用容量"]');
     assert.equal(capacity.querySelector(".capacity-history dd").textContent, "13.0 MiB");
     assert.equal(capacity.querySelector(".capacity-project dd").textContent, "集計中…");
@@ -730,17 +917,18 @@ test("history renders a verified point before the last reply, updates same-store
     assert.match(capacity.textContent, /保護した履歴で使う分7.0 MiB/);
     assert.match(capacity.textContent, /どの履歴も使っていないデータが 1.0 MiB/);
     assert.doesNotMatch(capacity.textContent, /論理削除|実体|参照|回収候補/);
-    await act(async () => button("履歴の使用容量").click());
+    await act(async () => button("保存先・容量・設定").click());
     assert.equal(capacity.isConnected, false);
     api.localHistoryProjectSize = async () => null;
     api.localHistoryFolderSize = async () => ({
       largeFileBytes: 0, smallFilesAndVersionsBytes: 400, managementBytes: 150,
     });
-    await act(async () => button("履歴の使用容量").click());
+    await act(async () => button("保存先・容量・設定").click());
     assert.equal(document.querySelector(".capacity-history dd").textContent, "550 B");
     assert.equal(document.querySelector(".capacity-project dd").textContent, "確認できません");
     assert.equal(document.querySelector(".history-capacity-bar"), null);
     assert.equal(button("大きなファイルの共有状況を調べる"), undefined);
+    await act(async () => document.querySelector('button[aria-label="改変履歴の管理メニュー"]').click());
     const verify = button("全時点を検証");
     await act(async () => verify.click());
     assert.equal(document.querySelector('section[aria-label="履歴の使用容量"]'), null);
@@ -758,7 +946,7 @@ test("history renders a verified point before the last reply, updates same-store
       published: true, publishStatus: "published_pending_post_process", storePath: "D:/Store",
       message: "移行前の保護を確認できません。「移行前の履歴を保護」を選んでください。",
     });
-    await act(async () => button("今の状態を残す（区切り）").click());
+    await act(async () => button("今の状態を残す").click());
     assert.match(document.body.textContent, /後処理が残っています。移行前の保護を確認できません/);
     await act(async () => root.render(null));
     let resolve;
@@ -792,7 +980,7 @@ test("history renders a verified point before the last reply, updates same-store
 
 test("history shows finished stores and projects while slower store checks are pending", async () => {
   setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   const { createElement, act } = await import("react");
   let root;
   try {
@@ -826,7 +1014,7 @@ test("history shows finished stores and projects while slower store checks are p
 
 test("a broken registry drops stale tracking actions, offers rescue and confirms repair before reloading", async () => {
   const window = setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   const { createElement, act } = await import("react");
   let root;
   try {
@@ -878,7 +1066,7 @@ test("a broken registry drops stale tracking actions, offers rescue and confirms
 
 test("independent rescue streams stores and verified points, preserves the selected store on refresh", async () => {
   setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   const { createElement, act } = await import("react");
   let root;
   try {
@@ -910,13 +1098,13 @@ test("independent rescue streams stores and verified points, preserves the selec
     await act(async () => button("B（").click());
     await act(async () => button("全時点を検証").click());
     assert.match(document.body.textContent, /検証済み　1 \/ 2 時点/);
-    assert.match(document.body.textContent, /確認済み（復元可）/);
+    assert.match(document.body.textContent, /復元可/);
     await act(async () => finishCheck());
-    assert.match(document.body.textContent, /原本不足・破損/);
+    assert.match(document.body.textContent, /破損・不足/);
     await act(async () => button("一覧を更新").click());
     await act(async () => finishScan());
     assert.match(document.body.textContent, /B2/);
-    assert.doesNotMatch(document.body.textContent, /A2|原本不足・破損/);
+    assert.doesNotMatch(document.body.textContent, /A2|破損・不足/);
   } finally {
     if (root) await act(async () => root.unmount());
     await server.close();
@@ -927,7 +1115,7 @@ test("working backups stay outside history counts and diffs and can be restored 
   const window = setupDom();
   window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
   window.getSelection = () => ({ toString: () => "" });
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   const { createElement, act } = await import("react");
   try {
@@ -960,12 +1148,20 @@ test("working backups stay outside history counts and diffs and can be restored 
     await render();
     const card = () => document.querySelector('section[aria-label="作業中のバックアップ"]');
     const button = (name) => [...card().querySelectorAll("button")].find((b) => b.textContent === name);
-    assert.match(document.body.textContent, /2 件の履歴/);
+    assert.match(document.body.textContent, /履歴 2 件/);
     assert.deepEqual(comparisons, [["id1", "id6"]]);
     assert.equal(card().querySelectorAll("time").length, 5);
     const { formatHistoryDate } = await server.ssrLoadModule("/src/localHistory.ts");
     assert.equal(card().querySelector("time").textContent, formatHistoryDate(points[0].capturedAt));
     assert.equal(card().querySelector("details").hasAttribute("open"), false);
+    const rows = [...card().querySelectorAll(".lhv-backup-row")];
+    const changes = (row) => [...row.querySelectorAll("button")].find((b) => b.textContent === "変更点を見る");
+    await act(async () => changes(rows.at(-1)).click());
+    assert.deepEqual(comparisons.at(-1), ["id1", "id2"], "the oldest backup must not compare backwards from the later exit");
+    await act(async () => changes(rows[0]).click());
+    assert.deepEqual(comparisons.at(-1), ["id6", "id7"], "a normal point between backups is the nearest predecessor");
+    await act(async () => changes(rows[1]).click());
+    assert.deepEqual(comparisons.at(-1), ["id4", "id5"], "adjacent backups compare in generation order");
     await act(async () => button("別フォルダへ復元…").click());
     assert.match(document.body.textContent, /作業中のバックアップから/);
     assert.equal(kept, null);
@@ -973,7 +1169,7 @@ test("working backups stay outside history counts and diffs and can be restored 
       .find((b) => b.textContent === "閉じる").click());
     await act(async () => button("履歴に残す").click());
     assert.deepEqual(kept, ["D:/Store", "id7"]);
-    assert.match(document.body.textContent, /3 件の履歴/);
+    assert.match(document.body.textContent, /履歴 3 件/);
     assert.deepEqual(comparisons.at(-1), ["id6", "id7"]);
     assert.equal(card().querySelectorAll("time").length, 4);
     await render(false);
@@ -986,7 +1182,7 @@ test("working backups stay outside history counts and diffs and can be restored 
 
 test("abnormal close prompts only for a verified working backup and links to that project", async () => {
   setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   const { createElement, act } = await import("react");
   try {
@@ -1030,7 +1226,7 @@ test("abnormal close prompts only for a verified working backup and links to tha
 
 test("crash recovery verifies only session edits, keeps capture order and dismisses the primary request", async () => {
   setupDom();
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   const { createElement, act } = await import("react");
   try {
@@ -1105,7 +1301,7 @@ test("the recovery card opens the verified edit, and a backup warning clears ind
   const window = setupDom();
   window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
   window.getSelection = () => ({ toString: () => "" });
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const server = await createHistoryTestServer();
   let root;
   const { createElement, act } = await import("react");
   try {
@@ -1142,6 +1338,7 @@ test("the recovery card opens the verified edit, and a backup warning clears ind
     await render();
     assert.match(card().textContent, /手動で残した履歴/);
     assert.doesNotMatch(backups().textContent, /復元候補/);
+    assert.doesNotMatch(backups().textContent, /変更点を見る/, "the first generation has no comparison base");
     assert.match(document.body.textContent, /新規シーンを保存してください/);
     assert.ok(document.body.textContent.includes("最後に成功したバックアップ　" + formatHistoryDate(project.lastBackupAt)));
     await act(async () => card().querySelector("button").click());
@@ -1170,7 +1367,7 @@ for (const recovery of [false, true]) {
     const window = setupDom();
     window.getComputedStyle = () => ({ getPropertyValue: () => "0px" });
     window.getSelection = () => ({ toString: () => "" });
-    const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+    const server = await createHistoryTestServer();
     const { createElement, act } = await import("react");
     let root;
     try {

@@ -309,21 +309,16 @@ export interface VisualTimelineCluster {
 export function visualRestoreStateLabel(state: VisualRestoreState): string {
   switch (state) {
     case "restorable":
-      return "この PC で復元可能";
-    case "working_backup":
-      return "作業中バックアップ（自動入れ替え対象）";
-    case "visual_only":
-      return "見た目のみ（復元不可）";
-    case "expired_backup":
-      return "見た目のみ（バックアップ期限切れ）";
-    case "deleted_point":
-      return "見た目のみ（履歴から削除済み）";
-    case "missing_or_mismatch":
-      return "復元不可（破損・欠損）";
-    case "manual_only":
-      return "お気に入り写真（見た目のみ・復元不可）";
     case "manual_attached_live":
-      return "お気に入り写真（復元点に添付）";
+      return "復元可";
+    case "working_backup":
+      return "作業中バックアップ";
+    case "visual_only":
+    case "expired_backup":
+    case "deleted_point":
+    case "missing_or_mismatch":
+    case "manual_only":
+      return "復元不可";
   }
 }
 
@@ -331,15 +326,52 @@ export function visualRestoreStateDisplayLabel(
   item: Pick<VisualTimelineItem, "restoreState" | "pointStatus">,
 ): string {
   if (item.pointStatus === "missing" || item.restoreState === "missing_or_mismatch") {
-    return "復元不可（破損・欠損）";
+    return "復元不可";
   }
-  if (item.restoreState === "restorable") {
-    if (item.pointStatus === "unverified") {
-      return "復元候補（未検証）";
-    }
-    return "この PC で復元可能";
+  if (item.restoreState === "restorable" && item.pointStatus === "unverified") {
+    return "未検証";
   }
   return visualRestoreStateLabel(item.restoreState);
+}
+
+/** 状態ラベルから分離した短い補足説明。不要なときは null。 */
+export function visualRestoreStateNote(
+  item: Pick<VisualTimelineItem, "restoreState" | "pointStatus">,
+): string | null {
+  if (item.pointStatus === "missing" || item.restoreState === "missing_or_mismatch") {
+    return "原本の破損または不足のため復元できません";
+  }
+  if (item.restoreState === "restorable" && item.pointStatus === "unverified") {
+    return "復元前に内容を検証します";
+  }
+  switch (item.restoreState) {
+    case "working_backup":
+      return "古い世代から自動で入れ替わります";
+    case "visual_only":
+      return "見た目のみ記録 · 前後の復元点から選べます";
+    case "expired_backup":
+      return "バックアップの保管期限切れ · 前後の復元点から選べます";
+    case "deleted_point":
+      return "履歴から削除済み · 前後の復元点から選べます";
+    case "manual_only":
+      return "見た目のみ記録 · 前後の復元点から選べます";
+    case "manual_attached_live":
+      return "復元点に写真を添付済み";
+    default:
+      return null;
+  }
+}
+
+/** 直接復元できる時点と、近傍復元点を探す時点の操作文言を統一する（#143）。 */
+export function visualRestoreActionLabel(
+  item: Pick<VisualTimelineItem, "restoreState" | "pointStatus">,
+  sidePrefix?: string,
+): string {
+  const direct = isVisualItemDirectlyRestorable(item);
+  if (sidePrefix) {
+    return direct ? `${sidePrefix}を別フォルダへ復元…` : `${sidePrefix}の前後の復元点を探す…`;
+  }
+  return direct ? "別フォルダへ復元…" : "前後の復元点を探す…";
 }
 
 export function visualEvalModeLabel(mode: VisualEvalMode): string {
@@ -372,14 +404,14 @@ export function visualRestoreBadgeClass(state: VisualRestoreState): string {
     case "manual_attached_live":
       return "badge new-file";
     case "working_backup":
-      return "badge attention";
+      return "badge lhv-badge-strong";
     case "missing_or_mismatch":
       return "badge unity-inspect-stop";
     case "visual_only":
     case "expired_backup":
     case "deleted_point":
     case "manual_only":
-      return "badge";
+      return "badge lhv-badge-strong";
   }
 }
 
@@ -390,7 +422,7 @@ export function visualRestoreStateDisplayBadgeClass(
     return "badge unity-inspect-stop";
   }
   if (item.restoreState === "restorable" && item.pointStatus === "unverified") {
-    return "badge attention";
+    return "badge";
   }
   return visualRestoreBadgeClass(item.restoreState);
 }

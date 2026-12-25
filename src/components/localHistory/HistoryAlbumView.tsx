@@ -1,13 +1,14 @@
-import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { formatHistoryDate, historyReasonLabel } from "../../localHistory";
 import {
-  isVisualItemDirectlyRestorable,
   pickRepresentativeAvatarId,
   resolveItemFaceSrc,
   resolveItemFullBodySrc,
   visualEvalModeLabel,
+  visualRestoreActionLabel,
   visualRestoreStateDisplayBadgeClass,
   visualRestoreStateDisplayLabel,
+  visualRestoreStateNote,
   type VisualAlbumFilter,
   type VisualAlbumMode,
   type VisualAngle,
@@ -62,6 +63,12 @@ function compareChronological(a: VisualTimelineItem, b: VisualTimelineItem): num
   return a.visualId.localeCompare(b.visualId);
 }
 
+function showSeparateReasonBadge(item: VisualTimelineItem): boolean {
+  if (!item.reason) return false;
+  if (item.reason === "working_backup" && item.restoreState === "working_backup") return false;
+  return true;
+}
+
 function AlbumPlaceholder({ message }: { message: string }) {
   return (
     <div className="lhv-thumb-empty" role="img" aria-label={message}>
@@ -76,12 +83,16 @@ function AlbumImageFrame({
   preferThumb,
   isCover,
   isInitial,
+  busy,
+  onStarClick,
 }: {
   item: VisualTimelineItem;
   angle: VisualAngle;
   preferThumb: boolean;
   isCover: boolean;
   isInitial: boolean;
+  busy: boolean;
+  onStarClick: () => void;
 }) {
   const fullSrc = resolveItemFullBodySrc(item, preferThumb);
   const faceSrc = resolveItemFaceSrc(item, preferThumb);
@@ -90,7 +101,9 @@ function AlbumImageFrame({
   const missingText = item.missingReason?.trim() || "この時点の画像はありません";
 
   let content;
+  let frameClass = "is-body";
   if (isManual) {
+    frameClass = "is-manual";
     const src = fullSrc ?? faceSrc;
     content = src ? (
       <img src={src} alt={`${dateLabel} のお気に入り写真`} loading={preferThumb ? "lazy" : "eager"} />
@@ -98,6 +111,7 @@ function AlbumImageFrame({
       <AlbumPlaceholder message={missingText} />
     );
   } else if (angle === "both") {
+    frameClass = "is-split";
     content = (
       <div className="lhv-thumb-split">
         <div className="lhv-thumb-pane">
@@ -119,12 +133,14 @@ function AlbumImageFrame({
       </div>
     );
   } else if (angle === "face_closeup") {
+    frameClass = "is-face";
     content = faceSrc ? (
       <img src={faceSrc} alt={`${dateLabel} の顔アップ`} loading={preferThumb ? "lazy" : "eager"} />
     ) : (
       <AlbumPlaceholder message={item.missingReason?.trim() || "顔アップ未撮影"} />
     );
   } else {
+    frameClass = "is-body";
     content = fullSrc ? (
       <img src={fullSrc} alt={`${dateLabel} の全身ショット`} loading={preferThumb ? "lazy" : "eager"} />
     ) : (
@@ -132,11 +148,31 @@ function AlbumImageFrame({
     );
   }
 
+  const starLabel = item.uncapturedPoint
+    ? "未撮影の時点にはお気に入りを付けられません"
+    : item.starred
+      ? `${dateLabel} のお気に入りを解除`
+      : `${dateLabel} をお気に入りに登録`;
+
   return (
-    <div className={`pa-thumb lhv-thumb lhv-album-thumb${angle === "both" && !isManual ? " is-split" : ""}`}>
+    <div className={`lhv-thumb lhv-album-thumb ${frameClass}`}>
       {content}
+      <button
+        type="button"
+        className={`lhv-thumb-star-btn${item.starred ? " is-starred" : ""}`}
+        disabled={busy || Boolean(item.uncapturedPoint)}
+        aria-pressed={item.starred}
+        aria-label={starLabel}
+        title={starLabel}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onStarClick();
+        }}
+      >
+        {item.starred ? "★" : "☆"}
+      </button>
       <div className="lhv-thumb-overlays">
-        <span className={`badge lhv-kind-badge ${isManual ? "attention is-manual" : "is-auto"}`}>
+        <span className={`badge lhv-kind-badge ${isManual ? "is-manual" : "is-auto"}`}>
           {isManual ? "お気に入り写真" : "自動撮影"}
         </span>
         {isCover && <span className="badge new-file lhv-cover-badge">表紙</span>}
@@ -166,6 +202,26 @@ export function HistoryAlbumView({
   const [albumFilter, setAlbumFilter] = useState<VisualAlbumFilter>("all");
   const [scrubIndex, setScrubIndex] = useState<number>(0);
   const [pendingWorkingBackupStar, setPendingWorkingBackupStar] = useState<VisualTimelineItem | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const menuTriggersRef = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const close = () => setOpenMenuId(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        const id = openMenuId;
+        setOpenMenuId(null);
+        menuTriggersRef.current[id]?.focus();
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuId]);
 
   const effectiveAvatarId = useMemo(() => {
     if (selectedAvatarId && avatars.some((avatar) => avatar.avatarId === selectedAvatarId)) {
@@ -276,11 +332,7 @@ export function HistoryAlbumView({
     const canCompareInitial = Boolean(initialVisualId && initialVisualId !== item.visualId);
     return [
       {
-        label: item.starred
-          ? "お気に入りを解除"
-          : item.restoreState === "working_backup"
-            ? "お気に入り登録（昇格を選択…）"
-            : "お気に入りに登録",
+        label: item.starred ? "お気に入りを解除" : "お気に入りに登録",
         disabled: busy || isUncaptured,
         title: isUncaptured ? "未撮影の時点にはお気に入りを付けられません" : undefined,
         onSelect: () => handleStarClick(item),
@@ -302,7 +354,7 @@ export function HistoryAlbumView({
       },
       { kind: "separator" },
       {
-        label: "この状態に戻す…",
+        label: visualRestoreActionLabel(item),
         disabled: busy,
         onSelect: () => onRestoreFromVisual(item),
       },
@@ -339,65 +391,69 @@ export function HistoryAlbumView({
         )}
 
         <div className="lhv-toolbar-controls">
-          <div className="segment-control" role="group" aria-label="アルバム表示モード">
-            {MODE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="segment-button"
-                aria-pressed={mode === opt.value}
-                onClick={() => setMode(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div className="lhv-toolbar-group">
+            <div className="segment-control" role="group" aria-label="アルバム表示モード">
+              {MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className="segment-button"
+                  aria-pressed={mode === opt.value}
+                  onClick={() => setMode(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="segment-control" role="group" aria-label="アルバム絞り込み">
+              {FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className="segment-button"
+                  aria-pressed={albumFilter === opt.value}
+                  onClick={() => {
+                    setAlbumFilter(opt.value);
+                    setScrubIndex(0);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  <span className="tab-count">{filterCounts[opt.value]}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="segment-control" role="group" aria-label="表示アングル">
+              {ANGLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className="segment-button"
+                  aria-pressed={angle === opt.value}
+                  onClick={() => onChangeAngle(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="segment-control" role="group" aria-label="アルバム絞り込み">
-            {FILTER_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="segment-button"
-                aria-pressed={albumFilter === opt.value}
-                onClick={() => {
-                  setAlbumFilter(opt.value);
-                  setScrubIndex(0);
-                }}
-              >
-                <span>{opt.label}</span>
-                <span className="tab-count">{filterCounts[opt.value]}</span>
-              </button>
-            ))}
+          <div className="lhv-toolbar-group lhv-toolbar-actions">
+            <button
+              type="button"
+              className="button secondary lhv-add-photo-btn"
+              disabled={busy}
+              onClick={() => onAttachManualPhoto(attachTargetAvatarId)}
+            >
+              お気に入り写真を追加…
+            </button>
           </div>
-
-          <div className="segment-control" role="group" aria-label="表示アングル">
-            {ANGLE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="segment-button"
-                aria-pressed={angle === opt.value}
-                onClick={() => onChangeAngle(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className="button primary lhv-add-photo-btn"
-            disabled={busy}
-            onClick={() => onAttachManualPhoto(attachTargetAvatarId)}
-          >
-            お気に入り写真を追加…
-          </button>
         </div>
       </div>
 
       {visibleItems.length === 0 ? (
-        <div className="pa-state lhv-empty-state">
+        <div className="lhv-empty-state">
           <p className="meta">
             {chronologicalItems.length === 0
               ? "まだアルバムに表示できる画像がありません。Unity で自動撮影するか、お気に入り写真を追加してください。"
@@ -408,27 +464,20 @@ export function HistoryAlbumView({
               すべて表示
             </button>
           )}
-          <button
-            type="button"
-            className="button secondary"
-            disabled={busy}
-            onClick={() => onAttachManualPhoto(attachTargetAvatarId)}
-          >
-            お気に入り写真を追加…
-          </button>
         </div>
       ) : mode === "gallery" ? (
-        <div className="pa-grid lhv-album-grid">
+        <div className="lhv-album-grid">
           {visibleItems.map((item) => {
             const isCover = item.visualId === coverVisualId;
             const isInitial = item.visualId === initialVisualId;
             const canCompareInitial = Boolean(initialVisualId && initialVisualId !== item.visualId);
-            const directlyRestorable = isVisualItemDirectlyRestorable(item);
+            const stateNote = visualRestoreStateNote(item);
+            const menuOpen = openMenuId === item.visualId;
 
             return (
               <article
                 key={item.visualId}
-                className={`pa-card lhv-card lhv-album-card${item.kind === "manual_photo" ? " is-manual-photo" : ""}${
+                className={`lhv-card lhv-album-card${item.kind === "manual_photo" ? " is-manual-photo" : ""}${
                   isCover ? " is-cover" : ""
                 }`}
                 tabIndex={0}
@@ -442,6 +491,8 @@ export function HistoryAlbumView({
                   preferThumb
                   isCover={isCover}
                   isInitial={isInitial}
+                  busy={busy}
+                  onStarClick={() => handleStarClick(item)}
                 />
 
                 <div className="lhv-card-body">
@@ -449,73 +500,93 @@ export function HistoryAlbumView({
                     <time className="lhv-card-time" dateTime={item.capturedAt}>
                       {formatHistoryDate(item.capturedAt)}
                     </time>
-                    {item.reason && <span className="badge">{historyReasonLabel(item.reason)}</span>}
+                    {item.generation != null && <span className="meta">世代 {item.generation}</span>}
                   </div>
 
                   <div className="lhv-badges" aria-label="状態ラベル">
+                    {showSeparateReasonBadge(item) && (
+                      <span className="badge">{historyReasonLabel(item.reason!)}</span>
+                    )}
                     <span className={visualRestoreStateDisplayBadgeClass(item)}>
                       {visualRestoreStateDisplayLabel(item)}
                     </span>
+                    {item.restoreState === "working_backup" && item.pointStatus !== "missing" && (
+                      <span className="badge new-file">復元可</span>
+                    )}
                     {item.protected && <span className="badge new-file lhv-badge-protected">保護済み</span>}
-                    {item.starred && <span className="badge attention lhv-badge-starred">★ お気に入り</span>}
-                    {item.kind === "auto_capture" && (
+                    {item.kind === "auto_capture" && item.evalMode !== "saved_assets" && (
                       <span className="badge lhv-badge-eval">{visualEvalModeLabel(item.evalMode)}</span>
                     )}
                   </div>
 
+                  {stateNote && <p className="meta lhv-card-state-note">{stateNote}</p>}
                   {item.note && <p className="lhv-card-note">{item.note}</p>}
 
-                  <div className="lhv-card-actions">
+                  <div className="lhv-card-actions-bar">
                     <button
                       type="button"
-                      className={`button secondary lhv-star-btn${item.starred ? " is-starred" : ""}`}
-                      disabled={busy || Boolean(item.uncapturedPoint)}
-                      aria-pressed={item.starred}
-                      title={
-                        item.uncapturedPoint
-                          ? "未撮影の時点にはお気に入りを付けられません"
-                          : item.starred
-                            ? "お気に入りを解除"
-                            : item.restoreState === "working_backup"
-                              ? "お気に入りに登録（永続履歴へ昇格するか選択できます）"
-                              : "お気に入りに登録（探しやすさ用のマーク）"
-                      }
-                      onClick={() => handleStarClick(item)}
-                    >
-                      {item.starred ? "★ お気に入り" : "☆ お気に入り"}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy || isCover || Boolean(item.uncapturedPoint)}
-                      title={item.uncapturedPoint ? "未撮影の時点は表紙に設定できません" : undefined}
-                      onClick={() => {
-                        if (!item.uncapturedPoint) onSetCover(item.avatarId, item.visualId);
-                      }}
-                    >
-                      {isCover ? "表紙に設定中" : "表紙に設定"}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="button secondary"
+                      className="button secondary lhv-action-compare"
                       disabled={busy || !canCompareInitial}
                       onClick={() => {
                         if (initialVisualId) onComparePair(initialVisualId, item.visualId);
                       }}
                     >
-                      初期状態と比較
+                      初期と比較
                     </button>
 
                     <button
                       type="button"
-                      className={directlyRestorable ? "button primary" : "button secondary"}
+                      className="button secondary lhv-action-restore"
                       disabled={busy}
                       onClick={() => onRestoreFromVisual(item)}
                     >
-                      この状態に戻す…
+                      {visualRestoreActionLabel(item)}
                     </button>
+
+                    <div className="lhv-more-wrap" onClick={(event) => event.stopPropagation()}>
+                      <button
+                        ref={(el) => {
+                          menuTriggersRef.current[item.visualId] = el;
+                        }}
+                        type="button"
+                        className="button project-more-btn lhv-more-trigger"
+                        aria-label={`${formatHistoryDate(item.capturedAt)} のその他の操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        disabled={busy}
+                        onClick={() => setOpenMenuId(menuOpen ? null : item.visualId)}
+                      >
+                        ⋯
+                      </button>
+                      {menuOpen && (
+                        <div className="account-popover lhv-card-popover" role="menu">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={isCover || Boolean(item.uncapturedPoint)}
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              menuTriggersRef.current[item.visualId]?.focus();
+                              if (!item.uncapturedPoint) onSetCover(item.avatarId, item.visualId);
+                            }}
+                          >
+                            {isCover ? "表紙に設定中" : "表紙に設定"}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={Boolean(item.uncapturedPoint)}
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              menuTriggersRef.current[item.visualId]?.focus();
+                              handleStarClick(item);
+                            }}
+                          >
+                            {item.starred ? "お気に入りを解除" : "お気に入りに登録"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>
@@ -532,6 +603,8 @@ export function HistoryAlbumView({
                 preferThumb={false}
                 isCover={activeScrubItem.visualId === coverVisualId}
                 isInitial={activeScrubItem.visualId === initialVisualId}
+                busy={busy}
+                onStarClick={() => handleStarClick(activeScrubItem)}
               />
 
               <div className="lhv-scrub-meta">
@@ -542,50 +615,36 @@ export function HistoryAlbumView({
                   <time className="lhv-card-time" dateTime={activeScrubItem.capturedAt}>
                     {formatHistoryDate(activeScrubItem.capturedAt)}
                   </time>
-                  {activeScrubItem.reason && (
-                    <span className="badge">{historyReasonLabel(activeScrubItem.reason)}</span>
-                  )}
                 </div>
 
                 <div className="lhv-badges" aria-label="状態ラベル">
+                  {showSeparateReasonBadge(activeScrubItem) && (
+                    <span className="badge">{historyReasonLabel(activeScrubItem.reason!)}</span>
+                  )}
                   <span className={visualRestoreStateDisplayBadgeClass(activeScrubItem)}>
                     {visualRestoreStateDisplayLabel(activeScrubItem)}
                   </span>
+                  {activeScrubItem.restoreState === "working_backup" &&
+                    activeScrubItem.pointStatus !== "missing" && (
+                      <span className="badge new-file">復元可</span>
+                    )}
                   {activeScrubItem.protected && (
                     <span className="badge new-file lhv-badge-protected">保護済み</span>
                   )}
-                  {activeScrubItem.starred && (
-                    <span className="badge attention lhv-badge-starred">★ お気に入り</span>
-                  )}
-                  {activeScrubItem.kind === "auto_capture" && (
+                  {activeScrubItem.kind === "auto_capture" && activeScrubItem.evalMode !== "saved_assets" && (
                     <span className="badge lhv-badge-eval">
                       {visualEvalModeLabel(activeScrubItem.evalMode)}
                     </span>
                   )}
                 </div>
 
+                {visualRestoreStateNote(activeScrubItem) && (
+                  <p className="meta lhv-card-state-note">{visualRestoreStateNote(activeScrubItem)}</p>
+                )}
+
                 {activeScrubItem.note && <p className="lhv-card-note">{activeScrubItem.note}</p>}
 
                 <div className="lhv-card-actions">
-                  <button
-                    type="button"
-                    className={`button secondary lhv-star-btn${activeScrubItem.starred ? " is-starred" : ""}`}
-                    disabled={busy || Boolean(activeScrubItem.uncapturedPoint)}
-                    aria-pressed={activeScrubItem.starred}
-                    title={
-                      activeScrubItem.uncapturedPoint
-                        ? "未撮影の時点にはお気に入りを付けられません"
-                        : activeScrubItem.starred
-                          ? "お気に入りを解除"
-                          : activeScrubItem.restoreState === "working_backup"
-                            ? "お気に入りに登録（永続履歴へ昇格するか選択できます）"
-                            : "お気に入りに登録（探しやすさ用のマーク）"
-                    }
-                    onClick={() => handleStarClick(activeScrubItem)}
-                  >
-                    {activeScrubItem.starred ? "★ お気に入り" : "☆ お気に入り"}
-                  </button>
-
                   <button
                     type="button"
                     className="button secondary"
@@ -619,15 +678,11 @@ export function HistoryAlbumView({
 
                   <button
                     type="button"
-                    className={
-                      isVisualItemDirectlyRestorable(activeScrubItem)
-                        ? "button primary"
-                        : "button secondary"
-                    }
+                    className="button secondary"
                     disabled={busy}
                     onClick={() => onRestoreFromVisual(activeScrubItem)}
                   >
-                    この状態に戻す…
+                    {visualRestoreActionLabel(activeScrubItem)}
                   </button>
                 </div>
               </div>
@@ -692,9 +747,9 @@ export function HistoryAlbumView({
                       item.kind === "manual_photo" ? " is-manual-photo" : ""
                     }`}
                     aria-current={selected ? "true" : undefined}
-                    title={`${formatHistoryDate(item.capturedAt)} (${
+                    title={`${formatHistoryDate(item.capturedAt)} · ${
                       item.kind === "manual_photo" ? "お気に入り写真" : "自動撮影"
-                    })`}
+                    }`}
                     onClick={() => setScrubIndex(idx)}
                   >
                     <span className="lhv-filmstrip-thumb">

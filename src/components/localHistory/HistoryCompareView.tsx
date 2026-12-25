@@ -3,6 +3,7 @@ import { formatHistoryDate, historyReasonLabel } from "../../localHistory";
 import {
   resolveVisualSrc,
   visualEvalModeLabel,
+  visualRestoreActionLabel,
   visualRestoreStateDisplayLabel,
   visualRestoreStateLabel,
   type VisualAngle,
@@ -758,6 +759,64 @@ function formatNumber(val: number | null): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(3).replace(/\.?0+$/, "");
 }
 
+const HSVG_PROPERTIES = new Set(["_MainTexHSVG", "_Main2ndTexHSVG", "_Main3rdTexHSVG"]);
+const HSVG_COMPONENTS: ReadonlyArray<{ key: "r" | "g" | "b" | "a"; label: string }> = [
+  { key: "r", label: "色相" },
+  { key: "g", label: "彩度" },
+  { key: "b", label: "明度" },
+  { key: "a", label: "ガンマ" },
+];
+
+function formatVectorNumber(val: number, digits = 2): string {
+  if (Object.is(val, -0) || Math.abs(val) < 1e-9) return "0";
+  if (Number.isInteger(val)) return String(val);
+  return val.toFixed(digits).replace(/\.?0+$/, "");
+}
+
+function formatVectorPair(before: number | undefined, after: number | undefined): [string, string] {
+  if (before === undefined || after === undefined) {
+    return [
+      before === undefined ? "なし" : formatVectorNumber(before, 2),
+      after === undefined ? "なし" : formatVectorNumber(after, 2),
+    ];
+  }
+  for (const digits of [2, 3, 4, 5, 6]) {
+    const b = formatVectorNumber(before, digits);
+    const a = formatVectorNumber(after, digits);
+    if (b !== a) return [b, a];
+  }
+  return [String(before), String(after)];
+}
+
+/** Issue #142: _MainTexHSVG 等の 4 成分色調補正を生の数値差分で表示する。生値が無い過去記録は null。 */
+function formatHsvgChanges(c: NormalizedColorChange): string[] | null {
+  if (!HSVG_PROPERTIES.has(c.property)) return null;
+  const hasBefore = c.before != null && typeof c.before.r === "number";
+  const hasAfter = c.after != null && typeof c.after.r === "number";
+  if (!hasBefore && !hasAfter) return null;
+
+  const lines: string[] = [];
+  for (const comp of HSVG_COMPONENTS) {
+    const b = hasBefore ? c.before![comp.key] : undefined;
+    const a = hasAfter ? c.after![comp.key] : undefined;
+    if (b === undefined && a === undefined) continue;
+    if (b !== undefined && a !== undefined && Math.abs(b - a) <= 1e-6) continue;
+    const [bText, aText] = formatVectorPair(b, a);
+    lines.push(`${comp.label} ${bText} → ${aText}`);
+  }
+  if (lines.length === 0) {
+    for (const comp of HSVG_COMPONENTS) {
+      const b = hasBefore ? c.before![comp.key] : undefined;
+      const a = hasAfter ? c.after![comp.key] : undefined;
+      if (b !== undefined || a !== undefined) {
+        const [bText, aText] = formatVectorPair(b, a);
+        lines.push(`${comp.label} ${bText} → ${aText}`);
+      }
+    }
+  }
+  return lines;
+}
+
 function formatDelta(val: number | null): string | null {
   if (val === null || Math.abs(val) < 1e-6) return null;
   const formatted = Number.isInteger(val) ? String(Math.abs(val)) : Math.abs(val).toFixed(3).replace(/\.?0+$/, "");
@@ -776,20 +835,20 @@ function changeBadgeText(change: string): string {
   }
 }
 
-function textureChangeBadge(kind: NormalizedTextureDiff["changeKind"]): { text: string; attention: boolean } {
+function textureChangeBadge(kind: NormalizedTextureDiff["changeKind"]): { text: string; strong: boolean } {
   switch (kind) {
     case "content_overwritten":
-      return { text: "同名上書き（内容変更）", attention: true };
+      return { text: "同名で内容を上書き", strong: true };
     case "importer_only":
-      return { text: "インポート設定のみ変更", attention: false };
+      return { text: "インポート設定のみ変更", strong: false };
     case "content_and_importer":
-      return { text: "内容・インポート設定の両方を変更", attention: true };
+      return { text: "内容とインポート設定を変更", strong: true };
     case "added":
-      return { text: "追加", attention: false };
+      return { text: "追加", strong: false };
     case "deleted":
-      return { text: "削除", attention: false };
+      return { text: "削除", strong: false };
     default:
-      return { text: "変更", attention: false };
+      return { text: "変更", strong: false };
   }
 }
 
@@ -809,9 +868,9 @@ function formatOptionLabel(item: VisualTimelineItem): string {
   if (!side) return "不明な時点";
   const date = side.capturedAt ? formatHistoryDate(side.capturedAt) : "日時不明";
   const kind = itemIsManual(side) ? "お気に入り写真" : side.reason ? historyReasonLabel(side.reason) : "自動撮影";
-  const gen = side.generation && side.generation > 0 ? ` ・世代 ${side.generation}` : "";
+  const gen = side.generation && side.generation > 0 ? ` · 世代 ${side.generation}` : "";
   const note = side.note ? ` — ${side.note.slice(0, 24)}` : "";
-  return `${date}（${kind}${gen}）${note}`;
+  return `${date} · ${kind}${gen}${note}`;
 }
 
 function MissingSideCard({
@@ -866,7 +925,7 @@ export function HistoryCompareView({
   angle: controlledAngle,
   onChangeAngle,
   onRestorePoint,
-  onClose,
+  onClose: _onClose,
   avatarName,
 }: HistoryCompareViewProps) {
   const [internalAngle, setInternalAngle] = useState<"full_body" | "face_closeup">(
@@ -1204,28 +1263,15 @@ export function HistoryCompareView({
   const canRenderSliderOverlay = Boolean(leftSrc && rightSrc);
 
   return (
-    <section className="lhv-compare" aria-label="2 時点比較">
+    <section className="lhv-compare" aria-label={avatarName ? `2 時点比較 ${avatarName}` : "2 時点比較"}>
       <header className="lhv-compare-head">
-        <div className="lhv-compare-title-row">
-          <div>
-            <h3>2 時点比較{avatarName ? ` — ${avatarName}` : ""}</h3>
-            <p className="meta">
-              Unity を起動せずに、見た目とマテリアル・テクスチャ・シェーダー設定の違いを確認できます。
-            </p>
-          </div>
-          {onClose && (
-            <button type="button" className="button secondary" onClick={onClose}>
-              タイムラインへ戻る
-            </button>
-          )}
-        </div>
-
         <div className="lhv-compare-controls">
           <div className="lhv-point-selectors">
             <label className="lhv-select-field">
-              <span>左（前）</span>
+              <span>左の時点</span>
               <select
-                aria-label="左（前）の比較時点"
+                className="select-control"
+                aria-label="左の比較時点"
                 value={leftId ?? ""}
                 onChange={(e) => onChangeLeft(e.target.value)}
               >
@@ -1255,9 +1301,10 @@ export function HistoryCompareView({
             </button>
 
             <label className="lhv-select-field">
-              <span>右（後）</span>
+              <span>右の時点</span>
               <select
-                aria-label="右（後）の比較時点"
+                className="select-control"
+                aria-label="右の比較時点"
                 value={rightId ?? ""}
                 onChange={(e) => onChangeRight(e.target.value)}
               >
@@ -1275,42 +1322,26 @@ export function HistoryCompareView({
           </div>
 
           <div className="lhv-compare-toolbar-row">
-            <div className="lhv-shortcuts" role="group" aria-label="比較のクイック切替">
-              <button
-                type="button"
-                className="button secondary"
-                disabled={!shortcutTargets.prev}
-                onClick={() =>
-                  shortcutTargets.prev && applyPair(shortcutTargets.prev.left, shortcutTargets.prev.right)
-                }
-              >
-                直前と比較
-              </button>
-              <button
-                type="button"
-                className="button secondary"
-                disabled={!shortcutTargets.initial}
-                onClick={() =>
-                  shortcutTargets.initial &&
-                  applyPair(shortcutTargets.initial.left, shortcutTargets.initial.right)
-                }
-              >
-                初期状態と比較
-              </button>
-              <button
-                type="button"
-                className="button secondary"
-                disabled={!shortcutTargets.latest}
-                onClick={() =>
-                  shortcutTargets.latest &&
-                  applyPair(shortcutTargets.latest.left, shortcutTargets.latest.right)
-                }
-              >
-                最新と比較
-              </button>
-            </div>
-
             <div className="lhv-mode-toggles">
+              <div className="segment-control" role="group" aria-label="比較モード">
+                <button
+                  type="button"
+                  className="segment-button"
+                  aria-pressed={compareMode === "slider"}
+                  onClick={() => setCompareMode("slider")}
+                >
+                  スライダー
+                </button>
+                <button
+                  type="button"
+                  className="segment-button"
+                  aria-pressed={compareMode === "side_by_side"}
+                  onClick={() => setCompareMode("side_by_side")}
+                >
+                  左右並列
+                </button>
+              </div>
+
               <div className="segment-control" role="group" aria-label="表示アングル">
                 <button
                   type="button"
@@ -1330,52 +1361,58 @@ export function HistoryCompareView({
                 </button>
               </div>
 
-              <div className="segment-control" role="group" aria-label="比較モード">
+              <select
+                className="select-control lhv-preset-select"
+                aria-label="比較のクイック切替"
+                value=""
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "prev" && shortcutTargets.prev) {
+                    applyPair(shortcutTargets.prev.left, shortcutTargets.prev.right);
+                  } else if (v === "initial" && shortcutTargets.initial) {
+                    applyPair(shortcutTargets.initial.left, shortcutTargets.initial.right);
+                  } else if (v === "latest" && shortcutTargets.latest) {
+                    applyPair(shortcutTargets.latest.left, shortcutTargets.latest.right);
+                  }
+                }}
+              >
+                <option value="">比較先を変更…</option>
+                <option value="prev" disabled={!shortcutTargets.prev}>直前と比較</option>
+                <option value="initial" disabled={!shortcutTargets.initial}>初期状態と比較</option>
+                <option value="latest" disabled={!shortcutTargets.latest}>最新と比較</option>
+              </select>
+            </div>
+
+            {onRestorePoint && (
+              <div className="lhv-restore-actions">
+                {isResultStale && (
+                  <span className="meta lhv-compare-stale-note" role="status">
+                    比較データを読み込み中…
+                  </span>
+                )}
                 <button
                   type="button"
-                  className="segment-button"
-                  aria-pressed={compareMode === "slider"}
-                  onClick={() => setCompareMode("slider")}
+                  className="button secondary"
+                  disabled={isResultStale || !displayedLeftRestoreItem}
+                  onClick={() => displayedLeftRestoreItem && onRestorePoint(displayedLeftRestoreItem)}
                 >
-                  スライダー
+                  {displayedLeftRestoreItem
+                    ? visualRestoreActionLabel(displayedLeftRestoreItem, "左")
+                    : "左を別フォルダへ復元…"}
                 </button>
                 <button
                   type="button"
-                  className="segment-button"
-                  aria-pressed={compareMode === "side_by_side"}
-                  onClick={() => setCompareMode("side_by_side")}
+                  className="button secondary"
+                  disabled={isResultStale || !displayedRightRestoreItem}
+                  onClick={() => displayedRightRestoreItem && onRestorePoint(displayedRightRestoreItem)}
                 >
-                  左右並列（連動ズーム）
+                  {displayedRightRestoreItem
+                    ? visualRestoreActionLabel(displayedRightRestoreItem, "右")
+                    : "右を別フォルダへ復元…"}
                 </button>
               </div>
-            </div>
+            )}
           </div>
-
-          {onRestorePoint && (
-            <div className="lhv-restore-actions">
-              {isResultStale && (
-                <span className="meta lhv-compare-stale-note" role="status">
-                  比較データを読み込み中…
-                </span>
-              )}
-              <button
-                type="button"
-                className="button secondary"
-                disabled={isResultStale || !displayedLeftRestoreItem}
-                onClick={() => displayedLeftRestoreItem && onRestorePoint(displayedLeftRestoreItem)}
-              >
-                左の状態へ復元…
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                disabled={isResultStale || !displayedRightRestoreItem}
-                onClick={() => displayedRightRestoreItem && onRestorePoint(displayedRightRestoreItem)}
-              >
-                右の状態へ復元…
-              </button>
-            </div>
-          )}
         </div>
       </header>
 
@@ -1390,7 +1427,7 @@ export function HistoryCompareView({
         <div className="lhv-warnings" role="status" aria-label="比較時の注意">
           {warnings.map((msg) => (
             <div key={msg} className="lhv-warning-banner">
-              <span className="badge attention">注意</span>
+              <span className="badge lhv-warn-label">注意</span>
               <span>{msg}</span>
             </div>
           ))}
@@ -1416,30 +1453,30 @@ export function HistoryCompareView({
                 onPointerUp={handleSliderPointerUp}
                 onPointerCancel={handleSliderPointerUp}
               >
-                {/* Right (After) base image */}
+                {/* Right base image */}
                 <img
                   className="lhv-slider-img lhv-slider-img-right"
                   src={rightSrc ?? undefined}
-                  alt={`右（後）: ${rightSide?.capturedAt ? formatHistoryDate(rightSide.capturedAt) : ""}`}
+                  alt={`右: ${rightSide?.capturedAt ? formatHistoryDate(rightSide.capturedAt) : ""}`}
                   draggable={false}
                 />
 
-                {/* Left (Before) overlaid image clipped by slider position */}
+                {/* Left overlaid image clipped by slider position */}
                 <img
                   className="lhv-slider-img lhv-slider-img-left"
                   style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}
                   src={leftSrc ?? undefined}
-                  alt={`左（前）: ${leftSide?.capturedAt ? formatHistoryDate(leftSide.capturedAt) : ""}`}
+                  alt={`左: ${leftSide?.capturedAt ? formatHistoryDate(leftSide.capturedAt) : ""}`}
                   draggable={false}
                 />
 
                 <div className="lhv-stage-label is-left">
-                  <strong>左（前）</strong>
+                  <strong>左</strong>
                   {leftSide?.capturedAt && <span>{formatHistoryDate(leftSide.capturedAt)}</span>}
                   {leftSide?.evalMode && <span className="badge">{safeEvalModeLabel(leftSide.evalMode)}</span>}
                 </div>
                 <div className="lhv-stage-label is-right">
-                  <strong>右（後）</strong>
+                  <strong>右</strong>
                   {rightSide?.capturedAt && <span>{formatHistoryDate(rightSide.capturedAt)}</span>}
                   {rightSide?.evalMode && <span className="badge">{safeEvalModeLabel(rightSide.evalMode)}</span>}
                 </div>
@@ -1454,7 +1491,7 @@ export function HistoryCompareView({
               </div>
 
               <div className="lhv-slider-bar">
-                <span className="meta">左（前）</span>
+                <span className="meta">左</span>
                 <input
                   className="lhv-slider-range"
                   type="range"
@@ -1465,7 +1502,7 @@ export function HistoryCompareView({
                   aria-label="比較スライダー"
                   onChange={(e) => setSliderPos(Number(e.target.value))}
                 />
-                <span className="meta">右（後）</span>
+                <span className="meta">右</span>
                 <span className="lhv-slider-pct">{Math.round(sliderPos)}%</span>
               </div>
             </div>
@@ -1477,7 +1514,7 @@ export function HistoryCompareView({
               <div className="lhv-side-grid">
                 <div className="lhv-side-panel">
                   <div className="lhv-side-panel-head">
-                    <strong>左（前）</strong>
+                    <strong>左</strong>
                     {leftSide?.capturedAt && <span className="meta">{formatHistoryDate(leftSide.capturedAt)}</span>}
                     {(leftSide?.restoreState || leftSide?.pointStatus === "missing") && (
                       <span className="badge">
@@ -1487,16 +1524,16 @@ export function HistoryCompareView({
                   </div>
                   <div className={`lhv-static-frame ${angle === "face_closeup" ? "is-face" : "is-body"}`}>
                     {leftSrc ? (
-                      <img src={leftSrc} alt="左（前）のアバター画像" draggable={false} />
+                      <img src={leftSrc} alt="左のアバター画像" draggable={false} />
                     ) : (
-                      <MissingSideCard sideLabel="左（前）" side={leftSide} angle={angle} />
+                      <MissingSideCard sideLabel="左" side={leftSide} angle={angle} />
                     )}
                   </div>
                 </div>
 
                 <div className="lhv-side-panel">
                   <div className="lhv-side-panel-head">
-                    <strong>右（後）</strong>
+                    <strong>右</strong>
                     {rightSide?.capturedAt && <span className="meta">{formatHistoryDate(rightSide.capturedAt)}</span>}
                     {(rightSide?.restoreState || rightSide?.pointStatus === "missing") && (
                       <span className="badge">
@@ -1506,9 +1543,9 @@ export function HistoryCompareView({
                   </div>
                   <div className={`lhv-static-frame ${angle === "face_closeup" ? "is-face" : "is-body"}`}>
                     {rightSrc ? (
-                      <img src={rightSrc} alt="右（後）のアバター画像" draggable={false} />
+                      <img src={rightSrc} alt="右のアバター画像" draggable={false} />
                     ) : (
-                      <MissingSideCard sideLabel="右（後）" side={rightSide} angle={angle} />
+                      <MissingSideCard sideLabel="右" side={rightSide} angle={angle} />
                     )}
                   </div>
                 </div>
@@ -1518,7 +1555,7 @@ export function HistoryCompareView({
         ) : (
           <div className="lhv-side-container">
             <div className="lhv-zoom-bar">
-              <span className="meta">連動ズーム（ホイール拡大・ドラッグ移動・ダブルクリック切替）</span>
+              <span className="meta">連動ズーム · ホイール拡大・ドラッグ移動・ダブルクリック切替</span>
               <div className="lhv-zoom-controls" role="group" aria-label="連動ズーム操作">
                 {ZOOM_PRESETS.map((preset) => (
                   <button
@@ -1565,8 +1602,8 @@ export function HistoryCompareView({
 
             <div className="lhv-side-grid">
               {[
-                { key: "left", label: "左（前）", side: leftSide, src: leftSrc, ref: leftViewportRef },
-                { key: "right", label: "右（後）", side: rightSide, src: rightSrc, ref: rightViewportRef },
+                { key: "left", label: "左", side: leftSide, src: leftSrc, ref: leftViewportRef },
+                { key: "right", label: "右", side: rightSide, src: rightSrc, ref: rightViewportRef },
               ].map((panel) => (
                 <div key={panel.key} className="lhv-side-panel">
                   <div className="lhv-side-panel-head">
@@ -1627,7 +1664,7 @@ export function HistoryCompareView({
       {/* Structured Settings Diff Panel */}
       <section className="lhv-diff-panel" aria-label="設定の構造化差分">
         <div className="lhv-diff-panel-head">
-          <h4>設定の差分（マテリアル・テクスチャ・シェーダー）</h4>
+          <h4>設定の差分</h4>
           {structuredDiff && (
             <div className="lhv-diff-counts">
               <span className="badge">マテリアル {structuredDiff.materials.length} 件</span>
@@ -1670,7 +1707,7 @@ export function HistoryCompareView({
             {/* Materials */}
             {structuredDiff.materials.length > 0 && (
               <div className="lhv-diff-section">
-                <h5>マテリアル（{structuredDiff.materials.length} 件）</h5>
+                <h5>マテリアル <span className="count">{structuredDiff.materials.length}</span></h5>
                 <div className="lhv-diff-list">
                   {structuredDiff.materials.map((mat) => (
                     <article key={mat.key} className="lhv-diff-card">
@@ -1684,9 +1721,12 @@ export function HistoryCompareView({
                           {mat.meshName && <span className="meta">{mat.materialName}</span>}
                           <span className="badge">{changeBadgeText(mat.change)}</span>
                           {mat.unknownShader && (
-                            <span className="badge attention">未知シェーダー（生プロパティ表示）</span>
+                            <span className="badge lhv-badge-strong">未知シェーダー</span>
                           )}
                         </div>
+                        {mat.unknownShader && (
+                          <p className="meta">未対応シェーダーのため生プロパティ名で表示しています</p>
+                        )}
                         {mat.materialPath && <p className="meta lhv-diff-path">{mat.materialPath}</p>}
                         {mat.sharedMeshes.length > 0 && (
                           <div className="lhv-shared-meshes" aria-label="同一マテリアルを共有するメッシュ">
@@ -1723,43 +1763,53 @@ export function HistoryCompareView({
 
                       {mat.colors.length > 0 && (
                         <div className="lhv-diff-subgroup">
-                          <span className="lhv-diff-sublabel">カラー</span>
+                          <span className="lhv-diff-sublabel">カラー・色調</span>
                           <ul className="lhv-prop-list">
-                            {mat.colors.map((c) => (
-                              <li key={c.property} className="lhv-prop-row">
-                                <span className="lhv-prop-name">
-                                  {c.label}
-                                  {c.label !== c.property && <code>{c.property}</code>}
-                                </span>
-                                <span className="lhv-prop-values">
-                                  {c.before ? (
-                                    <span className="lhv-swatch-wrap">
-                                      <span
-                                        className="lhv-swatch"
-                                        style={{ backgroundColor: c.before.cssHex }}
-                                        aria-hidden="true"
-                                      />
-                                      <code>{c.before.label}</code>
+                            {mat.colors.map((c) => {
+                              const hsvgLines = formatHsvgChanges(c);
+                              const displayLabel = HSVG_PROPERTIES.has(c.property) ? "色調補正" : c.label;
+                              return (
+                                <li key={c.property} className="lhv-prop-row">
+                                  <span className="lhv-prop-name">
+                                    {displayLabel}
+                                    {displayLabel !== c.property && <code>{c.property}</code>}
+                                  </span>
+                                  {hsvgLines ? (
+                                    <span className="lhv-prop-values lhv-tabular">
+                                      <strong>{hsvgLines.join(" / ")}</strong>
                                     </span>
                                   ) : (
-                                    <span className="meta">なし</span>
-                                  )}
-                                  <span className="lhv-arrow" aria-hidden="true">→</span>
-                                  {c.after ? (
-                                    <span className="lhv-swatch-wrap">
-                                      <span
-                                        className="lhv-swatch"
-                                        style={{ backgroundColor: c.after.cssHex }}
-                                        aria-hidden="true"
-                                      />
-                                      <code>{c.after.label}</code>
+                                    <span className="lhv-prop-values">
+                                      {c.before ? (
+                                        <span className="lhv-swatch-wrap">
+                                          <span
+                                            className="lhv-swatch"
+                                            style={{ backgroundColor: c.before.cssHex }}
+                                            aria-hidden="true"
+                                          />
+                                          <code>{c.before.label}</code>
+                                        </span>
+                                      ) : (
+                                        <span className="meta">なし</span>
+                                      )}
+                                      <span className="lhv-arrow" aria-hidden="true">→</span>
+                                      {c.after ? (
+                                        <span className="lhv-swatch-wrap">
+                                          <span
+                                            className="lhv-swatch"
+                                            style={{ backgroundColor: c.after.cssHex }}
+                                            aria-hidden="true"
+                                          />
+                                          <code>{c.after.label}</code>
+                                        </span>
+                                      ) : (
+                                        <span className="meta">なし</span>
+                                      )}
                                     </span>
-                                  ) : (
-                                    <span className="meta">なし</span>
                                   )}
-                                </span>
-                              </li>
-                            ))}
+                                </li>
+                              );
+                            })}
                           </ul>
                         </div>
                       )}
@@ -1851,7 +1901,7 @@ export function HistoryCompareView({
             {/* Textures */}
             {structuredDiff.textures.length > 0 && (
               <div className="lhv-diff-section">
-                <h5>テクスチャ（{structuredDiff.textures.length} 件）</h5>
+                <h5>テクスチャ <span className="count">{structuredDiff.textures.length}</span></h5>
                 <div className="lhv-diff-list">
                   {structuredDiff.textures.map((tex) => {
                     const badge = textureChangeBadge(tex.changeKind);
@@ -1862,7 +1912,7 @@ export function HistoryCompareView({
                         <header className="lhv-diff-card-head">
                           <div className="lhv-diff-card-title">
                             <strong>{tex.name}</strong>
-                            <span className={badge.attention ? "badge attention" : "badge"}>
+                            <span className={badge.strong ? "badge lhv-badge-strong" : "badge"}>
                               {badge.text}
                             </span>
                           </div>
@@ -1894,7 +1944,7 @@ export function HistoryCompareView({
 
                         {tex.importerDeltas.length > 0 && (
                           <div className="lhv-diff-subgroup">
-                            <span className="lhv-diff-sublabel">TextureImporter 設定</span>
+                            <span className="lhv-diff-sublabel">テクスチャのインポート設定</span>
                             <ul className="lhv-prop-list">
                               {tex.importerDeltas.map((d) => (
                                 <li key={d.field} className="lhv-prop-row">
@@ -1932,14 +1982,14 @@ export function HistoryCompareView({
             {/* Shaders */}
             {structuredDiff.shaders.length > 0 && (
               <div className="lhv-diff-section">
-                <h5>シェーダー（{structuredDiff.shaders.length} 件）</h5>
+                <h5>シェーダー <span className="count">{structuredDiff.shaders.length}</span></h5>
                 <div className="lhv-diff-list">
                   {structuredDiff.shaders.map((sh) => (
                     <article key={sh.key} className="lhv-diff-card">
                       <header className="lhv-diff-card-head">
                         <div className="lhv-diff-card-title">
                           <strong>{sh.targetName}</strong>
-                          <span className="badge attention">{shaderChangeLabel(sh.changeKind)}</span>
+                          <span className="badge lhv-badge-strong">{shaderChangeLabel(sh.changeKind)}</span>
                         </div>
                         {sh.materialPath && <p className="meta lhv-diff-path">{sh.materialPath}</p>}
                       </header>

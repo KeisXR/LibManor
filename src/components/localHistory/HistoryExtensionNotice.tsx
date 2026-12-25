@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { jumpToAppLocation } from "../../appSearchJump";
 import type { LocalHistoryUnityExtension } from "../../localHistory";
+import { errorText } from "../../ui";
 
 // A failed check must not block the independent on-exit backup.
 export function useHistoryExtension(projectPath: string | null) {
@@ -30,20 +31,26 @@ export function useHistoryExtension(projectPath: string | null) {
 }
 
 export function HistoryExtensionNotice({
-  check, trackingId,
+  check, trackingId, projectId,
 }: {
   check: ReturnType<typeof useHistoryExtension>;
   trackingId?: string;
+  projectId?: string | null;
 }) {
   const { checking, extension, recheck } = check;
   const status = extension?.status ?? "unknown";
   const incomplete = status === "current" && !extension?.supportsHistory;
   const noCamera = status === "current" && !incomplete && !extension?.supportsVisuals;
+  const bridgeDisabled = Boolean(extension && !extension.enabled);
+  const missing = status === "missing";
   const mismatch = status === "older" || status === "newer" || incomplete || noCamera;
-  const key = trackingId && mismatch
-    ? `history-extension:${trackingId}:${extension?.version}:${extension?.bundledVersion}:${status}:${incomplete}:${noCamera}`
+  const needsAttentionWhileTracking = mismatch || missing || bridgeDisabled;
+  const key = trackingId && needsAttentionWhileTracking
+    ? `history-extension:${trackingId}:${extension?.version}:${extension?.bundledVersion}:${status}:${incomplete}:${noCamera}:${bridgeDisabled}`
     : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<"enable" | "install" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const hidden = useMemo(() => {
     if (!key) return false;
     try {
@@ -53,32 +60,71 @@ export function HistoryExtensionNotice({
     }
   }, [key]);
 
-  // Already tracking: no onboarding, only warn if the installed version or capabilities differ.
+  // Already tracking: stay quiet when ready, or show concise actionable bar when capabilities / bridge are off.
   if (trackingId && (!key || hidden || dismissed === key)) return null;
   if (checking) return <p className="meta" role="status">Unity 拡張を確認中…</p>;
 
   const ready = status === "current" && !mismatch && extension?.enabled;
-  const settingsTarget = !extension?.enabled ? "settings-unity-bridge"
+  const settingsTarget = bridgeDisabled ? "settings-unity-bridge"
     : incomplete || noCamera ? "settings-unity-bridge-folder" : "settings-unity-bridge-alcom";
-  const label = status === "missing" ? "Unity 拡張は未導入です"
+
+  const label = trackingId && bridgeDisabled && status === "current" && !mismatch
+    ? "作業中バックアップと自動撮影は停止中"
+    : missing ? "Unity 拡張は未導入です"
     : status === "unknown" ? "Unity 拡張の導入状況を確認できませんでした"
-    : status === "older" ? `Unity 拡張が古いバージョンです（導入済み ${extension?.version} ／ 同梱版 ${extension?.bundledVersion}）`
-    : status === "newer" ? `Unity 拡張が本体より新しいバージョンです（導入済み ${extension?.version} ／ 同梱版 ${extension?.bundledVersion}）`
+    : status === "older" ? `Unity 拡張が古いバージョンです · 導入済み ${extension?.version} / 同梱版 ${extension?.bundledVersion}`
+    : status === "newer" ? `Unity 拡張が本体より新しいバージョンです · 導入済み ${extension?.version} / 同梱版 ${extension?.bundledVersion}`
     : incomplete ? `Unity 拡張 ${extension?.version} の履歴連携を確認できません`
     : noCamera ? `Unity 拡張 ${extension?.version} は自動撮影に未対応です`
     : `Unity 拡張 ${extension?.version} を導入済みです`;
+
+  async function enableUnityBridge() {
+    if (actionBusy) return;
+    setActionBusy("enable");
+    setActionError(null);
+    try {
+      await api.setUnityBridge(true);
+      recheck();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function installBridgeHere() {
+    if (actionBusy || !projectId) return;
+    setActionBusy("install");
+    setActionError(null);
+    try {
+      await api.installUnityBridgeToProject(projectId);
+      recheck();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  const canEnableInline = bridgeDisabled;
+  const canInstallInline = Boolean(projectId && missing);
 
   return (
     <div className="project-sync-notice" role={mismatch ? "alert" : "status"}>
       <div className="project-sync-row-title">
         <strong className={mismatch ? "warn-text" : undefined}>{label}</strong>
-        {extension && !extension.enabled && <span className="badge attention">Unity 連携オフ</span>}
+        {bridgeDisabled && <span className="badge lhv-badge-strong">Unity 連携オフ</span>}
       </div>
       {!trackingId && !incomplete && !noCamera && (
         <p className="meta">
           {ready
             ? "Unity 拡張を使うと、作業中のバックアップやアバターの自動撮影、拡張からのパッケージ導入前の保存ができます。"
             : "このままでも開始できます。対応する Unity 拡張と連携すると、作業中のバックアップやアバターの自動撮影、拡張からのパッケージ導入前の保存もできます。"}
+        </p>
+      )}
+      {trackingId && !mismatch && (bridgeDisabled || missing) && (
+        <p className="meta">
+          Unity 終了後の記録は動いています。編集中のバックアップと自動撮影を使うには、Unity 連携とエディタ拡張を有効にしてください。
         </p>
       )}
       {mismatch && (
@@ -93,20 +139,41 @@ export function HistoryExtensionNotice({
             : "一部の連携機能が使えないことがあります。本体の更新を確認してください。"}
         </p>
       )}
+      {actionError && <p className="meta error-text" role="alert">{actionError}</p>}
       {!ready && (
         <div className="row-actions">
-          {status !== "newer" && (
-            <button type="button" className="button secondary"
-              onClick={() => jumpToAppLocation("#/settings", settingsTarget, "settings-unity-bridge")}>
-              {!extension?.enabled ? "Unity 連携の設定を開く" : incomplete || noCamera ? "拡張のフォルダ設定を見る" : status === "older" ? "拡張の更新手順を見る" : "拡張の導入手順を見る"}
+          {canEnableInline && (
+            <button
+              type="button"
+              className="button primary"
+              disabled={actionBusy !== null}
+              onClick={() => void enableUnityBridge()}
+            >
+              {actionBusy === "enable" ? "有効化中…" : "Unity 連携をオンにする"}
             </button>
           )}
-          <button type="button" className="button secondary" onClick={recheck}>拡張を再確認</button>
+          {canInstallInline && (
+            <button
+              type="button"
+              className={canEnableInline ? "button secondary" : "button primary"}
+              disabled={actionBusy !== null}
+              onClick={() => void installBridgeHere()}
+            >
+              {actionBusy === "install" ? "追加中…" : "このプロジェクトに拡張を追加"}
+            </button>
+          )}
+          {status !== "newer" && !canEnableInline && !canInstallInline && (
+            <button type="button" className="button secondary"
+              onClick={() => jumpToAppLocation("#/settings", settingsTarget, "settings-unity-bridge")}>
+              {incomplete || noCamera ? "拡張のフォルダ設定を見る" : status === "older" ? "拡張の更新手順を見る" : "拡張の導入手順を見る"}
+            </button>
+          )}
+          <button type="button" className="button secondary" disabled={actionBusy !== null} onClick={recheck}>拡張を再確認</button>
           {key && (
-            <button type="button" className="button secondary" onClick={() => {
+            <button type="button" className="button secondary" disabled={actionBusy !== null} onClick={() => {
               setDismissed(key);
               try { window.localStorage.setItem(key, "1"); } catch { /* session only */ }
-            }}>この版の警告を閉じる</button>
+            }}>この案内を閉じる</button>
           )}
         </div>
       )}

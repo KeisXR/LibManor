@@ -18,7 +18,8 @@ import { UnitySettings } from "../components/UnitySettings";
 import { UnityBridgeSettings } from "../components/UnityBridgeSettings";
 import { AgentSettings } from "../components/AgentSettings";
 import { ProjectSyncSettings } from "../components/ProjectSyncSettings";
-import { LocalHistorySettings } from "../components/LocalHistorySettings";
+import { LocalHistorySettings, useLocalHistorySettings } from "../components/LocalHistorySettings";
+import { SettingsLink } from "../components/SettingsLink";
 import { SettingsNav } from "../components/SettingsNav";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
@@ -47,6 +48,7 @@ const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
 export function SettingsPage() {
   const REPOSITORY_URL = repositoryUrl();
   const { revision, refresh, notify, fail, workInProgress, markAccountLoggedOut } = useShell();
+  const history = useLocalHistorySettings(fail, refresh);
   const lastScannedFolder = useRef<string | null>(null);
   const { settings, phase: savePhase, error: saveError, change: changeSettings, hydrate, ticket, flush } = useSettingsAutosave((saved, patch) => {
     refresh();
@@ -520,7 +522,14 @@ export function SettingsPage() {
                 <p>ファイルの保存先・自動整理・リモート同期・更新確認を設定します。</p>
               </header>
               <h3 className="settings-subhead">保存先</h3>
-              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。">
+              <SettingRow
+                id="settings-library-folder"
+                label="ライブラリのフォルダ"
+                help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。"
+                note={history.status?.supported && (
+                  <SettingsLink section="settings-unity-history-root" className="text-link">改変履歴のバックアップ先を Unity 設定で開く</SettingsLink>
+                )}
+              >
                 <div className="inline-control">
                   <input
                     value={libraryFolderDraft ?? settings.libraryFolder}
@@ -745,8 +754,8 @@ export function SettingsPage() {
               <UnityBridgeSettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">プロジェクト同期</h3>
               <ProjectSyncSettings onFail={fail} onChanged={refresh} />
-              <h3 className="settings-subhead">ローカル履歴</h3>
-              <LocalHistorySettings onFail={fail} onChanged={refresh} />
+              <h3 className="settings-subhead">改変履歴</h3>
+              <LocalHistorySettings history={history} />
             </section>
 
             <section

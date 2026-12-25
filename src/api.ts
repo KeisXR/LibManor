@@ -1285,17 +1285,8 @@ export async function chooseHistoryPhoto(): Promise<string | null> {
 }
 
 /** 改変履歴の移動先フォルダを選ぶ（L07）。 */
-export async function chooseHistoryMoveDestination(): Promise<string | null> {
-  if (!isTauri()) {
-    throw new Error("フォルダ選択はデスクトップアプリで使えます");
-  }
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: "履歴の移動先フォルダを選択",
-  });
-  return typeof selected === "string" ? selected : null;
+export function chooseHistoryMoveDestination(): Promise<string | null> {
+  return chooseFolder("バックアップ先を選択 · この中に現在と同じ名前の履歴フォルダを作成します");
 }
 
 export async function openExternal(url: string): Promise<void> {
