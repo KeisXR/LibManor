@@ -1,0 +1,317 @@
+"""Microsoft Store MSIX updates. No command publishes, deletes a draft or resumes one."""
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import time
+from copy import deepcopy
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+API = "https://manage.devcenter.microsoft.com"
+ROOT = Path(__file__).resolve().parents[1]
+PRODUCT = "9NSVWXFJN8ZS"
+IDENTITY = "KeisXR.LibManor"
+APP = f"{API}/v1.0/my/applications/{PRODUCT}"
+STATES = {
+    "None", "Canceled", "PendingCommit", "CommitStarted", "CommitFailed",
+    "PreProcessing", "PreProcessingFailed", "Certification", "CertificationFailed",
+    "Release", "ReleaseFailed", "PendingPublication", "Publishing", "Published", "PublishFailed",
+}
+
+
+class Stop(Exception):
+    """Only messages safe to print in Actions."""
+
+
+def require(ok, reason):
+    if not ok:
+        raise Stop(reason)
+
+
+def report(message):
+    print(message, flush=True)
+    if path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as out:
+            print(message, file=out, end="\n\n")
+
+
+def version(value):
+    require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,4}(?:\.(?:0|[1-9][0-9]{0,4})){3}", value),
+            "MSIX の版番号を確認してください。")
+    parts = tuple(map(int, value.split(".")))
+    require(max(parts) <= 65535, "MSIX の版番号が範囲外です。")
+    return parts
+
+
+def package_name(app_version):
+    version(app_version + ".0")
+    return f"LibManor-{app_version}-msstore-x64.msix"
+
+
+def check_package(data, app_version, publisher):
+    with ZipFile(io.BytesIO(data)) as package:
+        names = package.namelist()
+        require(len(set(names)) == len(names) and package.testzip() is None, "MSIX が破損しています。")
+        root = ElementTree.fromstring(package.read("AppxManifest.xml"))
+        identity = root.find("{*}Identity")
+        require(identity is not None and identity.get("Name") == IDENTITY
+                and publisher.startswith("CN=") and identity.get("Publisher") == publisher
+                and identity.get("Version") == app_version + ".0"
+                and identity.get("ProcessorArchitecture") == "x64", "MSIX の製品・発行元・版・CPU が一致しません。")
+        require({node.get("Name") for node in root.find("{*}Capabilities")}
+                == {"runFullTrust", "unvirtualizedResources"}, "制限付き機能が変わりました。手動で確認してください。")
+        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+            require(package.getinfo(name).file_size > 0, "MSIX に必要な同梱物がありません。")
+        for name in ("extension/manifest.json", "unity-package/app.vrclibman.unity/package.json"):
+            require(json.loads(package.read(name))["version"] == app_version, "同梱物の版が一致しません。")
+    return hashlib.sha256(data).hexdigest()
+
+
+def notes_for(app_version):
+    version(app_version + ".0")
+    path = ROOT / ".github" / "msstore-notes" / (app_version + ".txt")
+    require(path.is_file(), "この版の Microsoft Store 用更新内容がありません。")
+    notes = path.read_text(encoding="utf-8").strip()
+    require(0 < len(notes.encode("utf-16-le")) <= 3000, "Store 用更新内容は 1〜1500 文字で記入してください。")
+    return notes
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def request(method, url, headers, body=None, *, upload=False):
+    try:
+        req = Request(url, data=body, headers=headers, method=method)
+        with build_opener(NoRedirect()).open(req, timeout=90) as response:
+            if upload:
+                require(response.status == 201, "MSIX のアップロードに失敗しました。")
+                return
+            return json.load(response)
+    except HTTPError as exc:
+        exc.close()
+        raise Stop(f"Microsoft API {method} HTTP {exc.code}。再実行前に提出状況を確認してください。") from None
+    except (ValueError, OSError):
+        raise Stop("Microsoft API の通信・応答エラー。再実行前に提出状況を確認してください。") from None
+
+
+def authenticate():
+    tenant = os.environ["MSSTORE_TENANT_ID"]
+    client = os.environ["MSSTORE_CLIENT_ID"]
+    secret = os.environ["MSSTORE_CLIENT_SECRET"]
+    require(secret and all(re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", x)
+                           for x in (tenant, client)), "Microsoft Entra ID の認証設定を確認してください。")
+    form = urlencode(dict(grant_type="client_credentials", resource=API, client_id=client,
+                          client_secret=secret)).encode()
+    token = request("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/token",
+                    {"Content-Type": "application/x-www-form-urlencoded"}, form)["access_token"]
+    require(isinstance(token, str) and token, "アクセストークンを取得できませんでした。")
+
+    def call(method, path="", obj=None):
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        data = json.dumps(obj).encode() if obj is not None else None
+        return request(method, APP + path, headers, data)
+
+    return call
+
+
+def upload(url, name, data):
+    # The SAS authorizes only the blob PUT. Never forward the Store bearer or follow redirects.
+    parts = urlsplit(url)
+    require(parts.scheme == "https" and re.fullmatch(r"[a-z0-9]+\.blob\.core\.windows\.net", parts.netloc)
+            and parts.path.startswith("/") and parts.query and not parts.fragment, "アップロード先が不正です。")
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr(name, data)
+    request("PUT", url, {"x-ms-blob-type": "BlockBlob", "Content-Type": "application/zip"},
+            buffer.getvalue(), upload=True)
+
+
+def submission_id(ref):
+    sid = ref.get("id")
+    require(isinstance(sid, str) and re.fullmatch("[0-9]+", sid), "提出番号が不正です。")
+    return sid
+
+
+def state(record):
+    status = record.get("status")
+    require(status in STATES, "提出状態を判定できません。")
+    return status
+
+
+def application(call):
+    app = call("GET")
+    require(app.get("id") == PRODUCT and app.get("packageIdentityName") == IDENTITY
+            and app.get("publisherName") == os.environ["MSSTORE_PUBLISHER"],
+            "Partner Center の製品 ID・パッケージ名・発行元が一致しません。")
+    return app
+
+
+def get_submission(call, sid):
+    result = call("GET", f"/submissions/{sid}")
+    require(submission_id(result) == sid, "異なる提出番号の応答です。")
+    return result
+
+
+def single_package(record):
+    packages = record["applicationPackages"]
+    require(len(packages) == 1, "単一の x64 MSIX 以外は手動で確認してください。")
+    old = packages[0]
+    require(old["fileStatus"] == "Uploaded" and old["architecture"].lower() == "x64"
+            and old["fileName"].lower().endswith(".msix"), "公開パッケージの種類・状態が想定と異なります。")
+    version(old["version"])
+    return old
+
+
+def japanese(record):
+    keys = [key for key in record["listings"] if key.lower() == "ja-jp"]
+    require(len(keys) == 1, "日本語の掲載情報がありません。")
+    return record["listings"][keys[0]]["baseListing"]
+
+
+def prepare(draft, name, notes):
+    # POST returns a copy of the published submission. Preserve all other locales and fields.
+    update = deepcopy(draft)
+    update["targetPublishMode"] = "Manual"
+    for key in ("id", "status", "statusDetails", "fileUploadUrl", "friendlyName", "targetPublishDate"):
+        update.pop(key, None)
+    japanese(update)["releaseNotes"] = notes
+    old = single_package(update)
+    old["fileStatus"] = "PendingDelete"
+    update["applicationPackages"].append(dict(fileName=name, fileStatus="PendingUpload",
+                                              minimumDirectXVersion="None", minimumSystemRam="None"))
+    return update
+
+
+def verify_saved(record, sid, update):
+    require(submission_id(record) == sid and state(record) == "PendingCommit"
+            and record.get("targetPublishMode") == "Manual", "手動公開の下書きを確認できないため、提出を中止します。")
+    for field in ("listings", "pricing", "visibility", "applicationCategory", "packageDeliveryOptions"):
+        require(record.get(field) == update.get(field), "掲載情報や配布設定が想定と異なります。")
+
+    def files(item):
+        return sorted((p["fileName"], p["fileStatus"]) for p in item["applicationPackages"])
+
+    require(files(record) == files(update), "保存されたパッケージ情報が一致しません。")
+    require(not record.get("statusDetails", {}).get("errors"), "下書きにエラーがあります。")
+
+
+def submit(call, app_version, data, notes):
+    name = package_name(app_version)
+    app = application(call)
+    require(app.get("pendingApplicationSubmission") is None,
+            "既存の下書き・審査・公開待ちの提出があります。上書きしません。")
+    published = app.get("lastPublishedApplicationSubmission")
+    require(published, "初回公開が完了していません。")
+    previous = get_submission(call, submission_id(published))
+    require(state(previous) == "Published", "前回の公開が完了していません。")
+    old = single_package(previous)
+    japanese(previous)
+    require(version(app_version + ".0") > version(old["version"]), "同じ版または古い版は提出できません。")
+
+    draft = call("POST", "/submissions")
+    sid = submission_id(draft)
+    report(f"作成した下書き {sid}。中断時はこの提出を確認してください。")
+    require(sid != published["id"] and state(draft) == "PendingCommit"
+            and single_package(draft)["version"] == old["version"], "下書きの元の版が一致しません。")
+    path = f"/submissions/{sid}"
+    update = prepare(draft, name, notes)
+    verify_saved(call("PUT", path, update), sid, update)
+    upload(draft["fileUploadUrl"], name, data)
+    # Read back the server's decision just before the only irreversible operation.
+    verify_saved(get_submission(call, sid), sid, update)
+    status = state(call("POST", path + "/commit"))
+    for _ in range(12):
+        if status != "CommitStarted":
+            break
+        time.sleep(10)
+        status = state(call("GET", path + "/status"))
+    report(f"提出 {sid} / {status} / 手動公開")
+    require(status in {"PreProcessing", "Certification", "Release", "PendingPublication"},
+            "審査受付を確認できません。再提出せず、状態を確認してください。")
+
+
+def show_status(call, github_tag):
+    app = application(call)
+    live = app.get("lastPublishedApplicationSubmission")
+    if live:
+        sid = submission_id(live)
+        record = get_submission(call, sid)
+        current = single_package(record)["version"]
+        report(f"Store 公開版 {current} / 提出 {sid} / {state(record)}")
+        if github_tag:
+            require(github_tag.startswith("v"), "GitHub のタグが不正です。")
+            github = version(github_tag[1:] + ".0")
+            diff = "同じ版" if github[:3] == version(current)[:3] else "版に差があります"
+            report(f"GitHub {github_tag} / {diff}")
+    else:
+        report("公開済みの提出はありません。")
+    pending = app.get("pendingApplicationSubmission")
+    if pending is None:
+        report("進行中の提出はありません。")
+        return
+    sid = submission_id(pending)
+    record = get_submission(call, sid)
+    status = state(record)
+    report(f"提出 {sid} / {status}")
+    for package in record.get("applicationPackages", []):
+        if package.get("fileStatus") != "PendingDelete" and package.get("version"):
+            version(package["version"])
+            report(f"申請パッケージ {package['version']}")
+    require(record.get("targetPublishMode") == "Manual", "手動公開の設定を確認できません。")
+    require(not status.endswith("Failed") and status != "Canceled", "Partner Center の提出結果を確認してください。")
+    if status == "PendingPublication":
+        report("公開保留中です。公開する場合は Partner Center で Publish now を選択してください。")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["check", "submit", "status"])
+    args = parser.parse_args(argv)
+    env = os.environ
+    require(env.get("MSSTORE_PRODUCT_ID") == PRODUCT and env.get("MSSTORE_IDENTITY_NAME") == IDENTITY
+            and env.get("MSSTORE_PUBLISHER", "").startswith("CN="), "LibManor の Store 設定を確認してください。")
+    if args.mode == "status":
+        show_status(authenticate(), env.get("LATEST_RELEASE"))
+        return
+
+    app_version = json.loads((ROOT / "package.json").read_bytes())["version"]
+    name = package_name(app_version)
+    data = (ROOT / "dist-artifacts/msstore" / name).read_bytes()
+    digest = check_package(data, app_version, env["MSSTORE_PUBLISHER"])
+    report(f"{name} / SHA-256 {digest}")
+    if output := env.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as out:
+            print("msix_sha256=" + digest, file=out)
+    if args.mode == "check":
+        if env.get("MSSTORE_AUTO_SUBMIT") == "true":
+            notes_for(app_version)
+        report("MSIX の検証が完了しました。Microsoft への通信はありません。")
+        return
+
+    require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == "KeisXR/LibManor"
+            and env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF") == "refs/tags/v" + app_version
+            and env.get("LIBMANOR_CHANNEL") == "libmanor" and env.get("MSSTORE_AUTO_SUBMIT") == "true",
+            "自動提出を有効にした正式タグのビルドだけが提出できます。")
+    require(env.get("MSIX_SHA256") == digest, "ビルド時と MSIX が一致しません。")
+    notes = notes_for(app_version)
+    submit(authenticate(), app_version, data, notes)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Stop as exc:
+        sys.exit(str(exc))
+    except Exception:
+        # Exceptions can contain the SAS query, tokens or Partner Center response data.
+        sys.exit("MSIX・環境設定または Microsoft API の応答が想定外です。再実行前に提出状況を確認してください。")

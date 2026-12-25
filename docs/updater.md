@@ -28,7 +28,7 @@ Windows 11 の[フォルダ単位の仮想化除外](https://learn.microsoft.com
 - `%APPDATA%\app.libmanor.desktop` — ライブラリ DB、設定、Unity・MCP の接続情報など。
 - `%LOCALAPPDATA%\app.libmanor.desktop` — ブラウザ拡張・Unity パッケージの展開先、Unity 索引、WebView のデータなど。
 
-GitHub Actions の release では、リポジトリ変数 `LIBMANOR_CHANNEL=libmanor` と `MSSTORE_PRODUCT_ID` が設定されたときだけ別ジョブを実行する。上の 4 変数を同名のリポジトリ変数に登録する。MSIX はワークフローの成果物に保存する。GitHub の更新フィードには載せず、Store への提出・公開は手動。
+GitHub Actions の release では、`LIBMANOR_CHANNEL=libmanor` と上の 4 項目をリポジトリ変数に登録する。MSIX はワークフローの成果物に保存し、GitHub の更新フィードには載せない。既定では提出も公開も手動。[Microsoft Store への自動提出](msstore.md)を有効にすると、正式タグのビルド後に審査まで進め、公開は Partner Center で手動で行う。release の「Run workflow」は常に提出しない。
 
 Store 版のビルドでは Tauri 設定に `libmanor-store` を埋め込み、GitHub 更新設定を取り除く。更新と自動起動のプラグインを登録せず、手動更新要求も拒否する。自動起動には Windows の StartupTask、MCP 登録には `%LOCALAPPDATA%\Microsoft\WindowsApps\LibManor.exe` を使用する。実行エイリアスを無効にするとエージェントは起動できない。
 
@@ -119,7 +119,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 ## 版を公開する
 
 1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`scripts/local-history/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 8 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
-2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。
+2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。Store への自動提出を有効にしたときは、同じコミットに `.github/msstore-notes/<アプリ版>.txt` も含めます。
 3. main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
 4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
    - 本文の開始手順を実際の配布物で試し、そのビルドで利用できる機能だけを案内します。公開済みの 2.2.0 通常版には改変履歴がありません。履歴入りの Windows 通常版から案内し、初期状態ではオフであることとプロジェクト単位の開始操作を確認します。
