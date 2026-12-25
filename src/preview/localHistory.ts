@@ -18,6 +18,7 @@ import type {
 const DEFAULT_PREVIEW_VISUAL_SETTINGS: VisualSettings = {
   enabled: true,
   captureInactiveAvatars: false,
+  workingBackupLimit: 100,
   debounceSeconds: 3,
   minIntervalSeconds: 30,
   evalMode: "saved_assets",
@@ -224,6 +225,7 @@ export function previewLocalHistoryDispatch(
           ...(typeof patch.captureInactiveAvatars === "boolean"
             ? { captureInactiveAvatars: patch.captureInactiveAvatars }
             : {}),
+          ...(typeof patch.workingBackupLimit === "number" ? { workingBackupLimit: patch.workingBackupLimit } : {}),
           ...(typeof patch.debounceSeconds === "number" ? { debounceSeconds: patch.debounceSeconds } : {}),
           ...(typeof patch.minIntervalSeconds === "number"
             ? { minIntervalSeconds: patch.minIntervalSeconds }

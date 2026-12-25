@@ -17,7 +17,7 @@ node scripts/local-history/cargo.mjs test --lib
 node scripts/local-history/cargo.mjs build --release
 ```
 
-このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
+このスクリプトは一時ディレクトリで通常版のソースとマニフェストに `scripts/local-history/history.toml` を追加し、同じディレクトリにある試験専用のロックファイルで `experimental-local-history` を有効にします。終了時に一時ディレクトリを消し、Cargo の出力先は通常版と共有します。固定したエンジンのソースを一時ディレクトリにコピーし、[保持世代数の差分](../scripts/local-history/retention.patch)を適用します。Cargo のキャッシュや元のチェックアウトは変更しません。エンジンの更新時には試験専用のマニフェストとロックを一緒に更新し、差分の適用を確認します。作業中のバックアップを101世代作る境界テストは `node scripts/local-history/cargo.mjs test --lib working_backup_default_rolls_over_at_101 -- --ignored` で実行します。通常版の依存・版番号変更時も、試験用ロックとの整合を確認してください。実行時の初期設定はオフです。試験用の Git の配置は `scripts/stage-local-history-git.mjs` を参照してください。この手順はインストーラーを作成しません。
 
 ### Windows x64 通常版の改変履歴入りインストーラー
 

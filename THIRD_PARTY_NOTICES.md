@@ -13,7 +13,7 @@ The off-by-default 「プロジェクト同期」 section is built on the sync e
 
 ## Windows local history
 
-LibManor Windows builds with optional local history use [LibManor History Engine](https://github.com/KeisXR/libmanor-history-engine/tree/c70ee0ba28dec967f3944568915287fba960e4ef) (MPL-2.0, source and build instructions). These builds include Git and five runtime libraries in the git directory. See git/NOTICE.txt and git/licenses for the runtime notices. The matching Git source archive and build recipes are in LibManor-git-sources.zip on the same release.
+LibManor Windows builds with optional local history use [LibManor History Engine](https://github.com/KeisXR/libmanor-history-engine/tree/c70ee0ba28dec967f3944568915287fba960e4ef) (MPL-2.0, source and build instructions). The retention changes are provided in [scripts/local-history/retention.patch](scripts/local-history/retention.patch) under MPL-2.0 and included in the Windows installer under git/licenses. These builds include Git and five runtime libraries in the git directory. See git/NOTICE.txt and git/licenses for the runtime notices. The matching Git source archive and build recipes are in LibManor-git-sources.zip on the same release.
 
 The additional Rust dependencies below are available under Apache-2.0 or MIT. The Apache-2.0 license text appears below.
 

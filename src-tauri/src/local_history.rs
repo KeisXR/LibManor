@@ -2151,7 +2151,13 @@ mod engine {
             record_history_root_hint(dir, history_root);
         }
 
-        let opts = unity_open_options(git_exe, cancel_flag, progress);
+        let mut opts = unity_open_options(git_exe, cancel_flag, progress);
+        if reason == CaptureReason::WorkingBackup {
+            // Read only for new backups. Recovery uses the policy recorded with the operation.
+            opts.working_backup_limit =
+                crate::local_history_visuals::load_settings(&store_path)?.working_backup_limit
+                    as usize;
+        }
         let create = match &registered {
             Some(rec) => initial.is_some() && !rec.pending_relink,
             None => !store_path.join("store.json").is_file(),
@@ -8466,6 +8472,7 @@ pub struct VisualSettingsView {
     pub enabled: bool,
     #[serde(default)]
     pub capture_inactive_avatars: bool,
+    pub working_backup_limit: u32,
     pub debounce_seconds: u32,
     pub min_interval_seconds: u32,
     pub eval_mode: crate::local_history_visuals::VisualEvalMode,
@@ -8638,6 +8645,7 @@ fn map_visual_settings(s: crate::local_history_visuals::VisualSettings) -> Visua
     VisualSettingsView {
         enabled: s.auto_capture_enabled,
         capture_inactive_avatars: s.capture_inactive_avatars,
+        working_backup_limit: s.working_backup_limit,
         debounce_seconds: s.debounce_seconds,
         min_interval_seconds: s.min_interval_seconds,
         eval_mode: s.eval_mode,
@@ -10338,6 +10346,42 @@ mod tests {
         }
 
         #[test]
+        #[ignore = "creates 101 real Git snapshots"]
+        fn working_backup_default_rolls_over_at_101() {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().join("unity");
+            let root = tmp.path().join("history");
+            let store = root.join("a");
+            make_unity_project(&project, "0123456789abcdef0123456789abcdef", "base");
+            let mut ids = Vec::new();
+            for n in 1..=101 {
+                fs::write(project.join("Assets/avatar.mat"), format!("generation {n}")).unwrap();
+                let saved = capture_project_with_store(
+                    &root,
+                    Some(&store),
+                    None,
+                    test_git_exe(),
+                    &project,
+                    None,
+                    CaptureReason::WorkingBackup,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert!(saved.published && !saved.reused);
+                ids.push(saved.point_id);
+            }
+            let result = list_points_in_roots(&[root], test_git_exe(), &store, true).unwrap();
+            assert_eq!(result.points.len(), 100);
+            assert!(result
+                .points
+                .iter()
+                .all(|p| p.available && ids[1..].contains(&p.point_id)));
+        }
+
+        #[test]
         fn backup_store_counts_and_promotes_existing_point() {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path().join("unity");
@@ -10377,6 +10421,33 @@ mod tests {
             assert!(promote_in_roots(roots, test_git_exe(), &store, &normal.point_id).is_err());
             promote_in_roots(roots, test_git_exe(), &store, &backup.point_id).unwrap();
             assert_eq!(counts(), (2, 0));
+            let set_limit = |n| {
+                crate::local_history_visuals::update_settings(
+                    &store,
+                    crate::local_history_visuals::VisualSettingsPatch {
+                        working_backup_limit: Some(n),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            };
+            let next = |n| {
+                fs::write(project.join("Assets/avatar.mat"), format!("backup {n}")).unwrap();
+                save(CaptureReason::WorkingBackup).point_id
+            };
+            for n in 0..6 {
+                next(n);
+            }
+            assert_eq!(counts(), (2, 6));
+            set_limit(2);
+            assert_eq!(counts(), (2, 6));
+            let kept = next(6);
+            assert_eq!(counts(), (2, 2));
+            set_limit(0);
+            next(7);
+            assert_eq!(counts(), (2, 3));
+            let live = list_points_in_roots(roots, test_git_exe(), &store, true).unwrap();
+            assert!(live.points.iter().any(|p| p.point_id == kept));
             let pts = list_points_in_roots(roots, test_git_exe(), &store, true).unwrap();
             assert!(pts.points.iter().any(|p| p.point_id == backup.point_id
                 && p.reason == "saved_backup"
@@ -14997,6 +15068,7 @@ mod tests {
         let view_json = serde_json::to_value(&view).unwrap();
         assert_eq!(view_json["enabled"], true);
         assert_eq!(view_json["debounceSeconds"], 3);
+        assert_eq!(view_json["workingBackupLimit"], 100);
         assert_eq!(view_json["minIntervalSeconds"], 30);
         assert_eq!(view_json["evalMode"], "saved_assets");
         assert_eq!(view_json["warnBytes"], 500 * 1024 * 1024);

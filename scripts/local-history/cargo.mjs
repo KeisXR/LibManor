@@ -30,11 +30,36 @@ try {
   const additions = readFileSync(join(config, "history.toml"), "utf8");
   const localCrate = process.env.VRCLIBMAN_LOCAL_HISTORY_CRATE?.trim();
   if (command === "standard" && localCrate) throw new Error("Standard builds require the pinned engine");
-  const patchBlock = localCrate
-    ? `\n[patch."https://github.com/KeisXR/libmanor-history-engine"]\nlibmanor-history = { path = ${JSON.stringify(resolve(localCrate).replace(/\\/g, "/"))} }\n`
-    : "";
-  writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" + additions + patchBlock);
-  cpSync(join(config, "Cargo.lock"), join(stage, "Cargo.lock"));
+  writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" + additions);
+  const lock = readFileSync(join(config, "Cargo.lock"), "utf8");
+  writeFileSync(join(stage, "Cargo.lock"), lock);
+
+  // Apply the retention change to a disposable copy. Never edit Cargo's checkout.
+  let from = localCrate && resolve(localCrate);
+  if (!from) {
+    const metadata = JSON.parse(execFileSync("cargo", [
+      "metadata", "--format-version=1", "--locked", "--features", "experimental-local-history",
+      "--filter-platform", "x86_64-pc-windows-msvc",
+    ], { cwd: stage, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+    const engine = metadata.packages.find(p => p.name === "libmanor-history");
+    if (!engine?.source?.startsWith("git+https://github.com/KeisXR/libmanor-history-engine?rev="))
+      throw new Error("Missing pinned history engine");
+    from = resolve(engine.manifest_path, "..");
+    // Only the engine moves from git to a path. Keep --locked for every dependency.
+    writeFileSync(join(stage, "Cargo.lock"), lock.replace('source = "' + engine.source + '"', ""));
+  }
+  const dest = join(stage, "history-engine");
+  for (const item of ["Cargo.toml", "src", "tests", "LICENSE"])
+    cpSync(join(from, item), join(dest, item), { recursive: true });
+  const lib = join(dest, "src/lib.rs");
+  const code = readFileSync(lib, "utf8").replaceAll("\r\n", "\n");
+  if (!localCrate || !code.includes("pub working_backup_limit:")) {
+    writeFileSync(lib, code);
+    execFileSync("git", ["apply", "--no-index", "--directory=" + relative(root, dest).replaceAll("\\", "/")],
+      { cwd: root, input: readFileSync(join(config, "retention.patch"), "utf8").replaceAll("\r\n", "\n") });
+  }
+  writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" +
+    additions.replace(/git = .*[\r\n]+rev = .*/, 'path = "history-engine"'));
   const cargoArgs = localCrate
     ? [command, "--features", "experimental-local-history", ...args]
     : [command, "--locked", "--features", "experimental-local-history", ...args];

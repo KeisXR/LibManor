@@ -154,6 +154,8 @@ namespace VRCLibMan.Editor
             public string TrackingId;
             public long StartGeneration;
             public int MutationGenAtEnd;
+            public int MutationGenAtStart;
+            public Action<string, string, string> BindPhoto;
             public long ReloadGenAtEnd;
             public string SessionId;
             public bool EditingHeld;
@@ -558,7 +560,8 @@ namespace VRCLibMan.Editor
             return otherAssets ? "asset" : "copy";
         }
 
-        public static void TryStartCoordinatedCapture(string reason, Action<bool, string, string> onComplete, HistoryStatusResult status = null)
+        public static void TryStartCoordinatedCapture(string reason, Action<bool, string, string> onComplete, HistoryStatusResult status = null,
+            Action<string, string, string> bindPhoto = null)
         {
             if (active != null)
             {
@@ -627,6 +630,8 @@ namespace VRCLibMan.Editor
                 IncludeEditing = includeEditing,
                 TrackingId = status?.TrackingId,
                 StartGeneration = startGen,
+                MutationGenAtStart = VisualHistorySync.CurrentMutationGen(),
+                BindPhoto = bindPhoto,
                 StartedAt = EditorApplication.timeSinceStartup,
                 LastPollAt = EditorApplication.timeSinceStartup,
                 OnComplete = onComplete,
@@ -742,7 +747,7 @@ namespace VRCLibMan.Editor
             var session = active;
             if (session == null)
             {
-                if (pendingManualStatus == null) WorkingBackups.Tick();
+                if (pendingManualStatus == null && !VisualHistorySync.IsBusy) WorkingBackups.Tick();
                 return;
             }
 
@@ -810,6 +815,9 @@ namespace VRCLibMan.Editor
                             EditorApplication.isPlayingOrWillChangePlaymode || otherAssets ||
                             (!session.IncludeEditing && dirtyScenes) ||
                             !MaterialSnapshots.Matches(session.Materials, session.IncludeEditing);
+                        // 保存中に再保存されると dirty が消えるので、変更世代も確認する。
+                        if (session.BindPhoto != null && mutationGenAtEnd != session.MutationGenAtStart)
+                            reedited = true;
                         var stillClean = releasedOk
                             && !EditorApplication.isCompiling
                             && !EditorApplication.isUpdating
@@ -856,6 +864,16 @@ namespace VRCLibMan.Editor
                                 : "未保存の変更 " + session.Materials.Length + " 件を元のファイルに書き込まず履歴に記録しました";
                             var hasOverlays = (session.Materials != null && session.Materials.Length > 0) ||
                                 string.Equals(captureReason, "unsaved_material", StringComparison.Ordinal);
+                            // 撮影待ちのジョブに直接返し、同じ時点の撮影を再予約しない。
+                            if (session.BindPhoto != null)
+                            {
+                                if (!hasOverlays && !string.IsNullOrEmpty(contentId) &&
+                                    VisualHistorySync.CurrentMutationGen() == session.MutationGenAtEnd &&
+                                    CurrentReloadGeneration() == session.ReloadGenAtEnd)
+                                    session.BindPhoto(pid, contentId, opId);
+                                Finish(session, true, pid, detail);
+                                return;
+                            }
                             Finish(session, true, pid, detail + "（時点 " + shortId + "）。");
                             try
                             {

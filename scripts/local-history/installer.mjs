@@ -25,12 +25,14 @@ function stageHistory(stage, root, input, standard) {
   }
   if (standard) {
     execFileSync("python", [sourceScript, "--verify", dest], { stdio: "inherit", env });
+    cpSync(join(root, "scripts/local-history/retention.patch"), join(licenses, "retention.patch"));
   }
   const version = execFileSync(join(dest, "git.exe"), ["--version"], { encoding: "utf8", env }).trim();
   const notice = (standard ? [
     "LibManor (MPL-2.0). See LICENSE and THIRD_PARTY_NOTICES.md.",
     "LibManor History Engine (MPL-2.0): https://github.com/KeisXR/libmanor-history-engine/tree/c70ee0ba28dec967f3944568915287fba960e4ef",
     version + " (GPLv2). See licenses/Git-GPLv2.txt and licenses/ for runtime notices.",
+    "History engine changes (MPL-2.0): licenses/retention.patch",
     "Matching Git and runtime sources, patches and build instructions: LibManor-git-sources.zip",
     "https://github.com/KeisXR/LibManor/releases/tag/v" +
       JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version,

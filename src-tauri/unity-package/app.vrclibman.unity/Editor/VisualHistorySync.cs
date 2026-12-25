@@ -246,6 +246,7 @@ namespace VRCLibMan.Editor
             public bool IsPointBound;
             public bool ResetFraming;
             public bool SkipUnchangedCheck;
+            public bool SnapshotRequested;
             public double EnqueuedAt;
             public int MutationGenAtQueue;
             public long ReloadGenAtQueue;
@@ -268,6 +269,8 @@ namespace VRCLibMan.Editor
             public VisualConfigReply Config;
             public Dictionary<string, VisualAvatarConfig> AvatarConfigs;
             public Queue<VisualAvatarCandidate> CaptureQueue;
+            public Task<HistoryStatusResult> SnapshotStatus;
+            public bool SavingSnapshot;
         }
 
         struct PostOutcome
@@ -696,6 +699,13 @@ namespace VRCLibMan.Editor
             autoCaptureDeadline = now + activeDebounceSeconds;
         }
 
+        static void ClearAutoCapture()
+        {
+            pendingAutoCapture = false;
+            pendingAutoAssetChange = false;
+            pendingAutoReason = "scene_saved";
+        }
+
         static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
             if (s_InIsolatedCapture || EditorSceneManager.IsPreviewScene(scene)) return;
@@ -948,6 +958,13 @@ namespace VRCLibMan.Editor
                 return;
             }
 
+            if (activeJob?.SnapshotStatus != null)
+            {
+                if (activeJob.SnapshotStatus.IsCompleted) StartSnapshot(activeJob, now);
+                return;
+            }
+            if (activeJob?.SavingSnapshot == true) return;
+
             // 3. 撮影キューが残っていれば 1 ティック（非フォーカス時でも止まらない update ベース）につき最大 1 体ずつ撮影する（V09）。
             if (activeJob != null && activeJob.CaptureQueue != null && activeJob.CaptureQueue.Count > 0)
             {
@@ -1023,9 +1040,7 @@ namespace VRCLibMan.Editor
                         var autoReason = string.IsNullOrEmpty(pendingAutoReason) ? "scene_saved" : pendingAutoReason;
                         var skipUnchanged = pendingAutoAssetChange ||
                             string.Equals(autoReason, "asset_saved", StringComparison.Ordinal);
-                        pendingAutoCapture = false;
-                        pendingAutoAssetChange = false;
-                        pendingAutoReason = "scene_saved";
+                        ClearAutoCapture();
                         nextTrigger = new SyncTrigger
                         {
                             Reason = autoReason,
@@ -1038,6 +1053,7 @@ namespace VRCLibMan.Editor
                             IsPointBound = false,
                             ResetFraming = false,
                             SkipUnchangedCheck = skipUnchanged,
+                            SnapshotRequested = true,
                             EnqueuedAt = now,
                             MutationGenAtQueue = CurrentMutationGen(),
                             ReloadGenAtQueue = HistoryCoordinator.ReloadGen,
@@ -1118,6 +1134,8 @@ namespace VRCLibMan.Editor
                 }
 
                 PendingTriggers.RemoveAt(i);
+                // 定期バックアップが先に同じ保存を記録した場合は、その撮影にまとめる。
+                if (isPointBoundWorkingBackup) ClearAutoCapture();
                 return candidate;
             }
             return null;
@@ -1370,6 +1388,53 @@ namespace VRCLibMan.Editor
 
             if (activeJob.CaptureQueue.Count == 0)
                 FinishJobSuccess();
+            else if (trigger.SnapshotRequested)
+                activeJob.SnapshotStatus = HistoryCoordinator.QueryStatusAsync();
+        }
+
+        // 保存後に撮影対象が確定した時だけ、全員分の復元点を一度に作る。
+        static void StartSnapshot(ActiveJob job, double now)
+        {
+            var task = job.SnapshotStatus;
+            job.SnapshotStatus = null;
+            var trigger = job.Trigger;
+            if (Superseded(trigger) || !IsEditorSafeForCapture())
+            {
+                RequeueTriggerIfNeeded(trigger, now);
+                AbortActiveJob();
+                return;
+            }
+            var status = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
+            if (status?.Kind != HistoryStatusKind.Active || !status.SupportsWorkingBackups)
+                return; // 旧版では従来どおり写真のみ残す。
+
+            job.SavingSnapshot = true;
+            HistoryCoordinator.TryStartCoordinatedCapture("working_backup", (ok, _, message) =>
+            {
+                if (activeJob != job) return;
+                job.SavingSnapshot = false;
+                if (Superseded(trigger))
+                {
+                    RequeueTriggerIfNeeded(trigger, EditorApplication.timeSinceStartup);
+                    AbortActiveJob();
+                }
+                else if (!ok)
+                    Debug.LogWarning(Bridge.ProductName + ": 自動撮影の復元点を作成できませんでした。" + message);
+            }, status, (point, content, operation) =>
+            {
+                if (activeJob != job || Superseded(trigger)) return;
+                trigger.PointId = point;
+                trigger.ContentId = content;
+                trigger.OpId = operation ?? "";
+                trigger.IsPointBound = true;
+                trigger.QueuedAtRealtime = EditorApplication.timeSinceStartup;
+            });
+        }
+
+        static bool Superseded(SyncTrigger trigger)
+        {
+            return pendingAutoCapture || trigger.MutationGenAtQueue != CurrentMutationGen() ||
+                trigger.ReloadGenAtQueue != HistoryCoordinator.ReloadGen;
         }
 
         static void CacheAnchorsFromReply(VisualConfigReply reply, Dictionary<string, VisualAvatarConfig> targetMap)

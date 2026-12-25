@@ -172,7 +172,7 @@ function AvatarPlaceholderSvg() {
 function nonRestorableDetail(restoreState: string | null): string {
   switch (restoreState) {
     case "expired_backup":
-      return "対応していた作業中バックアップは 5 世代ローテーションにより失効済みです。";
+      return "対応する作業中のバックアップは保持世代数を超えたため整理されました。";
     case "deleted_point":
       return "対応していた復元点は履歴一覧から削除済みのため直接復元できません。";
     case "manual_only":

@@ -1,0 +1,65 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -97,4 +97,5 @@
+     pub lock_wait: Duration,
+     pub max_retained_old_indexes: usize,
++    pub working_backup_limit: usize,
+     /// Optional top-level directory allowlist (e.g. `["Assets", "Packages", "ProjectSettings"]`
+     /// for Unity projects so volatile locked directories like `Library/` and `Temp/` are excluded).
+@@ -134,4 +135,5 @@
+             lock_wait: Duration::from_secs(2),
+             max_retained_old_indexes: index::DEFAULT_MAX_RETAINED_OLD_INDEXES,
++            working_backup_limit: 100,
+             include_top_level: None,
+             cas_storage: CasStorageMode::Raw,
+@@ -272,4 +274,6 @@
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ struct IntentRecord {
++    #[serde(default)]
++    working_backup_limit: Option<usize>,
+     from: Option<String>,
+     op_id: String,
+@@ -1994,4 +1998,5 @@
+         fsutil::ensure_dir(&op_dir)?;
+         let intent = IntentRecord {
++            working_backup_limit: Some(self.options.working_backup_limit),
+             from: from.clone(),
+             op_id: op_id.clone(),
+@@ -2385,5 +2390,5 @@
+         );
+         if reason == CaptureReason::WorkingBackup {
+-            expire_working_backups(&mut state);
++            expire_working_backups(&mut state, self.options.working_backup_limit);
+         }
+         let extra_blob_refs: Vec<(&String, &[u8])> = pending_blobs
+@@ -3718,5 +3723,6 @@
+                 old_state.generation = state.generation;
+                 old_state.live.insert(seal.point_id.clone(), point.clone());
+-                expire_working_backups(&mut old_state);
++                // Replay the policy at capture time. Legacy operations always kept five.
++                expire_working_backups(&mut old_state, intent.working_backup_limit.unwrap_or(5));
+                 if state != old_state {
+                     return Err(HistoryError::new(
+@@ -4779,6 +4785,6 @@
+ /// format. Historical refs and shared objects remain intact. Generations are
+ /// allocated under the store lock and do not depend on the system clock.
+-fn expire_working_backups(state: &mut CatalogState) {
+-    const KEEP: usize = 5;
++fn expire_working_backups(state: &mut CatalogState, keep: usize) {
++    if keep == 0 { return; }
+     let mut candidates: Vec<_> = state
+         .live
+@@ -4787,5 +4793,5 @@
+         .map(|(id, p)| (p.created_generation, id.clone()))
+         .collect();
+-    if candidates.len() <= KEEP {
++    if candidates.len() <= keep {
+         return;
+     }
+@@ -4798,5 +4804,5 @@
+         return;
+     }
+-    for (_, id) in candidates.iter().rev().skip(KEEP) {
++    for (_, id) in candidates.iter().rev().skip(keep) {
+         let point = state.live.remove(id).unwrap();
+         state.dead.insert(

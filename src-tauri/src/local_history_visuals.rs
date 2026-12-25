@@ -51,6 +51,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_working_backup_limit() -> u32 {
+    100
+}
+
 fn default_debounce_seconds() -> u32 {
     DEFAULT_DEBOUNCE_SECONDS
 }
@@ -103,6 +107,8 @@ pub struct VisualSettings {
     pub auto_capture_enabled: bool,
     #[serde(default)]
     pub capture_inactive_avatars: bool,
+    #[serde(default = "default_working_backup_limit")]
+    pub working_backup_limit: u32,
     #[serde(default = "default_debounce_seconds")]
     pub debounce_seconds: u32,
     #[serde(default = "default_min_interval_seconds")]
@@ -122,6 +128,7 @@ impl Default for VisualSettings {
         Self {
             auto_capture_enabled: true,
             capture_inactive_avatars: false,
+            working_backup_limit: default_working_backup_limit(),
             debounce_seconds: DEFAULT_DEBOUNCE_SECONDS,
             min_interval_seconds: DEFAULT_MIN_INTERVAL_SECONDS,
             eval_mode: VisualEvalMode::SavedAssets,
@@ -137,6 +144,7 @@ impl Default for VisualSettings {
 pub struct VisualSettingsPatch {
     pub auto_capture_enabled: Option<bool>,
     pub capture_inactive_avatars: Option<bool>,
+    pub working_backup_limit: Option<u32>,
     pub debounce_seconds: Option<u32>,
     pub min_interval_seconds: Option<u32>,
     pub eval_mode: Option<VisualEvalMode>,
@@ -154,6 +162,8 @@ struct VisualSettingsPatchWire {
     enabled: Option<bool>,
     #[serde(default)]
     capture_inactive_avatars: Option<bool>,
+    #[serde(default)]
+    working_backup_limit: Option<u32>,
     #[serde(default)]
     debounce_seconds: Option<u32>,
     #[serde(default)]
@@ -177,6 +187,7 @@ impl From<VisualSettingsPatchWire> for VisualSettingsPatch {
         Self {
             auto_capture_enabled: w.auto_capture_enabled.or(w.enabled),
             capture_inactive_avatars: w.capture_inactive_avatars,
+            working_backup_limit: w.working_backup_limit,
             debounce_seconds: w.debounce_seconds,
             min_interval_seconds: w.min_interval_seconds,
             eval_mode: w.eval_mode,
@@ -1495,6 +1506,9 @@ fn count_record_files(store_root: &Path) -> usize {
 }
 
 fn validate_settings(settings: &VisualSettings) -> Result<(), String> {
+    if settings.working_backup_limit > 1000 {
+        return Err("保持世代数は1〜1,000世代または無制限を選んでください。".into());
+    }
     if settings.debounce_seconds > 3600 {
         return Err("debounceSeconds は 3600 秒以下にしてください".into());
     }
@@ -1541,6 +1555,9 @@ pub fn update_settings(
     }
     if let Some(v) = patch.capture_inactive_avatars {
         settings.capture_inactive_avatars = v;
+    }
+    if let Some(v) = patch.working_backup_limit {
+        settings.working_backup_limit = v;
     }
     if let Some(v) = patch.debounce_seconds {
         settings.debounce_seconds = v;
@@ -3303,6 +3320,19 @@ mod tests {
         let def = load_settings(&store_root).unwrap();
         assert!(def.auto_capture_enabled);
         assert_eq!(def.debounce_seconds, 3);
+        assert_eq!(def.working_backup_limit, 100);
+        let legacy: VisualSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.working_backup_limit, 100);
+        for limit in [0, 1000, 1001] {
+            let patch =
+                serde_json::from_value(serde_json::json!({"workingBackupLimit": limit})).unwrap();
+            let result = update_settings(&store_root, patch);
+            assert_eq!(result.is_ok(), limit <= 1000);
+            assert_eq!(
+                load_settings(&store_root).unwrap().working_backup_limit,
+                limit.min(1000)
+            );
+        }
         assert_eq!(def.min_interval_seconds, 30);
         assert_eq!(def.eval_mode, VisualEvalMode::SavedAssets);
         assert_eq!(def.warn_bytes, 500 * 1024 * 1024);
@@ -3314,6 +3344,7 @@ mod tests {
             VisualSettingsPatch {
                 auto_capture_enabled: Some(false),
                 capture_inactive_avatars: Some(true),
+                working_backup_limit: Some(30),
                 debounce_seconds: Some(5),
                 min_interval_seconds: Some(60),
                 eval_mode: Some(VisualEvalMode::PostBuild),
