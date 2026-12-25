@@ -189,7 +189,7 @@ export function ProjectsPage() {
   const removeProject = async (project: UnityProject) => {
     if (
       !(await confirmAction(
-        `「${project.name}」を一覧から消しますか？アバターの結び付けやサムネイルも外れます（プロジェクトのフォルダ自体は消えません）。`,
+        `「${project.name}」を一覧から消しますか？アバターの紐づけやサムネイルも外れます（プロジェクトのフォルダ自体は消えません）。`,
       ))
     ) {
       return;
@@ -203,7 +203,7 @@ export function ProjectsPage() {
   const rescanProject = (project: UnityProject) =>
     run(project.id, async () => {
       await api.scanUnityProject(project.id, true);
-      notify(`${project.name} の導入済みアセットを調べ直しました`);
+      notify(`${project.name} の導入済みアセットを再スキャンしました`);
     });
 
   const linkAvatar = async (project: UnityProject, avatarId: string, linked: boolean) => {
@@ -214,10 +214,10 @@ export function ProjectsPage() {
     await run(project.id, async () => {
       apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked));
       if (!linked) {
-        notify(`${project.name} から ${avatarName} の結び付けを外しました`, () => {
+        notify(`${project.name} から ${avatarName} の紐づけを外しました`, () => {
           void run(project.id, async () => {
             apply(await api.linkUnityProjectAvatar(project.id, avatarId, true));
-            notify(`${project.name} と ${avatarName} の結び付けを元に戻しました`);
+            notify(`${project.name} と ${avatarName} の紐づけを元に戻しました`);
           });
         });
       }
@@ -232,7 +232,7 @@ export function ProjectsPage() {
         </div>
         <div className="button-row">
           <button className="button secondary" type="button" onClick={reload} disabled={loading}>
-            読み直す
+            再読み込み
           </button>
           <button className="button secondary" type="button" onClick={() => void addProject()} disabled={busy === "add"}>
             フォルダを選んで追加
@@ -283,8 +283,8 @@ export function ProjectsPage() {
       )}
       {list && !list.alcomFound && (
         <div className="empty">
-          <p>ALCOM か VCC のプロジェクトが見つかりません。ALCOM を使っていないときは、「フォルダを選んで追加」でプロジェクトを足せます。</p>
-          <p className="meta">読んだ場所: {list.alcomPath || "（不明）"}</p>
+          <p>ALCOM か VCC のプロジェクトが見つかりません。ALCOM を使っていないときは、「フォルダを選んで追加」でプロジェクトを追加できます。</p>
+          <p className="meta">読み込み元: {list.alcomPath || "（不明）"}</p>
           <div className="row-actions">
             <button
               className={list.projects.length === 0 ? "button primary" : "button secondary"}
@@ -295,7 +295,7 @@ export function ProjectsPage() {
               フォルダを選んで追加
             </button>
             <button className="button secondary" type="button" onClick={reload} disabled={loading}>
-              読み直す
+              再読み込み
             </button>
           </div>
         </div>
@@ -388,13 +388,13 @@ export function ProjectsPage() {
       {loading && !list && <p className="meta">プロジェクトを読んでいます…</p>}
       {list && list.alcomFound && list.projects.length === 0 && (
         <div className="empty">
-          <p>ALCOM にプロジェクトがありません。ALCOM でプロジェクトを作るか、「フォルダを選んで追加」で足してください。</p>
+          <p>ALCOM にプロジェクトがありません。ALCOM でプロジェクトを作るか、「フォルダを選んで追加」で追加してください。</p>
           <div className="row-actions">
             <button className="button primary" type="button" onClick={() => void addProject()} disabled={busy === "add"}>
               フォルダを選んで追加
             </button>
             <button className="button secondary" type="button" onClick={reload} disabled={loading}>
-              読み直す
+              再読み込み
             </button>
           </div>
         </div>
@@ -560,7 +560,7 @@ function ProjectEntry({
     },
     { kind: "separator" },
     canInspect && {
-      label: "導入済みアセットを調べ直す",
+      label: "導入済みアセットを再スキャン",
       disabled: busy,
       onSelect: onRescan,
     },
@@ -688,7 +688,7 @@ function ProjectEntry({
                 <select
                   ref={selectRef}
                   className="project-avatar-add"
-                  aria-label={`${project.name} にアバターを結び付ける`}
+                  aria-label={`${project.name} にアバターを紐づける`}
                   value=""
                   disabled={busy}
                   onChange={(event) => {
@@ -721,7 +721,7 @@ function ProjectEntry({
               </div>
             ) : (
               <button type="button" role="menuitem" disabled={busy} onClick={() => setLinkPickerOpen(true)}>
-                {project.avatars.length === 0 ? "アバターを結び付ける…" : "アバターを足す…"}
+                {project.avatars.length === 0 ? "アバターを紐づける…" : "アバターを追加…"}
               </button>
             ))}
           <button
@@ -811,8 +811,8 @@ function ProjectEntry({
           <button
             className="chip-remove"
             type="button"
-            aria-label={`${avatar.name} の結び付けを外す`}
-            title="結び付けを外す"
+            aria-label={`${avatar.name} の紐づけを外す`}
+            title="紐づけを外す"
             disabled={busy}
             onClick={() => onLink(avatar.id, false)}
           >
@@ -869,7 +869,7 @@ function ProjectEntry({
             <div className="project-flags">
               {repairBadge}
               {project.source !== "alcom" && (
-                <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
+                <span className="badge">{project.source === "manual" ? "手動追加" : "ALCOM の一覧に無し"}</span>
               )}
               {project.hidden && <span className="badge">隠しています</span>}
             </div>
@@ -912,7 +912,7 @@ function ProjectEntry({
             </span>
           )}
           {project.source !== "alcom" && (
-            <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
+            <span className="badge">{project.source === "manual" ? "手動追加" : "ALCOM の一覧に無し"}</span>
           )}
           {project.hidden && <span className="badge">隠しています</span>}
           {repairBadge}

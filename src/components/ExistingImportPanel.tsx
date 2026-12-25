@@ -25,7 +25,7 @@ const MODE_VERB: Record<ExistingImportMode, string> = {
 const MODES: readonly { value: ExistingImportMode; label: string; help: string; needsLibrary: boolean }[] = [
   { value: "move", label: "ライブラリへ移動", help: "保存先フォルダの商品別フォルダへ移し、元の場所からはなくなります。", needsLibrary: true },
   { value: "register", label: "元の場所のまま登録", help: "ファイルは動かしません。", needsLibrary: false },
-  { value: "copy", label: "ライブラリへコピー", help: "保存先フォルダへ写し、元のファイルも残します。", needsLibrary: true },
+  { value: "copy", label: "ライブラリへコピー", help: "保存先フォルダへコピーし、元のファイルも残します。", needsLibrary: true },
 ];
 
 function choiceKey(choice: ExistingImportChoice): string {
@@ -211,11 +211,11 @@ export function ExistingImportPanel({
 
       <p className="existing-summary">
         {existingPreview.entries.length === 0
-          ? "このフォルダに対応ファイル（ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4）は見つかりませんでした。"
+          ? "このフォルダに対応ファイル（ZIP・7z・RAR・.unitypackage・OBJ・EXR・HDR・MP4）は見つかりませんでした。"
           : actionable === 0
-            ? "新しく結び付けるファイルはありませんでした。"
-            : `${existingPreview.entries.length} 件のうち、${actionable} 件を商品と結び付けられます。`}
-        {existingPreview.truncated && " 数が多いため、途中までを調べました。"}
+            ? "新しく紐づけるファイルはありませんでした。"
+            : `${existingPreview.entries.length} 件のうち、${actionable} 件を商品と紐づけられます。`}
+        {existingPreview.truncated && " 数が多いため、途中までをスキャンしました。"}
       </p>
 
       {groups.matched.length > 0 && (
@@ -334,7 +334,7 @@ export function ExistingImportPanel({
                   onSelect: () => choose(entry.path, null),
                 },
                 {
-                  label: "紐付け先を選ぶ",
+                  label: "紐づけ先を選ぶ",
                   disabled: busy || entry.choices.length === 0,
                   children: entry.choices.map((choice, index) => {
                     const sizeDiffers = choice.sizeBytes != null && choice.sizeBytes !== entry.size;
@@ -343,7 +343,7 @@ export function ExistingImportPanel({
                     const suffix = choice.registered
                       ? "（登録済み）"
                       : sizeDiffers
-                        ? "（大きさが違う）"
+                        ? "（サイズが違う）"
                         : taken
                           ? "（ほかの行で選択中）"
                           : "";
@@ -408,7 +408,7 @@ export function ExistingImportPanel({
                           {choice.registered
                             ? "（登録済み）"
                             : sizeDiffers
-                              ? "（大きさが違う）"
+                              ? "（サイズが違う）"
                               : taken
                                 ? "（ほかの行で選択中）"
                                 : ""}

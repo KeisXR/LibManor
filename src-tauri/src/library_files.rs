@@ -957,7 +957,7 @@ fn claim_by_copy(source: &Path, dest: &Path) -> Result<Claim, String> {
     if let Err(err) = std::fs::remove_file(source) {
         let _ = std::fs::remove_file(dest);
         return Err(format!(
-            "元のファイルを削除できないため、移動を取りやめました。ほかのアプリが使っていないか確かめてから、もう一度試してください: {err}"
+            "元のファイルを削除できないため、移動を取りやめました。ほかのアプリが使っていないか確認してから、もう一度試してください: {err}"
         ));
     }
     Ok(Claim::Placed)

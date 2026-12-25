@@ -138,6 +138,6 @@ fn newer_library_is_rejected_before_schema_or_journal_changes() {
     }
     let before = std::fs::read(&path).unwrap();
     let error = open(&path).err().expect("future version must be rejected");
-    assert!(error.contains(&format!("版 {future}")), "{error}");
+    assert!(error.contains(&format!("バージョン {future}")), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

@@ -159,7 +159,7 @@ export function ProjectSyncConflict({
           </div>
           <div className="row-actions">
             <button className="button secondary" type="button" id="project-sync-conflict-all-local" disabled={locked || !conflicts.length} onClick={() => chooseAll("local")}>
-              すべてこのPCを採用
+              すべてこの PC を採用
             </button>
             <button className="button secondary" type="button" id="project-sync-conflict-all-remote" disabled={locked || !conflicts.length} onClick={() => chooseAll("remote")}>
               すべて相手を採用
@@ -176,13 +176,13 @@ export function ProjectSyncConflict({
     >
       <p className="meta">{CONFLICT_NOTE}</p>
       {view && !resolvable && <p className="note-strong">{view.message || "いま解決できる競合はありません"}</p>}
-      {view?.branch && <p className="meta">{`退避ブランチ：${view.branch}`}</p>}
+      {view?.branch && <p className="meta">{`バックアップ用ブランチ：${view.branch}`}</p>}
       <ul className="project-sync-conflict-files" id="project-sync-conflict-body" aria-label="競合しているファイル">
         {view?.files.map((file, index) => (
           <li key={file.path} className="project-sync-conflict-file" data-path={file.path} data-conflict={file.conflict ? "true" : "false"}>
             <strong className="project-sync-path">{file.path}</strong>
             <div className="project-sync-sides">
-              <div className="project-sync-side">{sideLines(file.local, "このPC").map((line) => <p key={line}>{line}</p>)}</div>
+              <div className="project-sync-side">{sideLines(file.local, "この PC").map((line) => <p key={line}>{line}</p>)}</div>
               <div className="project-sync-side">{sideLines(file.remote, "相手").map((line) => <p key={line}>{line}</p>)}</div>
             </div>
             {file.conflict ? (
@@ -199,7 +199,7 @@ export function ProjectSyncConflict({
                       disabled={locked}
                       onChange={() => choose(file.path, take)}
                     />
-                    {take === "local" ? "このPC" : "相手"}
+                    {take === "local" ? "この PC" : "相手"}
                   </label>
                 ))}
               </fieldset>

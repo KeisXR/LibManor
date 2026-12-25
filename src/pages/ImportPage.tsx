@@ -520,7 +520,7 @@ export function ImportPage({
       const result = await saveLibraryAndScan(path);
       setLibraryFolder(path);
       notify(
-        `${result.indexed} 件を調べ、${result.linked} 件を商品と結び付けました${result.truncated ? "。上限に達したため途中です" : ""}`,
+        `${result.indexed} 件をスキャンし、${result.linked} 件を商品と紐づけました${result.truncated ? "。上限に達したため途中です" : ""}`,
         undefined,
         { persist: result.truncated },
       );
@@ -1049,7 +1049,7 @@ export function ImportPage({
               {openStep === 2 && (
                 <div className="import-step-body">
                   <p>
-                    Downloads や保存済みアセットのフォルダを選ぶと、取り込んだ BOOTH 商品と照合して結び付けます。
+                    Downloads や保存済みアセットのフォルダを選ぶと、取り込んだ BOOTH 商品と照合して紐づけます。
                   </p>
                   <div className="row-actions">
                     {libraryFolder && (
@@ -1168,11 +1168,11 @@ export function ImportPage({
               <p className="import-card-sub">
                 {mode !== "extension"
                   ? canIncrementalWalk
-                    ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの結び付けまで自動で行います。"
+                    ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの紐づけまで自動で行います。"
                     : "BOOTH から商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
                   : extensionConnected
                     ? canIncrementalWalk
-                      ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの結び付けまで自動で行います。"
+                      ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの紐づけまで自動で行います。"
                       : "接続中の拡張機能から BOOTH の商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
                     : integration?.paired
                       ? "Chrome / Edge を開くとアプリから直接取り込めます。普段のブラウザで BOOTH を開き、拡張機能から送ることもできます。"
@@ -1306,10 +1306,10 @@ export function ImportPage({
               </strong>
               <p className="meta">
                 {watchedCount === 0
-                  ? "更新を確認する商品がまだ設定されていません。設定で対象を選ぶと新版ファイルや変更を確認できます。"
+                  ? "更新を確認する商品がまだ設定されていません。設定で対象を選ぶと新しいファイルや変更を確認できます。"
                   : pendingUpdates > 0
                     ? `確認対象 ${watchedCount} 件のうち ${pendingUpdates} 件に新しいファイルや変更が見つかりました。`
-                    : `確認対象 ${watchedCount} 件の新版ファイルや説明変更を確認します。`}
+                    : `確認対象 ${watchedCount} 件の新しいファイルや説明変更を確認します。`}
               </p>
             </div>
             <div className="row-actions">
@@ -1473,9 +1473,9 @@ export function ImportPage({
         <section className="import-card" aria-labelledby="import-existing-files">
           <div className="import-card-head">
             <div>
-              <h2 id="import-existing-files">PC のファイルを結び付ける</h2>
+              <h2 id="import-existing-files">PC のファイルを紐づける</h2>
               <p className="import-card-sub">
-                BOOTH には触れず、手元にある ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4 を商品と結び付けます。
+                BOOTH には触れず、ローカルにある ZIP・7z・RAR・.unitypackage・OBJ・EXR・HDR・MP4 を商品と紐づけます。
               </p>
             </div>
           </div>
@@ -1563,8 +1563,8 @@ export function ImportPage({
             label="ライブラリをすべて再取得"
             help={
               mode === "extension" && !extensionConnected
-                ? "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。Chrome / Edge を開くと実行できます。"
-                : "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。"
+                ? "BOOTH の全ページを再読み込みし、取りこぼしや既存商品の配布ファイル一覧を更新します。Chrome / Edge を開くと実行できます。"
+                : "BOOTH の全ページを再読み込みし、取りこぼしや既存商品の配布ファイル一覧を更新します。"
             }
           >
             <div className="inline-control">
@@ -1576,7 +1576,7 @@ export function ImportPage({
                   void (async () => {
                     if (
                       await confirmAction(
-                        "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。続けますか？",
+                        "BOOTH の全ページを再読み込みし、取りこぼしや既存商品の配布ファイル一覧を更新します。続けますか？",
                       )
                     ) {
                       await walk(false);
@@ -1718,7 +1718,7 @@ export function ImportPage({
           <SettingRow
             id="import-thumbnails"
             label="サムネイル"
-            help="登録済み商品のサムネイルを手元に保存します。"
+            help="登録済み商品のサムネイルをローカルに保存します。"
           >
             <button
               className="button secondary"
@@ -1795,7 +1795,7 @@ export function ImportPage({
 
           <SettingRow
             label="初回ガイド"
-            help="BOOTH の全取得と手元ファイルの初期登録を順に進めるガイドを開きます。"
+            help="BOOTH の全取得とローカルファイルの初期登録を順に進めるガイドを開きます。"
           >
             <button
               className="button secondary"

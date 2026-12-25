@@ -50,7 +50,7 @@ const FileEditor = memo(function FileEditor({
     async (id: string | null) => {
       try {
         await api.linkFile(file.path, id);
-        onDone(id ? "ファイルを商品に結び付けました" : "結びつきを外しました");
+        onDone(id ? "ファイルを商品に紐づけました" : "紐づけを外しました");
       } catch (err) {
         onError(errorText(err));
       }
@@ -61,7 +61,7 @@ const FileEditor = memo(function FileEditor({
   const candidateTitle = file.candidateTitle ?? file.candidateProductId ?? "";
   const buildMenu = (): ContextMenuEntry[] => [
     Boolean(file.candidateProductId) && {
-      label: `「${candidateTitle}」に結び付ける`,
+      label: `「${candidateTitle}」に紐づける`,
       onSelect: () => void link(file.candidateProductId),
     },
     {
@@ -101,10 +101,10 @@ const FileEditor = memo(function FileEditor({
             <button
               className="button primary unlinked-candidate"
               type="button"
-              title={`候補「${candidateTitle}」に結び付ける`}
+              title={`候補「${candidateTitle}」に紐づける`}
               onClick={() => void link(file.candidateProductId)}
             >
-              「{candidateTitle}」に結び付ける
+              「{candidateTitle}」に紐づける
             </button>
           )}
           <button
@@ -127,7 +127,7 @@ const FileEditor = memo(function FileEditor({
       {picking && (
         <div className="unlinked-picker">
           <input className="search" type="search" value={query} placeholder="商品を検索" onChange={(event) => setQuery(event.target.value)} />
-          <select className="select-control" aria-label={`${file.filename} を結び付ける商品`} value={productId} onChange={(event) => setProductId(event.target.value)}>
+          <select className="select-control" aria-label={`${file.filename} を紐づける商品`} value={productId} onChange={(event) => setProductId(event.target.value)}>
             <option value="">商品を選ぶ</option>
             {visible.map((option) => (
               <option key={option.boothId} value={option.boothId}>
@@ -136,7 +136,7 @@ const FileEditor = memo(function FileEditor({
             ))}
           </select>
           <button className="button primary" type="button" disabled={!productId} onClick={() => void link(productId)}>
-            選択した商品に結び付ける
+            選択した商品に紐づける
           </button>
         </div>
       )}

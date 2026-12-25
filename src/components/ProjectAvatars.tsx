@@ -104,12 +104,12 @@ function UnmatchedDetails({ draft, onRescan }: { draft: AvatarSetDraft; onRescan
         </>
       )}
       <p className="meta">
-        ライブラリの索引が未作成・古い場合は、プロジェクトを調べ直すと一致する商品が増えることがあります。
+        ライブラリのインデックスが未作成・古い場合は、プロジェクトを再スキャンすると一致する商品が増えることがあります。
       </p>
       {onRescan && (
         <div className="pa-unmatched-actions">
           <button type="button" className="button secondary" onClick={onRescan}>
-            プロジェクトを調べ直す
+            プロジェクトを再スキャン
           </button>
         </div>
       )}
@@ -1127,7 +1127,7 @@ export function ProjectAvatars({
 
           {inspectLoading && !currentDraft ? (
             <div className="pa-detail-body">
-              <p className="meta" role="status">この個体の使用商品と使用ツールを調べています…</p>
+              <p className="meta" role="status">この個体の使用商品と使用ツールを確認しています…</p>
             </div>
           ) : inspectError && !currentDraft ? (
             <div className="pa-detail-body">

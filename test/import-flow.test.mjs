@@ -108,7 +108,7 @@ test("importFlow helpers resolve view mode, tab targets, and walk summaries", as
         scannedFiles: 5,
         linkedFiles: 2,
       }),
-      "追加 1 件、更新 0 件（登録済みまで確認）、手元ファイル 2 件を結び付け。続けて未分類の商品を分類しています",
+      "追加 1 件、更新 0 件（登録済みまで確認）、ローカルファイル 2 件を紐づけ。続けて未分類の商品を分類しています",
     );
     assert.equal(
       walkResultSummary({
@@ -128,7 +128,7 @@ test("importFlow helpers resolve view mode, tab targets, and walk summaries", as
         scannedFiles: 12,
         linkedFiles: 8,
       }),
-      "追加 20 件、更新 0 件、手元ファイル 8 件を結び付け。続けて未分類の商品を分類しています",
+      "追加 20 件、更新 0 件、ローカルファイル 8 件を紐づけ。続けて未分類の商品を分類しています",
     );
     assert.equal(
       walkResultSummary({

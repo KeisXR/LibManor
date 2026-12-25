@@ -291,7 +291,7 @@ export function ProjectSyncHistory({
             ))}
           </div>
           {!running && (loading || viewing) && (
-            <ProgressTrack current={0} total={0} label={viewing ? "変更点を確かめています" : "履歴を読み込んでいます"} />
+            <ProgressTrack current={0} total={0} label={viewing ? "変更点を確認しています" : "履歴を読み込んでいます"} />
           )}
           <div className="row-actions">
             <button className="button secondary" type="button" id="project-sync-history-close" disabled={running} onClick={onClose}>
@@ -329,7 +329,7 @@ export function ProjectSyncHistory({
                     disabled={frozen || loading}
                     onClick={() => void view(entry.id, [])}
                   >
-                    {viewing === entry.id ? "確かめています…" : "この時点といまを比べる"}
+                    {viewing === entry.id ? "確認しています…" : "この時点といまを比べる"}
                   </button>
                 </div>
               )}
@@ -340,11 +340,11 @@ export function ProjectSyncHistory({
       <div className="row-actions project-sync-section-actions">
         {page?.next_skip != null && (
           <button className="button secondary" type="button" id="project-sync-history-more" disabled={loading || frozen} onClick={() => void loadPage(page.next_skip ?? 0)}>
-            {loading ? "読み込んでいます…" : "もっと読む"}
+            {loading ? "読み込んでいます…" : "さらに表示"}
           </button>
         )}
         <button className="button secondary" type="button" id="project-sync-history-reload" disabled={loading || frozen} onClick={() => void loadPage(0)}>
-          履歴を読み直す
+          履歴を再読み込み
         </button>
       </div>
 
@@ -401,16 +401,16 @@ export function ProjectSyncHistory({
           <div className="row-actions">
             {plan.whole ? (
               <button className="button secondary" type="button" id="project-sync-restore-view-selected" disabled={frozen || pending.length === 0} onClick={() => void view(viewed.target, pending)}>
-                選んだものだけで確かめる
+                選んだ項目だけで確認
               </button>
             ) : (
               <button className="button secondary" type="button" id="project-sync-restore-view-whole" disabled={frozen} onClick={() => void view(viewed.target, [])}>
-                プロジェクト全体で確かめ直す
+                プロジェクト全体で再確認
               </button>
             )}
           </div>
           {pending.length > 0 && (
-            <p className="meta" id="project-sync-restore-pending">選んだものだけを戻すときは、「選んだものだけで確かめる」を押してから戻してください。</p>
+            <p className="meta" id="project-sync-restore-pending">選んだ項目だけを戻すときは、「選んだ項目だけで確認」を押してから戻してください。</p>
           )}
           <ul className="project-sync-lines" id="project-sync-restore-notes">
             {plan.notes.map((line) => <li key={line}>{line}</li>)}
@@ -425,7 +425,7 @@ export function ProjectSyncHistory({
           ) : (
             <div className="row-actions">
               <button className="button primary" type="button" id="project-sync-restore-apply" disabled={!canRestore} onClick={() => void restore()}>
-                {plan.whole ? "この時点に戻す…" : "選んだものをこの時点に戻す…"}
+                {plan.whole ? "この時点に戻す…" : "選んだ項目をこの時点に戻す…"}
               </button>
             </div>
           )}

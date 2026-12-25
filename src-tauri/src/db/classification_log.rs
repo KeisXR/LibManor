@@ -714,7 +714,7 @@ fn undo_blocker(connection: &Connection, row: &EntryRow) -> Result<Option<String
         return Ok(Some("すでに元に戻しています".into()));
     }
     if row.kind == KIND_UNDO {
-        return Ok(Some("Undo の記録は元に戻せません".into()));
+        return Ok(Some("取り消しの記録は元に戻せません".into()));
     }
     let Some(current) = product_state(connection, &row.booth_id)? else {
         return Ok(Some("商品が見つかりません".into()));
@@ -1474,7 +1474,7 @@ mod tests {
         assert!(
             undo_entry(&mut connection, undo_id)
                 .unwrap_err()
-                .contains("Undo")
+                .contains("取り消し")
         );
         assert!(undo_entry(&mut connection, 999_999).is_err());
     }

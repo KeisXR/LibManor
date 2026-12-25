@@ -759,8 +759,8 @@ function ZipView({
                 onSelect: () => copyWithFeedback(child.name, "名前をコピーしました", unity.notify, unity.fail),
               },
               {
-                label: "書庫内パスをコピー",
-                onSelect: () => copyWithFeedback(child.path, "書庫内パスをコピーしました", unity.notify, unity.fail),
+                label: "圧縮ファイル内のパスをコピー",
+                onSelect: () => copyWithFeedback(child.path, "圧縮ファイル内のパスをコピーしました", unity.notify, unity.fail),
               },
             ];
             return (

@@ -135,8 +135,8 @@ const messages = {
   missing: "まだ静的検査の記録がありません。",
   outdated: "検査規則などが変わりました。もう一度検査してください。",
   ready: "",
-  empty: "この書庫には Unity パッケージがありません。素材を包んで渡すときは、その場で検査します。",
-  unlisted: "書庫の一覧を確認できず、パッケージ数は不明です。",
+  empty: "この圧縮ファイルには Unity パッケージがありません。素材をパッケージ化して渡すときは、その場で検査します。",
+  unlisted: "圧縮ファイルの一覧を確認できず、パッケージ数は不明です。",
   failed: "ファイルの読み取りに失敗しました。検査は未完了です。",
   limit: "件数または容量の上限を超えたため、検査は未完了です。",
   timeout: "時間の上限に達したため、検査は未完了です。",
@@ -240,8 +240,8 @@ export function FileInspection({ path, baseline, onChoose, onClose, onSaved, rev
         <button type="button" className="text-link" onClick={onClose}>{running ? "中止して閉じる" : "閉じる"}</button>
       </div>
       <strong>{source}</strong>
-      <p className="meta">パッケージ内を端末で調べます。セキュリティ製品の追加検査は含みません。</p>
-      {!source.toLowerCase().endsWith(".unitypackage") && <p className="meta">書庫内のパッケージ以外の同梱物は対象外です。</p>}
+      <p className="meta">パッケージ内を端末で検査します。セキュリティ製品の追加検査は含みません。</p>
+      {!source.toLowerCase().endsWith(".unitypackage") && <p className="meta">圧縮ファイル内のパッケージ以外の同梱物は対象外です。</p>}
       {page && <>
         {page.checked > 0 && <p className="meta">前回の検査 ・ {date(page.checked)}</p>}
         {page.freshness === "offline" && <p className="warn-text">現在のファイルにアクセスできません。</p>}
@@ -255,7 +255,7 @@ export function FileInspection({ path, baseline, onChoose, onClose, onSaved, rev
           : <button className="button" type="button" disabled={page?.freshness === "offline"}
               onClick={() => void load(true)}>{page?.checked ? "もう一度検査" : "今すぐ検査"}</button>}
         {running && <span className="meta" role="status">検査中…</span>}
-        {!running && <button className="text-link" type="button" onClick={() => void load(false)}>記録を再読込</button>}
+        {!running && <button className="text-link" type="button" onClick={() => void load(false)}>記録を再読み込み</button>}
       </div>
       {page && page.previous.length > 0 && (
         <details className="unity-inspect-more">

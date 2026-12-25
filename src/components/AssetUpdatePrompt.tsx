@@ -118,7 +118,7 @@ function PromptBox({
         </p>
         <p className="meta">
           このファイルは BOOTH にありません。商品が更新されて、ファイルが差し替えられた可能性があります。
-          更新すると BOOTH のライブラリを読み直し、新しいファイルが見つかればダウンロードします。
+          更新すると BOOTH のライブラリを再読み込みし、新しいファイルが見つかればダウンロードします。
         </p>
         {others > 0 && <p className="meta">ほかに {others} 件のアセットも、ファイルが BOOTH にありませんでした。</p>}
         <div className="row-actions">

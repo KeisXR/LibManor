@@ -248,7 +248,7 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
       )}
       {dataGenre === GENRE_FREE && (
         <p className="note genre-notice">
-          ダウンロードされていない無料の{noun}です。ファイルが手元に来ると、各ジャンルに移ります。手動で移動した商品は、移動先のジャンルに残ります。
+          ダウンロードされていない無料の{noun}です。ファイルがローカルに保存されると、各ジャンルに移ります。手動で移動した商品は、移動先のジャンルに残ります。
         </p>
       )}
       {error ? (

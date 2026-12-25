@@ -814,7 +814,7 @@ async function importSelected(tabId, pick) {
   if (!shared.isPaired(stored)) throw new Error("拡張機能のポップアップまたは設定でペアリングコードを保存してください");
   const response = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const product = pick(response?.products);
-  if (!product) throw new Error("どの商品のファイルか確かめられません。ページを再読み込みしてください");
+  if (!product) throw new Error("どの商品のファイルか確認できません。ページを再読み込みしてください");
   // The protocol carries no product data or credentials; the authenticated HTTP request does.
   const status = await ensureApp({ active: true, keepOnFail: true });
   if (!reachable(status)) throw connectError(status);
@@ -981,7 +981,7 @@ async function manualOrderDetail(tabId) {
     ? cleanOrdersPage({ kind: "detail", href: page.href, detail: page.detail }, { url: tab.url })
     : null;
   if (!cleaned) {
-    throw new Error("この注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります");
+    throw new Error("この注文の詳細を読めませんでした。BOOTH のページ構造が変わった可能性があります");
   }
   const status = await ensureApp();
   if (!reachable(status)) throw connectError(status);
@@ -1202,7 +1202,7 @@ async function queueNotice(notice, intent, downloadId) {
         variation: intent?.file.variation || "",
         boothId: notice.boothId,
         state: "pending",
-        message: "アプリへ知らせています",
+        message: "アプリへ通知しています",
         at: new Date().toISOString(),
       }, ...stored.downloadLog].slice(0, 30),
     });
@@ -1635,7 +1635,7 @@ async function startDownload(tabId, downloadableId) {
   if (!companion.boothUrl(tab.url)) throw new Error("BOOTHの商品ページかライブラリを開いてください");
   const response = await chrome.tabs.sendMessage(tab.id, { type: "extract-page" });
   const selected = companion.choose(response?.products, downloadableId);
-  if (!selected) throw new Error("どのファイルか確かめられません。ページを再読み込みしてください");
+  if (!selected) throw new Error("どのファイルか確認できません。ページを再読み込みしてください");
   if (!eligibleFile(selected)) throw new Error("このファイルはここからは取得できません");
   const { product, file } = selected;
   await pruneIntents();
@@ -1647,7 +1647,7 @@ async function startDownload(tabId, downloadableId) {
     variation: file.variation || "",
     filename: file.filename,
   })) {
-    throw new Error("このファイルはすでに取得中です。ブラウザのダウンロード一覧を確かめてください");
+    throw new Error("このファイルはすでにダウンロード中です。ブラウザのダウンロード一覧を確認してください");
   }
   const url = `https://booth.pm/downloadables/${file.downloadableId}`;
   const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), product, file, url, startedAt: new Date().toISOString() };
@@ -2545,7 +2545,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       case "show-browser-download":
         return answer(showBrowserDownload(message.downloadId), respond);
       case "retry-deliveries":
-        return answer(exclusive(() => reconcile({ includePermanent: true })), respond, "送り直せませんでした");
+        return answer(exclusive(() => reconcile({ includePermanent: true })), respond, "再送できませんでした");
       case "retry-delivery":
         return answer(exclusive(() => retryDelivery(message.id, { forceCurrent: message.forceCurrent === true })), respond);
       case "dismiss-delivery":

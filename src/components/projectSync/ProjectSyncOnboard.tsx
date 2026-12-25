@@ -30,7 +30,7 @@ import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
 const RUNNING = "取り込んでいます。初回送信は大きなプロジェクトだと時間がかかります。終わるまでこの画面を閉じずにお待ちください。";
 const PLANNING = "確認しています…";
-const CHANGED = "確認の内容が変わったので、送っていません。内容を確かめてから、もう一度押してください。";
+const CHANGED = "確認の内容が変わったので、送っていません。内容を確認してから、もう一度押してください。";
 
 export interface OnboardDeps {
   /** 結果の文を出す（`ok` が false ならエラーの色）。 */
@@ -388,7 +388,7 @@ function IssueRow({
       {!hideDetail && issue.detail && <p className="project-sync-issue-detail">{issue.detail}</p>}
       {!hideGuidance && issue.guidance && (
         <p className="project-sync-issue-guidance">
-          <span className="project-sync-issue-label">直し方</span>
+          <span className="project-sync-issue-label">対処方法</span>
           <span>{issue.guidance}</span>
         </p>
       )}
@@ -412,7 +412,7 @@ function FoldedGroup({ group }: { group: OnboardIssueGroup }) {
       {sharedDetail && <p className="project-sync-issue-detail">{sharedDetail}</p>}
       {guidance && (
         <p className="project-sync-issue-guidance">
-          <span className="project-sync-issue-label">直し方</span>
+          <span className="project-sync-issue-label">対処方法</span>
           <span>{guidance}</span>
         </p>
       )}
@@ -610,7 +610,7 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
           <div className="project-sync-onboard-block-section">
             {split.blocks.length > 0 && (
               <>
-                <h4>止める理由</h4>
+                <h4>開始できない理由</h4>
                 <div className="project-sync-issue-groups" id="project-sync-onboard-issues">
                   {blockGroups.map((group) => {
                     const hasHead = Boolean(group.sharedTitle || group.sharedDetail || group.sharedGuidance);
@@ -627,7 +627,7 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
                             {group.sharedDetail && <p className="project-sync-issue-detail">{group.sharedDetail}</p>}
                             {group.sharedGuidance && (
                               <p className="project-sync-issue-guidance">
-                                <span className="project-sync-issue-label">直し方</span>
+                                <span className="project-sync-issue-label">対処方法</span>
                                 <span>{group.sharedGuidance}</span>
                               </p>
                             )}
@@ -656,12 +656,12 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
                 </div>
               </>
             )}
-            <Lines title="止める理由" items={stopLines} stop />
+            <Lines title="開始できない理由" items={stopLines} stop />
           </div>
         )}
         {chosen.length > 0 && (
           <div className="project-sync-draft" id="project-sync-onboard-draft">
-            <h4>初回送信で書き足す設定</h4>
+            <h4>初回送信で追加する設定</h4>
             <ul className="project-sync-draft-list">
               {chosen.map((item) => (
                 <li key={`${item.kind}-${item.target ?? ""}`} data-choice-kind={item.kind} data-choice-target={item.target ?? undefined}>
@@ -691,7 +691,7 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
         <Lines title="確認事項" items={warnLines} />
         <Lines title="前回の取り込みで残っているもの" items={plan.leftovers} />
         {plan.name_taken && (
-          <p className="note-strong error-text">{`サーバーに同じ名前のリポジトリ「${plan.name_taken.name}」があります。自動では結び付けず、どちらも変更していません。`}</p>
+          <p className="note-strong error-text">{`サーバーに同じ名前のリポジトリ「${plan.name_taken.name}」があります。自動では紐づけず、どちらも変更していません。`}</p>
         )}
         {(writes.length > 0 || ignored.length > 0) && (
           <details className="project-sync-onboard-details" id="project-sync-onboard-details">

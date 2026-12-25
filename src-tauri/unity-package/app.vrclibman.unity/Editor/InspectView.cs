@@ -138,7 +138,7 @@ namespace VRCLibMan.Editor
             scroll = EditorGUILayout.BeginScrollView(scroll);
             if (hasHigh) EditorGUILayout.HelpBox("高リスクの項目は最初は選ばれていません。所見を確認し、必要なものだけを選んでください。", MessageType.Warning);
             foreach (var index in DisplayOrder) DrawPackage(index, pending);
-            EditorGUILayout.HelpBox("パッケージの構造・配置先や C# の記述を調べます。DLL やネイティブプラグインの中身は C# 解析の対象外です。追加検査で検出がなくても安全性は保証できません。", MessageType.Info);
+            EditorGUILayout.HelpBox("パッケージの構造・配置先や C# の記述を検査します。DLL やネイティブプラグインの中身は C# 解析の対象外です。追加検査で検出がなくても安全性は保証できません。", MessageType.Info);
             EditorGUILayout.EndScrollView();
 
             var indices = SelectedIndices();

@@ -326,7 +326,7 @@ pub(crate) fn install_package(
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     if package_version(source).is_none() {
-        return Err("同梱したエディタ拡張の版を読めません".into());
+        return Err("同梱したエディタ拡張のバージョンを読めません".into());
     }
     std::fs::create_dir_all(target).map_err(|_| "エディタ拡張のフォルダを作れません")?;
     let mut files = package_files(source)?;
@@ -500,9 +500,9 @@ fn checked_manifest(
         .filter(|meta| meta.file_type().is_file())
         .ok_or_else(|| "このプロジェクトに Packages/manifest.json が見つかりません".to_string())?;
     let root = std::fs::canonicalize(project_dir)
-        .map_err(|_| "プロジェクトのフォルダを確かめられませんでした".to_string())?;
+        .map_err(|_| "プロジェクトのフォルダを確認できませんでした".to_string())?;
     let target = std::fs::canonicalize(manifest_path)
-        .map_err(|_| "Packages/manifest.json を確かめられませんでした".to_string())?;
+        .map_err(|_| "Packages/manifest.json を確認できませんでした".to_string())?;
     if !target.starts_with(&root) || target == root {
         return Err(linked.into());
     }
@@ -555,10 +555,10 @@ pub(crate) fn update_project_manifest(
         .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
     let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut root: Value = serde_json::from_str(stripped).map_err(|_| {
-        "Packages/manifest.json の形を読めないため、書き換えませんでした".to_string()
+        "Packages/manifest.json の形式を読めないため、書き換えませんでした".to_string()
     })?;
     let Some(object) = root.as_object_mut() else {
-        return Err("Packages/manifest.json の形を読めないため、書き換えませんでした".into());
+        return Err("Packages/manifest.json の形式を読めないため、書き換えませんでした".into());
     };
     let deps_entry = object
         .entry("dependencies".to_string())
@@ -649,12 +649,12 @@ pub(crate) fn gate(
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err((
             401,
-            "接続用のコードが違います。アプリの「設定 → Unity → Unity の中から使う」を確かめてください",
+            "接続用のコードが違います。アプリの「設定 → Unity → Unity の中から使う」を確認してください",
         ));
     }
     route(path.split('?').next().unwrap_or("")).ok_or((
         404,
-        "この操作には対応していません。アプリ本体とエディタ拡張の版をそろえてください",
+        "この操作には対応していません。アプリ本体とエディタ拡張のバージョンをそろえてください",
     ))
 }
 
@@ -797,7 +797,7 @@ fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
             "本体を更新してください。"
         };
         return Err(bad_request(&format!(
-            "取り込み手順の版が異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
+            "取り込み手順のバージョンが異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
         )));
     }
     if !crate::mcp_api::token_ok(id) {
@@ -939,13 +939,13 @@ pub(crate) fn version_text(note: &crate::unity_index::VersionNote) -> String {
     use crate::unity_index::VersionNote;
     match note {
         VersionNote::Older { newer } => {
-            format!("古い版が入っています。新しいファイル（{newer}）があります")
+            format!("古いバージョンが入っています。新しいファイル（{newer}）があります")
         }
         VersionNote::Differs { files, versions } if *versions >= 2 => format!(
-            "手元のどの版とも違うテクスチャ・モデルなどが {files} 個あります。改変したか、手元に無い版です"
+            "ローカルのどのバージョンとも違うテクスチャ・モデルなどが {files} 個あります。改変したか、ローカルにないバージョンです"
         ),
         VersionNote::Differs { files, .. } => format!(
-            "手元のファイルと違うテクスチャ・モデルなどが {files} 個あります。古い版か、改変した可能性があります"
+            "ローカルのファイルと違うテクスチャ・モデルなどが {files} 個あります。古いバージョンか、改変した可能性があります"
         ),
     }
 }
@@ -2224,14 +2224,14 @@ mod tests {
                 files: 2,
                 versions: 1
             })
-            .contains("古い版か、改変した可能性")
+            .contains("古いバージョンか、改変した可能性")
         );
         assert!(
             version_text(&VersionNote::Differs {
                 files: 1,
                 versions: 3
             })
-            .contains("どの版とも違う")
+            .contains("どのバージョンとも違う")
         );
     }
 

@@ -260,7 +260,7 @@ pub(crate) fn wrap_zip(
         selected.push((path, index, size));
     }
     let root = zip_destination(folder, source);
-    let failed = "Unity パッケージを作れません。圧縮ファイルの内容と空き容量を確かめてください";
+    let failed = "Unity パッケージを作れません。圧縮ファイルの内容と空き容量を確認してください";
     std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません")?;
     // 別の選択で作ったパッケージを上書きしない。失敗したら一時ファイルも消える。
     let (file, temp) = tempfile::Builder::new()

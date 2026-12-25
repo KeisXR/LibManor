@@ -56,7 +56,7 @@ pub fn parse_catalog_json(text: &str) -> Result<ParsedCatalog, String> {
     let profiles = value
         .get("profiles")
         .and_then(Value::as_array)
-        .ok_or("プロファイル一覧に profiles がありません")?;
+        .ok_or("プロファイル一覧の形式が正しくありません")?;
     let mut order: Vec<String> = Vec::new();
     let mut grouped: Vec<RawGroup> = Vec::new();
     for item in profiles {

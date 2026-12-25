@@ -7,7 +7,7 @@ LibManor を変更するときは、このファイルを先に読む。ここ�
 画面の詳細や機能仕様を変更するときは該当する `docs/` を読み、このファイルに実装の細部を重ねて書かない。
 
 - 開発・テスト・計測: [開発ガイド](docs/development.md) / [検証記録](docs/verification.md)
-- デザイン・トークン・動き: [デザインガイド](docs/design/README.md)（`src/styles.css` 変更時は `docs/design/tokens.css` も揃える）
+- デザイン・トークン・動き・用語: [デザインガイド](docs/design/README.md)（`src/styles.css` 変更時は `docs/design/tokens.css` も揃える。画面・エラー・通知の日本語は [画面の言葉と用語ガイドライン](docs/design/README.md#画面の言葉と用語ガイドライン) に従う）
 - ブラウザ・右パネル・拡張: [内蔵ブラウザ](docs/builtin-browser.md) / [右パネル](docs/right-panel.md) / [拡張の仕様](docs/browser-extension.md) / [通信の復旧](docs/communication-recovery.md)。拡張連携の設計・レビューでは [UX の確認項目](docs/extension-ux-review.md) を参照し、関連する取りこぼしや操作の行き止まりを先に指摘する。
 - 購入・分類・更新: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md)
 - Unity・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md) / [Linux でのビルド](docs/linux.md)
@@ -43,7 +43,7 @@ LibManor を変更するときは、このファイルを先に読む。ここ�
 - **責務の分離**: フロントエンド（React + TypeScript）、ブラウザ拡張、Unity エディタ拡張（C#）は表示と操作の薄い層に留め、インポート・正規化・名前解決・分類・ファイル突合・Unity 導入判定・SQLite 操作の業務規則は Rust に一元化する（`npm run dev` 用の `src/preview/` はブラウザ確認用の見本であり、実機検証の代替にはしない）。
 - **データベースとスキーマ移行**: アプリデータは `library.sqlite`（`rusqlite` bundled、`tauri-plugin-sql` 不使用）、再生成可能な Unity パッケージ索引はローカルデータの `unity-index.sqlite` に分離する。`library.sqlite` の構造を変えるときは必ず新しいマイグレーションを足して `db::SCHEMA_VERSION`（現在 19）を同じ番号に上げる（`SCHEMA` 定数の書き換えだけでは既存 DB に反映されない）。`db` モジュールは `src-tauri/src/db/` 配下に分野別分割を維持し、変更系は `&mut Connection`、起動時の初期投入（`finish_open`）は 1 トランザクションで行う。
 - **非同期・ロック・WebView2 の制約**: DB の `MutexGuard` を `.await` の間や重い I/O・ウィンドウ生成中に保持しない。DB を読むだけのコマンドは `#[tauri::command(async)]` にして UI スレッドの停止を防ぐ。Windows の WebView2 は同期 IPC コールバック内でウィンドウを作ると応答不能になるため、ブラウザ窓の生成・操作は非同期コマンドから UI スレッドへディスパッチする。ネイティブ子 WebView は HTML より前面に描かれるため、メニューやダイアログが重なる間は矩形判定（`BROWSER_PANEL_COVER_SELECTORS`）で隠す。
-- **設定・確認・進捗・エラー文言**: 設定変更は `update_settings` で変更分だけを直列送信（`inSettingsOrder`）する。確認ダイアログは `window.confirm` を直接呼ばず `src/confirm.ts` の `confirmAction` を `await` する（Tauri 環境で Promise 化されるため）。長時間ジョブの進捗は `ProgressGuard` で終了まで保証し、件数（`current / total`）を含める。エラー文言は利用者に伝わる日本語で返す。
+- **設定・確認・進捗・エラー文言**: 設定変更は `update_settings` で変更分だけを直列送信（`inSettingsOrder`）する。確認ダイアログは `window.confirm` を直接呼ばず `src/confirm.ts` の `confirmAction` を `await` する（Tauri 環境で Promise 化されるため）。長時間ジョブの進捗は `ProgressGuard` で終了まで保証し、件数（`current / total`）を含める。画面テキスト・通知・エラー文言は [画面の言葉と用語ガイドライン](docs/design/README.md#画面の言葉と用語ガイドライン) に沿って、定着したカタカナ・漢字語を使った自然な日本語で返す（過度な和語言い換えや設計書・内部用語の直出しをしない）。
 - **Unity 連携の安全境界**: プロジェクトフォルダには原則書き込まない（利用者操作による `Packages/manifest.json` への同梱エディタ拡張参照追加のみ例外）。プロジェクト起動は `ProjectVersion.txt` と完全一致する版の Unity のみで行う（意図しないプロジェクト変換を防ぐため）。導入済み判定は GUID（単体ファイル zip は名前＋サイズ）の一致に基づき、渡した履歴だけで導入済みにしない。
 - **同梱物のバージョン一致**: 拡張の版はアプリの版と同じ番号にし、同梱の Unity パッケージ（`app.vrclibman.unity`）も含めて `scripts/check-release-version.mjs` で一致を保つ。外部ネットワークから別版の拡張を取得しない。`release.yml` と `finalize-updater.yml` の Action は GitHub 公式の `actions/*` を含めてコミット SHA で固定し、checkout は認証情報を残さない。
 
@@ -59,6 +59,7 @@ LibManor を変更するときは、このファイルを先に読む。ここ�
 
 - Rust の規則を変えたら `cargo test`、画面・拡張・CSS を変えたら `npm test`（必要に応じてレイアウト・拡張 UI テストも）を実行する。
 - 単体テストやブラウザ見本（`npm run dev`）だけで完了とせず、作業環境で動かせる変更は実機（`npm run tauri dev`、ファイル配置・同梱リソース・スキーム・Unity 取り出しに関わる変更はビルド成果物）で動作を確認する。環境上確認できない項目（Mac / Linux 実機、BOOTH 購入完了ページ等）は「未確認」と明記して報告する。
+- **応答・提案・ドキュメントの日本語**: ユーザーへの説明・提案・レビューでも、過度な和語言い換えや不自然な硬い言い回し（「先方」「〜し得る」「無彩色」の多用、お役所・報告書風の文体など）を避け、普段の自然な日本語で書く。UI 文言の基準は [画面の言葉と用語ガイドライン](docs/design/README.md#画面の言葉と用語ガイドライン) を参照する。
 - `.env` や認証情報、BOOTH 商品ページの全文フィクスチャをリポジトリに置かない。Git のユーザー設定は変えず、コミットは依頼されたときだけ作る。
 
 ## 主要ディレクトリの地図

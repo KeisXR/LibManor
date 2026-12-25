@@ -103,7 +103,8 @@ struct Index {
     incomplete: bool,
 }
 
-const INDEX_ERROR: &str = "Unity の商品索引を読めません。プロジェクトを調べ直してください";
+const INDEX_ERROR: &str =
+    "Unity の商品インデックスを読めません。プロジェクトを再スキャンしてください";
 const TOO_MANY: &str = "同じ素材を含む商品が多すぎます。対象のアバターを確認してください";
 
 // package_guids の先頭キーで検索。package_refs は他の商品の参照なので使わない。
@@ -477,7 +478,10 @@ impl Evidence {
         };
         self.detail.insert(format!("{item}・{state}"));
         let (rank, reason) = if owner.uncertain {
-            (2, "同じ素材の索引に古いか未確認の項目があります".into())
+            (
+                2,
+                "同じ素材のインデックスに古いか未確認の項目があります".into(),
+            )
         } else if shared {
             (3, format!("同じ{item}を複数の商品に同梱"))
         } else if !visible(obs) {
@@ -647,8 +651,8 @@ fn match_observations(
         let name = name.filter(|n| !product.duplicate_names.contains(&name_key(n)));
         let file_hint = match name {
             None if names.len() > 1 => Some("複数の配布ファイルが一致したため指定なし"),
-            None if e.selected => Some("使用した版を特定できないため指定なし"),
-            Some(_) if inferred.contains(id) => Some("素材の識別子とサイズから版を推定"),
+            None if e.selected => Some("使用したバージョンを特定できないため指定なし"),
+            Some(_) if inferred.contains(id) => Some("素材の識別子とサイズからバージョンを推定"),
             Some(_) if copies.contains_key(id) => Some("同じ内容のコピーをまとめました"),
             _ => None,
         };
@@ -670,7 +674,8 @@ fn match_observations(
     });
     let mut warnings = vec![];
     if index.empty {
-        warnings.push("商品の索引がありません。プロジェクトを調べ直してください。".into());
+        warnings
+            .push("商品のインデックスがありません。プロジェクトを再スキャンしてください。".into());
     } else if index.incomplete || lookup.values().any(|o| o.uncertain) {
         warnings.push(
             "古いファイルや読み取れなかった項目があります。確認できた範囲で照合しました。".into(),

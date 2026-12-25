@@ -235,7 +235,7 @@ namespace VRCLibMan.Editor
                 else
                 {
                     if (inner != null) Debug.LogWarning(Bridge.ProductName + ": " + inner.Message);
-                    error = Bridge.ProductName + " と通信できませんでした。アプリが起動しているか確かめてから、もう一度お試しください。";
+                    error = Bridge.ProductName + " と通信できませんでした。アプリが起動しているか確認してから、もう一度お試しください。";
                 }
                 fail?.Invoke(bridgeError);
             }
@@ -248,7 +248,7 @@ namespace VRCLibMan.Editor
                 }
                 catch (ArgumentException)
                 {
-                    error = Bridge.ProductName + " の応答を読めません。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。";
+                    error = Bridge.ProductName + " の応答を読めません。" + Bridge.ProductName + " とエディタ拡張のバージョンをそろえてください。";
                     fail?.Invoke(null);
                 }
             }
@@ -353,7 +353,7 @@ namespace VRCLibMan.Editor
             if (reply != null) reply.stale = true;
             // これから調べるので、Import 画面がすべて閉じた印は使い終えたことにする（窓を開き直したときに 2 回調べないため）。
             ImportQueue.ConsumeCompleted();
-            Run("scan", new ProjectRequest { project = ProjectFolder() }, "照らし合わせています。書き換えません…", body =>
+            Run("scan", new ProjectRequest { project = ProjectFolder() }, "スキャンしています（ファイルは書き換えません）…", body =>
             {
                 reply = JsonUtility.FromJson<ProjectReply>(body);
                 if (hasFound) searchDirty = true;
@@ -591,7 +591,7 @@ namespace VRCLibMan.Editor
                 boothId = importBoothId,
             })).ToArray();
             var flowVersion = importFlowVersion;
-            RunAll("check", requests, "このプロジェクトに足りないものを確かめています…", bodies =>
+            RunAll("check", requests, "このプロジェクトに不足しているものを確認しています…", bodies =>
             {
                 if (flowVersion != importFlowVersion) return;
                 // 足りないものを確かめられたのは、どのファイルも確かめられたときだけ（欄を返さない古い VRCLibMan では偽）。
@@ -725,7 +725,7 @@ namespace VRCLibMan.Editor
                 if (!ValidateInspectReply(inspected, request.requestId, expectedCount))
                 {
                     ClearInspectState(true);
-                    error = Bridge.ProductName + " から正しい検査結果を受け取れませんでした。取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてください。";
+                    error = Bridge.ProductName + " から正しい検査結果を受け取れませんでした。取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張のバージョンをそろえてください。";
                     return;
                 }
                 if (CanAutoPrepare(inspected))
@@ -779,13 +779,13 @@ namespace VRCLibMan.Editor
                 // Import 画面を 1 件ずつ出す。各件の直前に SHA-256 を照合し、取り込むかどうかは本人が決める。
                 if (!ImportQueue.Enqueue(parsed.packages, parsed.expiresAtMs, parsed.historyState, parsed.historyTrackingId))
                 {
-                    error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張の版をそろえてから、もう一度お試しください。";
+                    error = "取り込み対象の検証情報が正しくないため、安全のため取り込みを停止しました。" + Bridge.ProductName + " とエディタ拡張のバージョンをそろえてから、もう一度お試しください。";
                     return;
                 }
                 CloseImport();
                 doneNote = parsed.packages.Length == 1
-                    ? "「" + parsed.packages[0].name + "」の整合性を確認して Import 画面を開きます。閉じると自動で調べ直します。"
-                    : parsed.packages.Length + " 件の整合性を確認しながら Import 画面を順に開きます。1 件を取り込むかキャンセルすると次が開き、すべて閉じると自動で調べ直します。";
+                    ? "「" + parsed.packages[0].name + "」の整合性を確認して Import 画面を開きます。閉じると自動で再スキャンします。"
+                    : parsed.packages.Length + " 件の整合性を確認しながら Import 画面を順に開きます。1 件を取り込むかキャンセルすると次が開き、すべて閉じると自動で再スキャンします。";
                 if (reply != null) reply.stale = true;
             }, _ =>
             {
@@ -913,8 +913,8 @@ namespace VRCLibMan.Editor
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
                     if (GUILayout.Button(new GUIContent("サムネイルを撮影", "いまのシーンを撮影してプロジェクトのサムネイルに設定します"), GUILayout.Width(108))) CaptureProjectThumb();
-                    if (GUILayout.Button(new GUIContent("読み直す", Bridge.ProductName + " から最新の情報を読み直します"), GUILayout.Width(76))) Reload();
-                    if (GUILayout.Button(new GUIContent("調べ直す", "このプロジェクトに入っているアセットを照らし合わせます"), GUILayout.Width(76))) Scan();
+                    if (GUILayout.Button(new GUIContent("再読み込み", Bridge.ProductName + " から最新の情報を再読み込みします"), GUILayout.Width(76))) Reload();
+                    if (GUILayout.Button(new GUIContent("再スキャン", "このプロジェクトに入っているアセットをスキャンします"), GUILayout.Width(76))) Scan();
                 }
             }
             if (reply == null) return;
@@ -923,24 +923,24 @@ namespace VRCLibMan.Editor
             {
                 // 古い結果からは、入っている・入っていないのどちらも言わない（アプリのプロジェクトの詳細と同じ）。
                 var staleNote = ImportQueue.Active(out _, out _, out _)
-                    ? "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。Import 画面がすべて閉じると、自動で調べ直します。"
-                    : "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。「調べ直す」を押すと、入っている商品を表示します。";
+                    ? "前回のスキャン後にライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。Import 画面がすべて閉じると、自動で再スキャンします。"
+                    : "前回のスキャン後にライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。「再スキャン」を押すと、入っている商品を表示します。";
                 EditorGUILayout.HelpBox(staleNote, MessageType.Info);
             }
             else if (reply.scannedAt != 0 && !reply.complete)
             {
-                EditorGUILayout.HelpBox("途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。", MessageType.Info);
+                EditorGUILayout.HelpBox("途中までしかスキャンできませんでした。ここに無い商品も、入っていないとは限りません。", MessageType.Info);
             }
         }
 
         string ScannedLabel()
         {
-            if (reply.scannedAt == 0) return "まだ調べていません";
+            if (reply.scannedAt == 0) return "まだスキャンしていません";
             var minutes = (long)((DateTimeOffset.UtcNow.ToUnixTimeSeconds() - reply.scannedAt) / 60);
-            if (minutes < 1) return "いま調べました";
-            if (minutes < 60) return minutes + " 分前に調べました";
-            if (minutes < 60 * 24) return (minutes / 60) + " 時間前に調べました";
-            return DateTimeOffset.FromUnixTimeSeconds(reply.scannedAt).ToLocalTime().ToString("yyyy/M/d") + "に調べました";
+            if (minutes < 1) return "たった今スキャンしました";
+            if (minutes < 60) return minutes + " 分前にスキャンしました";
+            if (minutes < 60 * 24) return (minutes / 60) + " 時間前にスキャンしました";
+            return DateTimeOffset.FromUnixTimeSeconds(reply.scannedAt).ToLocalTime().ToString("yyyy/M/d") + " にスキャンしました";
         }
 
         bool Matches(string title)
@@ -1005,7 +1005,7 @@ namespace VRCLibMan.Editor
                 }
                 else if (avatars.Length == 0)
                 {
-                    EditorGUILayout.LabelField(Bridge.ProductName + " の「プロジェクト」でアバターを結び付けると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.LabelField(Bridge.ProductName + " の「プロジェクト」でアバターを紐づけると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
                     using (new EditorGUI.DisabledScope(pending != null))
                     {
                         if (GUILayout.Button(Bridge.ProductName + " で開く"))
@@ -1045,7 +1045,7 @@ namespace VRCLibMan.Editor
                 case "avatar": return "アバター";
                 case "outfit": return "衣装";
                 case "hair": return "髪";
-                case "accessory": return "アクセサリー";
+                case "accessory": return "アクセサリ";
                 case "texture": return "テクスチャ";
                 case "gimmick": return "ギミック";
                 case "world": return "ワールド";
@@ -1216,12 +1216,12 @@ namespace VRCLibMan.Editor
             var list = files.files ?? new FileItem[0];
             if (files.truncated && check == null)
             {
-                EditorGUILayout.HelpBox("最後まで調べられなかった書庫があります。表示中の候補から取り込むものを選んでください。", MessageType.Warning);
+                EditorGUILayout.HelpBox("最後まで読み込めなかった圧縮ファイルがあります。表示中の候補から取り込むものを選んでください。", MessageType.Warning);
                 if (list.Length == 0) return;
             }
             if (list.Length == 0)
             {
-                EditorGUILayout.HelpBox("手元に取り込めるファイル（Unity パッケージや、画像・音声・モデルなど）がありません。" + Bridge.ProductName + " で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
+                EditorGUILayout.HelpBox("ローカルに取り込めるファイル（Unity パッケージや、画像・音声・モデルなど）がありません。" + Bridge.ProductName + " で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
                     if (GUILayout.Button(Bridge.ProductName + " で開く"))
@@ -1257,7 +1257,7 @@ namespace VRCLibMan.Editor
                 foreach (var package in file.packages ?? new PackageItem[0])
                 {
                     var key = Key(file, package);
-                    var label = SanitizeText(package.name) + (package.loose ? "（単体のファイル。Unity パッケージに包んで渡します）" : "");
+                    var label = SanitizeText(package.name) + (package.loose ? "（単体のファイル。Unity パッケージにまとめて取り込みます）" : "");
                     if (EditorGUILayout.ToggleLeft(new GUIContent(label, label), selected.Contains(key))) selected.Add(key);
                     else selected.Remove(key);
                 }
@@ -1268,7 +1268,7 @@ namespace VRCLibMan.Editor
             {
                 using (new EditorGUI.DisabledScope(pending != null || count == 0))
                 {
-                    if (GUILayout.Button(count == 0 ? "選んだものを確かめる" : "選んだものを確かめる（" + count + "件）")) CheckSelected(false);
+                    if (GUILayout.Button(count == 0 ? "選んだものを確認" : "選んだものを確認（" + count + "件）")) CheckSelected(false);
                 }
                 if (all.Count > 1)
                 {
@@ -1288,11 +1288,11 @@ namespace VRCLibMan.Editor
             switch (reason)
             {
                 case "project":
-                    return "このプロジェクトをまだ調べていないか、前に調べたあとに変わったため、足りないもの（シェーダーやツールなど）を確かめられません。上の「調べ直す」を押してから、「選び直す」→「選んだものを確かめる」でもう一度確かめられます。";
+                    return "このプロジェクトをまだスキャンしていないか、前回のスキャン後に変更があったため、不足しているもの（シェーダーやツールなど）を確認できません。上の「再スキャン」を押してから、「選び直す」→「選んだものを確認」でもう一度確認できます。";
                 case "package":
-                    return Bridge.ProductName + " がこのファイルの中身をまだ調べていないため、足りないもの（シェーダーやツールなど）を確かめられません。取り込む前に、商品の説明で必要なものを確かめてください。";
+                    return Bridge.ProductName + " がこのファイルの中身をまだスキャンしていないため、不足しているもの（シェーダーやツールなど）を確認できません。取り込む前に、商品の説明で必要なものを確認してください。";
                 default:
-                    return "足りないもの（シェーダーやツールなど）を確かめられませんでした。" + Bridge.ProductName + " とエディタ拡張の版がそろっているか確かめてください。";
+                    return "不足しているもの（シェーダーやツールなど）を確認できませんでした。" + Bridge.ProductName + " とエディタ拡張のバージョンがそろっているか確認してください。";
             }
         }
 
@@ -1309,7 +1309,7 @@ namespace VRCLibMan.Editor
             var versionVpm = needs.Where(need => need.kind == "vpmVersion").Select(need => need.name).ToArray();
             if (versionVpm.Length > 0)
             {
-                EditorGUILayout.HelpBox("このプロジェクトの " + string.Join("、", versionVpm) + " には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。", MessageType.Warning);
+                EditorGUILayout.HelpBox("このプロジェクトの " + string.Join("、", versionVpm) + " には、このパッケージが使っているファイルがありません。入っているバージョンが違う可能性があります。商品の説明で必要なバージョンを確認し、ALCOM でそのバージョンに変更してから取り込んでください。", MessageType.Warning);
             }
             foreach (var need in needs.Where(need => need.kind == "product"))
             {
@@ -1332,7 +1332,7 @@ namespace VRCLibMan.Editor
             var count = reviewed.Count(keep.Contains);
             var queued = ImportQueue.Active(out _, out _, out _);
             if (queued) EditorGUILayout.LabelField("前に選んだものの Import 画面を開いています。終わってから開けます。", EditorStyles.wordWrappedMiniLabel);
-            else if (count > 1) EditorGUILayout.LabelField("Import 画面を 1 件ずつ順に開きます。それぞれ中身を確かめてから取り込めます。", EditorStyles.wordWrappedMiniLabel);
+            else if (count > 1) EditorGUILayout.LabelField("Import 画面を 1 件ずつ順に開きます。それぞれ中身を確認してから取り込めます。", EditorStyles.wordWrappedMiniLabel);
             using (new EditorGUILayout.HorizontalScope())
             {
                 using (new EditorGUI.DisabledScope(pending != null || count == 0 || queued))

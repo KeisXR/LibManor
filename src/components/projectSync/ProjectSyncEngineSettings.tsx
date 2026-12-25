@@ -122,7 +122,7 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
     <section className="settings-section" aria-labelledby="project-sync-settings-title" aria-busy={busy || undefined}>
       <header>
         <h2 id="project-sync-settings-title">同期の設定</h2>
-        <p>同期エンジンの設定です。保存すると、動いている同期を新しい設定で始め直します。</p>
+        <p>同期エンジンの設定です。保存すると、実行中の同期を新しい設定で再開します。</p>
       </header>
       {draft && (
         <form className="project-sync-card" id="project-sync-settings" onSubmit={(event) => void save(event)}>

@@ -104,7 +104,7 @@ export function AvatarHeroMenu({
             disabled={!hasCustomImage}
             onClick={() => void clear()}
           >
-            サムネに戻す
+            サムネイルに戻す
           </button>
         </div>
       )}

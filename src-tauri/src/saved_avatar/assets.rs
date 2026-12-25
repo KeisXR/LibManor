@@ -14,7 +14,7 @@ const LIMIT: &str = "プロジェクトのファイル数またはフォルダ�
 const TIMEOUT: &str =
     "プロジェクトの確認が時間内に終わりませんでした。保存先の接続を確認してください";
 const CHANGED: &str =
-    "確認したファイルが変更されたか、読み取れません。保存後にもう一度調べてください";
+    "確認したファイルが変更されたか、読み取れません。保存後にもう一度スキャンしてください";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {

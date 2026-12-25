@@ -180,7 +180,7 @@ export function AvatarCardLink({ card }: { card: AvatarCard }) {
   const deleteAvatar = async () => {
     if (card.isBuiltin) return;
     const confirmed = await confirmAction(
-      `「${card.displayName}」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？`,
+      `「${card.displayName}」を対応表から削除します。このアバターに紐づいた商品の対応は計算し直します。元に戻せません。続けますか？`,
     );
     if (!confirmed) return;
     try {

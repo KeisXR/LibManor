@@ -204,7 +204,7 @@ pub(crate) fn install_from(
     license: Option<&Path>,
 ) -> Result<(), String> {
     if manifest_version(source).is_none() {
-        return Err("同梱した拡張機能の版を読めません".into());
+        return Err("同梱した拡張機能のバージョンを読めません".into());
     }
     std::fs::create_dir_all(target).map_err(|_| "拡張機能のフォルダを作れません")?;
     let target = target

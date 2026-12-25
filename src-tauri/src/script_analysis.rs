@@ -150,7 +150,7 @@ fn identifier(raw: &str) -> String {
 }
 
 type Rule = (&'static str, &'static str);
-const RELOAD: Rule = ("editor_reload", "エディターの起動・再読み込み時");
+const RELOAD: Rule = ("editor_reload", "エディタの起動・再読み込み時");
 const IMPORT: Rule = ("asset_callback", "アセット処理時");
 const PLAY: Rule = ("enter_play", "Play モード移行時");
 const BUILD: Rule = ("build_callback", "ビルド・アバター処理時");

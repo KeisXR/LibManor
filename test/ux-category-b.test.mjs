@@ -36,7 +36,7 @@ test("B1: productRoute follows the destination Rust returns and preferredUnityIn
 
   const dialog = readFileSync("src/components/UnityOpenDialog.tsx", "utf8");
   assert.match(dialog, /step:\s*"launching"/, "launching wait step keeps selection");
-  assert.match(dialog, /結び付けたプロジェクト/, "matching project badge");
+  assert.match(dialog, /紐づけたプロジェクト/, "matching project badge");
   assert.match(dialog, /unity-open-need-link/, "missing dependency links to product");
 
   const detail = readFileSync("src/pages/AvatarDetailPage.tsx", "utf8");

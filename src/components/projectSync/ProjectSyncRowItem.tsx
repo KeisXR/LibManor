@@ -138,7 +138,7 @@ export function ProjectSyncRowItem({
       {paused && <p className="note-strong project-sync-paused-text">{paused}</p>}
       {state === "unity-crash-suspected" && <p className="note-strong">{CRASH_TEXT}</p>}
       {!row.enabled && row.unpushed > 0 && (
-        <p className="meta">このPCに未送信の変更が {row.unpushed} 件残っています（オフにしたときの記録）。</p>
+        <p className="meta">この PC に未送信の変更が {row.unpushed} 件残っています（オフにしたときの記録）。</p>
       )}
       {busyText && (
         <div className="project-sync-row-busy" role="status" aria-live="polite">

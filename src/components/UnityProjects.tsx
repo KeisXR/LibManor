@@ -105,11 +105,11 @@ export function AvatarUnityProjects({
     try {
       apply(await api.linkUnityProjectAvatar(projectId, avatarId, linkedNow));
       if (!linkedNow && projectName) {
-        notify(`「${projectName}」の結び付けを外しました`, () => {
+        notify(`「${projectName}」の紐づけを外しました`, () => {
           void link(projectId, true, projectName, true);
         });
       } else if (restored && projectName) {
-        notify(`「${projectName}」の結び付けを元に戻しました`);
+        notify(`「${projectName}」の紐づけを元に戻しました`);
       }
     } catch (err) {
       fail(errorText(err));
@@ -143,8 +143,8 @@ export function AvatarUnityProjects({
             <button
               className="icon-button"
               type="button"
-              aria-label={`${project.name} の結び付けを外す`}
-              title="結び付けを外す"
+              aria-label={`${project.name} の紐づけを外す`}
+              title="紐づけを外す"
               disabled={busy}
               onClick={() => void link(project.id, false, project.name)}
             >
@@ -156,14 +156,14 @@ export function AvatarUnityProjects({
       {candidates.length > 0 && (
         <select
           className="avatar-project-add"
-          aria-label="プロジェクトを結び付ける"
+          aria-label="プロジェクトを紐づける"
           value=""
           disabled={busy}
           onChange={(event) => {
             if (event.target.value) void link(event.target.value, true);
           }}
         >
-          <option value="">{linked.length === 0 ? "プロジェクトを結び付ける…" : "ほかのプロジェクトも結び付ける…"}</option>
+          <option value="">{linked.length === 0 ? "プロジェクトを紐づける…" : "ほかのプロジェクトも紐づける…"}</option>
           {candidates.map((project) => (
             <option key={project.id} value={project.id}>
               {project.name}
@@ -174,7 +174,7 @@ export function AvatarUnityProjects({
       )}
       {linked.length >= 2 && (
         <label className="avatar-project-mark">
-          <span className="meta">「導入済み」の印:</span>
+          <span className="meta">「導入済み」バッジ:</span>
           <select value={wanted ?? ""} onChange={(event) => onMark(event.target.value || null)}>
             {linked.map((project) => (
               <option key={project.id} value={project.id}>

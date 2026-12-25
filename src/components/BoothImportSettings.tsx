@@ -20,7 +20,7 @@ export function extensionFolderText(pkg: ExtensionPackage | null): string {
   if (!pkg) return "確認しています";
   if (!pkg.bundledVersion) return "このアプリには拡張機能が入っていません。Releases の zip を使ってください。";
   if (!pkg.installedVersion) return "まだ用意していません。「拡張機能を用意する」を押すと、このフォルダに作ります。";
-  if (pkg.upToDate) return `v${pkg.installedVersion} を用意しています。アプリを更新すると、このフォルダも同じ版に置き換わります。`;
+  if (pkg.upToDate) return `v${pkg.installedVersion} を用意しています。アプリを更新すると、このフォルダも同じバージョンに更新されます。`;
   return `今は v${pkg.installedVersion} です。アプリには v${pkg.bundledVersion} があります。「用意し直す」で置き換えます。`;
 }
 
@@ -105,7 +105,7 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
         <li>拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。</li>
       </ol>
       <p className="meta">
-        以後はアプリを更新すると、このフォルダの拡張機能も同じ版に置き換わり、拡張機能が自分で読み込み直します。フォルダを移動・削除しないでください。
+        以後はアプリを更新すると、このフォルダの拡張機能も同じバージョンに更新され、拡張機能が自動で再読み込みします。フォルダを移動・削除しないでください。
       </p>
       <button
         className="button secondary"
@@ -136,7 +136,7 @@ function receivedAt(value: string): string {
 export function extensionReceiveText(link: ExtensionLink, state: IntegrationStatus | null): { text: string; received: boolean } {
   if (!link.listening) return { text: link.error || "受信を開始できませんでした", received: false };
   if (state?.extensionLastSeenAt) {
-    const version = state.extensionVersion ? `、拡張の版 ${state.extensionVersion}` : "";
+    const version = state.extensionVersion ? `、拡張のバージョン ${state.extensionVersion}` : "";
     return { text: `拡張機能から受信しました（最終: ${receivedAt(state.extensionLastSeenAt)}${version}）`, received: true };
   }
   return {
@@ -255,7 +255,7 @@ export function BoothImportSettings({
   async function regenerate() {
     if (
       !await confirmAction(
-        "コードを作り直すと、貼ってあるコードは使えなくなり、結び付いた拡張も外れます。",
+        "コードを作り直すと、貼ってあるコードは使えなくなり、紐づいた拡張も外れます。",
       )
     )
       return;

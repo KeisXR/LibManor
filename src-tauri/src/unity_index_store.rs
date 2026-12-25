@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS project_found_refs (
 ";
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
-    result.map_err(|err| format!("Unity の索引を読み書きできません: {err}"))
+    result.map_err(|err| format!("Unity のインデックスを読み書きできません: {err}"))
 }
 
 fn now_secs() -> i64 {

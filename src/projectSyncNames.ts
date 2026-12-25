@@ -20,7 +20,7 @@ export interface ProjectSyncNameCandidate {
   modified: string | null;
   /** Git が記録する中身の id の先頭 12 文字。同じなら中身も同じ。 */
   content: string | null;
-  /** このPCで同じファイルを開く、別の書き方。 */
+  /** この PC で同じファイルを開く、別の書き方。 */
   alias_of: string | null;
 }
 
@@ -95,8 +95,8 @@ export const REPAIR_NAMES = "names";
 
 export const NAME_REPAIR_NOTES = [
   "Windows は、濁点などの文字コード（NFC と NFD）だけが違う名前を別のファイルとして持てますが、macOS は同じファイルとして扱います。大文字・小文字だけが違う名前は、どちらも同じファイルとして扱います。そのため、こうした名前が 2 つあると、同期を止めています。",
-  "まとめると、名前を 1 つ（濁点などは NFC）にそろえ、中身が同じものは 1 つだけ残します。.meta は、記録にある GUID を残します（Unity が写しに付け直した GUID ではなく、ほかのアセットが参照している方です）。",
-  "外したファイルは、まとめる前に、このプロジェクトの .git の中に写して残します。結果は新しい記録になり、まとめる前の時点にも「履歴・過去に戻す」で戻せます。ほかの PC には、いつもの同期で届きます。",
+  "まとめると、名前を 1 つ（濁点などは NFC）にそろえ、中身が同じものは 1 つだけ残します。.meta は、記録にある GUID を残します（Unity が複製ファイルに付け直した GUID ではなく、ほかのアセットが参照している方です）。",
+  "外したファイルは、まとめる前に、このプロジェクトの .git の中にバックアップとして残します。結果は新しい記録になり、まとめる前の時点にも「履歴・過去に戻す」で戻せます。ほかの PC には、いつもの同期で届きます。",
   "Unity を閉じてから実行してください（開いている間は実行しません）。",
 ];
 
@@ -112,7 +112,7 @@ export function kindLabel(kind: string): string {
 export function candidateLabel(candidate: ProjectSyncNameCandidate): string {
   const parts = [candidate.form === "NFD" ? "macOS 形式（NFD）" : candidate.form === "NFC" ? "通常の形式（NFC）" : "混在した形式"];
   if (!candidate.on_disk) parts.push("フォルダに無い");
-  else if (candidate.alias_of) parts.push("このPCでは上と同じファイル");
+  else if (candidate.alias_of) parts.push("この PC では上と同じファイル");
   if (candidate.size != null) parts.push(formatSize(candidate.size));
   if (candidate.modified) parts.push(`更新 ${formatLocalTime(candidate.modified)}`);
   if (!candidate.in_head) parts.push("未記録");
@@ -144,7 +144,7 @@ export function nameRepairConfirmText(name: string, plan: ProjectSyncNameRepairP
   const lines = [`「${name}」で、同じ名前に見えるファイルをまとめます。`];
   if (plan.groups.length > 0) lines.push(`まとめるもの：${plan.groups.length} 件`);
   if (plan.renames.length > 0) lines.push(`名前をそろえるもの：${plan.renames.length} 件`);
-  lines.push("外したファイルは .git の中に写して残し、結果は新しい記録として次の同期で送ります。");
+  lines.push("外したファイルは .git の中にバックアップとして残し、結果は新しい記録として次の同期で送ります。");
   return lines.join("\n");
 }
 

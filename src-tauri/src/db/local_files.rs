@@ -46,7 +46,8 @@ pub(crate) fn apply_library_scan(
 ) -> Result<crate::model::ScanReport, String> {
     if settings(connection)?.library_folder != root {
         return Err(
-            "調査中にライブラリのフォルダが変更されたため、以前の結果は反映しませんでした".into(),
+            "スキャン中にライブラリのフォルダが変更されたため、以前の結果は反映しませんでした"
+                .into(),
         );
     }
     apply_scan(connection, root, outcome)

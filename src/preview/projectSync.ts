@@ -31,7 +31,7 @@ import type {
 const PREVIEW_ONLY = "見本ではサーバーに登録できません。デスクトップアプリで試してください";
 const PREVIEW_ONLY_PROJECTS = "見本ではプロジェクトを操作できません。デスクトップアプリで試してください";
 /** 本物（src-tauri/src/project_sync/resolve.rs の `BAD_HEAD`）と同じ文。 */
-const BAD_HEAD = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
+const BAD_HEAD = "確認したときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確認してください。";
 
 /** 戻す操作の確認の履歴の先頭。本物と同じく、完全な id（16 進の 40 か 64 文字）だけを受け取る。 */
 function planHead(value: unknown): string {
@@ -283,7 +283,7 @@ const BACKUPS = [
   { path: "ClaudeHandoff/Backup_1/Open Maisonette.unity", size: 54 * MB },
   { path: "ClaudeHandoff/Backup_2/Open Maisonette.unity", size: 56 * MB },
 ];
-const LFS_NOTE = "LFS はサーバーの容量を使います。サーバーの LFS の上限を確かめてください。";
+const LFS_NOTE = "LFS はサーバーの容量を使います。サーバーの LFS の上限を確認してください。";
 
 /** 見本の選択（本物と同じ形でなければ空とみなす）。 */
 function previewChoices(value: unknown): ProjectSyncOnboardChoices {
@@ -305,7 +305,7 @@ function tooLarge(id: string, path: string, size: number, handoff: boolean): Pro
     title: "1 つのファイルが大きすぎます",
     detail: "50 MB を超えるファイルは、LFS に入れないとサーバーが受け取りません。",
     guidance: handoff
-      ? "作業用の控え（バックアップ）なら、フォルダごと送らないのがおすすめです。同期したいときは LFS で送ってください。"
+      ? "作業用のバックアップなら、フォルダごと送らないのがおすすめです。同期したいときは LFS で送ってください。"
       : "シーンなど同期したいファイルは LFS で送ってください。",
     path,
     size_bytes: size,
@@ -357,11 +357,11 @@ function testWorldPlan(repoName: string, inPlace: boolean, choices: ProjectSyncO
       severity: "warn",
       code: "gitignore-missing",
       title: ".gitignore に Unity 用の除外がありません",
-      detail: "Library/ や Temp/ は送りませんが、ほかの道具で commit したときに入ってしまいます。",
-      guidance: "Unity 用の雛形を足しておくと安全です（今ある行は消しません）。",
+      detail: "Library/ や Temp/ は送りませんが、ほかのツールでコミットしたときに入ってしまいます。",
+      guidance: "Unity 用の雛形を追加しておくと安全です（今ある行は消しません）。",
       path: ".gitignore",
       size_bytes: null,
-      actions: [{ kind: "append-gitignore-template", label: "雛形を足す", target: null, note: null }],
+      actions: [{ kind: "append-gitignore-template", label: "雛形を追加", target: null, note: null }],
     });
   }
   ["Assets/テクスチャ/ガラス.png", "Assets/テクスチャ/ドア.png", "Assets/モデル/ベッド.fbx"].forEach((path, index) => {
@@ -369,7 +369,7 @@ function testWorldPlan(repoName: string, inPlace: boolean, choices: ProjectSyncO
       id: `warn-nfd-${index + 1}`,
       severity: "warn",
       code: "nfd-name",
-      title: "ファイル名の文字の形が違います（NFD）",
+      title: "ファイル名の文字形式が異なります（NFD）",
       detail: "Mac で作った名前です。Windows では別の名前として扱われることがあります。",
       guidance: "そのままでも送れます。気になるときは Unity の外で名前を付け直してください。",
       path,
@@ -403,7 +403,7 @@ function testWorldPlan(repoName: string, inPlace: boolean, choices: ProjectSyncO
     lfs_bytes: lfsBytes,
     ignored: [
       { path: "Library/", kind: "unity" },
-      { path: "Packages/（vpm のもの）", kind: "packages" },
+      { path: "Packages/（VPM のもの）", kind: "packages" },
       ...choices.extra_ignore.map((path) => ({ path, kind: "user" })),
     ],
     warnings: issues.filter((issue) => issue.severity === "warn").map((issue) => issue.title),

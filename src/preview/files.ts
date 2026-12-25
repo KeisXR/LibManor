@@ -236,11 +236,11 @@ function previewInspectPackage(name: string, size: number): PreparedUnityPackage
       level: "notice",
       coverage: "complete",
       avScan: "disabled",
-      reason: "エディター用スクリプトが含まれます",
+      reason: "エディタ用スクリプトが含まれます",
       findings: [
         {
           kind: "editor_script",
-          label: "エディター用スクリプト",
+          label: "エディタ用スクリプト",
           count: 1,
           paths: ["Assets/Sample_Outfit/Editor/SetupHelper.cs"],
           review: true,

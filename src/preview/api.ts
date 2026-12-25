@@ -1116,7 +1116,7 @@ function logLinks(ids: string[]): ClassificationLink[] {
 
 function logBlocker(entry: PreviewLogEntry, kind: string): string | null {
   if (entry.undone) return "すでに元に戻しています";
-  if (kind === "undo") return "Undo の記録は元に戻せません";
+  if (kind === "undo") return "取り消しの記録は元に戻せません";
   const item = store.products.find((product) => product.boothId === entry.boothId);
   if (!item) return "商品が見つかりません";
   if (excludedProducts.has(item.boothId)) return "この商品は除外されています";
@@ -1863,7 +1863,7 @@ function importExport(json: string): ImportReport {
   }
   if (inserted + updated + unchanged > 0 && variations === 0 && downloads === 0) {
     warnings.push(
-      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「診断情報をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください",
+      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「診断情報をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダをスキャンしてください",
     );
   }
   return {
@@ -2321,7 +2321,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
             boothId,
             title: prod.title,
             status: "missing",
-            reason: "手元に渡せる .unitypackage がありません",
+            reason: "ローカルに渡せる .unitypackage がありません",
             files: [],
           };
         }
@@ -2334,7 +2334,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         let reason = "未導入の送信候補です";
         if (target?.window === "1001" && boothId === "8800101") {
           status = "installed";
-          reason = "このプロジェクトに導入済みです（前に調べた結果）";
+          reason = "このプロジェクトに導入済みです（前回のスキャン結果）";
         } else if (target?.window === "1001" && boothId === "4876459") {
           status = "unknown";
           reason = "固有のファイルが無いか未調査のため、導入済みか判定できません";
@@ -3075,7 +3075,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         throw new Error("リモートのフォルダに届きません。接続を確認してからもう一度");
       }
       if (!store.settings.libraryFolder.trim()) {
-        throw new Error("先にフォルダを調べて、ライブラリの場所を決めてください");
+        throw new Error("先にフォルダをスキャンして、ライブラリの場所を決めてください");
       }
       row.state = "local";
       row.localPath = `${store.settings.libraryFolder}\\${row.boothId}\\${row.filename}`;
@@ -3088,7 +3088,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
           item.variation === String(args.variation ?? "") &&
           item.filename === args.filename,
       );
-      if (!row || row.state !== "local" || !row.localPath) throw new Error("手元にファイルがありません");
+      if (!row || row.state !== "local" || !row.localPath) throw new Error("ローカルにファイルがありません");
       if (!store.settings.remoteLibraryFolder.trim() || !store.remoteReachable) {
         throw new Error("リモートのフォルダに届きません。接続を確認してからもう一度");
       }

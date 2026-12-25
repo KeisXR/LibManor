@@ -2,7 +2,7 @@ import { ownString } from "./lookup";
 /**
  * 「プロジェクト同期」（docs/project-sync.md）の型と、表示の文の組み立て。
  * 同期エンジン（vcc-git-sync）が返す `TokenState` / `PairOutcome` は、エンジンの形（snake_case）のまま受け取る。
- * 合言葉・トークン・接続の文字列は、ここでは保持しない。
+ * ペアリングコード・トークン・接続文字列は、ここでは保持しない。
  */
 
 /** 設定の「プロジェクト同期」の状態。オフの間はサイドバーにも出さない。 */
@@ -16,7 +16,7 @@ export interface ProjectSyncEnvironment {
   gitLfs: string | null;
 }
 
-/** 登録時にサーバーへ確かめた結果（エンジンの `AccessReport`）。 */
+/** 登録時にサーバーへ確認した結果（エンジンの `AccessReport`）。 */
 export interface ProjectSyncAccessReport {
   reachable: boolean;
   token_valid: boolean | null;
@@ -86,32 +86,32 @@ export function checkLines(check: ProjectSyncAccessReport | null | undefined): s
   const lines: string[] = [];
   if (check.reachable && check.token_valid && !(check.problems ?? []).length) {
     const base = check.can_create_repository
-      ? "サーバーに届き、トークンが有効で、取り込み（リポジトリの作成）と同期に要る権限があることを確かめました。"
-      : "サーバーに届き、トークンが有効なことを確かめました。";
+      ? "サーバーに届き、トークンが有効で、取り込み（リポジトリの作成）と同期に要る権限があることを確認しました。"
+      : "サーバーに届き、トークンが有効なことを確認しました。";
     const rootOk = check.root_url_status === "ok" ? "サーバーのアドレスの設定も合っています。" : "";
     lines.push(base + rootOk);
   }
   for (const problem of check.problems ?? []) lines.push(`要対応：${problem}`);
   const notes = [...(check.notes ?? [])];
   if (check.root_url_status === "unknown" && !notes.some((note) => note.includes("FORGEJO_ROOT_URL"))) {
-    notes.push("サーバーのアドレスの設定（FORGEJO_ROOT_URL）は確かめられませんでした。");
+    notes.push("サーバーのアドレスの設定（FORGEJO_ROOT_URL）は確認できませんでした。");
   }
   for (const note of notes) lines.push(`未確認：${note}`);
   return lines;
 }
 
-/** 合言葉で登録できたときの 1 行（同期エンジンの画面と同じ言い方）。 */
+/** ペアリングコードで登録できたときの 1 行（同期エンジンの画面と同じ言い方）。 */
 export function pairedText(outcome: ProjectSyncPairOutcome): string {
   const problems = outcome.check?.problems ?? [];
   return problems.length
     ? `この PC のトークン「${outcome.token_name}」を登録しましたが、直すところがあります（下の「登録の状態」）。`
-    : `この PC のトークン「${outcome.token_name}」を登録しました。合言葉はもう要りません。`;
+    : `この PC のトークン「${outcome.token_name}」を登録しました。ペアリングコードはもう要りません。`;
 }
 
-/** 接続の文字列で登録できたときの 1 行。 */
+/** 接続文字列で登録できたときの 1 行。 */
 export function connectedText(state: ProjectSyncTokenState): string {
   const problems = state.check?.problems ?? [];
   return problems.length
-    ? "接続の文字列で登録しましたが、直すところがあります（下の「登録の状態」）。"
-    : "接続の文字列で登録しました。";
+    ? "接続文字列で登録しましたが、直すところがあります（下の「登録の状態」）。"
+    : "接続文字列で登録しました。";
 }

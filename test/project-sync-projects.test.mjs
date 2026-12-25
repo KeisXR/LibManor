@@ -1183,7 +1183,7 @@ test("a takeover the engine refuses drops the old lock and says how to look agai
   await a.wait(() => !a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for the old lock to be dropped");
   const text = a.banner("error");
   assert.ok(!text.includes("T05:26:51Z"), text);
-  assert.match(text, /もう一度押すと、いまのロックを確かめ直します/);
+  assert.match(text, /もう一度押すと、現在のロックを再確認します/);
 });
 
 test("a lock notice goes once the lock no longer stops its row; a conflict row shows no stale owner", async (t) => {
@@ -1289,7 +1289,7 @@ test("blocking issues show what is wrong and how to fix it; chosen fixes re-plan
   assert.match(scene.textContent, /1 つのファイルが大きすぎます/);
   assert.match(scene.textContent, /Open Maisonette\.unity（56\.0 MB）/);
   assert.match(scene.textContent, /50 MB を超えるファイル/);
-  assert.match(scene.textContent, /直し方.*シーンは LFS で送ってください/);
+  assert.match(scene.textContent, /対処方法.*シーンは LFS で送ってください/);
   assert.match(scene.textContent, /LFS はサーバーの容量を使います/, "the action's note is shown");
   assert.deepEqual([...scene.querySelectorAll("button")].map((node) => node.textContent), ["LFS で送る", "フォルダで見る", "コピーを作って取り込む"]);
   assert.match(card("backup").textContent, /54\.0 MB/);
@@ -1354,7 +1354,7 @@ test("warnings: important ones stay visible with their actions, repeated noise f
   const ext = document.querySelector('#project-sync-onboard-warnings li[data-code="external-package-ref"]');
   assert.ok(ext && !ext.closest("details"), "an external package reference is never folded away");
   assert.match(ext.textContent, /外のパッケージを参照しています.*Packages\/manifest\.json/);
-  assert.match(ext.textContent, /直し方/);
+  assert.match(ext.textContent, /対処方法/);
   const hand = document.querySelector('#project-sync-onboard-warnings li[data-code="handmade-package"]');
   assert.ok(hand && !hand.closest("details"), "a single handmade package is shown on its own");
   assert.equal(document.querySelectorAll('#project-sync-onboard-warnings li[data-code="nfd-name"]').length, 0);
@@ -1428,7 +1428,7 @@ test("template fixes, re-check and the registration link; fixes wait while confi
   await a.click(actionIn(card("ignore"), "append-gitignore-template"));
   await a.wait(() => planCalls(a).length === 3 && !card("ignore"), "for the template re-plan");
   assert.deepEqual(planCalls(a)[2][4], { ...noChoices(), append_gitignore_template: true });
-  assert.match(draftItem("append-gitignore-template", null).textContent, /\.gitignore に Unity 用の雛形を足す/);
+  assert.match(draftItem("append-gitignore-template", null).textContent, /\.gitignore に Unity 用の雛形を追加する/);
   await a.click(actionIn(card("server"), "recheck"));
   await a.wait(() => planCalls(a).length === 4, "for the re-check");
   assert.deepEqual(planCalls(a)[3], ["projectSyncOnboardPlan", avatar.path, "MyAvatar", false, { ...noChoices(), append_gitignore_template: true }]);
@@ -1559,19 +1559,19 @@ test("same-code blocking issues dedupe shared copy, fold writes/ignored details,
   assert.equal(countMatches(blockGroup.textContent, /LFS はサーバーの容量を使います。/g), 1);
   // Adjacent identical backup guidance is rendered on b-bak1, omitted on b-bak2.
   assert.equal(countMatches(blockGroup.textContent, /控えならフォルダごと送らないのがおすすめです。/g), 1);
-  assert.match(card("b-bak1").textContent, /直し方/);
-  assert.doesNotMatch(card("b-bak2").textContent, /直し方/);
+  assert.match(card("b-bak1").textContent, /対処方法/);
+  assert.doesNotMatch(card("b-bak2").textContent, /対処方法/);
 
   // Removing b-bak1 makes b-bak2 the first backup row so it regains the backup guidance.
   await a.click(actionIn(card("b-bak1"), "add-ignore"));
   await a.wait(() => !card("b-bak1"), "for first backup removal");
-  assert.match(card("b-bak2").textContent, /直し方.*控えならフォルダごと送らないのがおすすめです/);
+  assert.match(card("b-bak2").textContent, /対処方法.*控えならフォルダごと送らないのがおすすめです/);
 
   // Unified top overview note replaces scattered parenthetical notes on headings and buttons.
   const note = document.querySelector("#project-sync-onboard-body .project-sync-onboard-note").textContent;
   assert.match(note, /確認中はファイルを書き換えません/);
   assert.match(note, /確認事項はそのままでも送信できます/);
-  assert.equal(document.querySelector("#project-sync-onboard-draft h4").textContent, "初回送信で書き足す設定");
+  assert.equal(document.querySelector("#project-sync-onboard-draft h4").textContent, "初回送信で追加する設定");
   assert.equal(document.querySelector("#project-sync-onboard-warnings h4").textContent, "確認事項");
   assert.equal(document.querySelector("#project-sync-onboard-run").textContent, "この場所で始める");
 

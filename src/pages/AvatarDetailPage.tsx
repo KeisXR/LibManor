@@ -311,7 +311,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     if (!await confirmAction(mergeConfirmText(detail.displayName, into))) return;
     try {
       await api.mergeAvatars(detail.id, intoId);
-      notify("アバターを統合し、対応づけをやり直しました");
+      notify("アバターを統合し、紐づけをやり直しました");
       window.location.hash = `#/avatar/${encodeURIComponent(intoId)}`;
       refresh();
     } catch (err) {
@@ -392,7 +392,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
                 },
                 {
                   id: "hero-reset",
-                  label: "ヒーロー画像をサムネに戻す",
+                  label: "ヒーロー画像をサムネイルに戻す",
                   disabled: detail.heroImagePath == null,
                   onSelect: () => {
                     void api
@@ -563,7 +563,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
             </details>
           )}
           {!hasItems && (
-            <p className="empty">このアバターに結び付いた衣装・髪・ギミックはまだありません。</p>
+            <p className="empty">このアバターに紐づいた衣装・髪・ギミックはまだありません。</p>
           )}
           {hasItems && filterActive && filteredItemCount === 0 && (
             <p className="empty">条件に合う対応アイテムはありません。</p>
@@ -1239,7 +1239,7 @@ export function ItemCard({
         <div id={`files-${item.boothId}`}>
           {/* 「ファイル情報なし」は題の横の印で分かる。ファイルを読むボタンが無いときだけ、次にすることを添える。 */}
           {!hideFiles && item.downloads.length === 0 && item.localFileCount === 0 && !checkKind && (
-            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを結び付ける」でフォルダをスキャンしてください。</p>
+            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを紐づける」でフォルダをスキャンしてください。</p>
           )}
           {!hideFiles && checkKind && (
             <div className="free-file-check">
@@ -1373,7 +1373,7 @@ function DownloadFiles({
     <>
       {unnamed && (
         <p className="meta">
-          ファイル名を取得できていません。BOOTH から商品情報を読み込み直してください。
+          ファイル名を取得できていません。BOOTH から商品情報を再読み込みしてください。
         </p>
       )}
       <ul className="file-list">

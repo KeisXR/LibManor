@@ -22,7 +22,7 @@ const CLASSIFIER_LABEL: Record<string, string> = {
 
 const TARGET_LABEL: Record<string, string> = {
   unclassified: "未分類",
-  stale: "分類規則の更新分",
+  stale: "分類ルールの更新分",
   all: "すべて",
 };
 

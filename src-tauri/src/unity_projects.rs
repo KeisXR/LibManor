@@ -630,7 +630,7 @@ pub(crate) fn editor_for_open<'a>(
         "missing" => return Err("プロジェクトのフォルダが見つかりません".into()),
         "timeout" => {
             return Err(
-                "プロジェクトのフォルダを読めませんでした。ドライブや共有の接続を確かめてください"
+                "プロジェクトのフォルダを読めませんでした。ドライブや共有の接続を確認してください"
                     .into(),
             );
         }
@@ -641,14 +641,15 @@ pub(crate) fn editor_for_open<'a>(
     }
     if project.version.is_empty() {
         return Err(
-            "プロジェクトの Unity の版が読めません。ALCOM か Unity Hub で開いてください".into(),
+            "プロジェクトの Unity のバージョンが読めません。ALCOM か Unity Hub で開いてください"
+                .into(),
         );
     }
     matching_editor(editors, &project.version)
         .map(Some)
         .ok_or_else(|| {
             format!(
-                "このプロジェクトは Unity {} で作られています。同じ版の Unity が見つからないので、ALCOM か Unity Hub で開いてください",
+                "このプロジェクトは Unity {} で作られています。同じバージョンの Unity が見つからないので、ALCOM か Unity Hub で開いてください",
                 project.version
             )
         })
@@ -657,7 +658,7 @@ pub(crate) fn editor_for_open<'a>(
 /// Unity を起動する。Unity 本体は終わらないので待たない。
 pub(crate) fn launch(editor: &Path, project: &Path) -> Result<(), String> {
     let mut child = project_command(editor, project).spawn().map_err(|_| {
-        "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
+        "Unity を起動できませんでした。設定の「Unity」を確認してください".to_string()
     })?;
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -684,7 +685,7 @@ pub(crate) fn validate_new_project(path: &str, os: Os) -> Result<String, String>
             "Unity のプロジェクトではありません。Assets と ProjectSettings のあるフォルダを選んでください"
                 .into(),
         ),
-        None => Err("フォルダを読めませんでした。ドライブや共有の接続を確かめてください".into()),
+        None => Err("フォルダを読めませんでした。ドライブや共有の接続を確認してください".into()),
     }
 }
 

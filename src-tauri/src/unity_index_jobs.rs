@@ -196,15 +196,15 @@ fn query_pairs(
 ) -> Result<Vec<(String, String)>, String> {
     let mut statement = connection
         .prepare(query)
-        .map_err(|err| format!("索引の対象を読めません: {err}"))?;
+        .map_err(|err| format!("インデックスの対象を読めません: {err}"))?;
     let rows = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|err| format!("索引の対象を読めません: {err}"))?;
+        .map_err(|err| format!("インデックスの対象を読めません: {err}"))?;
     let mut found = Vec::new();
     for row in rows {
-        found.push(row.map_err(|err| format!("索引の対象を読めません: {err}"))?);
+        found.push(row.map_err(|err| format!("インデックスの対象を読めません: {err}"))?);
     }
     Ok(found)
 }
@@ -501,7 +501,7 @@ fn refresh_sources(
                 done as u32,
                 total as u32,
                 crate::progress::counted_message(
-                    "Unity パッケージを調べています",
+                    "Unity パッケージをスキャンしています",
                     done as u32,
                     total as u32,
                     "",
@@ -514,7 +514,7 @@ fn refresh_sources(
         match &counted {
             Ok((count, _)) => progress.done_with(
                 *count as u32,
-                format!("Unity パッケージ {count} 件を調べました"),
+                format!("Unity パッケージ {count} 件をスキャンしました"),
             ),
             Err(error) => progress.fail(error.clone()),
         }
@@ -554,7 +554,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
     let picked = {
         let _pass = store::PASS
             .lock()
-            .map_err(|_| "索引を更新できません".to_string())?;
+            .map_err(|_| "インデックスを更新できません".to_string())?;
         let mut connection = store::open(&index_path(app)?)?;
         refresh_sources(app, &mut connection, true)?.1
     };
@@ -613,7 +613,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         let scanned = {
             let _pass = store::PASS
                 .lock()
-                .map_err(|_| "索引を更新できません".to_string())?;
+                .map_err(|_| "インデックスを更新できません".to_string())?;
             let mut connection = store::open(&index_path(app)?)?;
             let state = store::project_scan_state(&connection, &project.id)?;
             let needs = match state.as_ref() {
@@ -704,7 +704,7 @@ pub(crate) fn scan_project(
     let result = (|| -> Result<store::ProjectContents, String> {
         let _pass = store::PASS
             .lock()
-            .map_err(|_| "索引を更新できません".to_string())?;
+            .map_err(|_| "インデックスを更新できません".to_string())?;
         let mut connection = store::open(&index_path(app)?)?;
         refresh_index(app, &mut connection, false)?;
         let should_scan = if force {
@@ -719,9 +719,9 @@ pub(crate) fn scan_project(
         };
         if should_scan {
             let progress = ProgressGuard::new(app.clone(), "unity-project-scan");
-            progress.update(0, 0, "プロジェクトを調べています");
+            progress.update(0, 0, "プロジェクトをスキャンしています");
             match store::scan_project(&mut connection, project_id, project_path, vpm) {
-                Ok(()) => progress.done("プロジェクトを調べました"),
+                Ok(()) => progress.done("プロジェクトをスキャンしました"),
                 Err(error) => {
                     progress.fail(error.clone());
                     return Err(error);

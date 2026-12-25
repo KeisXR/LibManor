@@ -127,7 +127,7 @@ pub(crate) fn load_set_context(db: &Connection, set_id: &str) -> Result<SetConte
              WHERE is_dir = 0 AND linked_product_id = ?1
              ORDER BY filename, path",
         )
-        .map_err(|err| format!("手元ファイル記録を読めません: {err}"))?;
+        .map_err(|err| format!("ローカルファイルの記録を読めません: {err}"))?;
 
     for entry in &entries {
         if products.contains_key(&entry.booth_id) {
@@ -166,9 +166,9 @@ pub(crate) fn load_set_context(db: &Connection, set_id: &str) -> Result<SetConte
             .query_map(params![&entry.booth_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|err| format!("手元ファイル記録を読めません: {err}"))?
+            .map_err(|err| format!("ローカルファイルの記録を読めません: {err}"))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| format!("手元ファイル記録を読めません: {err}"))?;
+            .map_err(|err| format!("ローカルファイルの記録を読めません: {err}"))?;
         products.insert(
             entry.booth_id.clone(),
             ProductRecord {
@@ -665,22 +665,22 @@ fn build_plan_with_cap(
             let (status, reason) = if had_plan_limit {
                 (
                     AssetSetImportStatus::Unknown,
-                    "セット内の書庫が多すぎるため一部を確認できませんでした",
+                    "セット内の圧縮ファイルが多すぎるため一部を確認できませんでした",
                 )
             } else if had_truncated {
                 (
                     AssetSetImportStatus::Unknown,
-                    "書庫の一覧を最後まで確認できないため対象にできません",
+                    "圧縮ファイルの一覧を最後まで確認できないため対象にできません",
                 )
             } else if had_duplicate_entries {
                 (
                     AssetSetImportStatus::Review,
-                    "書庫内に同名のパッケージ経路が重複しているため対象にできません",
+                    "圧縮ファイル内に同名のパッケージパスが重複しているため対象にできません",
                 )
             } else if had_unreadable {
                 (
                     AssetSetImportStatus::Unknown,
-                    "書庫またはパッケージを読み込めませんでした",
+                    "圧縮ファイルまたはパッケージを読み込めませんでした",
                 )
             } else if collected.remote_unreachable_missing {
                 (
@@ -710,12 +710,12 @@ fn build_plan_with_cap(
             } else if had_loose_only || collected.has_non_package_files {
                 (
                     AssetSetImportStatus::Missing,
-                    "対象となる .unitypackage が見つかりません（単体素材や書庫内素材は一括インポート対象外です）",
+                    "対象となる .unitypackage が見つかりません（単体素材や圧縮ファイル内の素材は一括インポート対象外です）",
                 )
             } else {
                 (
                     AssetSetImportStatus::Missing,
-                    "手元にインポート可能な .unitypackage がありません",
+                    "ローカルにインポート可能な .unitypackage がありません",
                 )
             };
             items.push(AssetSetImportItem {
@@ -800,27 +800,27 @@ fn build_plan_with_cap(
             {
                 (
                     AssetSetImportStatus::Installed,
-                    "対象プロジェクトに導入済みです（一部の書庫は確認できませんでした）",
+                    "対象プロジェクトに導入済みです（一部の圧縮ファイルは確認できませんでした）",
                 )
             } else if had_duplicate_entries {
                 (
                     AssetSetImportStatus::Review,
-                    "一部の書庫でパッケージ経路が重複しているため自動選択していません。対象を確認してください",
+                    "一部の圧縮ファイルでパッケージパスが重複しているため自動選択していません。対象を確認してください",
                 )
             } else if had_truncated {
                 (
                     AssetSetImportStatus::Unknown,
-                    "一部の書庫を最後まで確認できないため自動選択していません。対象を確認してください",
+                    "一部の圧縮ファイルを最後まで確認できないため自動選択していません。対象を確認してください",
                 )
             } else if had_plan_limit {
                 (
                     AssetSetImportStatus::Unknown,
-                    "セット内の書庫が多すぎるため一部を確認できませんでした。対象を確認してください",
+                    "セット内の圧縮ファイルが多すぎるため一部を確認できませんでした。対象を確認してください",
                 )
             } else {
                 (
                     AssetSetImportStatus::Unknown,
-                    "一部の書庫を読み込めなかったため自動選択していません。対象を確認してください",
+                    "一部の圧縮ファイルを読み込めなかったため自動選択していません。対象を確認してください",
                 )
             }
         } else if has_fresh_scan && non_bundled_positions.is_empty() && bundled_excluded_count > 0 {
@@ -863,12 +863,12 @@ fn build_plan_with_cap(
             if listed_files.len() > 1 {
                 (
                     AssetSetImportStatus::Review,
-                    "複数の版・ファイルがあるため自動選択していません。取り込むファイルを選んでください",
+                    "複数のバージョン・ファイルがあるため自動選択していません。取り込むファイルを選んでください",
                 )
             } else {
                 (
                     AssetSetImportStatus::Review,
-                    "書庫内に複数の .unitypackage があるため自動選択していません。取り込むパッケージを選んでください",
+                    "圧縮ファイル内に複数の .unitypackage があるため自動選択していません。取り込むパッケージを選んでください",
                 )
             }
         } else if set_entry.files.is_empty() && collected.has_unacquired_package {
@@ -891,15 +891,15 @@ fn build_plan_with_cap(
                 ),
                 ProjectInstallState::Unscanned => (
                     AssetSetImportStatus::Unknown,
-                    "対象プロジェクトが未調査のため導入状況を判定できません",
+                    "対象プロジェクトが未スキャンのため導入状況を判定できません",
                 ),
                 ProjectInstallState::Stale => (
                     AssetSetImportStatus::Unknown,
-                    "対象プロジェクトの導入状況が古いため自動選択していません（プロジェクトを再調査すると判定できます）",
+                    "対象プロジェクトの導入状況が古いため自動選択していません（プロジェクトを再スキャンすると判定できます）",
                 ),
                 ProjectInstallState::PartialScan(_) => (
                     AssetSetImportStatus::Unknown,
-                    "対象プロジェクトの走査が途中までのため未導入と断定できません",
+                    "対象プロジェクトのスキャンが途中までのため未導入と断定できません",
                 ),
                 ProjectInstallState::FreshComplete(_) => {
                     let entry_key = &listed_files[fi].entries[ei].0;
@@ -939,7 +939,7 @@ fn build_plan_with_cap(
                         Some(_) => (AssetSetImportStatus::Review, "導入状況を確認してください"),
                         None => (
                             AssetSetImportStatus::Unknown,
-                            "このファイルの索引が未作成または古いため導入状況を判定できません",
+                            "このファイルのインデックスが未作成または古いため導入状況を判定できません",
                         ),
                     }
                 }
@@ -1063,11 +1063,11 @@ pub(crate) fn validate_prepare_request(
             }
         };
         if list.truncated {
-            return Err("書庫の一覧を最後まで確認できないため渡せません".into());
+            return Err("圧縮ファイルの一覧を最後まで確認できないため渡せません".into());
         }
         if !matches!(list.kind, "package" | "zip") || list.packages.is_empty() {
             return Err(
-                "一括インポートの対象は .unitypackage 単体または対応書庫内の .unitypackage のみです"
+                "一括インポートの対象は .unitypackage 単体または対応する圧縮ファイル内の .unitypackage のみです"
                     .into(),
             );
         }
@@ -1090,13 +1090,15 @@ pub(crate) fn validate_prepare_request(
             let mut archive_entries = HashSet::new();
             for pkg in &list.packages {
                 if !archive_entries.insert(pkg.entry.as_str()) {
-                    return Err("書庫内に同名のパッケージ経路が重複しているため渡せません".into());
+                    return Err(
+                        "圧縮ファイル内に同名のパッケージパスが重複しているため渡せません".into(),
+                    );
                 }
             }
             let mut validated_entries = Vec::with_capacity(sel.entries.len());
             for entry in &sel.entries {
                 if entry.is_empty() || !archive_entries.contains(entry.as_str()) {
-                    return Err("書庫内に存在しないパッケージが指定されています".into());
+                    return Err("圧縮ファイル内に存在しないパッケージが指定されています".into());
                 }
                 if !seen_packages.insert((source_key.clone(), entry.clone())) {
                     return Err("同じパッケージが重複して指定されています".into());
@@ -2537,7 +2539,7 @@ mod tests {
         assert_eq!(plan.items[0].files.len(), 1);
         assert_eq!(plan.items[1].status, AssetSetImportStatus::Unknown);
         assert!(plan.items[1].files.is_empty());
-        assert!(plan.items[1].reason.contains("書庫が多すぎる"));
+        assert!(plan.items[1].reason.contains("圧縮ファイルが多すぎる"));
     }
 
     #[test]

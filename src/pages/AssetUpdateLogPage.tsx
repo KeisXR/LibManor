@@ -158,7 +158,7 @@ export function AssetUpdateLogPage({ onAcknowledge }: { onAcknowledge: () => voi
           },
         ], { label: `${row.title} の操作` })}>
           <strong>{row.title}</strong><p className="meta">{row.changes.join("・")}</p>
-          <div className="row-actions"><button type="button" className="button secondary" onClick={() => openProduct(row.boothId)}>BOOTHで確認</button>
+          <div className="row-actions"><button type="button" className="button secondary" onClick={() => openProduct(row.boothId)}>BOOTH で確認</button>
             <button type="button" className="button secondary" disabled={saving || status?.running} onClick={() => void acknowledge(row.boothId)}>確認済みにする</button></div>
         </li>;
       })}</ul>
@@ -200,7 +200,7 @@ export function AssetUpdateLogPage({ onAcknowledge }: { onAcknowledge: () => voi
         },
       ], { label: `${title} の操作` })}>
         <div className="log-entry-head"><strong>{title}</strong>
-          <button className="button secondary" type="button" onClick={() => openProduct(record.boothId)}>BOOTHで確認</button></div>
+          <button className="button secondary" type="button" onClick={() => openProduct(record.boothId)}>BOOTH で確認</button></div>
         <p className="meta"><time dateTime={record.detectedAt}>{formatLogTime(record.detectedAt)}</time> ・{record.source === "library" ? "ライブラリの読み込み" : "公開情報の確認"}</p>
         {record.descriptionChanged && <p>商品説明が変更されました。</p>}
         {(record.removed.length > 0 || record.added.length > 0) && <dl className="log-changes">

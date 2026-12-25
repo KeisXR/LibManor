@@ -1460,7 +1460,7 @@ function PanelHeader({
             >
               {dragFeedback.mode === "detach"
                 ? `ここで離すと「${dragFeedback.label}」を別ウィンドウで開きます`
-                : "アプリの窓の外へドラッグすると別ウィンドウで開きます"}
+                : "アプリウィンドウの外へドラッグすると別ウィンドウで開きます"}
             </div>,
             document.body,
           )
@@ -1803,7 +1803,7 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
         className="right-panel-icon right-panel-float-grip"
         type="button"
         aria-label="右パネルを移動"
-        title="ドラッグで移動。矢印キーで移動、Shift+矢印キーで大きさを変更、ダブルクリックか Home で右上に戻す"
+        title="ドラッグで移動。矢印キーで移動、Shift+矢印キーでサイズを変更、ダブルクリックか Home で右上に戻す"
         onPointerDown={(event) => handlers.current.begin("move", event)}
         onKeyDown={(event) => handlers.current.onGripKey(event)}
       >

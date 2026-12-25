@@ -283,7 +283,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
     try {
       apply(await api.linkUnityProjectAvatar(id, avatarId, linked));
       if (!linked && avatarName) {
-        notify(`${avatarName} の結び付けを外しました`, {
+        notify(`${avatarName} の紐づけを外しました`, {
           label: "元に戻す",
           run: async () => {
             try {
@@ -477,8 +477,8 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
                   <button
                     className="chip-remove"
                     type="button"
-                    aria-label={`${avatar.name} の結び付けを外す`}
-                    title="結び付けを外す"
+                    aria-label={`${avatar.name} の紐づけを外す`}
+                    title="紐づけを外す"
                     disabled={linkBusy}
                     onClick={() => void setAvatarLink(avatar.id, false)}
                   >
@@ -489,7 +489,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
               {linkableAvatars.length > 0 && (
                 <select
                   className="project-avatar-add"
-                  aria-label={`${project.name} にアバターを結び付ける`}
+                  aria-label={`${project.name} にアバターを紐づける`}
                   value=""
                   disabled={linkBusy}
                   onChange={(event) => {
@@ -497,7 +497,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
                   }}
                 >
                   <option value="">
-                    {project.avatars.length === 0 ? "アバターを結び付ける…" : "ほかのアバターも結び付ける…"}
+                    {project.avatars.length === 0 ? "アバターを紐づける…" : "ほかのアバターも紐づける…"}
                   </option>
                   {ownedLinkable.length > 0 && (
                     <optgroup label="所持アバター">
@@ -524,9 +524,9 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
           {bodies.map((product) =>
             product.link?.avatarId ? (
               <p className="note project-body-suggestion" key={product.boothId}>
-                <span>このプロジェクトに「{product.title}」が入っています。このアバターと結び付けると、アバター詳細から開けて、対応アセットの印も出ます。</span>
+                <span>このプロジェクトに「{product.title}」が入っています。このアバターと紐づけると、アバター詳細から開けて、対応アセットに導入済みバッジも表示されます。</span>
                 <button className="button secondary" type="button" onClick={() => void linkBody(product.link!.avatarId!)}>
-                  結び付ける
+                  紐づける
                 </button>
               </p>
             ) : null,
@@ -545,7 +545,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
               {hasUnityBridgePackage(project) && !project.bridgeNeedsRepair ? (
                 project.packages.some((pkg) => pkg.name === UNITY_BRIDGE_PACKAGE) ? (
                   <>
-                    <p className="meta">VPM で追加済みです。取り込み手順の版が異なる場合は、Unity を閉じて ALCOM や VCC で拡張を更新してください。</p>
+                    <p className="meta">VPM で追加済みです。取り込み手順のバージョンが異なる場合は、Unity を閉じて ALCOM や VCC で拡張を更新してください。</p>
                     <button className="button secondary" type="button" onClick={() => jumpToAppLocation("#/settings", "settings-unity-bridge-alcom", "settings-unity-bridge")}>
                       Unity 拡張の更新手順を確認
                     </button>
@@ -591,18 +591,18 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
                   : "読み込んでいます…"}
             </p>
             <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan(true)}>
-              {scanning ? "調べています…" : "調べ直す"}
+              {scanning ? "スキャン中…" : "再スキャン"}
             </button>
           </div>
           {contents && contents.scannedAt != null && !contents.complete && !contents.stale && !scanning && (
-            <p className="note note-strong">プロジェクトが大きいか、読めないファイルがあったため、途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。</p>
+            <p className="note note-strong">プロジェクトが大きいか、読めないファイルがあったため、途中までしかスキャンできませんでした。ここに無い商品も、入っていないとは限りません。</p>
           )}
 
           {contents?.scannedAt != null && contents.stale && !scanning && (
             <p className="note">
               {bgSync
-                ? "裏でプロジェクトを照らし合わせています。終わると自動で更新されます。"
-                : "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。裏で順に調べ直します（今すぐ確認するときは「調べ直す」を押してください）。"}
+                ? "バックグラウンドでプロジェクトを照合しています。終わると自動で更新されます。"
+                : "前回のスキャン後にライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。バックグラウンドで順に再スキャンします（今すぐ確認するときは「再スキャン」を押してください）。"}
             </p>
           )}
 
@@ -623,7 +623,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
                 <details className="generic project-section project-suggestions">
                   <summary>まだ入っていない対応アセット（{suggestions.length}）</summary>
                   <p className="meta">
-                    結び付けたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
+                    紐づけたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
                   </p>
                   <div className="toolbar project-section-filter">
                     <input
@@ -800,9 +800,9 @@ function ProductList({ products }: { products: ProjectProduct[] }) {
                     {item.verdict === "bundled"
                       ? `${item.bundledWith ?? "VPM パッケージ"} の同梱版`
                       : item.uniqueTotal > 0
-                        ? `${VERDICT_LABEL[item.verdict]}（${item.uniqueMatched} / ${item.uniqueTotal} ファイル${item.loose ? "、名前と大きさで照合" : ""}）`
+                        ? `${VERDICT_LABEL[item.verdict]}（${item.uniqueMatched} / ${item.uniqueTotal} ファイル${item.loose ? "、名前とサイズで照合" : ""}）`
                         : VERDICT_LABEL[item.verdict]}
-                    {item.closest && <span className="badge project-closest">現在の版（推定）</span>}
+                    {item.closest && <span className="badge project-closest">現在のバージョン（推定）</span>}
                   </li>
                 ))}
               </ul>

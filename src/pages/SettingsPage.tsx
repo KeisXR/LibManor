@@ -53,9 +53,9 @@ export function SettingsPage() {
     if (patch.libraryFolder !== undefined && saved.libraryFolder !== lastScannedFolder.current) {
       lastScannedFolder.current = saved.libraryFolder;
       if (saved.libraryFolder) void api.scanLibrary(saved.libraryFolder).then((report) => {
-        notify(`ライブラリのフォルダを調べ、${report.indexed} 件中 ${report.linked} 件を結び付けました${report.truncated ? "（上限で中断）" : ""}`, undefined, { persist: report.truncated });
+        notify(`ライブラリのフォルダをスキャンし、${report.indexed} 件中 ${report.linked} 件を紐づけました${report.truncated ? "（上限で中断）" : ""}`, undefined, { persist: report.truncated });
         refresh();
-      }, (err: unknown) => fail(`設定は保存しましたが、フォルダを調べられませんでした。${errorText(err)}`));
+      }, (err: unknown) => fail(`設定は保存しましたが、フォルダをスキャンできませんでした。${errorText(err)}`));
     }
   });
   // 今のカテゴリと検索は、App の 2 本目の列（SettingsRail）と共有する（settingsNavContext.tsx）。
@@ -182,7 +182,7 @@ export function SettingsPage() {
     load("対応表", api.knowledge, setKnowledge);
     load("連携状態", api.integrationStatus, setIntegration);
     load("カタログ情報", api.catalogInfo, setCatalog);
-    load("アプリの版", appVersion, setVersion);
+    load("アプリのバージョン", appVersion, setVersion);
     void api.unityBridgeStatus().then((value) => { if (!cancelled) setUnityBridgeEnabled(value.enabled); }, () => { if (!cancelled) setUnityBridgeEnabled(null); });
     void api.mcpStatus().then((value) => { if (!cancelled) setMcpEnabled(value.enabled); }, () => { if (!cancelled) setMcpEnabled(null); });
     return () => {
@@ -342,7 +342,7 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1>設定</h1>
-          <p>ほとんどの設定は自動保存されます。対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します。</p>
+          <p>ほとんどの設定は自動保存されます。対応表は、項目ごとのバッジ（保存で確定・すぐ保存）のとおりに保存します。</p>
         </div>
         {saveStateNode}
       </div>
@@ -504,7 +504,7 @@ export function SettingsPage() {
                 </SettingRow>
                 <details className="settings-details" id="settings-avatar-hero-about">
                   <summary>見出し画像について</summary>
-                  <p>画像はアバター詳細の右上の「⋯」から選べます。おすすめの大きさは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見えることを知らせます。</p>
+                  <p>画像はアバター詳細の右上の「⋯」から選べます。推奨サイズは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見える旨をお知らせします。</p>
                 </details>
               </div>
             </section>
@@ -562,7 +562,7 @@ export function SettingsPage() {
               </SettingRow>
               <details className="settings-details" id="settings-route-about">
                 <summary>自動整理について詳しく</summary>
-                <p>有効にするには、移動先のライブラリフォルダが必要です。拡張機能や内蔵ブラウザでダウンロードしたファイルを、ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。</p>
+                <p>有効にするには、移動先のライブラリのフォルダが必要です。拡張機能や内蔵ブラウザでダウンロードしたファイルを、ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。</p>
                 <p>ほかの場所にあるファイルは移動しません。内蔵ブラウザからのダウンロードも、選んだ1件ずつ行います。</p>
               </details>
 
@@ -606,7 +606,7 @@ export function SettingsPage() {
                 id="settings-remote-auto-sync"
                 label="リモートへ自動同期"
                 badge={<span className="badge">片方向コピー</span>}
-                help="アプリ起動中、登録済みの手元のファイルを約1分ごとにリモートへコピーします。"
+                help="アプリ起動中、登録済みのローカルのファイルを約1分ごとにリモートへコピーします。"
               >
                 <label className="switch-label">
                   <input aria-label="リモートへ自動同期" role="switch" type="checkbox" checked={settings.remoteAutoSync} disabled={!settings.remoteLibraryFolder.trim()} onChange={(e) => changeSettings({ remoteAutoSync: e.target.checked })} />
@@ -623,7 +623,7 @@ export function SettingsPage() {
               )}
               <details className="settings-details" id="settings-remote-about">
                 <summary>リモートライブラリについて</summary>
-                <p>自動同期は既定でオフです。オンにすると、登録済みのファイルをリモートの商品IDフォルダへコピーします。保存先を変更すると自動同期はオフになります。除外した商品と未登録のファイルは対象外です。同名ファイルは上書きせず、ローカルとリモートのファイルを削除しません。同じ名前で大きさの違うファイルがリモートにあるときは、競合として一覧に出し、コピーしません。同じ名前で同じ大きさなら同じファイルとみなします。</p>
+                <p>自動同期は既定でオフです。オンにすると、登録済みのファイルをリモートの商品IDフォルダへコピーします。保存先を変更すると自動同期はオフになります。除外した商品と未登録のファイルは対象外です。同名ファイルは上書きせず、ローカルとリモートのファイルを削除しません。同じ名前でサイズの違うファイルがリモートにあるときは、競合として一覧に出し、コピーしません。同じ名前で同じサイズなら同じファイルとみなします。</p>
                 <p>コピーしたファイルとリモートで見つけたファイルは記録します。その後リモートで名前が変わったり消えたりしても、自動ではコピーし直しません。同期サービスが同じフォルダを作り続けないようにするためです。</p>
                 <p>接続できないときは後で再試行します。オフにしても、処理中の1件は完了する場合があります。リモートから取得する場合は「ローカルへコピー」を使ってください。</p>
               </details>
@@ -737,7 +737,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>Unity</h2>
-                <p>unitypackage を開くときに使う Unity と、Unity の中の {unityProductName()} の窓を設定します。</p>
+                <p>unitypackage を開くときに使う Unity と、Unity の中の {unityProductName()} ウィンドウを設定します。</p>
               </header>
               <h3 className="settings-subhead">エディタ</h3>
               <UnitySettings onNotify={notify} onFail={fail} />
@@ -799,7 +799,7 @@ export function SettingsPage() {
               <SettingRow
                 id="settings-security-prefetch"
                 label="バックグラウンドでの先読み"
-                help="登録した商品のパッケージを端末内で順番に静的検査します。商品の「ファイル」タブで検査結果の確認、再検査、以前の版との比較ができます。"
+                help="登録した商品のパッケージを端末内で順番に静的検査します。商品の「ファイル」タブで検査結果の確認、再検査、以前のバージョンとの比較ができます。"
               >
                 <span className="badge">自動</span>
               </SettingRow>
@@ -1047,7 +1047,7 @@ function BoothAccountsSettings() {
 
   async function logoutSlot(slot: BoothAccountInfo) {
     const ok = await confirmAction(
-      `「${slot.name}」のログイン情報と閲覧データを削除しますか？登録済みの商品・手元のファイル・ほかのアカウントのセッションは残ります。`,
+      `「${slot.name}」のログイン情報と閲覧データを削除しますか？登録済みの商品・ローカルのファイル・ほかのアカウントのセッションは残ります。`,
     );
     if (!ok) return;
     setBusyId(slot.id);
@@ -1065,7 +1065,7 @@ function BoothAccountsSettings() {
 
   async function removeSlot(slot: BoothAccountInfo) {
     const ok = await confirmAction(
-      `BOOTH アカウント「${slot.name}」を削除しますか？このアカウントのタブとセッションは消えますが、ライブラリに取り込んだ商品や手元のファイル・購入履歴は残ります。`,
+      `BOOTH アカウント「${slot.name}」を削除しますか？このアカウントのタブとセッションは消えますが、ライブラリに取り込んだ商品やローカルのファイル・購入履歴は残ります。`,
     );
     if (!ok) return;
     setBusyId(slot.id);

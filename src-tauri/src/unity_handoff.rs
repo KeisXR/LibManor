@@ -1086,7 +1086,7 @@ fn prepare_with_index(
         let source = import::allowed_source(raw, library, remote)?;
         let list = import::list_packages(&source)?;
         if list.truncated {
-            return Err("書庫の一覧を最後まで確認できません".into());
+            return Err("圧縮ファイルの一覧を最後まで確認できません".into());
         }
         let count = if list.kind == "zip" { entries.len() } else { 1 };
         if count > MAX_PACKAGES - packages.len() {
@@ -1227,7 +1227,7 @@ fn prepare_source(
             return crate::unity_wrap::wrap_file(source, &place, dest, remaining, stop)
                 .map(|file| vec![file]);
         }
-        let failed = "検査用のコピーを作れません。ファイルと空き容量を確かめてください";
+        let failed = "検査用のコピーを作れません。ファイルと空き容量を確認してください";
         fs::create_dir_all(dest).map_err(|_| failed)?;
         let mut input = File::open(source).map_err(|_| failed)?;
         let label = package_label(&file.name).unwrap_or_else(|| "package".into());

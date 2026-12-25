@@ -204,7 +204,7 @@
     let generation = 0;
     let detailGeneration = 0;
 
-    const refreshButton = h("button", { class: "iconbtn", type: "button", "aria-label": "ライブラリを読み直す", title: "ライブラリを読み直す", on: { click: () => refresh() } }, ui.icon("refresh"));
+    const refreshButton = h("button", { class: "iconbtn", type: "button", "aria-label": "ライブラリを再読み込み", title: "ライブラリを再読み込み", on: { click: () => refresh() } }, ui.icon("refresh"));
     // アバターは横に並べて流し、「すべて」「ワールド」は右端に固定する。左右に続きがあるときはフェードと送りボタンを出す。
     const avatarRail = h("div", { class: "rail-scroll", role: "group", "aria-label": "アバター" });
     const scrollStep = (dir) => {
@@ -659,7 +659,7 @@
         if (result?.ok) state.startedDownloads.add(dlId);
         else state.startedDownloads.delete(dlId);
         state.productMessage = result?.ok
-          ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。"
+          ? "ブラウザでダウンロードを開始しました。完了するとアプリへ通知します。"
           : result?.error || "取得を開始できません";
         state.productTone = result?.ok ? "good" : "warn";
       } catch (error) {
@@ -749,18 +749,18 @@
           subParts.push("保存済み");
           actions = drawerLocalActionButtons(selected.boothId, file.fileId, file.canUnityOpen === true);
           if (file.placeholderName) {
-            notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+            notes.push(h("span", { class: "file-sub-note", text: "ファイル名が未確認です（購入ライブラリの再読み込みで確認できます）" }));
           }
         } else {
           if (file.saved === true) {
             subParts.push("保存記録あり（実体なし）");
-            notes.push(h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }));
+            notes.push(h("span", { class: "file-sub-note warn", text: "ローカルにファイルが見当たりません" }));
           }
           if (file.placeholderName) {
-            notes.push(h("span", { class: "file-sub-note", text: "実名が未確認のファイルです（ライブラリ再読込で確認できます）" }));
+            notes.push(h("span", { class: "file-sub-note", text: "ファイル名が未確認です（購入ライブラリの再読み込みで確認できます）" }));
           }
           if (file.ambiguous || !file.downloadableId) {
-            notes.push(h("span", { class: "file-sub-note", text: "ライブラリを読み直して確認してください" }));
+            notes.push(h("span", { class: "file-sub-note", text: "購入ライブラリを再読み込みして確認してください" }));
           } else if (!file.supported) {
             if (!file.placeholderName) {
               notes.push(h("span", { class: "file-sub-note", text: "自動整理の対象外形式です" }));
@@ -822,7 +822,7 @@
           h("div", { class: "file" },
             h("b", { text: file.filename, title: file.filename }),
             sub ? h("span", { text: sub }) : null,
-            missing ? h("span", { class: "file-sub-note warn", text: "手元にファイルが見当たりません" }) : null,
+            missing ? h("span", { class: "file-sub-note warn", text: "ローカルにファイルが見当たりません" }) : null,
           ),
           actions.length ? h("div", { class: "file-actions" }, actions) : null,
         );

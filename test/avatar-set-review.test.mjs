@@ -317,7 +317,7 @@ test("Unity avatar set review and set provider", async t => {
         avatars: [...models, ...Array.from({ length: 100 }, (_, i) => ({ ...models[0], key: String(i), name: "例 " + i }))],
         warnings: [],
       });
-      await click(button("読み直す"));
+      await click(button("再読み込み"));
       assert.equal(document.querySelectorAll(".saved-picker-row").length, 50);
       await click(button("さらに表示（残り 53件）"));
       assert.equal(document.querySelectorAll(".saved-picker-row").length, 100);
