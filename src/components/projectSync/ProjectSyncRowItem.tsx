@@ -76,6 +76,7 @@ export function ProjectSyncRowItem({
   const isLockLost = isLockLostStatus(status);
   const badgeState = isWaitingLaunch ? "waiting-launch" : isLockLost ? "lock-lost" : state;
   const attention = ATTENTION_STATES.has(badgeState);
+  const listLabel = row.list_label === "一時停止（フォルダなし）" ? stateLabel("paused-missing") : row.list_label;
   const showSwitch = row.switch_enabled || row.can_disable || row.enabled;
   const switchLocked = busy || (row.enabled ? !row.can_disable : !row.switch_enabled);
   const paused = pausedText(badgeState);
@@ -106,7 +107,7 @@ export function ProjectSyncRowItem({
       <div className="project-sync-row-head">
         <div className="project-sync-row-title">
           <strong id={titleId}>{row.name}</strong>
-          {row.list_label && <span className="badge">{row.list_label}</span>}
+          {listLabel && (!status || listLabel !== stateLabel(badgeState)) && <span className="badge">{listLabel}</span>}
           {status && (
             <span className={attention ? "badge attention project-sync-state" : "badge project-sync-state"} data-state={badgeState}>
               {stateLabel(badgeState)}

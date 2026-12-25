@@ -126,7 +126,7 @@ export function AvatarUnityProjects({
         return (
           <span className="avatar-project" key={project.id}>
             <span className="avatar-project-name" title={project.path}>{project.name}</span>
-            {note && project.running !== "open" && <span className="meta">（{note}）</span>}
+            {note && project.running !== "open" && <span className="meta">{note}</span>}
             <button
               className="button secondary"
               type="button"
@@ -325,7 +325,7 @@ export function UnityBridgePrompt({
               </button>
             </div>
             <button className="button primary" type="button" disabled={busy !== null} onClick={() => void installAll()}>
-              {busy === "all" ? "追加しています…" : `すべてに追加（${projects.length} 件）`}
+              {busy === "all" ? "追加しています…" : <>すべてに追加 <span className="label-detail">{projects.length} 件</span></>}
             </button>
           </>
         ) : (

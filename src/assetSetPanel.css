@@ -282,31 +282,18 @@
   font-size: 11px;
   font-weight: 600;
   line-height: 1.2;
-  color: var(--warn);
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 .asset-set-pending-badge {
   margin-left: 0;
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
+  flex: none;
   white-space: nowrap;
-  line-height: 1.4;
-  padding: 1px 6px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, var(--control-border));
-  color: var(--warn);
+  font-variant-numeric: tabular-nums;
 }
 button.asset-set-pending-badge.is-action {
-  cursor: pointer;
-  transition: background-color var(--motion) ease;
-}
-button.asset-set-pending-badge.is-action:hover {
-  background: var(--hover);
+  padding: 2px 8px;
+  font-size: 12px;
 }
 .asset-set-count {
   font-size: 11.5px;
@@ -449,6 +436,7 @@ button.asset-set-pending-badge.is-action:hover {
   gap: 2px;
 }
 .asset-set-browse-name-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 6px;

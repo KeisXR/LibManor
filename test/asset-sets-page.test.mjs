@@ -496,7 +496,7 @@ test("AssetSetsPage list, detail, AvatarSetStrip, drag-drop, files, and dialogs"
       const springGridTile = document.querySelector('[data-set-id="set-spring"]');
       const gridPending = springGridTile.querySelector(".as-pending-badge");
       assert.ok(gridPending, "grid card shows incoming badge");
-      assert.equal(gridPending.textContent.trim(), "更新 3件");
+      assert.equal(gridPending.textContent.trim(), "派生元の更新 3 件");
       assert.equal(gridPending.dataset.pendingCount, "3");
       assert.equal(document.querySelector('[data-set-id="set-shinano"] .as-pending-badge'), null);
 
@@ -507,7 +507,7 @@ test("AssetSetsPage list, detail, AvatarSetStrip, drag-drop, files, and dialogs"
       const springListRow = document.querySelector('.as-list-row[data-set-id="set-spring"]');
       const listPending = springListRow.querySelector(".as-pending-badge");
       assert.ok(listPending, "list card shows incoming badge");
-      assert.equal(listPending.textContent.trim(), "更新 3件");
+      assert.equal(listPending.textContent.trim(), "派生元の更新 3 件");
 
       await dropProduct(springListRow, "3001", "星屑ピアス");
       assert.deepEqual(calls.drops.at(-1), {
@@ -647,7 +647,7 @@ test("AssetSetsPage list, detail, AvatarSetStrip, drag-drop, files, and dialogs"
       // Drop on strip mini-card uses controller.drop with title
       const stripSpring = document.querySelector('.as-strip-card[data-set-id="set-spring"]');
       assert.equal(stripSpring.getAttribute("href"), "#/sets/set-spring");
-      assert.ok(stripSpring.textContent.includes("更新 3件"), "strip card shows incoming update count");
+      assert.ok(stripSpring.textContent.includes("派生元の更新 3 件"), "strip card shows incoming update count");
       await dropProduct(stripSpring, "1002", "シルキーボブ髪型");
       assert.deepEqual(calls.drops.at(-1), {
         target: { setId: "set-spring" },
@@ -756,7 +756,7 @@ test("AssetSetsPage list, detail, AvatarSetStrip, drag-drop, files, and dialogs"
       const missingRow = document.querySelector('[data-booth-id="9999"]');
       assert.ok(missingRow, "missing item is rendered");
       assert.ok(missingRow.classList.contains("is-missing"));
-      assert.ok(missingRow.textContent.includes("ライブラリに見つからない商品"));
+      assert.ok(missingRow.textContent.includes("ライブラリにありません"));
       assert.ok(missingRow.textContent.includes("removed_old.unitypackage"));
       assert.equal(calls.removes.length, 0);
 
@@ -803,7 +803,7 @@ test("AssetSetsPage list, detail, AvatarSetStrip, drag-drop, files, and dialogs"
       const gimmickToggle = gimmickFolder.querySelector("button.as-folder-toggle-bar");
       assert.ok(gimmickToggle, "broad folder collapse button exists");
       assert.ok(gimmickToggle.textContent.includes("いつものギミック"), "folder title is inside broad collapse button");
-      assert.ok(gimmickToggle.textContent.includes("更新 2件"), "folder heading shows incoming pending badge");
+      assert.ok(gimmickToggle.textContent.includes("派生元の更新 2 件"), "folder heading shows incoming pending badge");
       assert.equal(gimmickToggle.getAttribute("aria-expanded"), "true");
       await click(gimmickToggle);
       assert.equal(gimmickToggle.getAttribute("aria-expanded"), "false");

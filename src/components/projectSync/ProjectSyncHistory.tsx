@@ -356,7 +356,8 @@ export function ProjectSyncHistory({
           <p className="note-strong" id="project-sync-restore-counts">{countsLine(plan)}</p>
           {!plan.whole && plan.selected.length > 0 && (
             <>
-              <h4>戻す範囲（.meta とフォルダの中身を含む）</h4>
+              <h4>戻す範囲</h4>
+              <p className="meta">.meta ファイルとフォルダの中身を含みます。</p>
               <ul className="project-sync-lines" id="project-sync-restore-selected">
                 {plan.selected.map((item) => <li key={item}>{item}</li>)}
               </ul>
@@ -364,7 +365,8 @@ export function ProjectSyncHistory({
           )}
           {plan.changes.length > 0 && (
             <>
-              <h4>{plan.whole ? "変わるもの（一部だけ戻すときは選んでください）" : "変わるもの"}</h4>
+              <h4>変わるもの</h4>
+              {plan.whole && <p className="meta">一部だけ戻す場合は、対象を選択してください。</p>}
               <ul className="project-sync-lines project-sync-restore-changes" id="project-sync-restore-changes">
                 {plan.changes.slice(0, SHOWN_CHANGES).map((item) => (
                   <li key={item.path}>
@@ -394,7 +396,8 @@ export function ProjectSyncHistory({
           )}
           {plan.whole && (
             <label className="field">
-              <span>パスで選ぶ（1 行に 1 つ。プロジェクトのフォルダからの相対パス。例：Assets/Prefabs）</span>
+              <span>パスで選ぶ</span>
+              <small className="meta">プロジェクトのフォルダからの相対パスを 1 行に 1 つ入力してください。例：Assets/Prefabs</small>
               <textarea id="project-sync-restore-paths" rows={2} spellCheck={false} value={typed} disabled={frozen} onChange={(event) => setTyped(event.target.value)} />
             </label>
           )}

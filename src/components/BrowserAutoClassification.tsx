@@ -190,7 +190,7 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
         style={{ "--resume-left": `${railInset}px` } as CSSProperties}
         onClick={() => { setPostponedIds([]); setSkippedIds([]); }}
       >
-        取得した商品の分類（{items.length}件）
+        取得した商品の分類 <span className="label-detail">{items.length} 件</span>
       </button>
     )}
     <dialog
@@ -246,7 +246,7 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
           {kind === "" && <option value="">選んでください</option>}
           <option value="asset">アセット</option><option value="world">ワールド</option><option value="avatar">アバター本体</option>
         </select></label>
-        {kind === "avatar" ? <label className="field"><span>アバター名（自動で決まらない場合）</span><input disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
+        {kind === "avatar" ? <label className="field"><span>アバター名 <span className="label-detail">自動で判定できない場合に入力</span></span><input disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
           : kind !== "" && <label className="field"><span>分類先</span><select disabled={busy} value={genre} onChange={event => setGenre(event.target.value)}>
             {genre === "" && <option value="">選んでください</option>}
             {genresForKind(kind).map(value => <option key={value} value={value}>{GENRE_LABEL[value] ?? value}</option>)}

@@ -127,7 +127,7 @@ function PromptBox({
           </button>
           {batchCount > 1 && (
             <button className="button secondary" type="button" onClick={onUpdateAll}>
-              {hasOtherAccounts ? `同じアカウントをすべて更新（${batchCount}件）` : `すべて更新する（${batchCount}件）`}
+              {hasOtherAccounts ? "同じアカウントをすべて更新" : "すべて更新する"} <span className="label-detail">{batchCount} 件</span>
             </button>
           )}
           <button className="button secondary" type="button" onClick={onClose}>

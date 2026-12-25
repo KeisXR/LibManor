@@ -257,13 +257,13 @@ export function InspectFindings({ findings }: { findings: UnityPackageFinding[] 
       {urgent.length > 0 && list(urgent)}
       {editor.length > 0 && (
         <details className="unity-inspect-more">
-          <summary className="warn-text">要確認 ・ 編集・ビルド時のコード（{editor.length} 種類）</summary>
+          <summary className="warn-text">要確認 ・ 編集・ビルド時のコード <span className="label-detail">{editor.length} 種類</span></summary>
           {list(editor)}
         </details>
       )}
       {info.length > 0 && (
         <details className="unity-inspect-more">
-          <summary>参考情報（{info.length} 種類）</summary>
+          <summary>参考情報 <span className="label-detail">{info.length} 種類</span></summary>
           {list(info)}
         </details>
       )}
@@ -291,7 +291,7 @@ function InspectFindingItem({ finding }: { finding: UnityPackageFinding }) {
       )}
       {rest.length > 0 && (
         <details className="unity-inspect-more">
-          <summary>残りのパスを表示（{rest.length} 件）</summary>
+          <summary>残りのパスを表示 <span className="label-detail">{rest.length} 件</span></summary>
           <ul className="unity-inspect-paths">
             {rest.map((path, index) => (
               <li key={`${index}:${path}`}>
@@ -1591,7 +1591,6 @@ function UnityOpenDialog({
     const selectedIndices = selectedInspectIndices(packages, selected);
     const selectedHasReview = selectionNeedsConfirmation(packages, selectedIndices);
     const canBack = Boolean(state.setContext) || list.packages.length >= 2;
-    const countSuffix = packages.length > 1 && selectedIndices.length > 0 ? `（${selectedIndices.length}件）` : "";
     const heading =
       selectableCount === 0
         ? mode === "system"
@@ -1614,11 +1613,11 @@ function UnityOpenDialog({
             : `選択した ${packages.length} 件のうち、${reviewCount} 件に確認が必要な項目が含まれています。`;
     const primaryLabel = selectedHasReview
       ? mode === "system"
-        ? `内容を確認して関連付けで開く${countSuffix}`
-        : `内容を確認して Unity に渡す${countSuffix}`
+        ? "内容を確認して関連付けで開く"
+        : "内容を確認して Unity に渡す"
       : mode === "system"
-        ? `関連付けで開く${countSuffix}`
-        : `Unity に渡す${countSuffix}`;
+        ? "関連付けで開く"
+        : "Unity に渡す";
     body = (
       <>
         <h2 id="unity-open-title">{heading}</h2>
@@ -1711,6 +1710,7 @@ function UnityOpenDialog({
               onClick={onSendInspected}
             >
               {primaryLabel}
+              {packages.length > 1 && selectedIndices.length > 0 && <span className="label-detail"> {selectedIndices.length} 件</span>}
             </button>
           )}
           {canBack && (
@@ -1795,7 +1795,7 @@ function UnityOpenDialog({
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={onSendReviewed}>
             {check.installed ? "もう一度 Unity に渡す" : "Unity に渡す"}
-            {entries.length > 1 && chosen.length > 0 ? `（${chosen.length}件）` : ""}
+            {entries.length > 1 && chosen.length > 0 ? <span className="label-detail"> {chosen.length} 件</span> : null}
           </button>
           {canBack && (
             <button className="button secondary" type="button" onClick={onBackToChoose}>
@@ -1859,7 +1859,7 @@ function UnityOpenDialog({
         )}
         <div className="row-actions">
           <button className="button primary" type="button" onClick={onSendAfterLaunch}>
-            Unity に渡す{state.entries.length > 1 ? `（${state.entries.length}件）` : ""}
+            Unity に渡す{state.entries.length > 1 ? <span className="label-detail"> {state.entries.length} 件</span> : null}
           </button>
           {canBack && (
             <button className="button secondary" type="button" onClick={onBackToChoose}>
@@ -2125,7 +2125,7 @@ function UnityOpenDialog({
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
-            Unity に渡す{chosen.length ? `（${chosen.length}件）` : ""}
+            Unity に渡す{chosen.length ? <span className="label-detail"> {chosen.length} 件</span> : null}
           </button>
           {mode === "system" && (
             <button className="button secondary" type="button" onClick={onSettings}>

@@ -51,7 +51,7 @@ export function ProjectSyncSwitchOffPanel({
           </div>
           <div className="row-actions">
             <button className="button primary" type="button" id="project-sync-switch-off-push" disabled={busy || result.conflict} onClick={onPush}>
-              送信してから止める（推奨）
+              送信してから止める <span className="label-detail">推奨</span>
             </button>
             <button className="button secondary" type="button" id="project-sync-switch-off-keep" disabled={busy} onClick={onKeep}>
               未送信のまま止める

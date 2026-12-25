@@ -56,7 +56,7 @@ function MoreButton({ shown, total, onMore }: { shown: number; total: number; on
   return (
     <div className="exclusion-more">
       <button className="button secondary" type="button" onClick={onMore}>
-        さらに表示（残り {total - shown} 件）
+        さらに表示 <span className="label-detail">残り {total - shown} 件</span>
       </button>
     </div>
   );

@@ -147,7 +147,7 @@ function CandidateList({ rows, items, selected, toggle, body = false }: {
       })}
     </ul>
     {limit < rows.length && <button type="button" className="button secondary" onClick={() => show(limit + PAGE)}>
-      さらに表示（残り {rows.length - limit}点）
+      さらに表示 <span className="label-detail">残り {rows.length - limit} 点</span>
     </button>}
   </>;
 }

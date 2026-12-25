@@ -535,7 +535,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
         )}
         <div className="knowledge-list-head">
           <p className="meta">
-            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {/* 描画を区切った分は「さらに表示 残り N 件」が示すので、ここは絞り込みの結果だけを言う。 */}
             {`${total} 件中 ${matchedCount} 件を表示`}
           </p>
           <button className="button secondary" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
@@ -646,7 +646,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
               className="button secondary knowledge-more"
               onClick={() => setAvatarLimit((value) => value + LIST_LIMIT)}
             >
-              さらに表示（残り {matchedAvatars.length - shownAvatars.length} 件）
+              さらに表示 <span className="label-detail">残り {matchedAvatars.length - shownAvatars.length} 件</span>
             </button>
           )}
           {mode === "bodies" && matchedBodies.length > shownBodies.length && (
@@ -655,7 +655,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
               className="button secondary knowledge-more"
               onClick={() => setBodyLimit((value) => value + LIST_LIMIT)}
             >
-              さらに表示（残り {matchedBodies.length - shownBodies.length} 件）
+              さらに表示 <span className="label-detail">残り {matchedBodies.length - shownBodies.length} 件</span>
             </button>
           )}
         </div>

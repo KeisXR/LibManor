@@ -310,7 +310,7 @@ export function ImportPage({
             ? link.error || "受信できません"
             : next.paired
               ? "ペアリング済み"
-              : "未接続（ペアリングすると拡張機能から送れます）",
+              : "未接続",
         );
       },
       (err: unknown) => {
@@ -770,7 +770,7 @@ export function ImportPage({
                   disabled={busy || extractRunning}
                   onClick={() => void extract((unextracted ?? 0) > 0 ? "unclassified" : "stale")}
                 >
-                  {(unextracted ?? 0) > 0 ? "まとめて分類" : `古い分類を再分類（${staleCount}件）`}
+                  {(unextracted ?? 0) > 0 ? "まとめて分類" : <>古い分類を再分類 <span className="label-detail">{staleCount} 件</span></>}
                 </button>
                 {extractRunning && (
                   <button
@@ -992,7 +992,7 @@ export function ImportPage({
                         </p>
                       )}
                       <details className="settings-details">
-                        <summary>拡張機能の入れ方（4 手順）</summary>
+                        <summary>拡張機能の入れ方 <span className="label-detail">4 手順</span></summary>
                         <ExtensionInstructions />
                       </details>
                     </>
@@ -1040,7 +1040,7 @@ export function ImportPage({
                   <span className="import-step-num" aria-hidden="true">
                     {step2Done ? "✓" : "2"}
                   </span>
-                  <strong>すでに PC にあるファイルを登録する（任意）</strong>
+                  <strong>すでに PC にあるファイルを登録する</strong>
                 </span>
                 <span className={`state-chip ${step2Done ? "done" : ""}`}>
                   {step2Done ? `${stats?.registeredFiles ?? 0} 件 登録済み` : "あとからでも可"}
@@ -1068,7 +1068,7 @@ export function ImportPage({
                       disabled={busy}
                       onClick={() => void findExisting()}
                     >
-                      別のフォルダ（Downloads 等）から取り込む
+                      別のフォルダから取り込む
                     </button>
                   </div>
                   {existingPreviewNode}
@@ -1135,7 +1135,7 @@ export function ImportPage({
                 disabled={busy || extractRunning}
                 onClick={() => void extract((unextracted ?? 0) > 0 ? "unclassified" : "stale")}
               >
-                {(unextracted ?? 0) > 0 ? "まとめて分類" : `古い分類を再分類（${staleCount}件）`}
+                {(unextracted ?? 0) > 0 ? "まとめて分類" : <>古い分類を再分類 <span className="label-detail">{staleCount} 件</span></>}
               </button>
               {extractRunning && tab === "main" && (
                 <button
@@ -1293,7 +1293,7 @@ export function ImportPage({
           {walkReport && !walkRunning && (
             <p className="meta">
               {walkResultSummary(walkReport)}
-              （確認 {walkReport.pages} ページ・商品 {walkReport.products} 件）
+              <span className="label-detail"> 確認したページ {walkReport.pages} 件・商品 {walkReport.products} 件</span>
             </p>
           )}
 
@@ -1302,7 +1302,7 @@ export function ImportPage({
             <div className="import-card-subcopy">
               <strong>
                 持っているアセットの更新を確認
-                {pendingUpdates > 0 && <span className="badge attention">未確認 {pendingUpdates} 件</span>}
+                {pendingUpdates > 0 && <span className="badge">未確認 {pendingUpdates} 件</span>}
               </strong>
               <p className="meta">
                 {watchedCount === 0
@@ -1440,11 +1440,8 @@ export function ImportPage({
 
           <div className="import-card-foot">
             <span>
-              {mode !== "extension"
-                ? "内蔵ブラウザ（ファイルはダウンロードしません）"
-                : extensionConnected
-                  ? "拡張機能・接続中（ファイルはダウンロードしません）"
-                  : `拡張機能・${receiverStatus}`}
+              {mode !== "extension" ? "内蔵ブラウザ" : `拡張機能・${extensionConnected ? "接続中" : receiverStatus}`}
+              {(mode !== "extension" || extensionConnected) && <span className="label-detail"> ファイルはダウンロードしません</span>}
             </span>
             <div className="import-foot-links">
               <button
@@ -1495,7 +1492,7 @@ export function ImportPage({
               disabled={busy}
               onClick={() => void findExisting()}
             >
-              別のフォルダ（Downloads 等）から取り込む
+              別のフォルダから取り込む
             </button>
           </div>
 
@@ -1730,7 +1727,7 @@ export function ImportPage({
             </button>
           </SettingRow>
 
-          <SettingRow label="BOOTH の読み込み方" help="拡張機能（推奨）と内蔵ブラウザ（代替手段）の切り替えや詳しい設定を行います。">
+          <SettingRow label="BOOTH の読み込み方" help="拡張機能と内蔵ブラウザの切り替えや、それぞれの設定ができます。">
             <SettingsLink section="settings-booth">読み込み方の変更</SettingsLink>
           </SettingRow>
 

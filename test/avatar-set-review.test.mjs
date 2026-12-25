@@ -250,7 +250,7 @@ test("Unity avatar set review and set provider", async t => {
       await run(() => resolve([draft("old")]));
       assert.equal(apply().textContent, "300商品で作成");
       assert.equal(document.querySelectorAll(".avatar-set-candidates > li").length, 40);
-      await click(button("さらに表示（残り 260点）"));
+      await click(button("さらに表示 残り 260 点"));
       assert.equal(document.querySelectorAll(".avatar-set-candidates > li").length, 80);
       await change(find(".avatar-set-review input[type=search]"), "CASE-299.zip");
       assert.match(review().textContent, /299点を選択/);
@@ -319,7 +319,7 @@ test("Unity avatar set review and set provider", async t => {
       });
       await click(button("再読み込み"));
       assert.equal(document.querySelectorAll(".saved-picker-row").length, 50);
-      await click(button("さらに表示（残り 53件）"));
+      await click(button("さらに表示 残り 53 件"));
       assert.equal(document.querySelectorAll(".saved-picker-row").length, 100);
       await change(query(), "例 99");
       assert.equal(document.querySelectorAll(".saved-picker-row").length, 1);

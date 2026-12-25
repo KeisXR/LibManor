@@ -1,5 +1,6 @@
 // 見本の購入履歴。分類の決め方、検索、ページ分け、集計は Rust（purchases.rs）の複製で、
 // Rust を直しても自動では追従しない。注文番号、商品、金額はすべて架空のもの。
+import { GIFT_LABEL } from "../purchases";
 import type {
   GiftPriceReport,
   JobProgress,
@@ -20,7 +21,7 @@ export interface PreviewPurchaseContext {
   emitProgress: (progress: JobProgress) => void;
 }
 
-const GIFT_LABEL = "ギフト（贈った）";
+const LEGACY_GIFT_LABEL = "ギフト（贈った）";
 const PAGE_SIZE = 50;
 const bus = new EventTarget();
 
@@ -266,7 +267,7 @@ function page(query: PurchaseQuery): PurchasePage {
     if (query.group && !view.items.some((item) => item.groups.some((group) => group.key === query.group))) return false;
     if (tokens.length === 0) return true;
     const text = normalize(
-      [view.orderId, view.title, view.gift ? GIFT_LABEL : "", ...view.items.flatMap((item) => [item.name, item.shop, item.boothId, ...item.groups.map((group) => group.label), ...item.labelIds.map((id) => names.get(id) ?? "")])].join("\n"),
+      [view.orderId, view.title, view.gift ? [GIFT_LABEL, LEGACY_GIFT_LABEL].join(" ") : "", ...view.items.flatMap((item) => [item.name, item.shop, item.boothId, ...item.groups.map((group) => group.label), ...item.labelIds.map((id) => names.get(id) ?? "")])].join("\n"),
     );
     return tokens.every((token) => text.includes(token));
   });
@@ -388,7 +389,7 @@ function labelName(raw: unknown): string {
   const name = String(raw ?? "").split(/\s+/).filter(Boolean).join(" ");
   if (!name) throw new Error("ラベルの名前を入力してください");
   if ([...name].length > 30) throw new Error("ラベルの名前は30文字までです");
-  if (name === GIFT_LABEL) throw new Error("その名前はギフト用のラベルで使っています");
+  if (name === GIFT_LABEL || name === LEGACY_GIFT_LABEL) throw new Error("その名前はギフト用のラベルで使っています");
   return name;
 }
 

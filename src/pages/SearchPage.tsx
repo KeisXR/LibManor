@@ -430,7 +430,7 @@ export function SearchPage() {
           </p>
           {foundApp.length > 0 && (
             <div className="search-group">
-              <h2>画面と設定（{foundApp.length}）</h2>
+              <h2>画面と設定 <span className="label-detail">{foundApp.length}</span></h2>
               <ul className="app-search-list">
                 {shownApp.map((entry) => (
                   <li key={entry.key}>
@@ -440,14 +440,14 @@ export function SearchPage() {
               </ul>
               {!appExpanded && foundApp.length > shownApp.length && (
                 <button className="button secondary app-search-more" type="button" onClick={() => setExpandedQuery(query)}>
-                  さらに表示（残り {foundApp.length - shownApp.length} 件）
+                  さらに表示 <span className="label-detail">残り {foundApp.length - shownApp.length} 件</span>
                 </button>
               )}
             </div>
           )}
           {foundAvatars.length > 0 && (
             <div className="search-group">
-              <h2>アバター（{foundAvatars.length}）</h2>
+              <h2>アバター <span className="label-detail">{foundAvatars.length}</span></h2>
               <div className="cards">
                 {avatarGroups.slice(0, chunksFor(drawnAvatars)).map((items, index) => (
                   <AvatarSearchChunk key={index} items={items} />
@@ -457,7 +457,7 @@ export function SearchPage() {
           )}
           {foundSets.length > 0 && (
             <div className="search-group">
-              <h2>マイセット（{foundSets.length}）</h2>
+              <h2>マイセット <span className="label-detail">{foundSets.length}</span></h2>
               <ul className="search-set-list">
                 {setGroups.slice(0, chunksFor(drawnSets)).map((items, index) => (
                   <AssetSetSearchChunk
@@ -470,14 +470,14 @@ export function SearchPage() {
               </ul>
               {!setsExpanded && foundSets.length > shownSets.length && (
                 <button className="button secondary app-search-more" type="button" onClick={() => setExpandedSetsQuery(query)}>
-                  マイセットをさらに表示（残り {foundSets.length - shownSets.length} 件）
+                  マイセットをさらに表示 <span className="label-detail">残り {foundSets.length - shownSets.length} 件</span>
                 </button>
               )}
             </div>
           )}
           {foundProjects.length > 0 && (
             <div className="search-group">
-              <h2>プロジェクト（{foundProjects.length}）</h2>
+              <h2>プロジェクト <span className="label-detail">{foundProjects.length}</span></h2>
               <ul className="search-project-list">
                 {foundProjects.map((project) => (
                   <li key={project.id}>
@@ -541,7 +541,7 @@ export function SearchPage() {
           )}
           {foundAssets.length > 0 && (
             <div className="search-group">
-              <h2>アセット（{foundAssets.length}）</h2>
+              <h2>アセット <span className="label-detail">{foundAssets.length}</span></h2>
               <div className="stack">
                 {assetGroups.slice(0, chunksFor(drawnAssets)).map((items, index) => (
                   <ProductSearchChunk
@@ -562,7 +562,7 @@ export function SearchPage() {
           )}
           {foundWorlds.length > 0 && (
             <div className="search-group">
-              <h2>ワールド（{foundWorlds.length}）</h2>
+              <h2>ワールド <span className="label-detail">{foundWorlds.length}</span></h2>
               <div className="stack">
                 {worldGroups.slice(0, chunksFor(drawnWorlds)).map((items, index) => (
                   <ProductSearchChunk

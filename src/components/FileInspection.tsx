@@ -66,7 +66,7 @@ export function InspectButton({ control, path }: { control: InspectionControl; p
   const summary = control.summaries.get(path);
   return (
     <button type="button" className="button" onClick={() => control.open(path)}>
-      静的検査{summary && `（${summary}）`}
+      静的検査{summary && <span className="label-detail"> {summary}</span>}
     </button>
   );
 }
@@ -259,7 +259,7 @@ export function FileInspection({ path, baseline, onChoose, onClose, onSaved, rev
       </div>
       {page && page.previous.length > 0 && (
         <details className="unity-inspect-more">
-          <summary>ひとつ前の記録から比較元を選ぶ（{page.previous.length} 件）</summary>
+          <summary>ひとつ前の記録から比較元を選ぶ <span className="label-detail">{page.previous.length} 件</span></summary>
           {page.previous.map((item, i) => render(item, i, true))}
         </details>
       )}

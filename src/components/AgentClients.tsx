@@ -196,8 +196,8 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
         {agent.automatic && <div className="inline-control">
           <button className={configPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void updateConfig(agent, true)}>{agent.config === "otherPath" ? `この ${productName} に直す` : "設定する"}</button>
           {(agent.config === "current" || agent.config === "otherPath") && <button className="button secondary" type="button" disabled={busy} onClick={() => void updateConfig(agent, false)}>外す</button>}
-          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void updateSkill(agent, true)}>{agent.skill === "none" ? "手順書（SKILL）を入れる" : "手順書（SKILL）を入れ直す"}</button>}
-          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void updateSkill(agent, false)}>手順書（SKILL）を外す</button>}
+          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void updateSkill(agent, true)}>{agent.skill === "none" ? "手順書を追加" : "手順書を更新"}</button>}
+          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void updateSkill(agent, false)}>手順書を削除</button>}
         </div>}
         <details className="settings-details" open={manualOpen} onToggle={(e) => setManualOpen(e.currentTarget.open)}>
           <summary>手動で設定する</summary>

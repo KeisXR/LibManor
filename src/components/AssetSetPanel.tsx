@@ -474,10 +474,10 @@ function SetBrowseRow({
             {isEditing && <span className="asset-set-editing-tag">編集中</span>}
             {pending > 0 && (
               <span
-                className="badge attention asset-set-pending-badge"
-                title={`親セットに未取り込みの変更が${pending}件あります`}
+                className="badge asset-set-pending-badge"
+                title={`派生元のセットに未反映の変更が ${pending} 件あります`}
               >
-                親の更新 {pending}
+                派生元の更新 {pending} 件
               </span>
             )}
           </span>
@@ -609,11 +609,11 @@ function SetTargetSection({
           {isFolder && pending > 0 && target.folderId && (
             <button
               type="button"
-              className="badge attention asset-set-pending-badge is-action"
-              title={`親セットに未取り込みの変更が${pending}件あります（差分・同期を開く）`}
+              className="button secondary asset-set-pending-badge is-action"
+              title={`派生元のセットに未反映の変更が ${pending} 件あります。変更内容を確認して反映できます。`}
               onClick={() => controller.sync(target.setId, target.folderId!)}
             >
-              親の更新 {pending}件
+              変更を確認 <span className="label-detail">{pending} 件</span>
             </button>
           )}
         </div>
@@ -1075,11 +1075,11 @@ export function PinnedAssetSetPane({ panel }: { panel: RightPanelValue }) {
               <div className="asset-set-pinned-badges">
                 <button
                   type="button"
-                  className="badge attention asset-set-pending-badge is-action"
-                  title={`親セットに未取り込みの変更が${editingFolderPending}件あります（差分・同期を開く）`}
+                  className="button secondary asset-set-pending-badge is-action"
+                  title={`派生元のセットに未反映の変更が ${editingFolderPending} 件あります。変更内容を確認して反映できます。`}
                   onClick={() => controller.sync(editingSet.id, editingFolder.id)}
                 >
-                  親の更新 {editingFolderPending}件
+                  変更を確認 <span className="label-detail">{editingFolderPending} 件</span>
                 </button>
               </div>
             )}
@@ -1108,13 +1108,13 @@ export function PinnedAssetSetPane({ panel }: { panel: RightPanelValue }) {
                     type="button"
                     className="asset-set-target-pill"
                     aria-pressed={editingFolder?.id === folder.id}
-                    title={pending > 0 ? `${folder.name}（親の更新 ${pending}件）` : folder.name}
+                    title={pending > 0 ? `${folder.name}（派生元の更新 ${pending} 件）` : folder.name}
                     onClick={() => controller.start({ setId: editingSet.id, folderId: folder.id })}
                   >
                     <span className="asset-set-target-pill-label">{folder.name}</span>
                     <span className="asset-set-count">{folder.entries.length}</span>
                     {pending > 0 && (
-                      <span className="asset-set-pill-pending" aria-label={`親の更新 ${pending}件`}>
+                      <span className="asset-set-pill-pending" aria-label={`派生元の更新 ${pending} 件`}>
                         +{pending}
                       </span>
                     )}

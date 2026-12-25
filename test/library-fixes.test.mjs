@@ -57,7 +57,7 @@ test("irreversible library actions confirm, and exclusion can be undone", async 
   const detail = readFileSync("src/pages/AvatarDetailPage.tsx", "utf8");
   const merge = detail.slice(detail.indexOf("async function merge()"), detail.indexOf("const linkedIds"));
   assert.match(merge, /!await confirmAction\(mergeConfirmText/);
-  assert.match(detail, /item\.editionUnset && <span className="badge attention" title=\{EDITION_UNSET_HINT\}>/, "the badge follows the Rust flag");
+  assert.match(detail, /item\.editionUnset && <span className="badge" title=\{EDITION_UNSET_HINT\}>/, "the badge follows the Rust flag");
   const knowledge = readFileSync("src/components/KnowledgeEditor.tsx", "utf8");
   for (const name of ["removeAvatar", "removeBody"]) {
     const start = knowledge.indexOf(`function ${name}()`);

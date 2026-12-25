@@ -113,7 +113,7 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     await clickText('後回しにする');
     assert.equal(await evaluate("document.querySelector('dialog').open"), false);
     assert.equal(await evaluate("window.autoFixture.pending.length"), 2);
-    await clickText('取得した商品の分類（2件）');
+    await clickText('取得した商品の分類 2 件');
     assert.equal(await evaluate("document.querySelector('dialog').open"), true);
     await waitFor("!!document.querySelector('.auto-avatar-chip button')", "extracted avatar did not reload");
     await clickText('ライムを外す').catch(async () => {
@@ -175,7 +175,7 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     await waitFor(`window.autoFixture.fetches > ${fetches}`, "same list did not reload");
     await pause(150);
     assert.equal(await evaluate("document.querySelector('dialog').open"), false, "the same pending list must stay postponed");
-    assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類（2件）");
+    assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類 2 件");
 
     await reloadPending([hair, texture, fresh]);
     await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り 3 件')", "a new product after Escape did not reopen");
@@ -183,7 +183,7 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     assert.equal(await evaluate("window.autoFixture.saved.length"), 2, "reopening must not classify on its own");
     await clickText("すべて後回しにする");
     assert.equal(await evaluate("document.querySelector('dialog').open"), false);
-    assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類（3件）");
+    assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類 3 件");
     await reloadPending([hair, texture, fresh, { boothId: "678901", title: "見本の次の商品" }]);
     await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り 4 件')", "a new product after すべて後回しにする did not reopen");
 

@@ -37,7 +37,7 @@ export function StagedDownloads({
         <h3>ダウンロードフォルダに残っているファイル</h3>
         {ready > 1 && (
           <button className="button primary" type="button" disabled={busy} onClick={onMoveAll}>
-            すべて移す（{ready} 件）
+            すべて移す <span className="label-detail">{ready} 件</span>
           </button>
         )}
       </div>

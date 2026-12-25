@@ -629,7 +629,7 @@ function SetListCard({
                   data-pending-count={pending}
                   title={`派生元に${pending}件の更新があります`}
                 >
-                  更新 {pending}件
+                  派生元の更新 {pending} 件
                 </span>
               )}
             </span>
@@ -671,7 +671,7 @@ function SetListCard({
               data-pending-count={pending}
               title={`派生元に${pending}件の更新があります`}
             >
-              更新 {pending}件
+              派生元の更新 {pending} 件
             </span>
           )}
         </div>
@@ -1159,10 +1159,9 @@ function SetEntryRow({
                 {item.title}
               </button>
             ) : (
-              <span className="as-entry-title-missing">ライブラリに見つからない商品</span>
+              <span className="as-entry-title-missing">ライブラリにありません</span>
             )}
-            {!item && <span className="as-warn-tag">未登録・削除済み</span>}
-            {item?.isAdult && <span className="as-warn-tag">R-18</span>}
+            {item?.isAdult && <span className="badge adult">R-18</span>}
             {item?.unpublished && <span className="badge">非公開</span>}
           </div>
 
@@ -1173,7 +1172,7 @@ function SetEntryRow({
                 {item.genre && <span>{GENRE_LABEL[item.genre] ?? item.genre}</span>}
               </>
             ) : (
-              <span>BOOTH ID: {entry.boothId}（セットからは自動で消えません）</span>
+              <span>BOOTH ID: {entry.boothId} ・ セットからは自動で削除されません</span>
             )}
           </div>
 
@@ -1556,7 +1555,7 @@ function DerivedFolderCard({
                   data-pending-count={pending}
                   title={`派生元に${pending}件の更新があります`}
                 >
-                  更新 {pending}件
+                  派生元の更新 {pending} 件
                 </span>
               )}
             </button>
@@ -1571,7 +1570,7 @@ function DerivedFolderCard({
                   <a href={setHref(parentSet.id)}>{parentSet.name}</a>
                 </>
               ) : (
-                <span className="as-warn-tag">派生元のセットが見つかりません</span>
+                <span className="badge attention">派生元のセットが見つかりません</span>
               )
             ) : (
               <span className="as-folder-origin-note">派生元から切り離し済み</span>
@@ -2082,7 +2081,7 @@ function AssetSetDetailView({
       {set.folders.length > 0 && (
         <>
           <div className="as-folders-header">
-            <h2>派生フォルダ（{set.folders.length}）</h2>
+            <h2>派生フォルダ <span className="label-detail">{set.folders.length}</span></h2>
           </div>
           <div className="as-folders-stack">
             {set.folders.map((folder) => (
@@ -2220,7 +2219,7 @@ function StripLane({
                   <span className="as-strip-card-name">{set.name}</span>
                   <span className="as-strip-card-meta">
                     {uniqueItemCount(set)}点
-                    {pending > 0 && ` ・ 更新 ${pending}件`}
+                    {pending > 0 && ` ・ 派生元の更新 ${pending} 件`}
                   </span>
                 </span>
                 {set.pinned && <Icon name="pin" filled className="as-strip-pin" />}

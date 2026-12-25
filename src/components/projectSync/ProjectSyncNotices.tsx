@@ -46,7 +46,7 @@ export function ProjectSyncNotices({
               <div className="row-actions">
                 {path && (
                   <a className="button secondary" href={projectSyncRowHref(path)}>
-                    {notice.kind === "conflict" ? "この行を表示（競合の解決）" : "この行を表示"}
+                    {notice.kind === "conflict" ? "競合したプロジェクトを表示" : "この行を表示"}
                   </a>
                 )}
                 <button className="button secondary" type="button" onClick={() => onDismiss(notice.id)}>消す</button>

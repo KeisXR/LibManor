@@ -234,8 +234,8 @@ export function AssetSetIndicator() {
     <a href={"#/sets/" + encodeURIComponent(set.id)} title={set.name + "の詳細を開く"}>{set.name}</a>
     {set.folders.length > 0 && <select aria-label="編集中の追加先" value={folder?.id ?? ""}
       onChange={e => c.start({ setId: set.id, folderId: e.target.value || undefined })}>
-      <option value="">セット直下（{set.entries.length}点）</option>
-      {set.folders.map(f => <option key={f.id} value={f.id}>{f.name}（{f.entries.length}点）</option>)}
+      <option value="">セット直下　{set.entries.length} 点</option>
+      {set.folders.map(f => <option key={f.id} value={f.id}>{f.name}　{f.entries.length} 点</option>)}
     </select>}
     {undo && <>
       <span role="status" title={undo.title}>{undo.title}</span>
@@ -407,13 +407,13 @@ function SyncForm({ setId, folderId, controller: c, close }: {
     {!rows.length ? <p>差分はありません。</p> : <>
       <div className="set-sync-select">
         <button className="button secondary" disabled={busy || !safe.length}
-          onClick={() => select(safe.map(row => row.boothId))}>安全な変更をすべて選択（{safe.length}）</button>
+          onClick={() => select(safe.map(row => row.boothId))}>安全な変更をすべて選択 <span className="label-detail">{safe.length}</span></button>
         <button className="button secondary" disabled={busy || !checked.length} onClick={() => select([])}>選択解除</button>
       </div>
       <div className="set-options" key={direction}>
         {safe.length > 0 && <h3>{pull ? "親セット" : "このフォルダ"}での変更</h3>}
         {safe.map(renderRow)}
-        {risks.length > 0 && <h3>削除・上書きは個別に確認（{risks.length}件）</h3>}
+        {risks.length > 0 && <h3>削除・上書きは個別に確認 <span className="label-detail">{risks.length} 件</span></h3>}
         {risks.map(renderRow)}
       </div>
       <footer>

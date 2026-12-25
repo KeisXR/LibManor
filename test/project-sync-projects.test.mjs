@@ -180,7 +180,7 @@ test("the list shows rows, live states, and what each row can do; a conflict off
   assert.match(my.textContent, new RegExp(`ALCOM.*${ROOT.replaceAll("\\", "\\\\")}`));
 
   const shared = a.rowOf("SharedWorld");
-  assert.match(shared.querySelector(".project-sync-state").textContent, /競合（選択が必要）/);
+  assert.match(shared.querySelector(".project-sync-state").textContent, /同期の競合/);
   assert.ok(shared.querySelector(".project-sync-state").classList.contains("attention"));
   assert.match(shared.querySelector(".project-sync-paused-text").textContent, /「競合を解決する」で、ファイルごとに/);
   assert.ok(a.button(shared, "競合を解決する…"), "a conflict offers its screen");
@@ -190,7 +190,7 @@ test("the list shows rows, live states, and what each row can do; a conflict off
   assert.equal(a.button(shared, "同期してから Unity を開く"), undefined, "no launch while in conflict");
 
   const crash = a.rowOf("CrashWorld");
-  assert.match(crash.textContent, /要確認（Unity の異常終了の疑い）/);
+  assert.match(crash.textContent, /Unity の異常終了の可能性/);
   assert.match(crash.textContent, /一度開き、Unity を普通に閉じて/);
   assert.match(crash.textContent, /プロセス確認は使えません（lockfile で判定中）/);
   assert.equal(a.button(crash, "同期してから Unity を開く"), undefined);
@@ -528,7 +528,7 @@ test("notices of two projects with the same folder name link to their own rows",
     `#/project-sync/item/${encodeURIComponent(copy.path)}`,
     `#/project-sync/item/${encodeURIComponent(here.path)}`,
   ]);
-  assert.deepEqual(links.map((link) => link.textContent), ["この行を表示（競合の解決）", "この行を表示"]);
+  assert.deepEqual(links.map((link) => link.textContent), ["競合したプロジェクトを表示", "この行を表示"]);
 });
 
 test("the launch runs once, says that it waits, and reports why Unity did not start", async (t) => {
@@ -1024,7 +1024,7 @@ test("lock-lost pause requires confirmation before acknowledging and peer-confli
   });
   await a.wait(() => a.button(a.rowOf("MyWorld"), "確認して同期を再開…"), "for lock-lost resume button");
   const stateBadge = a.rowOf("MyWorld").querySelector(".project-sync-state");
-  assert.equal(stateBadge.textContent, "一時停止（ロック喪失）");
+  assert.equal(stateBadge.textContent, "同期を一時停止");
   assert.ok(stateBadge.classList.contains("attention"));
   assert.equal(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), undefined);
 

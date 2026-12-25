@@ -50,7 +50,7 @@ export const WINDOWS_AV_SCAN_LABEL = "Windows のセキュリティ製品によ�
 const SETTINGS_SECTIONS: Record<string, { title: string; keywords: readonly string[] }> = {
   "settings-general": { title: "一般", keywords: ["起動と常駐", "デザイン", "見出し画像", "ヒーロー", "常駐", "自動起動"] },
   "settings-library": { title: "ライブラリ", keywords: ["ライブラリとダウンロード", "保存先", "自動整理", "リモート", "アセットの更新", "更新設定"] },
-  "settings-booth": { title: "BOOTH の読み込み方", keywords: ["拡張機能", "内蔵ブラウザ", "両方", "読み込み方", "ペアリング"] },
+  "settings-booth": { title: "BOOTH の読み込み方", keywords: ["拡張機能", "内蔵ブラウザ", "両方", "読み込み方", "ペアリング", "拡張機能（推奨）", "内蔵ブラウザ（代替手段）", "両方（上級者向け）"] },
   "settings-unity": { title: "Unity", keywords: ["unitypackage", "Unityで開く", "エディタ拡張"] },
   "settings-security": { title: "セキュリティ", keywords: ["アセットの検査", "パッケージ検査", "セキュリティチェック"] },
   "settings-ai-agent": { title: "AI エージェント", keywords: ["MCP", "AI エージェント連携", "Claude Code", "Cursor", "権限"] },
@@ -117,7 +117,7 @@ const PAGE_ENTRIES: AppSearchEntry[] = [
   { key: "purchases:read", title: "購入履歴を読み込む", path: [PURCHASES], keywords: ["注文の詳細"], href: "#/purchases", target: "purchase-read" },
   { key: "purchases:prices", title: "金額を表示", path: [PURCHASES], keywords: ["価格", "代金"], href: "#/purchases", target: "purchase-show-prices" },
   { key: "purchases:search", title: "購入履歴の検索と絞り込み", path: [PURCHASES, "履歴"], keywords: ["注文番号", "ラベル", "年"], href: "#/purchases", target: "purchase-search" },
-  { key: "purchases:labels", title: "ラベルを管理", path: [PURCHASES, "履歴"], keywords: ["ラベル", "ギフト"], href: "#/purchases", target: "purchase-labels" },
+  { key: "purchases:labels", title: "ラベルを管理", path: [PURCHASES, "履歴"], keywords: ["ラベル", "ギフト", "贈ったギフト", "ギフト（贈った）"], href: "#/purchases", target: "purchase-labels" },
 
   { key: "log:classification", title: "分類記録", path: [LOG], keywords: ["分類の履歴", "元に戻す", "Undo"], href: "#/classification-log" },
   { key: "log:unresolved", title: "未収録の名前", path: [LOG, "分類記録"], keywords: ["対応表に無い名前", "Issue"], href: "#/classification-log", target: "classification-unresolved" },
@@ -171,7 +171,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-about", "Unity ウィンドウでできること", ["Unity の窓でできること", "エディタ拡張", "サムネイルを撮影", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
-  setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的"]),
+  setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的", "ペアリングコード", "合言葉", "接続の文字列", "接続文字列"]),
   setting("settings-unity", "settings-unity-local-history", "ローカル履歴（試験的）", ["改変履歴", "履歴", "バックアップ", "復元", "スナップショット", "試験的"]),
   setting("settings-security", "settings-security-inspection", "アセットの事前検査", ["Unity", "静的検査", "静的解析", "スクリプト", "DLL"]),
   ...(typeof navigator !== "undefined" && navigator.userAgent?.includes("Windows")

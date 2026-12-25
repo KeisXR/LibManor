@@ -127,26 +127,28 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
       {draft && (
         <form className="project-sync-card" id="project-sync-settings" onSubmit={(event) => void save(event)}>
           <label className="field">
-            <span>変更を待つ時間（秒・5〜3600）</span>
+            <span>変更を待つ時間 <span className="label-detail">5〜3600 秒</span></span>
             <input id="project-sync-set-debounce" type="number" min={5} max={3600} required step={1} value={draft.debounce} disabled={locked} onChange={(event) => update("debounce", event.target.value)} />
           </label>
           <label className="field">
-            <span>取得の間隔（秒・30〜86400）</span>
+            <span>取得の間隔 <span className="label-detail">30〜86400 秒</span></span>
             <input id="project-sync-set-pull" type="number" min={30} max={86400} required step={1} value={draft.pull} disabled={locked} onChange={(event) => update("pull", event.target.value)} />
           </label>
           <label className="field">
-            <span>失敗後の再試行（秒・10〜3600）</span>
+            <span>失敗後の再試行 <span className="label-detail">10〜3600 秒</span></span>
             <input id="project-sync-set-retry" type="number" min={10} max={3600} required step={1} value={draft.retry} disabled={locked} onChange={(event) => update("retry", event.target.value)} />
           </label>
           <label className="field" htmlFor="project-sync-set-clone-root">
-            <span>clone・コピー先の既定フォルダ（空なら ~/vcc-git-sync-projects）</span>
+            <span>クローン・コピー先の既定フォルダ</span>
+            <small className="meta">空欄の場合は ~/vcc-git-sync-projects を使用します。</small>
           </label>
           <div className="row-actions project-sync-inline">
             <input id="project-sync-set-clone-root" type="text" spellCheck={false} value={draft.cloneRoot} disabled={locked} onChange={(event) => update("cloneRoot", event.target.value)} />
             <button className="button secondary" type="button" disabled={locked} onClick={() => void choose("cloneRoot")}>選ぶ…</button>
           </div>
           <label className="field" htmlFor="project-sync-set-unity-path">
-            <span>Unity の場所（「同期してから Unity を開く」で使う。空なら Unity Hub の標準の場所で、プロジェクトのバージョンを探す）</span>
+            <span>Unity の場所</span>
+            <small className="meta">「同期してから Unity を開く」で使用します。空欄の場合は Unity Hub の標準フォルダで、プロジェクトと同じバージョンを探します。</small>
           </label>
           <div className="row-actions project-sync-inline">
             <input

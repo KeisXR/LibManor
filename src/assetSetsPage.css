@@ -176,9 +176,8 @@
   flex: none;
   padding: 1px 6px;
   border-radius: var(--radius-xs);
-  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
-  background: transparent;
-  color: var(--warn);
+  background: var(--surface-secondary);
+  color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.4;
@@ -1026,14 +1025,7 @@
   color: var(--warn);
 }
 
-.as-warn-tag {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--warn);
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
-  border-radius: var(--radius-xs);
-}
+.as-entry-title-row .badge { margin-left: 0; }
 
 .as-section-empty {
   padding: var(--space-4) var(--space-3);

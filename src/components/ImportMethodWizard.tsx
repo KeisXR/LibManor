@@ -14,8 +14,8 @@ import { errorText } from "../ui";
 
 /**
  * 読み込み方を選ぶ画面。1 段目で ✓ / × の表を見比べて列の見出しで選び、2 段目でその切り替えで
- * 起きることを確かめてから保存する（`onConfirm`）。保存するのは最後のボタンだけで、キャンセルと Esc は何も変えない。
- * `current` が null なら、まだ選んでいない（初回セットアップ）。「拡張機能（推奨）」を初期選択にして開き、確定は利用者が行う。
+ * 変更内容を確認してから保存する（`onConfirm`）。保存するのは最後のボタンだけで、キャンセルと Esc は何も変えない。
+ * `current` が null なら、まだ選んでいない（初回セットアップ）。推奨の「拡張機能」を初期選択にして開き、確定は利用者が行う。
  */
 export function ImportMethodWizard({
   current,
@@ -129,7 +129,10 @@ export function ImportMethodWizard({
                             checked={picked === item.mode}
                             onChange={() => setPicked(item.mode)}
                           />
-                          <strong>{item.name}</strong>
+                          <span className="import-choice-name">
+                            <strong>{item.name}</strong>
+                            {item.mode === "extension" && <span className="badge">推奨</span>}
+                          </span>
                           <span className="meta">{item.sub}</span>
                           {item.mode === current && <span className="meta">今の設定</span>}
                         </label>

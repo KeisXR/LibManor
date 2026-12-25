@@ -434,7 +434,7 @@ test("set import UI: shows all 5 statuses, target switching discards stale plans
     assert.equal(buttonContaining("検査して Unity に渡す").disabled, true);
 
     await act(async () => {
-      click(window, buttonNamed("推奨を選択（1）"));
+      click(window, buttonNamed("推奨を選択 1"));
     });
     assert.match(document.body.textContent, /選択中: 1商品・1パッケージ/);
 
@@ -613,14 +613,14 @@ test("set import flow: dependency review -> prepare_asset_set_import -> inspect 
 
     // Start import -> enters setReview (dependency check) because of Modular Avatar + bundled lilToon
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（4件）"));
+      click(window, buttonNamed("検査して Unity に渡す 4 件"));
       await wait();
     });
     assert.match(document.body.textContent, /AvatarProj に渡す前に/);
     assert.match(document.body.textContent, /Modular Avatar/);
     assert.match(document.body.textContent, /lilToon/);
     // Bundled lilToon is unchecked by default -> 3 packages kept
-    assert.ok(buttonNamed("検査して Unity に渡す（3件）"));
+    assert.ok(buttonNamed("検査して Unity に渡す 3 件"));
 
     // Click 戻る -> returns to setPlan with all 4 selections preserved!
     await act(async () => {
@@ -630,11 +630,11 @@ test("set import flow: dependency review -> prepare_asset_set_import -> inspect 
 
     // Proceed again -> setReview -> prepare_asset_set_import
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（4件）"));
+      click(window, buttonNamed("検査して Unity に渡す 4 件"));
       await wait();
     });
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（3件）"));
+      click(window, buttonNamed("検査して Unity に渡す 3 件"));
       await wait();
     });
 
@@ -667,7 +667,7 @@ test("set import flow: dependency review -> prepare_asset_set_import -> inspect 
       click(window, boxes[1]);
     });
     await act(async () => {
-      click(window, buttonNamed("内容を確認して Unity に渡す（2件）"));
+      click(window, buttonNamed("内容を確認して Unity に渡す 2 件"));
       await wait();
     });
     assert.deepEqual(launchCalls, [
@@ -813,7 +813,7 @@ test("set import stop states: cancel during prepare, failure/manual cancel mid-b
 
     // 2. Start prepare -> cancel while preparing -> late response discarded
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（2件）"));
+      click(window, buttonNamed("検査して Unity に渡す 2 件"));
       await wait();
     });
     assert.ok(buttonNamed("中止"));
@@ -850,7 +850,7 @@ test("set import stop states: cancel during prepare, failure/manual cancel mid-b
       await wait();
     });
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（2件）"));
+      click(window, buttonNamed("検査して Unity に渡す 2 件"));
       await wait();
     });
     assert.equal(launchCalls.length, 1);
@@ -869,7 +869,7 @@ test("set import stop states: cancel during prepare, failure/manual cancel mid-b
       await wait();
     });
     await act(async () => {
-      click(window, buttonNamed("検査して Unity に渡す（2件）"));
+      click(window, buttonNamed("検査して Unity に渡す 2 件"));
       await wait();
     });
     assert.equal(document.querySelector(".unity-open-overlay"), null);

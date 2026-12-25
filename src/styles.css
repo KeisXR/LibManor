@@ -1558,7 +1558,7 @@ button.account-pill:hover { background: var(--hover); }
 /* アバターのカードの件数は札にせず、文字だけで並べる */
 .avatar-card .pills { gap: 0 10px; margin-top: 2px; }
 .avatar-card .pill { padding: 0; background: none; font-size: 12px; }
-.chip.warn { color: var(--warn); background: transparent; }
+.chip.warn { color: var(--text-note); }
 .chip.good { color: var(--good); background: transparent; }
 .empty, .note {
   padding: var(--space-5);
@@ -1590,7 +1590,7 @@ button.account-pill:hover { background: var(--hover); }
 }
 .tab:hover { background: var(--hover); color: var(--text); }
 .tab.active { background: var(--selected); color: var(--text); font-weight: 600; }
-a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+a.tab, button.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .tab-count { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .tab.active .tab-count { color: var(--text-secondary); }
 .tab-zero { color: var(--faint); }
@@ -1821,7 +1821,10 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .import-compare .is-picked { background: var(--surface-secondary); }
 .import-compare-choice { display: grid; justify-items: center; gap: 2px; padding: var(--space-2) 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); text-align: center; cursor: pointer; }
 .import-compare-choice input { margin: 0 0 2px; accent-color: var(--button); }
+.import-choice-name { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--space-1); }
 .import-compare-choice strong { font-size: 14px; }
+.import-compare-choice .badge { margin-left: 0; padding-inline: 4px; }
+.import-compare thead:has(.import-compare-choice > .meta + .meta) .import-compare-choice { grid-template-rows: auto auto auto 1.5em; }
 .import-compare-choice .meta { font-size: 11px; font-weight: 400; }
 .import-mark { display: flex; justify-content: center; line-height: 1; }
 .import-mark .glyph { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -2321,7 +2324,7 @@ button.alias-chip.link:hover { background: var(--hover); }
   background: var(--surface-secondary);
   font-size: 11.5px;
 }
-.variation-chip.off { background: transparent; color: var(--faint); }
+.variation-chip.off { background: transparent; color: var(--text-secondary); align-items: baseline; gap: var(--space-1); }
 .download-row.remote { opacity: 0.55; }
 .download-row.missing,
 .download-row.missing .download-name { color: var(--faint); }
@@ -2346,13 +2349,23 @@ button.alias-chip.link:hover { background: var(--hover); }
   font-weight: 500;
   vertical-align: 1px;
 }
-.badge.adult { color: var(--warn); }
 .badge.attention {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, var(--control-border));
-  color: var(--warn);
+  color: var(--text);
   font-weight: 600;
 }
+.badge.attention::before, .state-chip.unavailable::before {
+  content: "⚠︎" / "";
+  color: var(--warn);
+  margin-right: var(--space-1);
+}
+.label-detail {
+  display: inline;
+  color: var(--text-secondary);
+  font-size: 0.92em;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.button.primary .label-detail { color: inherit; }
 .badge.unity-inspect-stop {
   background: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, var(--control-border));
@@ -3864,10 +3877,8 @@ html.has-setup-guide .browser-auto-resume { bottom: calc(var(--setup-guide-heigh
   vertical-align: bottom;
 }
 
-/* 状態の小さな札（未実施・処理中・完了など）。地を塗らず 1px の枠と文字色で示す。 */
-.state-chip { flex: 0 0 auto; padding: 0 8px; border: 1px solid currentColor; border-radius: var(--radius-xs); font-size: 11.5px; font-weight: 600; line-height: 18px; }
-.state-chip.todo { color: var(--warn); }
-.state-chip.running { color: var(--text-secondary); }
+/* 接続やインポートの状態。利用できないときだけ注意アイコンを付ける。 */
+.state-chip { flex: 0 0 auto; padding: 0 6px; background: var(--surface-secondary); color: var(--text-secondary); border-radius: var(--radius-xs); font-size: 11.5px; font-weight: 500; line-height: 18px; }
 .state-chip.done { color: var(--good); }
 /* 初回セットアップ「ようこそ」画面の 3 ステップ流れカード。 */
 .setup-flow-grid {

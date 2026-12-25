@@ -129,9 +129,9 @@ test("search page groups avatar, asset and world hits from the shell query", asy
     root = createRoot(document.getElementById("root"));
     await render("うらら");
     const text = document.body.textContent;
-    assert.ok(text.includes("アバター（1）"), "avatar group with count");
-    assert.ok(text.includes("アセット（1）"), "asset group hits via description");
-    assert.ok(!text.includes("ワールド（"), "world group hidden without hits");
+    assert.ok(text.includes("アバター 1"), "avatar group with count");
+    assert.ok(text.includes("アセット 1"), "asset group hits via description");
+    assert.ok(![...document.querySelectorAll("h2")].some(el => el.textContent.startsWith("ワールド")), "world group hidden without hits");
     assert.ok(text.includes("2 件見つかりました"), "total count line");
     await render("");
     assert.ok(document.body.textContent.includes("アバター 1 件、アセット 1 件、ワールド 1 件から探せます"), "empty query shows library counts");
@@ -214,7 +214,7 @@ test("search page separates loading, failure and success, retries, and adds whol
     await render("うらら");
     let text = document.body.textContent;
     assert.ok(text.includes("ワールドを読み込めませんでした。読み込めた種類は検索できます"), "the failed kind is named");
-    assert.ok(text.includes("アセット（1）"), "loaded kinds stay searchable");
+    assert.ok(text.includes("アセット 1"), "loaded kinds stay searchable");
     assert.ok(!text.includes("読み込み中"), "a failure is not shown as loading");
     assert.ok(retry(), "retry is offered");
 
@@ -385,7 +385,7 @@ test("the search page lists screens and settings first, notes hidden ones and ex
     await render("ダーク");
     let text = document.body.textContent;
     const groups = [...document.querySelectorAll(".search-group > h2")].map((node) => node.textContent);
-    assert.match(groups[0], /^画面と設定（\d+）$/, "screens and settings come first");
+    assert.match(groups[0], /^画面と設定 \d+$/, "screens and settings come first");
     assert.ok(groups.some((title) => title.startsWith("アセット")), "library hits still follow");
     assert.ok(text.includes("強制ダークモード"));
     assert.ok(text.includes("設定 › BOOTH の読み込み方"), "the location is shown");
@@ -628,9 +628,9 @@ test("search page renders matching マイセット with detail links, badges, ma
     assert.ok(document.body.textContent.includes("アバター 1 件、アセット 1 件、ワールド 1 件から探せます"));
     assert.ok(!document.body.textContent.includes("マイセット "));
     await render("うらら");
-    assert.ok(!document.body.textContent.includes("マイセット（"));
-    assert.ok(document.body.textContent.includes("アバター（1）"));
-    assert.ok(document.body.textContent.includes("アセット（1）"));
+    assert.ok(![...document.querySelectorAll("h2")].some(el => el.textContent.startsWith("マイセット")));
+    assert.ok(document.body.textContent.includes("アバター 1"));
+    assert.ok(document.body.textContent.includes("アセット 1"));
 
     // 2. Populated controller shows マイセット count on empty query and matching sets alongside existing groups.
     const extraSets = Array.from({ length: SET_RESULTS_SHOWN + 2 }, (_, idx) => ({
@@ -667,7 +667,7 @@ test("search page renders matching マイセット with detail links, badges, ma
 
     await render("うらら");
     const groups = [...document.querySelectorAll(".search-group > h2")].map((node) => node.textContent);
-    assert.deepEqual(groups, ["アバター（1）", "マイセット（1）", "アセット（1）"], "マイセット group sits cleanly with existing non-set groups");
+    assert.deepEqual(groups, ["アバター 1", "マイセット 1", "アセット 1"], "マイセット group sits cleanly with existing non-set groups");
     const setLink = document.querySelector(".search-set-link");
     assert.ok(setLink, "matching set link renders");
     assert.equal(setLink.getAttribute("href"), "#/sets/set%2Fspring");
@@ -686,7 +686,7 @@ test("search page renders matching マイセット with detail links, badges, ma
     const itemLink = document.querySelector(".search-set-link");
     assert.equal(itemLink?.getAttribute("href"), "#/sets/set%2Fspring");
     assert.ok(itemLink?.textContent.includes("商品：春色セーラー衣装"), "contained product match detail is shown");
-    assert.ok(document.body.textContent.includes("アセット（1）"), "product result remains intact");
+    assert.ok(document.body.textContent.includes("アセット 1"), "product result remains intact");
 
     // 3. Long マイセット result list collapses and expands on demand.
     await render("量産コーデ");

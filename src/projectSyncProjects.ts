@@ -506,16 +506,16 @@ export const STATE_LABEL: Record<string, string> = {
   starting: "確認中",
   idle: "同期済み",
   waiting: "保存が落ち着くまで待機中",
-  "unity-running": "Unity 起動中（待機）",
-  "paused-conflict": "競合（選択が必要）",
-  "paused-open-unsynced": "要対応（同期の途中で Unity が開かれました）",
-  "paused-missing": "一時停止（フォルダなし）",
-  "unity-crash-suspected": "要確認（Unity の異常終了の疑い）",
+  "unity-running": "Unity の終了待ち",
+  "paused-conflict": "同期の競合",
+  "paused-open-unsynced": "同期を中断",
+  "paused-missing": "フォルダが見つかりません",
+  "unity-crash-suspected": "Unity の異常終了の可能性",
   offline: "オフライン",
   locked: "ロック待ち",
   "waiting-launch": "相手の終了待ち",
-  "lock-lost": "一時停止（ロック喪失）",
-  "paused-lock-lost": "一時停止（ロック喪失）",
+  "lock-lost": "同期を一時停止",
+  "paused-lock-lost": "同期を一時停止",
   error: "エラー",
 };
 
@@ -558,10 +558,10 @@ export function isLockLostStatus(status: Pick<ProjectSyncLiveStatus, "state" | "
  */
 export function pausedText(state: string): string | null {
   if (state === "paused-conflict") {
-    return "競合しているため、このプロジェクトの同期を止めています（この PC と相手の PC の両方の内容は残っています）。「競合を解決する」で、ファイルごとにどちらを採用するか選んでください。選ぶまで止めたままです。";
+    return "両方の PC に変更が残っています。「競合を解決する」で、ファイルごとに採用する内容を選んでください。選択するまで同期は停止します。";
   }
   if (state === "paused-open-unsynced") {
-    return "Unity を閉じてから「復帰の操作を選ぶ」で、「同期をやり直す」か「この状態を記録する」を選んでください。選ぶまで自動同期は止めたままです。";
+    return "同期中に Unity が開かれました。Unity を閉じてから「復帰の操作を選ぶ」で、「同期をやり直す」か「この状態を記録する」を選んでください。選ぶまで自動同期は止めたままです。";
   }
   if (state === "lock-lost" || state === "paused-lock-lost") {
     return "Unity を開いている間に別の PC にロックが移ったため、この PC の変更は送らずに残してあります。相手の PC の変更を確認したあと「確認して同期を再開…」を押すと同期を再開します（同じファイルを両方が変えていた場合は競合の解決画面が出ます）。";

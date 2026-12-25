@@ -54,12 +54,15 @@ test("C1 & C3-2: controls, switches, segment controls, and status classes are un
   assert.match(styles, /\.switch-label input\[type="checkbox"\]\s*\{[^}]*width:\s*40px;[^}]*height:\s*20px;/, "WinUI 3 toggle applies globally");
   assert.doesNotMatch(styles, /\.projects-segment\b/, "legacy projects-segment replaced by .segment-control");
   assert.match(styles, /\.segment-control \.segment-button\[aria-pressed="true"\]/, "segment-control supports button mode");
-  assert.match(styles, /\.badge\.attention\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--warn\)/, "attention badge uses outline + warn text without fill");
+  const badge = styles.match(/\.badge\.attention\s*\{([^}]*)\}/)?.[1];
+  assert.ok(badge);
+  assert.doesNotMatch(badge, /--warn|box-shadow|border:/);
+  assert.match(styles, /\.badge\.attention::before[^{]*\{[^}]*color: var\(--warn\)/);
   assert.match(styles, /\.error-text[^{]*\{[^}]*color:\s*var\(--danger\)/, "error-text uses danger color");
 
   const existingPanel = readFileSync("src/components/ExistingImportPanel.tsx", "utf8");
   const stagedPanel = readFileSync("src/components/StagedDownloads.tsx", "utf8");
-  assert.match(existingPanel, /className="button secondary"[\s\S]{0,240}さらに表示（残り/, "load-more button uses button secondary");
+  assert.match(existingPanel, /className="button secondary"[\s\S]{0,240}さらに表示 <span className="label-detail">残り/, "load-more button uses button secondary");
   assert.match(stagedPanel, /className="button secondary"[\s\S]{0,240}このファイルを移す/, "move-file button uses button secondary");
   assert.match(existingPanel, /<select\s+className="select-control"/, "existing-file select has bordered class");
 

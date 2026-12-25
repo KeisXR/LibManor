@@ -57,7 +57,7 @@ export function BuiltinBrowserAccessSettings() {
       <SettingRow
         id="settings-booth-interval"
         label="BOOTH へのアクセス速度"
-        help="高速にすると、BOOTHへのアクセス頻度が増加します。"
+        help="「通常」をおすすめします。「高速」にすると BOOTH へのアクセス頻度が上がります。"
       >
         <select
           aria-label="BOOTH へのアクセス速度（ライブラリの取り込み・購入履歴）"
@@ -65,7 +65,7 @@ export function BuiltinBrowserAccessSettings() {
           disabled={!intervalReady}
           onChange={(event) => void changeInterval(Number(event.target.value))}
         >
-          <option value={1000}>通常（推奨）</option>
+          <option value={1000}>通常</option>
           <option value={750}>高速</option>
         </select>
       </SettingRow>

@@ -371,7 +371,7 @@ test("a conflict notice's row opens on its conflict screen", async (t) => {
   }, shared.path);
   await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the conflict screen");
   assert.equal(a.count("projectSyncConflictView"), 1);
-  assert.match(a.text("#project-sync-notices"), /この行を表示（競合の解決）/);
+  assert.match(a.text("#project-sync-notices"), /競合したプロジェクトを表示/);
 });
 
 test("leaving a notice's row and opening it again opens its conflict screen again", async (t) => {
@@ -1427,10 +1427,10 @@ test("a row stopped by same-looking names offers the repair; contents that diffe
   assert.equal(document.querySelector("#project-sync-names")?.getAttribute("role"), "dialog");
   assert.match(a.text("#project-sync-names-title"), /名前の重複を直す：MyWorld/);
   const body = a.text("#project-sync-names-body");
-  assert.match(body, /1 つにまとめるもの（2 件）/);
+  assert.match(body, /1 つにまとめるもの 2 件/);
   assert.match(body, /中身は同じなので、1 つだけ残します/);
   assert.match(body, /記録にある GUID（13c6c2c1bb4f6e54b8f1baa0f9549d19）を残します/);
-  assert.match(body, /名前をそろえるもの（1 件）/);
+  assert.match(body, /名前をそろえるもの 1 件/);
   assert.match(body, /macOS 形式（NFD）/);
   // The group whose contents differ blocks the button until one is chosen.
   assert.equal(document.querySelector("#project-sync-names-apply").disabled, true);

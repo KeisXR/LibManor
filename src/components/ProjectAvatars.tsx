@@ -182,7 +182,7 @@ function DraftProductList({
                   {row.reason && <span className="meta">{row.reason}</span>}
                   {(row.files.length > 0 || row.fileHint || row.evidence.length > 0) && (
                     <details className="pa-evidence">
-                      <summary>{row.evidence.length ? `見つけた場所（${row.evidence.length}件）` : "ファイル情報"}</summary>
+                      <summary>{row.evidence.length ? <>見つけた場所 <span className="label-detail">{row.evidence.length} 件</span></> : "ファイル情報"}</summary>
                       {(row.files.length > 0 || row.fileHint) && (
                         <div className="pa-product-files">
                           {row.files.map((file) => <span className="badge" key={file}>{file}</span>)}
@@ -205,7 +205,7 @@ function DraftProductList({
       {rows.length > limit && (
         <div className="pa-more-row">
           <button type="button" className="button secondary" onClick={onShowMore}>
-            さらに表示（残り {rows.length - limit}点）
+            さらに表示 <span className="label-detail">残り {rows.length - limit} 点</span>
           </button>
         </div>
       )}
@@ -774,7 +774,7 @@ export function ProjectAvatars({
     <section className="pa-section" aria-label="改変アバター">
       {!selectedKey && warnings.length > 0 && (
         <details className="pa-warnings" open={annotated.length === 0}>
-          <summary className="warn-text">読み取り時の注意（{warnings.length}件）</summary>
+          <summary className="warn-text">読み取り時の注意 <span className="label-detail">{warnings.length} 件</span></summary>
           {warnings.map((warning, index) => (
             <p key={index}>{warning}</p>
           ))}
@@ -830,7 +830,7 @@ export function ProjectAvatars({
                     setAvatarLimit(AVATAR_PAGE_SIZE);
                   }}
                 >
-                  すべて（{annotated.length}）
+                  すべて <span className="label-detail">{annotated.length}</span>
                 </button>
                 <button
                   type="button"
@@ -841,7 +841,7 @@ export function ProjectAvatars({
                     setAvatarLimit(AVATAR_PAGE_SIZE);
                   }}
                 >
-                  シーン（{sceneCount}）
+                  シーン <span className="label-detail">{sceneCount}</span>
                 </button>
                 <button
                   type="button"
@@ -852,7 +852,7 @@ export function ProjectAvatars({
                     setAvatarLimit(AVATAR_PAGE_SIZE);
                   }}
                 >
-                  Prefab（{prefabCount}）
+                  Prefab <span className="label-detail">{prefabCount}</span>
                 </button>
               </div>
             )}
@@ -866,7 +866,7 @@ export function ProjectAvatars({
                     setAvatarLimit(AVATAR_PAGE_SIZE);
                   }}
                 />
-                <span>非表示を含める（{inactiveCount}）</span>
+                <span>非表示を含める <span className="label-detail">{inactiveCount}</span></span>
               </label>
             )}
             <button type="button" className="button secondary" disabled={loadingList} onClick={handleReloadList}>
@@ -989,7 +989,7 @@ export function ProjectAvatars({
                     className="button secondary"
                     onClick={() => setAvatarLimit((prev) => prev + AVATAR_PAGE_SIZE)}
                   >
-                    さらに表示（残り {filtered.length - avatarLimit}体）
+                    さらに表示 <span className="label-detail">残り {filtered.length - avatarLimit} 体</span>
                   </button>
                 </div>
               )}

@@ -58,7 +58,7 @@ test("the extension comes first as recommended and is confirmed in the app, not 
     assert.deepEqual(IMPORT_METHODS.map((method) => method.mode), ["extension", "browser", "both"], "keep the comparison column order with extension first");
     assert.deepEqual(
       IMPORT_METHODS.map((method) => method.name),
-      ["拡張機能（推奨）", "内蔵ブラウザ（代替手段）", "両方（上級者向け）"],
+      ["拡張機能", "内蔵ブラウザ", "両方"],
     );
     assert.match(IMPORT_METHODS[0].summary, /アプリ本体に BOOTH のログイン状態を保存しません/);
     for (const row of IMPORT_COMPARISON.flatMap((group) => group.rows)) {

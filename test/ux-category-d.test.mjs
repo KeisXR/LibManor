@@ -181,7 +181,7 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
         // 主ボタン「更新する」へ自動フォーカスしないこと（ダイアログ枠へフォーカス）。
         assert.equal(lastFocused === dialog, true, `expected focus on dialog, got ${lastFocused?.tagName}`);
         const buttons = [...dialog.querySelectorAll("button")].map((b) => b.textContent);
-        assert.deepEqual(buttons, ["更新する", "すべて更新する（2件）", "この件は更新しない", "すべて更新しない"]);
+        assert.deepEqual(buttons, ["更新する", "すべて更新する 2 件", "この件は更新しない", "すべて更新しない"]);
 
         // Escape は現在の 1 件だけを閉じ、残り 1 件は残る。
         await act(async () => {
