@@ -201,7 +201,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     assert.deepEqual(await evaluate(`${scopes}.map(b=>b.querySelector('.av-name').textContent+(b.querySelector('.av-page')?'*':''))`),['マヌカ*','プラム*','ライム','すべて','ワールド']);
     await wait(`${rows}===31`);
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.genre summary')].map(s=>s.textContent)"),['アバター本体1','衣装35']);
-    assert.equal(await evaluate("document.querySelector('.more').textContent"),'さらに表示（残り 5 件）');
+    assert.equal(await evaluate("document.querySelector('.more').textContent"),'さらに表示 残り 5 件');
     assert.doesNotMatch(await evaluate("document.querySelector('.sections').textContent"),/null|undefined/);
     await press("document.querySelector('.more')");
     await wait(`${rows}===36`);

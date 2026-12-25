@@ -566,7 +566,7 @@ test("AgentClients auto-dismisses normal successes and only persists partial bat
     assert.equal(notices[0].options?.persist, undefined, "single agent config success auto-dismisses");
 
     await act(async () => {
-      findBtn("手順書（SKILL）を入れる").dispatchEvent(new window.Event("click", { bubbles: true }));
+      findBtn("手順書を追加").dispatchEvent(new window.Event("click", { bubbles: true }));
       await tick();
     });
     assert.equal(notices.length, 2);

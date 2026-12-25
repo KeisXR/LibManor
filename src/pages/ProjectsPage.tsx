@@ -271,7 +271,7 @@ export function ProjectsPage() {
       )}
       {showBridgeBanner && (
         <details className="projects-bridge-options">
-          <summary>Unity エディタ拡張を管理（未導入 {uninstalledBridge.length} 件）</summary>
+          <summary>Unity エディタ拡張を管理 <span className="label-detail">未導入 {uninstalledBridge.length} 件</span></summary>
           <UnityBridgePrompt
             scope="list"
             projects={uninstalledBridge}
@@ -378,7 +378,7 @@ export function ProjectsPage() {
             {hiddenCount > 0 && (
               <label className="switch-label">
                 <input type="checkbox" role="switch" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
-                隠したものも表示（{hiddenCount}）
+                隠したものも表示 <span className="label-detail">{hiddenCount}</span>
               </label>
             )}
           </div>
@@ -417,7 +417,7 @@ export function ProjectsPage() {
             )}
             {hiddenCount > 0 && !showHidden && (
               <button className="button secondary" type="button" onClick={() => setShowHidden(true)}>
-                隠したものも表示（{hiddenCount}）
+                隠したものも表示 <span className="label-detail">{hiddenCount}</span>
               </button>
             )}
           </div>

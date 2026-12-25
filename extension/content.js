@@ -33,7 +33,7 @@
       --icon-hover: #f4f5f8;
       --line-accent: #a6361f;
       --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-      /* 背景を持たない印（.chip・.status）は BOOTH のページ地（白）に直接載るので、ダークでも変えない。 */
+      /* BOOTH の白いページに載せるバッジと状態表示にはライト配色を使う。 */
       --on-page-secondary: #686c78;
       --on-page-good: #2f6f4e;
       --on-page-warn: #8a6a12;
@@ -59,10 +59,9 @@
     }
     :host([data-inline]) { display: inline-flex; vertical-align: middle; margin-left: 8px; }
     .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 2px; }
-    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: var(--on-page-secondary); }
+    .chip { display: inline-flex; align-items: center; background: #f4f4f6; border-radius: 5px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: var(--on-page-secondary); }
     .chip.good { color: var(--on-page-good); }
-    .chip.warn { color: var(--on-page-warn); }
-    .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: var(--badge-bg); color: var(--text-note); padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
+    .badge { display: inline-flex; align-items: center; border-radius: 5px; background: var(--badge-bg); color: var(--text-note); padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
     .btn { font: inherit; font-size: 12px; color: var(--text); background: var(--surface-secondary); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
     .btn.btn-open { font-size: 11px; padding: 1px 8px; }
     .btn:hover { background: var(--hover); }

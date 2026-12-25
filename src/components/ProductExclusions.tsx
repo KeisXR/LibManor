@@ -260,7 +260,7 @@ export function ExcludeProductButton({
                 openSettingsSection("settings-asset-updates");
               }}
             >
-              更新確認の設定を開く（全商品が対象）
+              全商品の更新確認設定を開く
             </button>
           )}
           {(watchState === "on" || watchState === "off") && (
@@ -555,7 +555,7 @@ export function ProductExclusions({
       ) : (
         <>
           <p className="meta">
-            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {/* 描画を区切った分は「さらに表示 残り N 件」が示すので、ここは絞り込みの結果だけを言う。 */}
             {matches.length < products.length
               ? `${products.length} 件中 ${matches.length} 件を表示`
               : `合計 ${products.length} 件`}
@@ -647,7 +647,7 @@ export function ProductExclusions({
                 type="button"
                 onClick={() => setLimit((value) => value + EXCLUSION_PAGE_SIZE)}
               >
-                さらに表示（残り {remaining} 件）
+                さらに表示 <span className="label-detail">残り {remaining} 件</span>
               </button>
             </div>
           )}

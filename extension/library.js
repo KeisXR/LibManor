@@ -950,14 +950,13 @@
         nodes.push(h("button", {
           class: "btn secondary small more num",
           type: "button",
-          text: `さらに表示（残り ${rest} 件）`,
           on: {
             click: () => {
               state.shown.set(key, shown + PAGE);
               fill(body, section, key);
             },
           },
-        }));
+        }, "さらに表示 ", h("span", { class: "count", text: `残り ${rest} 件` })));
       }
       body.replaceChildren(...nodes);
     }

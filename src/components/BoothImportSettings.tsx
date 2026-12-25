@@ -112,14 +112,15 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
         type="button"
         onClick={() => void openExternal(`${repositoryUrl()}/releases`)}
       >
-        zip で入れる（自動では更新されません）
+        ZIP でインストール
       </button>
+      <p className="meta">ZIP でインストールした拡張機能は自動更新されません。</p>
     </div>
   );
   if (!collapsible) return steps;
   return (
     <details className="settings-details extension-instructions-details">
-      <summary>拡張機能の入れ方（4 手順）</summary>
+      <summary>拡張機能の入れ方 <span className="label-detail">4 手順</span></summary>
       {steps}
     </details>
   );
@@ -283,7 +284,7 @@ export function BoothImportSettings({
           <span className="meta">現在の読み込み方</span>
           <strong>{!state ? "確認しています" : method ? method.name : "まだ選んでいません"}</strong>
           <span className="meta">
-            {method ? method.summary : "拡張機能（推奨）・内蔵ブラウザ（代替手段）・両方（上級者向け）から選びます。拡張機能ではアプリ本体に BOOTH のログイン状態を保存しません。"}
+            {method ? method.summary : "拡張機能、内蔵ブラウザ、または両方を選べます。拡張機能ではアプリ本体に BOOTH のログイン状態を保存しません。"}
           </span>
         </div>
         <button
@@ -325,7 +326,7 @@ export function BoothImportSettings({
                 const receive = extensionReceiveText(link, state);
                 return (
                   <p className="connection-state" role="status">
-                    <span className={`state-chip ${receive.received ? "done" : link.listening ? "running" : "todo"}`}>
+                    <span className={`state-chip ${receive.received ? "done" : link.listening ? "running" : "unavailable"}`}>
                       {receive.received ? "受信済み" : link.listening ? "受信待ち" : "受信できません"}
                     </span>
                     <span>{receive.text}</span>

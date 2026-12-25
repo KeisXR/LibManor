@@ -652,7 +652,7 @@ export function BrowserChrome({
                     void importPage();
                   }}
                 >
-                  このページをインポート（ライブラリ・商品ページ）
+                  このページをインポート <span className="label-detail">ライブラリ・商品ページ</span>
                 </button>
                 {panel && (
                   <>

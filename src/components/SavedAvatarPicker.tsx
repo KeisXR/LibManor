@@ -43,7 +43,7 @@ function LoadState({ error, hint, reload }: { error: string; hint: string; reloa
 
 function More({ remaining, show }: { remaining: number; show: () => void }) {
   return remaining > 0 ? <button type="button" className="button secondary saved-picker-more" onClick={show}>
-    さらに表示（残り {remaining}件）
+    さらに表示 <span className="label-detail">残り {remaining} 件</span>
   </button> : null;
 }
 
@@ -171,7 +171,7 @@ function AvatarPicker({ project, busy, cancelling, prepare, back, close, reload,
     {!value ? <LoadState error={loadError} hint="シーンと Prefab からアバターを探しています…" reload={reload} /> :
       <div className="saved-picker-list" key={kind + query}>
         {!!value.warnings.length && <details className="saved-picker-warnings" open={!value.avatars.length}>
-          <summary className="warn-text">読み取り時の注意（{value.warnings.length}件）</summary>
+          <summary className="warn-text">読み取り時の注意 <span className="label-detail">{value.warnings.length} 件</span></summary>
           {value.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
         </details>}
         {!value.avatars.length ? <div className="saved-picker-state">

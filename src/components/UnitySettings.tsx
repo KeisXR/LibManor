@@ -72,7 +72,7 @@ export function UnitySettings({ onNotify, onFail }: { onNotify: (message: string
       <SettingRow id="settings-unity-editor" label="既定の Unity" help="VRChat のプロジェクトで使っているバージョンを選んでください。">
         <select value={selected} disabled={busy || status == null} aria-label="既定の Unity" onChange={(e) => void select(e.target.value)}>
           <option value="">未設定</option>
-          {status?.selectedMissing && <option value={selected}>見つかりません（{selected}）</option>}
+          {status?.selectedMissing && <option value={selected}>{selected} が見つかりません</option>}
           {editors.map((editor) => <option key={editor.path} value={editor.path}>{unityEditorLabel(editor)}</option>)}
         </select>
         {selected && <p className={status?.selectedMissing ? "meta warn-text unity-path" : "meta unity-path"}>{status?.selectedMissing ? "保存した Unity が見つかりません。選び直してください。" : selected}</p>}

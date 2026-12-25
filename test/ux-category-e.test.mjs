@@ -96,7 +96,7 @@ test("E-1: ProductExclusions defers managedProducts() while ImportPage details i
     });
     assert.equal(calls, 1, "opening loads managedProducts()");
     assert.equal(document.querySelectorAll(".exclusion-list li").length, 100, "starts with 100 items");
-    const more = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("さらに表示（残り 20 件）"));
+    const more = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("さらに表示 残り 20 件"));
     assert.ok(more, "shows load-more button with remaining count");
     await act(async () => {
       more.dispatchEvent(new window.Event("click", { bubbles: true }));
@@ -152,7 +152,7 @@ test("E-1 & E-2 & E-4 & E-5: KnowledgeEditor uses useMemo/useDeferredValue, load
     });
     assert.equal(document.querySelectorAll(".knowledge-list button:not(.knowledge-more)").length, 200);
     const more = document.querySelector(".knowledge-more");
-    assert.ok(more && more.textContent.includes("さらに表示（残り 25 件）"));
+    assert.ok(more && more.textContent.includes("さらに表示 残り 25 件"));
     await act(async () => {
       more.dispatchEvent(new window.Event("click", { bubbles: true }));
       await tick();
@@ -210,7 +210,7 @@ test("E-2: SearchPage and AvatarDetailPage use useProgressiveCount, and AddAvata
   assert.match(search, /useProgressiveCount/);
   const detail = readFileSync("src/pages/AvatarDetailPage.tsx", "utf8");
   assert.match(detail, /useProgressiveCount/);
-  assert.match(detail, /さらに表示（残り \{remaining\} 件）/);
+  assert.match(detail, /さらに表示 <span className="label-detail">残り \{remaining\} 件/);
   const unity = readFileSync("src/components/UnityOpenDialog.tsx", "utf8");
   assert.match(unity, /パッケージ名で検索/);
   assert.match(unity, /すべて選択/);

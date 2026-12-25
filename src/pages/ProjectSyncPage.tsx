@@ -194,14 +194,14 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             label="Git"
             note={environment === null ? (environmentError ? undefined : "確認中…") : environment.git ?? "見つかりません。Git をインストールしてください。"}
           >
-            <span className={environment?.git ? "badge" : "badge attention"}>{environment === null ? checking : environment.git ? "あり" : "なし"}</span>
+            <span className={environment === null || environment.git ? "badge" : "badge attention"}>{environment === null ? checking : environment.git ? "あり" : "なし"}</span>
           </SettingRow>
           <SettingRow
             id="project-sync-git-lfs"
             label="Git LFS"
             note={environment === null ? (environmentError ? undefined : "確認中…") : environment.gitLfs ?? "見つかりません。Git LFS をインストールしてください。"}
           >
-            <span className={environment?.gitLfs ? "badge" : "badge attention"}>{environment === null ? checking : environment.gitLfs ? "あり" : "なし"}</span>
+            <span className={environment === null || environment.gitLfs ? "badge" : "badge attention"}>{environment === null ? checking : environment.gitLfs ? "あり" : "なし"}</span>
           </SettingRow>
           {token?.helper_problem && (
             <p className="note-strong error-text" id="project-sync-helper-problem">{token.helper_problem}</p>
@@ -246,7 +246,8 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
               />
             </label>
             <label className="field">
-              <span>ユーザー名（サーバーが表示したときだけ。空なら vcc）</span>
+              <span>ユーザー名</span>
+              <small className="meta">サーバーに表示された場合のみ入力します。空欄の場合は vcc を使用します。</small>
               <input
                 type="text"
                 spellCheck={false}
@@ -267,7 +268,8 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             <summary>接続文字列で登録</summary>
             <form className="project-sync-card" onSubmit={(event) => void connect(event)}>
               <label className="field">
-                <span>接続文字列（サーバーの初回起動のログ、または登録済みの PC で得られる vccsync1: で始まる1行）</span>
+                <span>接続文字列</span>
+                <small className="meta">サーバーの初回起動ログか登録済みの PC から、vccsync1: で始まる 1 行をコピーしてください。</small>
                 <input
                   type="password"
                   spellCheck={false}
@@ -287,7 +289,8 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             </form>
           </details>
           <details className="settings-details" id="project-sync-server-only">
-            <summary>URL とユーザー名だけ保存（ブラウザでサインインする場合）</summary>
+            <summary>URL とユーザー名だけ保存</summary>
+            <p className="meta">ブラウザでサインインする場合に使用します。</p>
             <form className="project-sync-card" onSubmit={(event) => void saveServerOnly(event)}>
               <p className="meta">上の「サーバーのアドレス」と、このユーザー名を保存します。トークンは保存しません。</p>
               <label className="field">
@@ -319,7 +322,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
                 setAllowPlainHttp(event.target.checked);
               }}
             />
-            <span>このサーバーに限って、暗号化されていない http:// でペアリングコードやトークンを送ることを許可する（LAN・VPN の中のアドレスや名前なら不要）</span>
+            <span>このサーバーに限って、暗号化されていない http:// でペアリングコードやトークンを送ることを許可する。LAN・VPN 内のアドレスや名前の場合は不要です。</span>
           </label>
         </section>
 

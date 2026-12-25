@@ -163,7 +163,7 @@ function LabelPicker({ item, labels, onChanged }: { item: PurchaseItemView; labe
 
   return (
     <details className="purchase-label-picker" ref={ref} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>ラベル{item.labelIds.length > 0 ? `（${item.labelIds.length}）` : ""}</summary>
+      <summary>ラベル{item.labelIds.length > 0 && <span className="label-detail"> {item.labelIds.length}</span>}</summary>
       <div className={placement.up ? "purchase-label-panel up" : "purchase-label-panel"}>
         <div className="purchase-label-options" style={{ maxHeight: placement.listMax }}>
         {labels.length === 0 && <p className="meta">まだラベルはありません。下で作れます。</p>}
@@ -435,7 +435,7 @@ function OrderCard({
           ) : (
             <span>
               {formatPurchaseTime(order.recordedAt)}
-              <span className="meta">（購入完了を記録した日時）</span>
+              <span className="meta">購入完了を記録した日時</span>
             </span>
           )}
           <span className="meta">注文番号 {order.orderId}</span>
@@ -446,7 +446,7 @@ function OrderCard({
             </span>
           )}
           {order.gift && <span className="badge purchase-gift-badge">{GIFT_LABEL}</span>}
-          {!order.detailRead && <span className="badge attention">詳細は未取得</span>}
+          {!order.detailRead && <span className="badge">詳細未取得</span>}
         </div>
         <div className="purchase-order-side">
           {showPrices && !(order.items.length === 1 && order.items[0].amountYen != null && order.items[0].amountYen === order.totalYen) && <span className="purchase-total">お支払 {formatYen(order.totalYen)}</span>}
@@ -468,7 +468,7 @@ function OrderCard({
                   value={giftChoice(order)}
                   onChange={(event) => void changeGift(event.target.value as GiftChoice)}
                 >
-                  <option value="auto">{order.giftDetected ? "ギフト（自動判定）" : "自分用（自動判定）"}</option>
+                  <option value="auto">{order.giftDetected ? "自動判定：贈ったギフト" : "自動判定：自分用"}</option>
                   <option value="gift">贈ったギフト</option>
                   <option value="self">自分用</option>
                 </select>
@@ -530,8 +530,8 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
 
   return (
     <details className="settings-details purchase-labels" id="purchase-labels">
-      <summary>ラベルを管理（{labels.length}）</summary>
-      <p className="meta">ラベルは商品ごとに付けます。「{GIFT_LABEL}」は注文ごとのマークで、各注文の右上で切り替えます。</p>
+      <summary>ラベルを管理 <span className="label-detail">{labels.length}</span></summary>
+      <p className="meta">ラベルは商品ごとに付けます。「{GIFT_LABEL}」は注文ごとのラベルで、各注文の右上で切り替えます。</p>
       {labels.length > 0 && (
         <ul className="purchase-label-list">
           {labels.map((label) => (
@@ -688,7 +688,7 @@ function PurchaseHistoryView({
           aria-controls="purchase-filter-fields"
           onClick={() => setFiltersOpen((value) => !value)}
         >
-          絞り込み{activeFilters > 0 ? `（${activeFilters}）` : ""}
+          絞り込み{activeFilters > 0 && <span className="label-detail"> {activeFilters}</span>}
         </button>
       </div>
       {filtersOpen && <div className="purchase-filters purchase-filter-fields" id="purchase-filter-fields">
@@ -699,7 +699,7 @@ function PurchaseHistoryView({
             <option value="gift">{GIFT_LABEL}</option>
             {page.labels.map((label) => (
               <option key={label.id} value={String(label.id)}>
-                {label.name}（{label.items}）
+                {label.name}　{label.items} 件
               </option>
             ))}
           </select>
@@ -708,10 +708,10 @@ function PurchaseHistoryView({
           <span>アバター</span>
           <select value={group} onChange={(event) => chooseFilters(event.target.value, year)}>
             <option value="">すべて</option>
-            {group && !page.groups.some((option) => option.key === group) && <option value={group}>（選択中）</option>}
+            {group && !page.groups.some((option) => option.key === group) && <option value={group}>選択中</option>}
             {page.groups.map((option) => (
               <option key={option.key} value={option.key}>
-                {option.label}（{option.items}）
+                {option.label}　{option.items} 件
               </option>
             ))}
           </select>
@@ -872,7 +872,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
         )}
         {received && (
           <div>
-            <dt>もらったギフト（今の価格）</dt>
+            <dt>もらったギフト <span className="label-detail">現在の価格</span></dt>
             <dd>
               {summary.receivedItems} 件{prices ? `・${formatYen(summary.receivedYen)}` : ""}
             </dd>
@@ -981,22 +981,22 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
                         アバター詳細
                       </a>
                     )}
-                    {group.kind === "avatar" && !group.owned && <span className="meta">（未所持）</span>}
-                    {group.bodyItems > 0 && <span className="meta">（本体を含む）</span>}
+                    {group.kind === "avatar" && !group.owned && <span className="meta"> 未所持</span>}
+                    {group.bodyItems > 0 && <span className="meta"> 本体を含む</span>}
                     <span className="purchase-bar" aria-hidden="true" style={{ width: `${Math.round((value / largest) * 100)}%` }} />
                   </th>
                   <td>{group.items > 0 ? `${group.items} 件` : "—"}</td>
                   {prices && (
                     <td>
                       {group.items > 0 ? formatYen(group.amountYen) : "—"}
-                      {group.unknownAmountItems > 0 && <span className="meta">（金額不明 {group.unknownAmountItems} 件）</span>}
+                      {group.unknownAmountItems > 0 && <span className="meta"> 金額不明 {group.unknownAmountItems} 件</span>}
                     </td>
                   )}
                   {received && <td>{group.receivedItems > 0 ? `${group.receivedItems} 件` : "—"}</td>}
                   {received && prices && (
                     <td>
                       {group.receivedItems > group.receivedUnknownItems ? formatYen(group.receivedYen) : "—"}
-                      {group.receivedUnknownItems > 0 && <span className="meta">（価格不明 {group.receivedUnknownItems} 件）</span>}
+                      {group.receivedUnknownItems > 0 && <span className="meta"> 価格不明 {group.receivedUnknownItems} 件</span>}
                     </td>
                   )}
                 </tr>

@@ -365,7 +365,7 @@ export function SetPlanView({
                         disabled={summary.recommendedPackages === 0 || isAtRecommended}
                         onClick={onSelectRecommended}
                       >
-                        推奨を選択（{summary.recommendedPackages}）
+                        推奨を選択 <span className="label-detail">{summary.recommendedPackages}</span>
                       </button>
                       <button
                         type="button"
@@ -521,7 +521,7 @@ export function SetPlanView({
                                 </span>
                               ))}
                               {hasUnmatchedRecorded && (
-                                <span className="warn-text">（一部は候補に見つかりません）</span>
+                                <span className="warn-text">指定したファイルの一部が候補にありません</span>
                               )}
                             </div>
                           )}
@@ -542,8 +542,8 @@ export function SetPlanView({
                               open={selectedInItem > 0 ? true : undefined}
                             >
                               <summary>
-                                もう一度渡すパッケージを選ぶ（{entryCount}件
-                                {selectedInItem > 0 ? ` ・ 選択中 ${selectedInItem}件` : ""}）
+                                もう一度渡すパッケージを選ぶ <span className="label-detail">{entryCount} 件
+                                {selectedInItem > 0 ? ` ・ 選択中 ${selectedInItem} 件` : ""}</span>
                               </summary>
                               {filesContent}
                             </details>
@@ -559,7 +559,7 @@ export function SetPlanView({
                 {payload.packageCount > 0 && (
                   <details className="unity-set-queue" open={payload.packageCount <= 4}>
                     <summary>
-                      送信順（{payload.productCount}商品・{payload.packageCount}パッケージ）— 1 件ずつ完了を待って渡します
+                      送信順 <span className="label-detail">{payload.productCount} 商品・{payload.packageCount} パッケージ</span> — 1 件ずつ完了を待って渡します
                     </summary>
                     <ol className="unity-set-queue-list">
                       {payload.packageMeta.map((meta, index) => (
@@ -604,7 +604,7 @@ export function SetPlanView({
             }
             onClick={onStartImport}
           >
-            検査して Unity に渡す{payload && payload.packageCount > 0 ? `（${payload.packageCount}件）` : ""}
+            検査して Unity に渡す{payload && payload.packageCount > 0 ? <span className="label-detail"> {payload.packageCount} 件</span> : null}
           </button>
           <button className="button secondary" type="button" data-initial-focus="true" onClick={onClose}>
             キャンセル
@@ -705,7 +705,7 @@ export function SetReviewView({
       </div>
       <div className="row-actions">
         <button className="button primary" type="button" disabled={kept.length === 0} onClick={onSendReviewed}>
-          検査して Unity に渡す{kept.length > 0 ? `（${kept.length}件）` : ""}
+          検査して Unity に渡す{kept.length > 0 ? <span className="label-detail"> {kept.length} 件</span> : null}
         </button>
         <button className="button secondary" type="button" onClick={onBack}>
           戻る

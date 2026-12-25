@@ -20,7 +20,8 @@
         gap: var(--space-2);
       }
       .status-bar.good { box-shadow: var(--shadow), inset 0 0 0 1px var(--good); }
-      .status-bar.warn { box-shadow: var(--shadow), inset 0 0 0 1px var(--warn); }
+      .status-bar.warn::before { content: "⚠︎" / ""; color: var(--warn); }
+      .status-bar.warn .note { color: var(--text); }
       .status-bar .note { flex: 1; min-width: 0; }
       .card-status { margin-top: var(--space-1); }
       #diagnosis { width: 100%; min-height: 8em; font: 11px/1.4 ui-monospace, monospace; white-space: pre; }
@@ -59,9 +60,9 @@
         <section class="card" aria-labelledby="h-read">
           <h2 id="h-read" class="h">読み込み</h2>
           <div class="setrow">
-            <label class="settext" for="booth-interval"><b>BOOTH へのアクセス速度</b><span class="note">高速にすると、BOOTHへのアクセス頻度が増加します。</span></label>
+            <label class="settext" for="booth-interval"><b>BOOTH へのアクセス速度</b><span class="note">「通常」をおすすめします。「高速」にすると BOOTH へのアクセス頻度が上がります。</span></label>
             <select id="booth-interval" class="field auto">
-              <option value="1000">通常（推奨）</option>
+              <option value="1000">通常</option>
               <option value="750">高速</option>
             </select>
           </div>

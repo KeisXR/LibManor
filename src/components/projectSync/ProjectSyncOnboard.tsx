@@ -479,9 +479,9 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
   const copy = view.mode === "copy";
   const taken = Boolean(plan.name_taken);
   const destLabel = copy && taken
-    ? "コピー先、または clone 先のフォルダ"
+    ? "コピー先またはクローン先のフォルダ"
     : taken
-      ? "clone 先のフォルダ"
+      ? "クローン先のフォルダ"
       : "コピー先のフォルダ";
   // 確認を待っている間は、表示中の古い確認で送らない（閉じるのはできる）。
   const planLocked = locked || loading;

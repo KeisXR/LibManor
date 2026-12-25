@@ -73,7 +73,7 @@ function UnityInstalls({ boothId }: { boothId: string }) {
               >
                 {place.name}
               </a>
-              {place.verdict === "partial" && <span className="meta">（一部）</span>}
+              {place.verdict === "partial" && <span className="badge">一部導入済み</span>}
             </span>
           );
         })}

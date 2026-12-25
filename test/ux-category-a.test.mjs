@@ -296,12 +296,20 @@ test("Category A interactive and layout verification in real Chromium", { timeou
         await api.updateSettings({ backgroundMode: true, launchAtLogin: true });
       })()`);
       await evaluate("document.querySelector('.main').scrollTop = 300");
-      await pause(80);
+      // Measure the sticky offset after the banner has expanded and ResizeObserver has published its height.
+      await evaluate(`(async () => {
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        await frame();
+        const animations = document.querySelector('.topbar').getAnimations({ subtree: true });
+        await Promise.allSettled(animations.filter(a => a.animationName === 'topbar-grow' || a.animationName === 'topbar-collapse').map(a => a.finished));
+        await frame();
+      })()`);
       const navPos = await evaluate(`(() => {
         const topbar = document.querySelector('.topbar').getBoundingClientRect();
         const nav = document.querySelector('.settings-nav-pane').getBoundingClientRect();
-        return { topbarBottom: topbar.bottom, navTop: nav.top };
+        return { topbarBottom: topbar.bottom, navTop: nav.top, stickyTop: getComputedStyle(document.querySelector('.settings-nav-pane')).top, height: topbar.height };
       })()`);
+      assert.equal(navPos.stickyTop, Math.ceil(navPos.height) + "px");
       assert.ok(navPos.navTop >= navPos.topbarBottom - 1, JSON.stringify(navPos));
     });
 

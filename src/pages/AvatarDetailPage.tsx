@@ -168,7 +168,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     [id],
   );
   const [marks, setMarks] = useState<{ project: string; verdicts: Map<string, "installed" | "partial"> } | null>(null);
-  // 「未導入（プロジェクト）」の選択肢が消えたら（対象プロジェクトを外したら）、絞り込みも戻す。
+  // 「プロジェクトに未導入」の選択肢が消えたら（対象プロジェクトを外したら）、絞り込みも戻す。
   useEffect(() => {
     if (!marks) setStatusFilter((current) => (current === "notInstalled" ? "all" : current));
   }, [marks]);
@@ -349,7 +349,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       type="button"
       onClick={showAvatarItems}
     >
-      対応アイテムへ（{itemCount}件）
+      対応アイテムへ <span className="label-detail">{itemCount} 件</span>
     </button>
   );
 
@@ -515,7 +515,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
                 <option value="local">ローカル</option>
                 <option value="remote">リモート</option>
                 <option value="missing">未ダウンロード</option>
-                {marks && <option value="notInstalled">未導入（{marks.project}）</option>}
+                {marks && <option value="notInstalled">{marks.project} に未導入</option>}
               </select>
               {filterActive && (
                 <button
@@ -924,7 +924,7 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
                 type="button"
                 onClick={() => setLimit((value) => value + ADD_ITEM_STEP)}
               >
-                さらに表示（残り {remaining} 件）
+                さらに表示 <span className="label-detail">残り {remaining} 件</span>
               </button>
             )}
           </div>
@@ -1180,7 +1180,7 @@ export function ItemCard({
         <h3>
           {item.title}
           {item.classificationPinned && <span className="badge">手動</span>}
-          {item.editionUnset && <span className="badge attention" title={EDITION_UNSET_HINT}>対応版未設定</span>}
+          {item.editionUnset && <span className="badge" title={EDITION_UNSET_HINT}>対応版未設定</span>}
           {item.unpublished && <span className="badge">非公開</span>}
           {item.isFree && <span className="badge">無料</span>}
           {item.isAdult && <span className="badge adult">R-18</span>}
@@ -1231,7 +1231,7 @@ export function ItemCard({
           <div className="variations">
             {item.variations.map((variation) => (
               <span key={variation.name} className={variation.owned ? "variation-chip" : "variation-chip off"}>
-                {variation.owned ? variation.name : `${variation.name}（未購入）`}
+                {variation.name}{!variation.owned && <span>未購入</span>}
               </span>
             ))}
           </div>

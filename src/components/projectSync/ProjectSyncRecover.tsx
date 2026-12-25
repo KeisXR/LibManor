@@ -147,7 +147,8 @@ export function ProjectSyncRecover({
         {view?.unity_open && <p className="note-strong error-text" id="project-sync-recover-unity-open">{RECOVER_UNITY_OPEN}</p>}
         {view && changes.length > 0 && (
           <>
-            <h4>この PC の変更（「この状態を記録する」で記録されるもの）</h4>
+            <h4>この PC の変更</h4>
+            <p className="meta">「この状態を記録する」で以下の変更が記録されます。</p>
             <ul className="project-sync-lines">{changes.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
           </>
         )}

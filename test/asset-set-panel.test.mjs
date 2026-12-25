@@ -594,7 +594,7 @@ test("right panel asset sets integration: Sets tab, editing pin/resize/collapse/
       const springBtn = [...document.querySelectorAll(".asset-set-browse-btn")].find((b) =>
         b.textContent.includes("マヌカ 春改変"),
       );
-      assert.match(springBtn.textContent, /親の更新 2/, "browse row shows incoming parent update badge");
+      assert.match(springBtn.textContent, /派生元の更新 2 件/, "browse row shows incoming parent update badge");
       await click(springBtn);
       assert.equal(controllerHandle.editing, null, "browsing set must not start editing");
       assert.match(document.querySelector(".asset-set-tab").textContent, /いつものギミック/);
@@ -613,7 +613,7 @@ test("right panel asset sets integration: Sets tab, editing pin/resize/collapse/
       // Folder pending badge in Sets tab opens sync
       const folderSection = document.querySelector('[data-set-target="set-spring:folder-gimmick"]');
       const folderPendingBtn = folderSection.querySelector(".asset-set-pending-badge");
-      assert.ok(folderPendingBtn && folderPendingBtn.textContent.includes("親の更新 2件"));
+      assert.ok(folderPendingBtn && folderPendingBtn.textContent.includes("変更を確認 2 件"));
       await click(folderPendingBtn);
       assert.deepEqual(syncs.at(-1), { setId: "set-spring", folderId: "folder-gimmick" });
 
@@ -628,7 +628,7 @@ test("right panel asset sets integration: Sets tab, editing pin/resize/collapse/
       assert.equal(document.querySelector(".asset-set-pinned-count").textContent, "1点", "count stays dedicated and visible");
       assert.match(document.querySelector(".asset-set-pinned").textContent, /いつものライト/);
       const pinnedPendingBtn = document.querySelector(".asset-set-pinned .asset-set-pending-badge");
-      assert.ok(pinnedPendingBtn && pinnedPendingBtn.textContent.includes("親の更新 2件"));
+      assert.ok(pinnedPendingBtn && pinnedPendingBtn.textContent.includes("変更を確認 2 件"));
       assert.match(document.querySelector(".asset-set-target-strip").textContent, /\+2/);
 
       // While pinned, switching upper tab to Sets viewing editing set itself shows NO redundant banner and NO duplicate 完了 button

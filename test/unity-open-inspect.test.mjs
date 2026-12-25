@@ -337,14 +337,14 @@ test("M0: back while checking invalidates the late result and restores the exact
     await act(async () => { await unity.open({ path: list.path }); });
     assert.doesNotMatch(document.body.innerHTML, /[\u061C\u2028]/);
     await act(async () => { click(window, buttonNamed("すべて選択")); });
-    await act(async () => { click(window, buttonNamed("Unity に渡す（2件）")); });
+    await act(async () => { click(window, buttonNamed("Unity に渡す 2 件")); });
     assert.deepEqual(checks, [entries]);
     assert.equal(buttonNamed("すべて選択"), undefined);
     await act(async () => { click(window, buttonNamed("戻る")); });
     await act(async () => { resolveCheck(null); });
     assert.equal(prepares.length, 0);
-    assert.ok(buttonNamed("Unity に渡す（2件）"));
-    await act(async () => { click(window, buttonNamed("Unity に渡す（2件）")); });
+    assert.ok(buttonNamed("Unity に渡す 2 件"));
+    await act(async () => { click(window, buttonNamed("Unity に渡す 2 件")); });
     await act(async () => { click(window, buttonNamed("中止")); });
     await act(async () => { resolveCheck(null); });
     assert.equal(prepares.length, 0);
@@ -432,7 +432,7 @@ test("M1: inspect shows scope and findings in risk order, blocks stop and requir
       click(window, buttonNamed("すべて選択"));
     });
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（3件）"));
+      click(window, buttonNamed("Unity に渡す 3 件"));
       await wait();
     });
 
@@ -477,9 +477,9 @@ test("M1: inspect shows scope and findings in risk order, blocks stop and requir
     assert.equal(boxes[2].disabled, false);
 
     // The last displayed row is selected. Its original index is 0.
-    assert.ok(buttonNamed("Unity に渡す（1件）"));
+    assert.ok(buttonNamed("Unity に渡す 1 件"));
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（1件）"));
+      click(window, buttonNamed("Unity に渡す 1 件"));
       await wait();
     });
     assert.deepEqual(launchCalls, [
@@ -495,7 +495,7 @@ test("M1: inspect shows scope and findings in risk order, blocks stop and requir
       click(window, buttonNamed("すべて選択"));
     });
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（3件）"));
+      click(window, buttonNamed("Unity に渡す 3 件"));
       await wait();
     });
     assert.doesNotMatch(document.body.textContent, /追加検査をオンにできます/);
@@ -503,7 +503,7 @@ test("M1: inspect shows scope and findings in risk order, blocks stop and requir
       click(window, document.querySelectorAll('.unity-inspect-list input[type="checkbox"]')[1]);
     });
     await act(async () => {
-      click(window, buttonNamed("内容を確認して Unity に渡す（2件）"));
+      click(window, buttonNamed("内容を確認して Unity に渡す 2 件"));
       await wait();
     });
     assert.deepEqual(launchCalls, [
@@ -570,11 +570,11 @@ test("Phase 2: wait/resume sends only remaining unsent indices, and closing wait
       click(window, buttonNamed("すべて選択"));
     });
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（4件）"));
+      click(window, buttonNamed("Unity に渡す 4 件"));
       await wait();
     });
     await act(async () => {
-      click(window, buttonNamed("内容を確認して Unity に渡す（3件）"));
+      click(window, buttonNamed("内容を確認して Unity に渡す 3 件"));
       await wait();
     });
 
@@ -612,11 +612,11 @@ test("Phase 2: wait/resume sends only remaining unsent indices, and closing wait
       click(window, buttonNamed("すべて選択"));
     });
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（4件）"));
+      click(window, buttonNamed("Unity に渡す 4 件"));
       await wait();
     });
     await act(async () => {
-      click(window, buttonNamed("内容を確認して Unity に渡す（3件）"));
+      click(window, buttonNamed("内容を確認して Unity に渡す 3 件"));
       await wait();
     });
     await act(async () => {
@@ -662,7 +662,7 @@ test("Unity handoff: wait for the matching completion, stop on failure/cancellat
       sent.length = 0;
       await act(async () => { await unity.open({ path: "pack.zip" }); });
       await act(async () => { click(window, buttonNamed("すべて選択")); });
-      await act(async () => { click(window, buttonNamed("Unity に渡す（3件）")); await wait(); });
+      await act(async () => { click(window, buttonNamed("Unity に渡す 3 件")); await wait(); });
       assert.deepEqual(sent, [[0, 1, 2]]);
       assert.deepEqual(checks.at(-1), ["batch", 1]);
     };
@@ -820,7 +820,7 @@ test("Phase 2: existing dependency review flows into independent inspection scre
       click(window, buttonNamed("すべて選択"));
     });
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（2件）"));
+      click(window, buttonNamed("Unity に渡す 2 件"));
       await wait();
     });
 
@@ -829,7 +829,7 @@ test("Phase 2: existing dependency review flows into independent inspection scre
     assert.match(document.body.textContent, /Modular Avatar/);
     // Continue from dependency review (bundled lilToon was automatically unchecked -> 1 item).
     await act(async () => {
-      click(window, buttonNamed("Unity に渡す（1件）"));
+      click(window, buttonNamed("Unity に渡す 1 件"));
       await wait();
     });
 

@@ -3,7 +3,7 @@ import type { PurchaseLibraryLink, PurchaseOrderView, PurchaseWalkReport } from 
 /** 購入履歴の 1 ページの注文数。Rust の `purchases::PAGE_SIZE` と同じ。 */
 export const PURCHASE_PAGE_SIZE = 50;
 /** 贈ったギフトの印。ラベルとは別に、注文ごとに付く。 */
-export const GIFT_LABEL = "ギフト（贈った）";
+export const GIFT_LABEL = "贈ったギフト";
 
 export function formatYen(value: number | null | undefined): string {
   if (value == null) return "金額不明";

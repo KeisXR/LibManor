@@ -327,7 +327,7 @@
     const foldKey = `${view.pageKey || view.tab?.url || view.detail?.boothId || ""}:${sectionKey}`;
     const foldClass = secClass.includes("local-files-sec") ? "files-fold local-files-sec" : "files-fold";
     const details = h("details", { class: foldClass, open: openFolds.get(foldKey) === true, "data-files-fold": sectionKey },
-      h("summary", { class: "sec num", text: `${title}（${rows.length} 件）` }),
+      h("summary", { class: "sec num" }, title + " ", h("span", { class: "note", text: `${rows.length} 件` })),
       listNode,
       extra,
     );

@@ -48,7 +48,7 @@ export function ProjectSyncServer({
 
   async function choose(name: string) {
     try {
-      const folder = await api.projectSyncChooseFolder("clone 先のフォルダを選ぶ（存在しないか空のフォルダ）");
+      const folder = await api.projectSyncChooseFolder("クローン先の新規フォルダまたは空のフォルダを選択");
       if (folder) setDests((current) => new Map(current).set(name, folder));
     } catch (err) {
       onError(errorText(err));
@@ -60,7 +60,7 @@ export function ProjectSyncServer({
       <header>
         <h2 id="project-sync-server-title">サーバーにあるプロジェクト</h2>
         <p>
-          ほかの PC で取り込まれ、この PC にまだ無いプロジェクトです。clone 先は存在しないか空のフォルダだけを使います。LFS と VPM の復元が終わるまで「同期完了」にはしません。
+          ほかの PC で取り込まれ、この PC にまだ無いプロジェクトです。クローン先は存在しないか空のフォルダだけを使います。LFS と VPM の復元が終わるまで「同期完了」にはしません。
         </p>
       </header>
       <div className="row-actions project-sync-section-actions">
@@ -91,7 +91,8 @@ export function ProjectSyncServer({
                   {`作成：${entry.created_by}・${formatLocalTime(entry.created_at)}　更新：${formatLocalTime(entry.repo.updated_at)}　約 ${formatSize((entry.repo.size_kb || 0) * 1024)}`}
                 </p>
                 <label className="field" htmlFor={inputId}>
-                  <span>clone 先（存在しないか空のフォルダ）</span>
+                  <span>クローン先</span>
+                  <small className="meta">新規フォルダか空のフォルダを指定してください。</small>
                 </label>
                 <div className="row-actions project-sync-inline">
                   <input
@@ -105,7 +106,7 @@ export function ProjectSyncServer({
                   />
                   <button className="button secondary" type="button" disabled={busy} onClick={() => void choose(name)}>選ぶ…</button>
                   <button className="button primary project-sync-clone" type="button" disabled={busy || !destFor(name).trim()} onClick={() => onClone(name, destFor(name).trim())}>
-                    clone して同期を始める
+                    クローンして同期を始める
                   </button>
                 </div>
               </li>

@@ -150,11 +150,11 @@ test("extension options expose only Normal (recommended) and Fast without concre
       const select = h.document.querySelector("#booth-interval");
       const options = [...select.querySelectorAll("option")].map((opt) => ({ value: opt.value, text: opt.textContent }));
       assert.deepEqual(options, [
-        { value: "1000", text: "通常（推奨）" },
+        { value: "1000", text: "通常" },
         { value: "750", text: "高速" },
       ]);
       const cardText = select.closest(".setrow").textContent;
-      assert.match(cardText, /高速にすると、BOOTHへのアクセス頻度が増加します。/);
+      assert.match(cardText, /「通常」をおすすめします。「高速」にすると BOOTH へのアクセス頻度が上がります。/);
       assert.doesNotMatch(cardText, /\d+(?:\.\d+)?\s*(?:秒|ms)/, "no concrete seconds in setting UI");
       assert.equal(select.value, "1000", `legacy ${legacy} selects normal`);
       assert.equal(h.local.boothIntervalMs, 1000, `legacy ${legacy} persists as 1000`);
@@ -673,14 +673,16 @@ test("the popup's 「取得」 shows 「取得中」 until the browser drops the
   assert.equal(fileButton().disabled, false);
 });
 
-test("BOOTH page marks without their own background keep light-page colors in dark mode", () => {
+test("BOOTH page marks keep light-page colors and neutral chip backgrounds in dark mode", () => {
   const content = readFileSync("extension/content.js", "utf8");
   const style = content.slice(content.indexOf("const STYLE = `"), content.indexOf("`;", content.indexOf("const STYLE = `")));
   const dark = style.slice(style.indexOf("@media (prefers-color-scheme: dark)"));
   const darkBlock = dark.slice(0, dark.indexOf("\n    }\n") + 6);
   // ページ地に直接載る色は、ダークの塊で書き換えない。
   assert.doesNotMatch(darkBlock, /--on-page-/);
-  for (const rule of [".chip {", ".chip.good {", ".chip.warn {", ".status {", ".status.good {"]) {
+  assert.match(style, /\.chip \{[^}]*background: #f4f4f6/);
+  assert.doesNotMatch(style, /\.chip(?:\.warn)? \{[^}]*(?:border:|--on-page-warn)/);
+  for (const rule of [".chip {", ".chip.good {", ".status {", ".status.good {"]) {
     const line = style.split("\n").find((row) => row.trim().startsWith(rule));
     assert.ok(line, rule);
     assert.match(line, /color: var\(--on-page-/, rule);

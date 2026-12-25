@@ -60,7 +60,8 @@ pub const PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 200;
 const LABEL_MAX_CHARS: usize = 30;
 const LABEL_LIMIT: i64 = 100;
-pub const GIFT_LABEL: &str = "ギフト（贈った）";
+pub const GIFT_LABEL: &str = "贈ったギフト";
+const LEGACY_GIFT_LABEL: &str = "ギフト（贈った）";
 const GENERIC_KEY: &str = "generic";
 const UNCLASSIFIED_KEY: &str = "unclassified";
 
@@ -1227,6 +1228,7 @@ fn haystack(view: &PurchaseOrderView, label_names: &HashMap<i64, String>) -> Str
     let mut parts = vec![view.order_id.clone(), view.title.clone()];
     if view.gift {
         parts.push(GIFT_LABEL.to_string());
+        parts.push(LEGACY_GIFT_LABEL.to_string());
     }
     for item in &view.items {
         parts.push(item.name.clone());
@@ -1560,7 +1562,7 @@ fn label_name(name: &str) -> Result<String, String> {
     if name.chars().count() > LABEL_MAX_CHARS {
         return Err(format!("ラベルの名前は{LABEL_MAX_CHARS}文字までです"));
     }
-    if name == GIFT_LABEL {
+    if name == GIFT_LABEL || name == LEGACY_GIFT_LABEL {
         return Err("その名前はギフト用のラベルで使っています".into());
     }
     Ok(name)
@@ -2054,16 +2056,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(gifts.total, 1);
-        let by_word = page(
-            &connection,
-            &PurchaseQuery {
-                query: "ギフト".into(),
-                ..Default::default()
-            },
-            false,
-        )
-        .unwrap();
-        assert_eq!(by_word.total, 1);
+        for term in ["ギフト", "贈ったギフト", "ギフト（贈った）"] {
+            let by_word = page(
+                &connection,
+                &PurchaseQuery {
+                    query: term.into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+            assert_eq!(by_word.total, 1);
+        }
         let in_2026 = page(
             &connection,
             &PurchaseQuery {
@@ -2539,6 +2543,7 @@ mod tests {
         );
         assert!(create_label(&connection, "").is_err());
         assert!(create_label(&connection, GIFT_LABEL).is_err());
+        assert!(create_label(&connection, LEGACY_GIFT_LABEL).is_err());
         assert!(create_label(&connection, &"あ".repeat(31)).is_err());
         let other = create_label(&connection, "別").unwrap();
         assert!(rename_label(&connection, other.id, "あとで 使う").is_err());

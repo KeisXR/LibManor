@@ -188,7 +188,7 @@ function EditForm({
         </label>
       </div>
       <div className="field">
-        <span>商品の対応範囲（選択中：{selected.size}件）</span>
+        <span>商品の対応範囲 <span className="label-detail">{selected.size} 件選択中</span></span>
         <p className="meta">この商品がどのアバターに対応しているか（商品の説明の対応アバター）。アバター詳細の一覧と件数はこれで決まります。</p>
         <div className="row-actions">
           <label><input type="checkbox" checked={ownedOnly} onChange={e => setOwnedOnly(e.target.checked)} />所持アバターのみ</label>
@@ -206,7 +206,7 @@ function EditForm({
           {visible.map(avatar => <label key={avatar.id} className={searching && ranked.loose.some(a => a.id === avatar.id) ? "picker-loose" : undefined}>
             <input type="checkbox" checked={selected.has(avatar.id)} onChange={() => toggle(avatar.id)} />
             {avatar.displayName}
-            {searching && ranked.loose.some(a => a.id === avatar.id) && <span className="meta">（名前が似ている候補・一致は不確か）</span>}
+            {searching && ranked.loose.some(a => a.id === avatar.id) && <span className="meta">名前が似ている候補です。一致するか確認してください。</span>}
           </label>)}
           {visible.length === 0 && <p className="meta" role="status">一致するアバターがありません。</p>}
         </div>
@@ -218,9 +218,10 @@ function EditForm({
         <select aria-label="購入した対応版" value={editions.mode} onChange={e => setEditions({ mode: e.target.value as PurchasedEditions["mode"], avatarIds: [] })}>
           <option value="auto">購入情報から判定</option>
           <option value="specific">個別の対応版を指定</option>
-          <option value="all">全対応版セット・1種類で全アバター対応（商品の対応範囲に従う）</option>
+          <option value="all">全対応版セット・1種類で全アバター対応</option>
           <option value="unknown">対応版未設定</option>
         </select>
+        {editions.mode === "all" && <p className="meta">「商品の対応範囲」に含まれるすべてのアバターを対象にします。</p>}
         {editions.mode === "specific" && (() => {
           const candidates = editionCandidates(avatarIndex, selected, editions.avatarIds);
           if (candidates.length === 0) {
@@ -229,7 +230,7 @@ function EditForm({
           return <div className="picker edition-avatar-list" aria-label="購入した対応版のアバター">
             {candidates.map(({ avatar: a, outside }) => <label key={a.id}>
               <input type="checkbox" checked={editions.avatarIds.includes(a.id)} onChange={e => setEditions(current => ({ ...current, avatarIds: e.target.checked ? [...current.avatarIds, a.id] : current.avatarIds.filter(id => id !== a.id) }))} />{a.displayName}
-              {outside && <span className="meta">（対応範囲の外。外すことをおすすめします）</span>}
+              {outside && <span className="meta">対応範囲外です。選択を外すことをおすすめします。</span>}
             </label>)}
           </div>;
         })()}

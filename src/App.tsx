@@ -297,7 +297,6 @@ export default function App() {
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
   const [routeRepeat, setRouteRepeat] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
-  const topbarRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const progressRef = useRef(progressBoard);
@@ -384,11 +383,10 @@ export default function App() {
 
   useEffect(() => onRefresh(refresh), [refresh]);
 
-  // Sticky chip bars (.chip-bar) sit just under the sticky banners; publish their height.
-  useEffect(() => {
-    const pane = contentRef.current;
-    const bar = topbarRef.current;
-    if (!pane || !bar || typeof ResizeObserver === "undefined") return;
+  // 画面ごとの Provider が切り替わると .main も入れ替わるため、表示中のバーに合わせて監視し直す。
+  const topbarRef = useCallback((bar: HTMLDivElement | null) => {
+    const pane = bar?.parentElement;
+    if (!bar || !pane || typeof ResizeObserver === "undefined") return;
     const update = () => pane.style.setProperty("--topbar-height", `${Math.ceil(bar.getBoundingClientRect().height)}px`);
     const observer = new ResizeObserver(update);
     observer.observe(bar);

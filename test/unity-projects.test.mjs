@@ -462,7 +462,7 @@ test("a moved Unity bridge is repaired only on individual confirmation, never th
         inspectLinks(".project-row");
         assert.equal(document.querySelectorAll(".project-row .badge.attention").length, 1);
         assert.deepEqual([...document.querySelectorAll(".project-bridge-select option")].map((el) => el.value), ["new1", "new2"]);
-        assert.ok(button("すべてに追加（2 件）"));
+        assert.ok(button("すべてに追加 2 件"));
         await click(button("カード"));
         inspectLinks(".project-card");
         assert.equal(document.querySelectorAll(".project-card .badge.attention").length, 1);

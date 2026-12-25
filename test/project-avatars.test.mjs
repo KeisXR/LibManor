@@ -654,7 +654,7 @@ test("ProjectAvatars and ProjectDetailPage UI flows, concurrency, StrictMode and
       shouldFail = false;
       await click(button("もう一度読み込む"));
       assert.equal(all(".pa-card").length, 24);
-      await click(button("さらに表示（残り 36体）"));
+      await click(button("さらに表示 残り 36 体"));
       assert.equal(all(".pa-card").length, 48);
 
       assert.equal(find(".project-bridge-banner"), null);

@@ -144,7 +144,7 @@ export function ProjectSyncNameRepair({
         )}
         {plan && plan.groups.length > 0 && (
           <>
-            <h4>{`1 つにまとめるもの（${plan.groups.length} 件）`}</h4>
+            <h4>1 つにまとめるもの <span className="label-detail">{plan.groups.length} 件</span></h4>
             <ul className="project-sync-conflict-files" aria-label="1 つにまとめるもの">
               {plan.groups.map((group, index) => (
                 <li key={group.id} className="project-sync-conflict-file" data-path={group.path} data-needs-choice={group.needs_choice ? "true" : "false"}>
@@ -182,7 +182,7 @@ export function ProjectSyncNameRepair({
         )}
         {plan && plan.renames.length > 0 && (
           <details>
-            <summary>{`名前をそろえるもの（${plan.renames.length} 件）`}</summary>
+            <summary>名前をそろえるもの <span className="label-detail">{plan.renames.length} 件</span></summary>
             <ul className="project-sync-lines">
               {plan.renames.map((item) => <li key={item.from}>{`${item.to}（macOS 形式などから通常の形式へ）`}</li>)}
             </ul>

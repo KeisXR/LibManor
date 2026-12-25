@@ -15,7 +15,7 @@ export type ImportMethod = {
 export const IMPORT_METHODS: readonly ImportMethod[] = [
   {
     mode: "extension",
-    name: "拡張機能（推奨）",
+    name: "拡張機能",
     sub: "Chrome / Edge",
     get summary() {
       return `普段のブラウザに ${productName} の拡張機能を入れ、BOOTH のページからアプリへ送ります。アプリ本体に BOOTH のログイン状態を保存しません。`;
@@ -24,15 +24,15 @@ export const IMPORT_METHODS: readonly ImportMethod[] = [
   },
   {
     mode: "browser",
-    name: "内蔵ブラウザ（代替手段）",
+    name: "内蔵ブラウザ",
     sub: "アプリの中で",
     summary: "アプリの右パネルで BOOTH にログインして読み込みます。拡張機能は要りません。",
     action: "内蔵ブラウザにする",
   },
   {
     mode: "both",
-    name: "両方（上級者向け）",
-    sub: "使い分け",
+    name: "両方",
+    sub: "上級者向け",
     summary: "内蔵ブラウザと拡張機能を使い分けます。ログイン状態はそれぞれ別です。",
     action: "両方使う",
   },

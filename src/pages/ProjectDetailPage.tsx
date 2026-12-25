@@ -621,7 +621,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
               />
               {suggestions.length > 0 && (
                 <details className="generic project-section project-suggestions">
-                  <summary>まだ入っていない対応アセット（{suggestions.length}）</summary>
+                  <summary>まだ入っていない対応アセット <span className="label-detail">{suggestions.length}</span></summary>
                   <p className="meta">
                     紐づけたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
                   </p>
@@ -660,7 +660,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
                   )}
                   {filteredSuggestions.length > shownSuggestions && (
                     <button className="button secondary" type="button" onClick={() => setShownSuggestions((count) => count + SUGGESTION_PAGE)}>
-                      さらに表示（残り {filteredSuggestions.length - shownSuggestions} 件）
+                      さらに表示 <span className="label-detail">残り {filteredSuggestions.length - shownSuggestions} 件</span>
                     </button>
                   )}
                 </details>
@@ -674,7 +674,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
               )}
               {sections.bundled.length > 0 && (
                 <details className="generic project-section">
-                  <summary>同梱されていた共通パッケージ（{sections.bundled.length}）</summary>
+                  <summary>同梱されていた共通パッケージ <span className="label-detail">{sections.bundled.length}</span></summary>
                   <p className="meta">
                     商品の zip に入っていた lilToon などの共通パッケージです。同じものを ALCOM で入れているプロジェクトでは、取り込む必要はありません。
                   </p>
@@ -683,7 +683,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
               )}
               {sections.unknown.length > 0 && (
                 <details className="generic project-section">
-                  <summary>判定できない商品（{sections.unknown.length}）</summary>
+                  <summary>判定できない商品 <span className="label-detail">{sections.unknown.length}</span></summary>
                   <p className="meta">この商品だけのファイルが無いため（ほかの商品と同じファイルだけ、など）、入っているかを判定できません。</p>
                   <ProductList products={sections.unknown} />
                 </details>
@@ -693,7 +693,7 @@ export function ProjectDetailPage({ id, view, avatarKey: selectedAvatarKey }: { 
 
           {project && project.packages.length > 0 && (
             <details className="generic project-section project-vpm-packages">
-              <summary>入っているパッケージ（{project.packages.length}）</summary>
+              <summary>入っているパッケージ <span className="label-detail">{project.packages.length}</span></summary>
               <p className="meta">ALCOM で入れたパッケージです（vpm-manifest.json）。追加や更新は ALCOM で行ってください。</p>
               <ul className="project-packages">
                 {project.packages.map((item) => (
@@ -802,7 +802,7 @@ function ProductList({ products }: { products: ProjectProduct[] }) {
                       : item.uniqueTotal > 0
                         ? `${VERDICT_LABEL[item.verdict]}（${item.uniqueMatched} / ${item.uniqueTotal} ファイル${item.loose ? "、名前とサイズで照合" : ""}）`
                         : VERDICT_LABEL[item.verdict]}
-                    {item.closest && <span className="badge project-closest">現在のバージョン（推定）</span>}
+                    {item.closest && <span className="badge project-closest">使用中と推定</span>}
                   </li>
                 ))}
               </ul>

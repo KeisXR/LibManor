@@ -51,7 +51,7 @@ interface ResolvePanel {
   path: string;
 }
 
-const CLONING = "clone しています。LFS と VPM の復元まで続けて行います。終わるまでお待ちください。";
+const CLONING = "クローンしています。LFS と VPM の復元まで続けて行います。終わるまでお待ちください。";
 const SWITCHING_ON = "同期を再開しています（取得して、オフの間に履歴が分かれていないか確認します）…";
 const BUSY_RETRY = "ほかの操作が動いています。終わってから、もう一度押してください。";
 
