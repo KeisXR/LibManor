@@ -37,6 +37,7 @@ const MIB = 1024 * 1024;
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   enabled: true,
   captureInactiveAvatars: false,
+  workingBackupLimit: 100,
   debounceSeconds: 3,
   minIntervalSeconds: 30,
   evalMode: "saved_assets",
@@ -58,6 +59,7 @@ const EVAL_MODE_OPTIONS: ReadonlyArray<{ value: SelectableVisualEvalMode; label:
 interface DraftSettings {
   enabled: boolean;
   captureInactiveAvatars: boolean;
+  workingBackupLimit: number;
   debounceSeconds: number;
   minIntervalSeconds: number;
   evalMode: SelectableVisualEvalMode;
@@ -75,6 +77,7 @@ function toDraft(input?: VisualSettings | null): DraftSettings {
   return {
     enabled: Boolean(src.enabled),
     captureInactiveAvatars: Boolean(src.captureInactiveAvatars),
+    workingBackupLimit: src.workingBackupLimit ?? 100,
     debounceSeconds: Number.isFinite(src.debounceSeconds) && src.debounceSeconds > 0
       ? Math.round(src.debounceSeconds)
       : DEFAULT_VISUAL_SETTINGS.debounceSeconds,
@@ -93,6 +96,7 @@ function fromDraft(draft: DraftSettings): VisualSettings {
   return {
     enabled: draft.enabled,
     captureInactiveAvatars: draft.captureInactiveAvatars,
+    workingBackupLimit: draft.workingBackupLimit,
     debounceSeconds: draft.debounceSeconds,
     minIntervalSeconds: draft.minIntervalSeconds,
     evalMode: draft.evalMode,
@@ -149,6 +153,8 @@ export function VisualSettingsPanel({
     setDraft(toDraft(settings));
   }, [settings]);
 
+  const backupChoices = [...new Set([5, 10, 30, 50, 100, 300, 500, 1000, draft.workingBackupLimit])]
+    .filter((n) => n > 0).sort((a, b) => a - b);
   const debounceChoices = DEBOUNCE_OPTIONS.includes(draft.debounceSeconds as 3 | 5 | 10)
     ? [...DEBOUNCE_OPTIONS]
     : [...DEBOUNCE_OPTIONS, draft.debounceSeconds].sort((a, b) => a - b);
@@ -209,7 +215,7 @@ export function VisualSettingsPanel({
     setSavedNotice(null);
     try {
       await onSaveSettings(fromDraft(draft));
-      setSavedNotice("自動撮影の設定を保存しました。");
+      setSavedNotice("バックアップと自動撮影の設定を保存しました。");
     } catch (err) {
       setLocalError(errorText(err));
     } finally {
@@ -401,9 +407,34 @@ export function VisualSettingsPanel({
 
             <div className="project-sync-row-head">
               <div>
+                <strong>作業中のバックアップの保持世代数</strong>
+                <p className="meta lhv-settings-desc">
+                  定期記録と自動撮影で共通です。次に新しい世代を作るとき、上限を超えた古い時点から整理します。
+                  「履歴に残す」で保存した時点は対象外です。
+                </p>
+              </div>
+              <select
+                className="select-control"
+                aria-label="作業中のバックアップの保持世代数"
+                disabled={disabled}
+                value={draft.workingBackupLimit}
+                onChange={(e) => {
+                  const workingBackupLimit = Number(e.currentTarget.value);
+                  setDraft((prev) => ({ ...prev, workingBackupLimit }));
+                }}
+              >
+                {backupChoices.map((n) => (
+                  <option key={n} value={n}>{n.toLocaleString("ja-JP")}世代{n === 100 ? "（既定）" : ""}</option>
+                ))}
+                <option value={0}>無制限</option>
+              </select>
+            </div>
+
+            <div className="project-sync-row-head">
+              <div>
                 <strong>自動撮影</strong>
                 <p className="meta lhv-settings-desc">
-                  保存や復元点作成時にアバターの正面全身・顔アップを隔離撮影します。ワールド専用プロジェクトでは自動的にスキップされます。
+                  保存後に全身と顔を撮影し、作業中のバックアップも作ります。
                 </p>
               </div>
               <label className="switch-label">

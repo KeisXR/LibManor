@@ -276,6 +276,7 @@ export interface VisualCompareReply {
 export interface VisualSettings {
   enabled: boolean;
   captureInactiveAvatars?: boolean;
+  workingBackupLimit?: number;
   debounceSeconds: number;
   minIntervalSeconds: number;
   evalMode: VisualEvalMode;
@@ -915,6 +916,7 @@ export function normalizeVisualSettings(raw: unknown): VisualSettings | null {
   return {
     enabled: bool(rec, "enabled", "autoCaptureEnabled") ?? true,
     captureInactiveAvatars: bool(rec, "captureInactiveAvatars") ?? false,
+    workingBackupLimit: num(rec, "workingBackupLimit") ?? 100,
     debounceSeconds: num(rec, "debounceSeconds") ?? 3,
     minIntervalSeconds: num(rec, "minIntervalSeconds") ?? 30,
     evalMode: normEvalMode(rec.evalMode ?? "saved_assets"),

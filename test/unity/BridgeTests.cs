@@ -364,6 +364,38 @@ namespace VRCLibMan.Editor
             Check(!HistoryCoordinator.IsBusy && notifications == 1 && !published, "save failed once " + kind);
         }
 
+        static void CheckPhotoSnapshot(bool changed, bool missingContent)
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var coordinator = typeof(HistoryCoordinator);
+            var active = coordinator.GetField("active", flags);
+            var session = Activator.CreateInstance(active.FieldType, true);
+            void Set(string name, object value) => active.FieldType.GetField(name).SetValue(session, value);
+            var pending = (System.Collections.IList)typeof(VisualHistorySync)
+                .GetField("PendingTriggers", flags).GetValue(null);
+            var before = pending.Count;
+            Set("StartedAt", EditorApplication.timeSinceStartup);
+            Set("Reason", "working_backup");
+            Set("EndApproved", true);
+            Set("MutationGenAtEnd", VisualHistorySync.CurrentMutationGen());
+            Set("ReloadGenAtEnd", HistoryCoordinator.ReloadGen);
+            Set("InFlightKind", "poll");
+            var result = "{\"state\":\"done\",\"result\":{\"published\":true,\"pointId\":\"p\",\"opId\":\"o\",\"contentId\":\"c\"}}";
+            Set("InFlight", System.Threading.Tasks.Task.FromResult(missingContent ? result.Replace("\"c\"", "\"\"") : result));
+            int bound = 0, finished = 0;
+            Set("BindPhoto", new Action<string, string, string>((p, c, o) =>
+            {
+                if (p == "p" && c == "c" && o == "o") bound++;
+            }));
+            Set("OnComplete", new Action<bool, string, string>((ok, _, msg) => { if (ok) finished++; }));
+            if (changed) VisualHistorySync.NotifyWorkspaceMutated();
+            active.SetValue(null, session);
+            coordinator.GetMethod("OnUpdate", flags).Invoke(null, null);
+            Check(bound == (changed || missingContent ? 0 : 1), "only bind a matching snapshot");
+            Check(finished == 1 && !HistoryCoordinator.IsBusy && pending.Count == before,
+                "photo snapshot finishes once without scheduling another shoot");
+        }
+
         static void CheckEmbeddedHistoryMaterial(Shader shader)
         {
             const string path = "Packages/app.vrclibman.unity/Editor/HistoryTest.mat";
@@ -463,6 +495,9 @@ namespace VRCLibMan.Editor
                     Check(error.Message.Contains(mismatch < Bridge.ImportProtocol ? "本体を更新" : "ALCOM"), "hello update guidance");
                 }
             }
+            CheckPhotoSnapshot(false, false);
+            CheckPhotoSnapshot(true, false);
+            CheckPhotoSnapshot(false, true);
             CheckCaptureFailure("begin", "{}", true);
             CheckCaptureFailure("begin", "{broken", false);
             CheckCaptureFailure("end", "{\"ok\":false}", false);

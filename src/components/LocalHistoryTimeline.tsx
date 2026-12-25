@@ -65,7 +65,8 @@ import { VisualSettingsPanel } from "./localHistory/VisualSettingsPanel";
 import { VisualTimelineView } from "./localHistory/VisualTimelineView";
 import { ProjectSyncDialog } from "./projectSync/ProjectSyncDialog";
 
-function WorkingBackups({ points, recoveryId, store, allPoints, diffId, busy, restore, promote, verify, onToggleDiff, onProtect }: {
+function WorkingBackups({ limit, points, recoveryId, store, allPoints, diffId, busy, restore, promote, verify, onToggleDiff, onProtect }: {
+  limit?: number;
   recoveryId?: string | null;
   points: LocalHistoryPointView[];
   store: string | null;
@@ -143,7 +144,7 @@ function WorkingBackups({ points, recoveryId, store, allPoints, diffId, busy, re
         </details>
       )}
       <p className="meta">
-        直近 5 件を残し、古い世代から自動で入れ替わります。「履歴に残す」を選んだ時点は自動整理されません。
+        {limit == null ? null : limit === 0 ? "保持世代数は無制限です。" : "直近 " + limit + " 世代を残します。"}「履歴に残す」を選んだ時点は自動整理されません。
       </p>
     </section>
   );
@@ -2382,7 +2383,7 @@ export function LocalHistoryTimeline({
                   className={`tab${openPanel === "visual" ? " active" : ""}`}
                   onClick={() => setOpenPanel("visual")}
                 >
-                  自動撮影の設定
+                  自動撮影の設定・保持世代数
                 </button>
               )}
             </div>
@@ -2637,6 +2638,7 @@ export function LocalHistoryTimeline({
         backups.length > 0 && (
           <WorkingBackups
             points={backups}
+            limit={visualSettings?.workingBackupLimit}
             recoveryId={recovery?.point.pointId}
             store={effectiveStorePath}
             allPoints={checkedPoints}

@@ -828,7 +828,7 @@ test("RestoreVisualHeader renders selected vs current visual comparison and near
       await delay();
     });
 
-    assert.match(container.textContent, /5 世代ローテーションにより失効済み/);
+    assert.match(container.textContent, /保持世代数を超えたため整理/);
     const nextBtn = findButtonByText(container, "直後の復元点");
     await clickNode(window, nextBtn);
     assert.deepEqual(selectedCandidates, ["pt-prev", "pt-next"]);
@@ -947,6 +947,9 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     await changeControlValue(window, warnInput, 600);
     await changeControlValue(window, maxInput, 2048);
     await toggleCheckbox(window, autoToggle, false);
+    const backupLimit = container.querySelector('select[aria-label="作業中のバックアップの保持世代数"]');
+    assert.equal(backupLimit.disabled, false);
+    await changeControlValue(window, backupLimit, 0);
 
     const saveBtn = findButtonByText(container, "設定を保存");
     await clickNode(window, saveBtn);
@@ -955,6 +958,7 @@ test("VisualSettingsPanel displays 4-way storage breakdown, warns on over-limit 
     assert.deepEqual(savedSettings[0], {
       enabled: false,
       captureInactiveAvatars: false,
+      workingBackupLimit: 0,
       debounceSeconds: 5,
       minIntervalSeconds: 180,
       evalMode: "post_build",
@@ -1784,10 +1788,16 @@ test("captureInactiveAvatars defaults OFF, round-trips in VisualSettingsPanel, a
     assert.ok(inactiveSwitch, "inactive avatar capture toggle renders");
     assert.equal(inactiveSwitch.checked, false, "toggle defaults to OFF");
 
+    const limit = container.querySelector('select[aria-label="作業中のバックアップの保持世代数"]');
+    assert.equal(limit.value, "100");
+    assert.equal(normalizeVisualSettings({ enabled: false }).workingBackupLimit, 100);
+    assert.equal(normalizeVisualSettings({ workingBackupLimit: 0 }).workingBackupLimit, 0);
+    await changeControlValue(window, limit, 300);
     await toggleCheckbox(window, inactiveSwitch, true);
     await clickNode(window, findButtonByText(container, "設定を保存"));
     assert.equal(savedSettings.length, 1);
     assert.equal(savedSettings[0].captureInactiveAvatars, true);
+    assert.equal(savedSettings[0].workingBackupLimit, 300);
 
     const setPrimaryBtn = findButtonByText(container, "代表に設定");
     assert.ok(setPrimaryBtn, "primary avatar pin button renders when multiple avatars exist");

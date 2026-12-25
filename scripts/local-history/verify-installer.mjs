@@ -47,6 +47,9 @@ export function verifyInstaller(path) {
     verifyMinimalGit(git);
     execFileSync("python", [join(root, "scripts/local-history/sources.py"), "--verify", git],
       { stdio: "inherit" });
+    if (hash(join(git, "licenses/retention.patch")) !== hash(join(root, "scripts/local-history/retention.patch"))) {
+      throw new Error("History engine patch mismatch");
+    }
     const notice = readFileSync(join(git, "NOTICE.txt"), "utf8");
     if (!notice.includes("LibManor-git-sources.zip") || !notice.includes("releases/tag/v" + version)) {
       throw new Error("Missing source archive instructions");
