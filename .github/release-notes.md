@@ -4,7 +4,7 @@
 
 - Windows: `{{PRODUCT_NAME}}_{{APP_VERSION}}_x64-setup.exe`（未署名の NSIS インストーラ）
 - Mac: `{{PRODUCT_NAME}}_{{APP_VERSION}}_aarch64.dmg`（Apple Silicon、macOS 14 以降）
-- Chrome / Edge 拡張: `vrclibman-booth-export-{{EXTENSION_VERSION}}.zip`
+- Chrome / Edge 拡張は [Chrome ウェブストアからインストール](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol)できます。手動で導入する場合は `vrclibman-booth-export-{{EXTENSION_VERSION}}.zip` も使えます。
 - Unity エディタ拡張を初めて使う場合は、VCC / ALCOM に次の URL を登録し、プロジェクトの管理画面から「{{PRODUCT_NAME}}」を追加してください。登録済みの場合は一覧を更新してください。アプリから直接追加したプロジェクトでは重ねて入れる必要はありません。
 
   ```text
@@ -29,7 +29,7 @@
 - Mac 版は ad-hoc 署名だけで、Apple の署名も公証もしていません。Gatekeeper に止められたら、Finder で右クリックして「開く」を選ぶか、システム設定の「プライバシーとセキュリティ」で「このまま開く」を選んでください。それでも開けないときは、`/Applications` に置いたあとで `xattr -dr com.apple.quarantine /Applications/{{PRODUCT_NAME}}.app` を実行してください。
 - `vrclibman://` は、Mac では .app を `/Applications` に置いたときだけ動きます。
 - Linux は公式サポート・配布の対象外です。ソースからビルドする場合は [Linux 向けガイド](https://github.com/KeisXR/{{PRODUCT_NAME}}/blob/v{{APP_VERSION}}/docs/linux.md) を参照してください。
-- 拡張機能はアプリに入っています。アプリの「設定 → BOOTH」に出るフォルダを、拡張機能管理画面の「パッケージ化されていない拡張機能を読み込む」で読み込むと、アプリの更新に合わせて自動で新しくなります。zip から入れる場合は、展開して直下に `manifest.json` があるフォルダを読み込み、更新のたびに新しい zip を同じ場所に上書きして「再読み込み」を押してください。
+- Chrome ウェブストア版の拡張機能はブラウザが更新します。アプリに同梱の拡張機能を使う場合は、「設定 → BOOTH」に表示されるフォルダを拡張機能管理画面の「パッケージ化されていない拡張機能を読み込む」で選ぶと、アプリの更新に合わせて更新されます。ZIP 版は展開して直下に `manifest.json` があるフォルダを読み込み、更新のたびに新しい ZIP を同じ場所に上書きして「再読み込み」を押してください。
 
 ## ライセンス
 
