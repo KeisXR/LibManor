@@ -13,10 +13,12 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test:browser-layout": "node --test test/browser-panel-layout.test.mjs",
+    "test:extension:cws": "node scripts/test-cws.mjs",
     "test:extension-ui": "node --test test/extension-ui.test.mjs",
     "test:tab-click": "node --test test/right-panel-tab-click.test.mjs",
     "test": "node scripts/run-tests.mjs",
     "stage:libmanor": "node scripts/stage-extension.mjs --channel libmanor --dest dist-artifacts/bundled-extension && node scripts/stage-unity.mjs libmanor",
+    "build:extension:cws": "node scripts/check-release-version.mjs && node scripts/build-cws.mjs",
     "build:frontend": "tsc && vite build"
   },
   "dependencies": {

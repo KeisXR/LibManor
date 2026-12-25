@@ -305,7 +305,7 @@ test("partial or mixed releases never produce a manifest", () => {
 // Release jobs hold the updater signing key or release write access. Every action, including
 // actions maintained by GitHub, must use immutable code and checkout must not retain a token.
 test("release workflows pin every action and drop checkout credentials", () => {
-  for (const name of ["release.yml", "finalize-updater.yml"]) {
+  for (const name of ["release.yml", "finalize-updater.yml", "chrome-web-store.yml"]) {
     const workflow = readFileSync(
       new URL(`../.github/workflows/${name}`, import.meta.url),
       "utf8",
