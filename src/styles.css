@@ -3690,6 +3690,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 /* 部品2: 直線の縦棒（端の丸み --accent-cap は曲線に含めない） */
 .nav-link, .nav-sub-link, .genre-link, .settings-nav button { position: relative; }
 .rail-indicator::before,
+.asset-scopes button[aria-pressed=true]::before,
+.asset-row.item.selected::before, .asset-row.item.focused::before,
 .nav-link.active::before, .nav-sub-link.active::before, .genre-link.active::before,
 .settings-nav button[aria-current]::before {
   content: "";
@@ -3707,6 +3709,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .tab.active { position: relative; box-shadow: none; }
 .chip-bar-item.active { position: relative; }
 .chip-indicator::after,
+.asset-commands button[aria-pressed=true]::after,
+.asset-commands button[aria-expanded=true]::after,
 .tab.active::after,
 .chip-bar-item.active::after,
 .settings-nav button[aria-current]::after {

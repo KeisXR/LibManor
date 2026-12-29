@@ -306,6 +306,7 @@ export interface IntegrationStatus {
   libraryComplete?: boolean;
   expectedExtensionVersion: string;
   extensionVersion: string | null;
+  extensionSource?: "manual" | "chromeWebStore" | null;
   extensionLastSeenAt: string | null;
   extensionImport: ImportReceipt | null;
   browserImport: ImportReceipt | null;

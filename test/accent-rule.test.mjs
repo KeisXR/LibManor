@@ -251,6 +251,15 @@ test("tab underline is the straight ::after line, not a curved shadow", () => {
   assert.ok(rules.some((r) => r.selectors.includes(".tab.active::after") && inBlock(r)));
 });
 
+test("asset controls share the straight inset indicator with tabs", () => {
+  const line = rules.find(r => r.selectors.includes(".tab.active::after"));
+  for (const state of ["aria-pressed", "aria-expanded"]) {
+    assert.ok(line.selectors.includes(`.asset-commands button[${state}=true]::after`));
+  }
+  const explorer = readFileSync(path.join(SRC_DIR, "assetExplorer.css"), "utf8");
+  assert.doesNotMatch(explorer, /box-shadow:\s*inset\s+0\s+-?\d+px/);
+});
+
 test("(e) headings carry no accent line", () => {
   // 見出しは大きさと太さで示す。朱の棒や下線を付けない（docs/design/README.md「線のアクセント」）。
   const onHeadings = accentDecls.filter((d) => d.rule.selectors.some((s) => /(?:^|[\s>+~])h[1-6](?![\w-])/.test(s)));

@@ -90,9 +90,7 @@ pub(crate) fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(dir) = crate::dev_isolated_data_dir() {
         return Ok(dir.join(store::FILE_NAME));
     }
-    let dir = app
-        .path()
-        .app_local_data_dir()
+    let dir = crate::edition::local(app)
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|_| "アプリのデータフォルダを作れません".to_string())?;
     Ok(dir.join(store::FILE_NAME))

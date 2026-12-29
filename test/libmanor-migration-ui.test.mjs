@@ -1002,3 +1002,46 @@ test("Unity UI labels follow product edition (LibManor for LibManor/Preview, VRC
     await server.close();
   }
 });
+
+test("edition setup distinguishes the running edition, previous counts, zero, missing and unreadable data", async () => {
+  setupDom("http://localhost:1420/?editionSetup=1");
+  let status;
+  const calls = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "edition_status") return status;
+    if (cmd === "edition_action") calls.push(args.action);
+  }, { shouldMockEvents: true });
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createTestServer();
+  const root = createRoot(document.getElementById("root"));
+  try {
+    const { EditionSetup } = await server.ssrLoadModule("/src/components/EditionSetup.tsx");
+    const render = async (key, data) => {
+      status = data;
+      await act(async () => { root.render(createElement(EditionSetup, { key })); await tick(); });
+    };
+    const counts = { assets: 842, avatars: 24, sets: 13, orders: 0 };
+    for (const store of [false, true]) {
+      await render(String(store), { store, version: "2.2.2", other: "2.2.1", counts,
+        previous: { time: Math.floor(Date.now() / 1000), counts: { ...counts, assets: 36 } } });
+      const [current, other] = document.querySelectorAll("tbody tr");
+      assert.match(current.textContent, /起動中（この画面）.*842 件.*24 体.*13 件.*0 件/);
+      assert.match(other.textContent, /前回.*36 件/);
+      assert.ok(buttonByText((store ? "Microsoft Store" : "GitHub") + " 版のデータを ZIP に退避"));
+      assert.ok(!buttonByText("新しく始める"));
+      assert.ok(!buttonByText("このデータで続ける"));
+    }
+    await render("unknown", { unreadable: true, other: "2.2.1" });
+    assert.match(document.querySelector("tbody").textContent, /確認できません.*未確認/);
+    assert.doesNotMatch(document.querySelector("tbody").textContent, /0 件/);
+    await render("fresh", { fresh: true, counts: null, other: null });
+    assert.ok(buttonByText("引き継ぎ用 ZIP を読み込む"));
+    assert.ok(buttonByText("新しく始める"));
+    assert.deepEqual(calls, []);
+  } finally {
+    await act(async () => root.unmount());
+    await server.close();
+    resetTauriMocks();
+  }
+});

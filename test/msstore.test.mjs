@@ -40,16 +40,12 @@ test("MSIX shares the desktop identity, release version, schemes and launch cont
   }
 });
 
-test("MSIX only shares LibManor's roaming and local AppData directories", () => {
-  const doc = new DOMParser().parseFromString(storeManifest(config, storeIdentity(env)), "text/xml");
-  const elements = name => Array.from(doc.getElementsByTagName(name));
-  assert.equal(elements("desktop6:FileSystemWriteVirtualization").length, 0);
-  assert.equal(elements("virtualization:FileSystemWriteVirtualization").length, 1);
-  assert.deepEqual(elements("virtualization:ExcludedDirectory").map(el => el.textContent), [
-    "$(KnownFolder:RoamingAppData)\\app.libmanor.desktop",
-    "$(KnownFolder:LocalAppData)\\app.libmanor.desktop",
-  ]);
-  assert.ok(elements("rescap:Capability").some(el => el.getAttribute("Name") === "unvirtualizedResources"));
+test("MSIX uses default virtualization and grants only runFullTrust", () => {
+  const manifest = storeManifest(config, storeIdentity(env));
+  assert.doesNotMatch(manifest, /virtualiz|ExcludedDirector|KnownFolder/i);
+  const doc = new DOMParser().parseFromString(manifest, "text/xml");
+  assert.deepEqual(Array.from(doc.getElementsByTagName("rescap:Capability"), el => el.getAttribute("Name")), ["runFullTrust"]);
+  assert.deepEqual(storeConfig(storeIdentity(env)).app.security.assetProtocol.scope, []);
 });
 
 test("Store packaging rejects missing Partner Center values, test publishers and other channels", () => {

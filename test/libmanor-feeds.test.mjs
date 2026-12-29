@@ -60,7 +60,19 @@ test("local builds default to LibManor and signing preserves each channel", () =
   assert.equal(base.identifier, "app.libmanor.desktop");
   assert.equal(base.mainBinaryName, base.productName);
   assert.equal(base.app.windows[0].title, base.productName);
-  assert.equal(base.bundle.windows.nsis.installerHooks, undefined);
+  assert.equal(base.bundle.windows.nsis.installerHooks, "installer-hooks.nsh");
+  const hook = text("src-tauri/installer-hooks.nsh");
+  assert.match(hook, /NSIS_HOOK_PREINSTALL/);
+  assert.match(hook, /FindPackagesByPackageFamily/);
+  // NSIS can return an empty count register even when the API reports success.
+  assert.doesNotMatch(hook, /\$0\s*(?:<>|!=)\s*0/);
+  assert.match(hook, /\$2 != 0/);
+  assert.match(hook, /\$2 == 122/);
+  assert.match(hook, /\$UpdateMode <> 1/);
+  const family = "KeisXR.LibManor_wynnhfzktajyy";
+  for (const file of [hook, text("src-tauri/src/edition.rs"), text("src-tauri/unity-package/app.vrclibman.unity/Editor/Bridge.cs")]) {
+    assert.ok(file.includes(family));
+  }
   assert.equal(base.plugins.updater.requireSignedVersion, true);
   assert.match(base.plugins.updater.endpoints[0], /LibManor\/releases\/latest\/download\/libmanor-latest\.json$/);
   assert.deepEqual(releaseProfile(env), { productName: base.productName });

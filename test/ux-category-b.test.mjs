@@ -129,10 +129,10 @@ test("B3: maintenance flows, knowledgeJump, and sidebar grouping are wired", asy
 
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /nav-sep/);
-  assert.match(app, /!sidebarSearchVisible \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/);
+  assert.match(app, /!sidebarSearchVisible \|\| item\.icon !== "search"/);
 });
 
-test("B4: setup wizard runs four initial-setting steps before landing on ImportPage and expands extension steps", async () => {
+test("B4: setup wizard runs four initial-setting steps before landing on ImportPage and offers the store before manual setup", async () => {
   await withModules(["/src/pages/SetupWizard.tsx"], ({ SETUP_STEPS, setupStepLabel }) => {
     assert.deepEqual([...SETUP_STEPS], ["extension", "storage", "security", "presence"]);
     assert.equal(setupStepLabel("storage"), "初回セットアップ · 2 / 4");
@@ -141,7 +141,7 @@ test("B4: setup wizard runs four initial-setting steps before landing on ImportP
   });
 
   const boothSettings = readFileSync("src/components/BoothImportSettings.tsx", "utf8");
-  assert.match(boothSettings, /<ExtensionInstructions collapsible=\{false\} \/>/);
+  assert.match(boothSettings, /<ExtensionInstructions paired=\{paired\}/);
   assert.match(boothSettings, /\{!requireChoice && \(/);
 
   const app = readFileSync("src/App.tsx", "utf8");

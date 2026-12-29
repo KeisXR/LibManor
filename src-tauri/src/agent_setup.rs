@@ -448,7 +448,7 @@ fn home_dir() -> Option<PathBuf> {
 
 /// `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming`（Windows だけ）。
 fn msix_roaming(local: &Path) -> Vec<PathBuf> {
-    if !cfg!(windows) {
+    if !cfg!(windows) || crate::distribution::is_store() {
         return Vec::new();
     }
     let Ok(entries) = std::fs::read_dir(local.join("Packages")) else {
@@ -908,6 +908,11 @@ pub(crate) fn change_config(
     add: bool,
 ) -> Result<ChangeReport, String> {
     let client = find(id)?;
+    if crate::distribution::is_store() && client.id == "claude-desktop" {
+        return Err(
+            "Microsoft Store 版では Claude Desktop の設定を手動で登録してください。".into(),
+        );
+    }
     let mut report = ChangeReport {
         label: client.label,
         changed: Vec::new(),

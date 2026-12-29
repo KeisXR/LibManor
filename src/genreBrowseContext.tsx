@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
+import type { Scope } from "./assetExplorer";
+import { readViewState, writeViewState } from "./viewState";
 import { useShell } from "./App";
 import { selectedGenre } from "./genreBrowseUtils";
 import type { GenreKind, GenreProducts } from "./types";
@@ -8,6 +10,8 @@ import { useGenreMove } from "./useGenreMove";
 
 interface GenreBrowseContextValue {
   kind: GenreKind;
+  scope: Scope;
+  setScope: (scope: Scope) => void;
   basePath: string;
   routeGenre: string | null;
   selected: string | null;
@@ -59,6 +63,9 @@ export function GenreBrowseProvider({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const selected = selectedGenre(kind, genre);
   const key = `${kind}:${selected ?? ""}`;
+  const scopeKey = "scope." + key;
+  const [scopeValue, changeScope] = useState<{ key: string; scope: Scope } | null>(null);
+  const scope = focus ? "all" : scopeValue?.key === key ? scopeValue.scope : readViewState<Scope>(scopeKey, "all");
   const [loaded, setLoaded] = useState<{
     key: string;
     kind: GenreKind;
@@ -95,6 +102,11 @@ export function GenreBrowseProvider({
       kind,
       basePath,
       routeGenre: genre,
+      scope,
+      setScope: (next: Scope) => {
+        writeViewState(scopeKey, next);
+        changeScope({ key, scope: next });
+      },
       selected,
       focusId: focus,
       data,
@@ -109,7 +121,7 @@ export function GenreBrowseProvider({
       setDraggingId,
       moveProduct,
     }),
-    [kind, basePath, genre, selected, focus, data, dataGenre, dataKey, loading, error, genreBar, showGenreIcons, draggingId, moveProduct],
+    [kind, basePath, genre, selected, focus, scope, key, scopeKey, data, dataGenre, dataKey, loading, error, genreBar, showGenreIcons, draggingId, moveProduct],
   );
 
   return <GenreBrowseContext.Provider value={value}>{children}</GenreBrowseContext.Provider>;

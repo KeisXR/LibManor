@@ -18,7 +18,7 @@ test("Preview has its own installation, data, wake URL and no live update endpoi
   assert.equal(config.app.windows[0].title, config.productName);
   assert.equal(config.mainBinaryName, "LibManorPreview");
   assert.equal(config.identifier, "app.libmanor.preview");
-  assert.equal(config.bundle.windows.nsis.installerHooks, undefined);
+  assert.equal(config.bundle.windows.nsis.installerHooks, null);
   assert.equal(config.bundle.createUpdaterArtifacts, false);
   assert.deepEqual(config.plugins.updater, { pubkey: "", endpoints: [] });
   assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["libmanor-preview"]);

@@ -195,7 +195,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   { key: "agent-perm:adult", title: "R-18 の商品を含める（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "R18", "年齢制限", "成人向け"], href: "#/settings/agent-permissions", target: "agent-perm-adult", fallback: "agent-perm-scope" },
   { key: "agent-perm:presets", title: "まとめて変更（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "既定に戻す", "すべて制限する", "プリセット"], href: "#/settings/agent-permissions", target: "agent-perm-presets", fallback: "agent-perm-scope" },
   { key: "agent-perm:about", title: "常に渡さないもの（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "プライバシー", "除外", "購入金額"], href: "#/settings/agent-permissions", target: "agent-perm-about", fallback: "agent-perm-scope" },
-  setting("settings-booth", "settings-extension-pairing", "ペアリングコード", ["拡張機能をつなぐ", "コードをコピー", "コードを作り直す"], { requires: "extension" }),
+  setting("settings-booth", "settings-extension-pairing", "ペアリングコード", ["拡張機能をつなぐ", "Chrome Web Store", "Chrome ウェブストア", "Edge", "手動インストール", "同梱版", "接続できない", "コードをコピー", "コードを作り直す"], { requires: "extension" }),
   setting("settings-booth", "settings-booth-interval", "BOOTH へのアクセス速度", ["アクセス間隔", "間隔", "速度", "ライブラリ全取得", "速さ"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-browser-troubleshooting", "内蔵ブラウザのトラブルシューティング", ["診断情報", "ログ"], { requires: "builtinBrowser" }),
   setting("settings-booth", "settings-booth-link-target", "商品ページを開くブラウザ", ["リンク", "既定のブラウザ", "内蔵ブラウザ"], { requires: "builtinBrowser" }),

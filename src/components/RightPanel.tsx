@@ -80,6 +80,7 @@ const TAB_LIMIT_MESSAGE = `タブは${RIGHT_PANEL_MAX_TABS}個まで開けます
 /** What the asset or world list currently selects for the preview tab. */
 export interface PreviewSelection {
   item: ItemView | null;
+  details?: ReactNode;
   clear: () => void;
 }
 
@@ -588,7 +589,7 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
     if (selection?.item != null) setDirectPreview(null);
     setPreview((current) => {
       if (current === selection) return current;
-      if (current && selection && current.item === selection.item && current.clear === selection.clear) return current;
+      if (current && selection && current.item === selection.item && current.details === selection.details && current.clear === selection.clear) return current;
       return selection;
     });
   }, []);
@@ -1632,7 +1633,7 @@ function viewportSize() {
   const height = typeof window !== "undefined" ? window.innerHeight : NaN;
   // Keep the entire floating panel (including docked native webviews) below
   // the integrated title bar. Gestures still use viewport-relative deltas.
-  const inset = typeof window !== "undefined" && window.__LIBMANOR_FRAME__
+  const inset = typeof window !== "undefined" && (window.__LIBMANOR_FRAME__ || document.documentElement.dataset.frame === "web")
     ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-height")) || 0
     : 0;
   return {
@@ -1666,7 +1667,7 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
   const gesture = useRef<FloatGesture | null>(null);
   // 何も選んでいないプレビューは、これから選ぶ一覧を覆わない小さな案内にする（ドラッグで退避可）。
   // 下にセットを固定している間は小さくしない。
-  const compact = panel.active?.kind === "preview" && !panel.preview?.item && !panel.setPinned;
+  const compact = panel.active?.kind === "preview" && !panel.preview?.item && !panel.preview?.details && !panel.setPinned;
   const compactRef = useRef(compact);
   compactRef.current = compact;
   const rect = compact

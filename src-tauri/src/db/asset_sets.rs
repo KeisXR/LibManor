@@ -36,10 +36,10 @@ struct Folder {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetSet {
-    id: String,
+    pub(crate) id: String,
     name: String,
     avatar_ids: Vec<String>,
-    pinned: bool,
+    pub(crate) pinned: bool,
     pub(crate) cover_path: Option<String>,
     #[serde(default)]
     created: i64,
@@ -176,6 +176,22 @@ pub fn list(db: &Connection) -> Result<Vec<AssetSet>, String> {
     Ok(result)
 }
 impl AssetSet {
+    pub(crate) fn portable(&self) -> bool {
+        self.entries
+            .iter()
+            .chain(
+                self.folders
+                    .iter()
+                    .flat_map(|folder| folder.entries.iter().chain(&folder.base)),
+            )
+            .all(|entry| {
+                entry
+                    .files
+                    .iter()
+                    .all(|name| !name.contains(['/', '\\', ':', '\0']) && name != "..")
+            })
+    }
+
     fn empty() -> Result<Self, String> {
         Ok(Self {
             id: id()?,

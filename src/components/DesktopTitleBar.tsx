@@ -44,7 +44,7 @@ function HistoryButtons() {
 }
 
 interface TitleBarProps {
-  platform: Frame;
+  platform: Frame | "web";
   blocked: boolean;
   toggle: ReactNode;
   search: ReactNode;
@@ -58,6 +58,7 @@ export function DesktopTitleBar({ platform, blocked, toggle, search, panel, onEr
       <div className="titlebar-navigation" inert={blocked} data-tauri-drag-region="">
         {toggle}
         <HistoryButtons />
+        <span className="titlebar-brand" data-tauri-drag-region=""><img src="/libmanor.svg" alt="" />LibManor</span>
       </div>
       <div className="titlebar-search" inert={blocked}>
         <NavIcon name="search" />

@@ -1,4 +1,5 @@
 //! Local connection metadata. No product text, cookies or pairing tokens are stored here.
+use crate::local_import::ExtensionSource;
 use crate::model::{ImportReport, now_iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ pub struct IntegrationStatus {
     pub library_complete: bool,
     pub expected_extension_version: String,
     pub extension_version: Option<String>,
+    pub(crate) extension_source: Option<ExtensionSource>,
     pub extension_last_seen_at: Option<String>,
     pub extension_import: Option<ImportReceipt>,
     pub browser_import: Option<ImportReceipt>,
@@ -76,6 +78,11 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
         library_complete,
         expected_extension_version: manifest["version"].as_str().unwrap_or_default().into(),
         extension_version: read(connection, "extension_version")?.filter(|value| !value.is_empty()),
+        extension_source: match read(connection, "extension_source")?.as_deref() {
+            Some("manual") => Some(ExtensionSource::Manual),
+            Some("chromeWebStore") => Some(ExtensionSource::ChromeWebStore),
+            _ => None,
+        },
         extension_last_seen_at: read(connection, "extension_last_seen_at")?,
         extension_import,
         browser_import,
@@ -108,7 +115,11 @@ pub fn set_mode(connection: &mut Connection, mode: &str) -> Result<(), String> {
 }
 
 // Call only after the existing Origin/token gate accepts a request.
-pub fn record_extension_seen(connection: &Connection, version: Option<&str>) -> Result<(), String> {
+pub(crate) fn record_extension_seen(
+    connection: &Connection,
+    version: Option<&str>,
+    source: Option<ExtensionSource>,
+) -> Result<(), String> {
     let version = version.filter(|value| {
         let count = value.split('.').count();
         !value.is_empty()
@@ -118,8 +129,21 @@ pub fn record_extension_seen(connection: &Connection, version: Option<&str>) -> 
                 .split('.')
                 .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     });
-    write(connection, "extension_version", version.unwrap_or_default())?;
-    write(connection, "extension_last_seen_at", &now_iso())
+    // 固定 Origin は初回接続のもの。最後に認証した版の配布経路だけを別に記録する。
+    let source = match source {
+        Some(ExtensionSource::Manual) => "manual",
+        Some(ExtensionSource::ChromeWebStore) => "chromeWebStore",
+        None => "",
+    };
+    connection
+        .execute(
+            "INSERT INTO settings (key, value) VALUES
+             ('extension_version', ?1), ('extension_source', ?2), ('extension_last_seen_at', ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
+            params![version.unwrap_or_default(), source, now_iso()],
+        )
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 pub fn record_import(
@@ -224,17 +248,23 @@ mod tests {
                 .unwrap()
                 .contains("private")
         );
-        record_extension_seen(&conn, Some("0.1.10")).unwrap();
+        record_extension_seen(&conn, Some("0.1.10"), Some(ExtensionSource::Manual)).unwrap();
         assert_eq!(
             status(&conn).unwrap().extension_version.as_deref(),
             Some("0.1.10")
         );
-        record_extension_seen(&conn, Some("1.2.0.1")).unwrap();
+        record_extension_seen(
+            &conn,
+            Some("1.2.0.1"),
+            Some(ExtensionSource::ChromeWebStore),
+        )
+        .unwrap();
         assert_eq!(
             status(&conn).unwrap().extension_version.as_deref(),
             Some("1.2.0.1")
         );
-        record_extension_seen(&conn, Some("token/invalid")).unwrap();
+        record_extension_seen(&conn, Some("token/invalid"), None).unwrap();
+        assert!(status(&conn).unwrap().extension_source.is_none());
         assert!(status(&conn).unwrap().extension_version.is_none());
         assert!(status(&conn).unwrap().extension_last_seen_at.is_some());
     }

@@ -33,10 +33,27 @@ namespace VRCLibMan.Editor
 
         // A committed library owns the integration even when the user has turned it off.
         // Never try a second token after a missing file or a failed server proof.
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+        static extern int FindPackagesByPackageFamily(string family, uint filter, ref uint count,
+            IntPtr names, ref uint length, IntPtr buffer, IntPtr properties);
+
         internal static string TokenPath(string root, string identifier)
         {
             if (string.IsNullOrEmpty(identifier))
             {
+                if (Application.platform == RuntimePlatform.WindowsEditor && root == DataRoot())
+                {
+                    const string family = "KeisXR.LibManor_wynnhfzktajyy";
+                    uint count = 0, length = 0;
+                    int status = FindPackagesByPackageFamily(family, 16, ref count, IntPtr.Zero, ref length, IntPtr.Zero, IntPtr.Zero);
+                    if (status == 122 && count != 0)
+                    {
+                        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                        return Path.IsPathRooted(local)
+                            ? Path.Combine(local, "Packages", family, "LocalState", "Library", TokenFile) : null;
+                    }
+                    if (status != 0 || count != 0) return null;
+                }
                 var current = Path.Combine(root, NewIdentifier);
                 identifier = File.Exists(Path.Combine(current, "library.sqlite")) ||
                              File.Exists(Path.Combine(current, ".libmanor-import-v1"))

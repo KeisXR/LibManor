@@ -43,8 +43,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
     if (board.entries.length === 0) setOpen(false);
   }, [board.entries.length]);
 
-  if (board.entries.length === 0) return null;
-  const label = downloadsLabel(board);
+  const label = board.entries.length ? downloadsLabel(board) : "ダウンロード";
   const doneCount = board.entries.filter((entry) => entry.phase === "done").length;
   const failedCount = board.entries.filter((entry) => entry.phase === "error").length;
   const failed = failedCount > 0;
@@ -187,6 +186,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
               )}
             </div>
           </div>
+          {!board.entries.length && <p className="meta">起動後のダウンロードはありません。</p>}
           <ul className="download-popover-list">
             {board.entries.map((entry) => (
               <li

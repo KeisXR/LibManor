@@ -19,13 +19,30 @@ const BRIDGE_REPORT_BODY: usize = 64 * 1024;
 const LIBRARY_THUMB_WORKERS: usize = 4;
 const LIBRARY_THUMB_QUEUE: usize = 64;
 const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-/// 拡張の manifest.json の `key` から決まる ID。読み込み元のフォルダを移しても変わらないので、
-/// 固定した Origin が別でも受ける（アプリが用意したフォルダへ読み込み直したときにコードを作り直さずに済むため）。
-/// ペアリングコードは引き続き必要。
+/// 同梱版と手動 ZIP の manifest.json の key から決まる固定 ID。
 pub const OFFICIAL_EXTENSION_ID: &str = "ljogdbanapchdibbojckfaifjceffigj";
+/// ストアへのリンクと同じ公開 ID をビルド時に取り込む。
+const CHROME_WEB_STORE_ID: &str = include_str!("../../src/chromeWebStoreId.txt");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ExtensionSource {
+    Manual,
+    ChromeWebStore,
+}
+
+/// 公式 ID は既存の固定先と併用できる。認証はどの ID でも classify で行う。
+/// ブラウザの種類や、手動版の読み込み元フォルダまでは区別できない。
+fn extension_source(origin: &str) -> Option<ExtensionSource> {
+    match origin.strip_prefix("chrome-extension://")? {
+        OFFICIAL_EXTENSION_ID => Some(ExtensionSource::Manual),
+        id if id == CHROME_WEB_STORE_ID.trim() => Some(ExtensionSource::ChromeWebStore),
+        _ => None,
+    }
+}
 
 fn is_official_origin(origin: &str) -> bool {
-    origin.strip_prefix("chrome-extension://") == Some(OFFICIAL_EXTENSION_ID)
+    extension_source(origin).is_some()
 }
 
 pub fn bind_addr() -> String {
@@ -110,6 +127,11 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
         .name("vrclibman-import".into())
         .spawn(move || {
             for mut request in request_rx {
+                if crate::edition::restricted(&app) {
+                    discard_body(&mut request);
+                    let _ = request.respond(mcp_error(503, "配布版を確認してください"));
+                    continue;
+                }
                 if request.method().as_str().eq_ignore_ascii_case("POST")
                     && request.url().split('?').next() == Some("/library/thumb")
                 {
@@ -395,15 +417,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             guard.record_success(&origin_key);
         }
         if let Ok(connection) = state.db.lock() {
-            let _ = crate::integration::record_extension_seen(
+            record_authenticated_extension(
                 &connection,
+                &origin_key,
                 header(request, "X-VRCLibMan-Extension-Version"),
             );
-        }
-        if pinned.is_none()
-            && let Ok(connection) = state.db.lock()
-        {
-            let _ = db::set_extension_origin(&connection, &origin_key);
         }
     }
     if matches!(gate, Gate::Pair) {
@@ -433,8 +451,12 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
     }
     if matches!(gate, Gate::Health) {
         discard_body(request);
-        // 拡張はこの版を見て、アプリが用意したフォルダの新しい版へ自分を読み込み直す。
-        let latest = crate::extension_package::installed_version(app);
+        // 手動版だけに展開済みの版を通知する。ストアの公開時期は本体と異なる。
+        let latest = if extension_source(&origin_key) == Some(ExtensionSource::Manual) {
+            crate::extension_package::installed_version(app)
+        } else {
+            None
+        };
         return cors_json(
             origin.as_deref(),
             200,
@@ -1316,6 +1338,19 @@ fn partial_library_export(text: &str) -> bool {
         value.get("complete") != Some(&serde_json::Value::Bool(true))
             && value.get("source").and_then(|source| source.as_str()) == Some("library")
     })
+}
+
+fn record_authenticated_extension(
+    connection: &rusqlite::Connection,
+    origin: &str,
+    version: Option<&str>,
+) {
+    // 同時に初回接続しても、最初の固定先を上書きしない。
+    if let Ok(None) = db::extension_origin(connection) {
+        let _ = db::set_extension_origin(connection, origin);
+    }
+    let _ =
+        crate::integration::record_extension_seen(connection, version, extension_source(origin));
 }
 
 fn delivery_received(connection: &rusqlite::Connection, id: &str) -> Result<bool, String> {
@@ -2959,6 +2994,101 @@ mod tests {
         assert_eq!(bind_addr(), "127.0.0.1:17321");
         assert_ne!(LOCAL_IMPORT_PORT, 1420);
         assert_ne!(LOCAL_IMPORT_PORT, 9696);
+    }
+
+    #[test]
+    fn official_extensions_can_switch_both_ways_without_replacing_the_pin_or_key() {
+        let manual = format!("chrome-extension://{OFFICIAL_EXTENSION_ID}");
+        let store = "chrome-extension://gngehcinnoepbclfdenmnicbdbhpchol";
+        assert_eq!(extension_source(&manual), Some(ExtensionSource::Manual));
+        assert_eq!(
+            extension_source(store),
+            Some(ExtensionSource::ChromeWebStore)
+        );
+        for (first, second) in [(manual.as_str(), store), (store, manual.as_str())] {
+            let mut conn = db::open_memory().unwrap();
+            let token = db::extension_token(&conn).unwrap();
+            let code = format!("Bearer {token}");
+            let mut key = None;
+            for (index, origin) in [first, second].into_iter().enumerate() {
+                let pin = db::extension_origin(&conn).unwrap();
+                let gate = |path: &str, auth: Option<&str>| {
+                    classify(
+                        view("POST", path, Some(origin), auth),
+                        Access {
+                            token: &token,
+                            key: key.as_deref(),
+                            pinned: pin.as_deref(),
+                            locked: false,
+                        },
+                    )
+                };
+                for path in ["/pair", "/health", "/import", "/extension/bridge/poll"] {
+                    for bad in [
+                        None,
+                        Some("Bearer WRONG234"),
+                        Some("Bearer 00000000000000000000000000000000"),
+                    ] {
+                        assert!(matches!(gate(path, bad), Gate::Reject { status: 401, .. }));
+                    }
+                }
+                assert!(matches!(gate("/pair", Some(&code)), Gate::Pair));
+                record_authenticated_extension(&conn, origin, Some("2.2.0"));
+                let paired = db::extension_key_or_create(&conn).unwrap();
+                if let Some(old) = &key {
+                    assert_eq!(old, &paired);
+                }
+                key = Some(paired.clone());
+                assert!(extension_hello_gate("POST", Some(origin), Some(first)).is_ok());
+                let auth = format!("Bearer {paired}");
+                let access = || Access {
+                    token: &token,
+                    key: Some(&paired),
+                    pinned: Some(first),
+                    locked: false,
+                };
+                assert!(matches!(
+                    classify(view("POST", "/import", Some(origin), Some(&auth)), access()),
+                    Gate::Import
+                ));
+                assert!(matches!(
+                    classify(view("POST", "/health", Some(origin), Some(&auth)), access()),
+                    Gate::Health
+                ));
+                for bad in [
+                    None,
+                    Some(EXTENSION),
+                    Some("https://booth.pm"),
+                    Some(&format!("{origin}/")),
+                    Some(&format!("{origin}.example")),
+                ] {
+                    assert!(matches!(
+                        classify(view("POST", "/pair", bad, Some(&code)), access()),
+                        Gate::Reject { status: 403, .. }
+                    ));
+                    assert!(matches!(
+                        extension_hello_gate("POST", bad, Some(first)),
+                        Err((403, _))
+                    ));
+                }
+                assert_eq!(db::extension_origin(&conn).unwrap().as_deref(), Some(first));
+                assert_eq!(db::extension_token(&conn).unwrap(), token);
+                assert_eq!(
+                    crate::integration::status(&conn).unwrap().extension_source,
+                    extension_source(origin)
+                );
+                let payload = r#"{"format":"vrclibman.booth-export","version":1,"products":[{"boothId":"1357246","title":"届いた服"}]}"#;
+                let report = db::import_export_json_for_origin(
+                    &mut conn,
+                    payload,
+                    false,
+                    db::ImportOrigin::Extension,
+                )
+                .unwrap();
+                assert_eq!(report.inserted, u32::from(index == 0));
+                assert_eq!(report.inserted + report.updated + report.unchanged, 1);
+            }
+        }
     }
 
     #[test]
@@ -4868,6 +4998,8 @@ mod companion_tests {
         assert!(!delivery_received(&c, "notification-1").unwrap());
         record_delivery(&c, "notification-1").unwrap();
         assert!(delivery_received(&c, "notification-1").unwrap());
+        // 別の拡張が独立に発行した通知 ID は同じ再送とは判別できない。
+        assert!(!delivery_received(&c, "notification-2").unwrap());
         record_delivery(&c, "notification-1").unwrap();
         let count: i64 = c
             .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))

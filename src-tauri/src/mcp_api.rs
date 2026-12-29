@@ -295,21 +295,14 @@ pub(crate) fn sync_token_file(connection: &Connection, data_dir: &Path) -> Resul
 }
 
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let temp = path.with_extension("tmp");
-    {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temp, path)
+    use std::io::Write;
+    // Exclusively create a private sibling. Never truncate a pre-existing
+    // .tmp entry, and clean up only the file we created on failure.
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(text.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map(|_| ()).map_err(|err| err.error)
 }
 
 pub(crate) fn save(

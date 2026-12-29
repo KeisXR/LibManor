@@ -411,9 +411,7 @@ pub fn export_json(products: serde_json::Value) -> String {
 }
 
 fn log_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_local_data_dir()
+    Ok(crate::edition::local(app)
         .map_err(|err| format!("保存先を読めません: {err}"))?
         .join(LOG_NAME))
 }
@@ -577,9 +575,7 @@ pub(crate) fn browser_enabled(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn local_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_local_data_dir()
-        .map_err(|err| format!("保存先を読めません: {err}"))
+    crate::edition::local(app).map_err(|err| format!("保存先を読めません: {err}"))
 }
 
 /// Windows の WebView2 は再入できない。同期コマンドの中で

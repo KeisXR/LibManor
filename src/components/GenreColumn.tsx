@@ -4,6 +4,7 @@ import { GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
 import type { GenreKind } from "../types";
 import { useAvatarGenre } from "../avatarGenreContext";
 import { useGenreBrowse } from "../genreBrowseContext";
+import { scopes, type Scope } from "../assetExplorer";
 import { genreHref } from "../genreBrowseUtils";
 import { GenreIcon, GenreToggleIcon } from "./genreIcons";
 
@@ -117,11 +118,13 @@ export function GenreTarget({
  * left sidebar; the toggle in its head opens and closes it (saved as `ui_genre_collapsed`).
  */
 export function GenreRail({
+  shortcuts,
   entries,
   other,
   collapsed,
   onToggle,
 }: {
+  shortcuts?: React.ReactNode;
   entries: GenreEntry[];
   other?: GenreOtherGroup | null;
   collapsed: boolean;
@@ -145,6 +148,7 @@ export function GenreRail({
         </button>
       </header>
       <nav id="genre-rail-nav" className="genre-rail-nav">
+        {shortcuts}
         {entries.map(({ key, ...entry }) => (
           <GenreTarget key={key} {...entry} className="genre-link" compact={collapsed} />
         ))}
@@ -230,7 +234,14 @@ export function useAvatarGenreEntries(): { entries: GenreEntry[]; other: null; a
 /** The asset or world genre column. */
 export function GenreColumn({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const { entries, other } = useBrowseGenreEntries();
-  return <GenreRail entries={entries} other={other} collapsed={collapsed} onToggle={onToggle} />;
+  const { kind, scope, setScope, focusId } = useGenreBrowse();
+  const shortcuts = kind === "asset" && !collapsed && !focusId && <div className="asset-scopes">
+    {(Object.keys(scopes) as Scope[]).filter(key => key !== "all").map(key =>
+      <button key={key} aria-pressed={scope === key} onClick={() => setScope(scope === key ? "all" : key)}>
+        <GenreIcon name={key} />{scopes[key]}
+      </button>)}
+  </div>;
+  return <GenreRail shortcuts={shortcuts} entries={entries} other={other} collapsed={collapsed} onToggle={onToggle} />;
 }
 
 /** The genre column of the avatar detail page. */

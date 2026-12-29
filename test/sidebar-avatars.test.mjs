@@ -187,8 +187,16 @@ test("adding, opening and removing an avatar from the sidebar", async () => {
 
     // The section follows マイセット and comes before 作業・記録.
     const order = [...nav().children].map((node) => node.querySelector(".nav-group-head .nav-group-label, .nav-link .nav-label")?.textContent);
-    assert.deepEqual(order.slice(0, 6), ["アバター", "アセット", "ワールド", "マイセット", "よく使うアバター", "プロジェクト"]);
-    assert.equal(nav().querySelector(".nav-pins").getAttribute("aria-label"), "よく使うアバター");
+    assert.deepEqual(order.slice(0, 6), ["アバター", "アセット", "ワールド", "マイセット", "よく使う項目", "プロジェクト"]);
+    assert.equal(nav().querySelector(".nav-pins").getAttribute("aria-label"), "よく使う項目");
+    assert.ok(nav().querySelector(".nav-pins .favorite-edit"));
+    const searchLinks = () => nav().querySelectorAll('a[href="#/search"]').length;
+    assert.ok(document.querySelector(".sidebar-search input"));
+    assert.equal(searchLinks(), 0, "expanded sidebar omits duplicate search link");
+    await click(document.querySelector(".rail-toggle"));
+    await wait(() => searchLinks() === 1 && !document.querySelector(".sidebar-search input"), "collapsed search link");
+    await click(document.querySelector(".rail-toggle"));
+    await wait(() => searchLinks() === 0 && document.querySelector(".sidebar-search input"), "expanded search box");
     const add = nav().querySelector(".nav-add");
     assert.equal(add.getAttribute("aria-label"), "よく使うアバターを追加");
     assert.equal(add.getAttribute("aria-expanded"), "false");

@@ -585,6 +585,10 @@ impl Read for ZipInput {
 
 pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<ZipInput>, String> {
     let file = File::open(path).map_err(|_| "zip を開けません".to_string())?;
+    checked_zip(file)
+}
+
+pub(crate) fn checked_zip(file: File) -> Result<zip::ZipArchive<ZipInput>, String> {
     let mut reader = BufReader::new(file);
     let dir = Arc::new(zip_directory_ok(&mut reader)?);
     let archive = zip::ZipArchive::new(ZipInput {

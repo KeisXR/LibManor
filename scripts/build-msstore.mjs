@@ -1,7 +1,7 @@
 // Build the Store payload from the same LibManor sources as NSIS. Partner Center signs it.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -25,8 +25,9 @@ export function storeIdentity(env) {
 }
 
 export function storeConfig({ productId }) {
-  // Tauri merges this patch into the default config. Keep the app ID and shared data directory.
+  // Tauri merges this patch into the default config. The Store build grants image access only under LocalState at runtime.
   return {
+    app: { security: { assetProtocol: { scope: [] } } },
     bundle: { createUpdaterArtifacts: false },
     plugins: { updater: null, "libmanor-store": { productId } },
   };
@@ -53,20 +54,13 @@ export function storeManifest(config, identity) {
  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
- xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
- IgnorableNamespaces="uap uap5 uap10 desktop virtualization rescap">
+ IgnorableNamespaces="uap uap5 uap10 desktop rescap">
   <Identity Name="${xml(identity.name)}" Publisher="${xml(identity.publisher)}" Version="${version}.0" ProcessorArchitecture="x64"/>
   <Properties>
     <DisplayName>LibManor</DisplayName>
     <PublisherDisplayName>${xml(identity.display)}</PublisherDisplayName>
     <Logo>Assets\\StoreLogo.png</Logo>
-    <virtualization:FileSystemWriteVirtualization>
-      <virtualization:ExcludedDirectories>
-        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\\${identifier}</virtualization:ExcludedDirectory>
-        <virtualization:ExcludedDirectory>$(KnownFolder:LocalAppData)\\${identifier}</virtualization:ExcludedDirectory>
-      </virtualization:ExcludedDirectories>
-    </virtualization:FileSystemWriteVirtualization>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/>
@@ -90,7 +84,6 @@ ${protocols}
   </Applications>
   <Capabilities>
     <rescap:Capability Name="runFullTrust"/>
-    <rescap:Capability Name="unvirtualizedResources"/>
   </Capabilities>
 </Package>
 `;
@@ -140,7 +133,20 @@ function build() {
   writeFileSync(join(stage, "AppxManifest.xml"), manifest);
   const path = join(dest, `LibManor-${config.version}-msstore-x64.msix`);
   execFileSync(tool, ["pack", "/o", "/d", stage, "/p", path], run);
+  verifyPayload(stage, path, dest, tool);
   console.log(path);
+}
+
+export function verifyPayload(stage, path, dest, tool = makeAppx()) {
+  const unpacked = join(mkdtempSync(join(dest, "verify-")), "payload");
+  execFileSync(tool, ["unpack", "/p", path, "/d", unpacked], { stdio: "inherit" });
+  for (const file of readdirSync(stage, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const name = relative(stage, join(file.parentPath, file.name));
+    if (!readFileSync(join(stage, name)).equals(readFileSync(join(unpacked, name)))) {
+      throw new Error("MSIX の展開内容がビルド元と一致しません: " + name);
+    }
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) build();
