@@ -1151,6 +1151,10 @@ export const api = {
       storePath,
       visualId,
     }),
+  localHistoryGithubCandidates: () =>
+    call<GithubHistoryCandidate[]>("local_history_github_candidates"),
+  localHistoryImportGithub: (storeId: string) =>
+    call<number>("local_history_import_github", { storeId }),
   localHistoryMoveStore: (storePath: string, newParentDir: string) =>
     call<LocalHistoryMoveStoreResult>("local_history_move_store", {
       storePath,
@@ -1163,6 +1167,14 @@ export interface VisualFullCachePaths {
   fullBodyPath?: string | null;
   facePath?: string | null;
   manualPath?: string | null;
+}
+
+export interface GithubHistoryCandidate {
+  storeId: string;
+  displayName: string;
+  projectPath: string;
+  lastCapturedAt: string | null;
+  unavailable: string | null;
 }
 
 export interface LocalHistoryMoveStoreResult {

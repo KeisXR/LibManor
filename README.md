@@ -17,12 +17,13 @@ Windows では GitHub 版と Microsoft Store 版を選べます。当面は両�
 | 環境 | 配布物 |
 | --- | --- |
 | Windows x64・GitHub 版 | [GitHub Releases](https://github.com/KeisXR/LibManor/releases) の `LibManor_<version>_x64-setup.exe`。アプリ内で更新できます。試験機能の「改変履歴」も使えます |
-| Windows 11 x64・Microsoft Store 版 | [Microsoft Store で「LibManor」](https://apps.microsoft.com/detail/9NSVWXFJN8ZS)を検索（製品 ID `9NSVWXFJN8ZS`）。更新はストアで管理します。「改変履歴」は含まれません |
+| Windows 11 x64・Microsoft Store 版 | [Microsoft Store で「LibManor」](https://apps.microsoft.com/detail/9NSVWXFJN8ZS)を検索（製品 ID `9NSVWXFJN8ZS`）。更新はストアで管理します。v2.3.1 以降は[改変履歴](how-to-use.md#改変履歴を使う対応する-windows-版の試験機能)を試せます |
 | Apple Silicon Mac（macOS 14 以降） | `LibManor_<version>_aarch64.dmg` |
 | Chrome / Edge 拡張（推奨） | [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol)（[手動インストール](docs/browser-extension.md#手動インストール)も可能） |
 | Unity エディタ拡張（Unity 2022.3） | アプリから直接追加、または [VCC / ALCOM で導入・更新](how-to-use.md#vpm-で導入する) |
 
 - GitHub 版は Windows インストーラーが未署名で、Mac 版が未公証のため、初回起動時に OS の警告が出ることがあります（[警告が出たときの開き方](how-to-use.md#初回の起動で警告が出たとき)）。
+- GitHub 版から Store 版へ切り替えるときは、GitHub 版のアプリデータを残してください。Store 版 v2.3.1 以降では、同じ PC に残っている[改変履歴を後から引き継げます](docs/local-history-recovery.md#github-版から-store-版へ引き継ぐ)。履歴はライブラリの引き継ぎ用 ZIP には入りません。
 - Intel Mac は非対応です。Windows 10 では WebView2 が別途必要になる場合があります。
 - Linux は公式配布の対象外です（セルフビルド手順は [Linux でのビルド](docs/linux.md) を参照）。
 

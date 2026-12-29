@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DOMParser } from "linkedom";
-import { storeConfig, storeIdentity, storeManifest } from "../scripts/build-msstore.mjs";
+import { storeConfig, storeIdentity, storeLogos, storeManifest } from "../scripts/build-msstore.mjs";
 
 const env = {
   MSSTORE_IDENTITY_NAME: "Example.LibManor",
@@ -38,6 +38,31 @@ test("MSIX shares the desktop identity, release version, schemes and launch cont
     const png = readFileSync(`src-tauri/icons/libmanor/${logo}.png`);
     assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
   }
+});
+
+test("Store taskbar icons use transparent desktop artwork for light and dark themes", () => {
+  const doc = new DOMParser().parseFromString(storeManifest(config, storeIdentity(env)), "text/xml");
+  const visual = doc.getElementsByTagName("uap:VisualElements")[0];
+  assert.equal(visual.getAttribute("BackgroundColor"), "transparent");
+  assert.equal(visual.getAttribute("Square44x44Logo"), "Assets\\Square44x44Logo.png");
+  const logos = storeLogos();
+  for (const size of [16, 24, 32, 44, 48, 64, 128, 256]) {
+    const name = `Square44x44Logo.targetsize-${size}_altform-`;
+    const png = logos.get(name + "unplated.png");
+    assert.equal(png[25], 6);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
+    assert.deepEqual(logos.get(name + "lightunplated.png"), png);
+  }
+});
+
+test("Store releases exercise history with Git from the unpacked MSIX", () => {
+  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  assert.match(workflow, /npm run build:msstore -- --test-history/);
+  const build = readFileSync("scripts/build-msstore.mjs", "utf8");
+  assert.match(build, /stageStoreGit\(root, stage\)/);
+  assert.match(build, /VRCLIBMAN_LOCAL_HISTORY_GIT: join\(payload, "git\/git.exe"\)/);
+  const cargo = readFileSync("scripts/local-history/cargo.mjs", "utf8");
+  assert.match(cargo, /command === "msstore"\s*\? \["build", "--locked"[\s\S]+?"experimental-local-history,tauri\/custom-protocol"/);
 });
 
 test("MSIX uses default virtualization and grants only runFullTrust", () => {

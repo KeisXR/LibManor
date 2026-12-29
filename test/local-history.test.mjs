@@ -76,6 +76,57 @@ test("local history preview stub is off by default and refuses operations until 
   }
 });
 
+test("Store history handoff scans on demand and copies only a confirmed store ID", async () => {
+  const window = setupDom();
+  const server = await createHistoryTestServer();
+  const { createElement, act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const calls = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "local_history_status") return {
+      supported: true, enabled: false, historyRoot: "D:\\Custom", standardHistoryRoot: "C:\\Store",
+    };
+    calls.push([cmd, args]);
+    if (cmd === "local_history_github_candidates") return [
+      { storeId: "one", displayName: "Avatar", projectPath: "D:\\Avatar", unavailable: null },
+      { storeId: "two", displayName: "Other", projectPath: "D:\\Other", unavailable: "引き継ぎ済みです。" },
+    ];
+    if (cmd === "local_history_import_github") return 7;
+    throw new Error(cmd);
+  });
+  try {
+    const { LocalHistorySettings, useLocalHistorySettings } = await server.ssrLoadModule("/src/components/LocalHistorySettings.tsx");
+    function Settings() {
+      return createElement(LocalHistorySettings, { history: useLocalHistorySettings(assert.fail, () => {}) });
+    }
+    const row = () => document.getElementById("settings-unity-github-history");
+    await act(async () => root.render(createElement(Settings)));
+    assert.equal(row(), null);
+    window.__LIBMANOR_DISTRIBUTION__ = "msstore";
+    await act(async () => root.render(createElement(Settings)));
+    assert.equal(calls.length, 0);
+    await act(async () => row().querySelector("button").click());
+    assert.ok(row().textContent.includes("C:\\Store"));
+    assert.equal(row().querySelectorAll("button.primary").length, 1);
+    const copy = () => act(async () => row().querySelector("button.primary").click());
+    window.confirm = () => false;
+    await copy();
+    assert.equal(calls.length, 1);
+    window.confirm = () => true;
+    await copy();
+    assert.deepEqual(calls[1], ["local_history_import_github", { storeId: "one" }]);
+    assert.match(row().textContent, /7 件/);
+    assert.equal(row().querySelector("button.primary"), null);
+  } finally {
+    await act(async () => root.unmount());
+    clearMocks();
+    delete window.__LIBMANOR_DISTRIBUTION__;
+    delete window.__TAURI_INTERNALS__;
+    await server.close();
+  }
+});
+
 test("default backup folder is independent of the switch and only changes after a successful save", async () => {
   const window = setupDom();
   const server = await createHistoryTestServer();

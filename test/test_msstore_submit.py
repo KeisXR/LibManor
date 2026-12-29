@@ -1,4 +1,5 @@
 """Offline fixtures only. Unexpected network traffic fails the test."""
+import hashlib
 import io
 import json
 import os
@@ -29,7 +30,7 @@ LIVE = {
 }
 
 
-def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust", extra="", alias="LibManor.exe", change=None):
+def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust", extra="", alias="LibManor.exe", change=None, files=None):
     data = io.BytesIO()
     with ZipFile(data, "w") as archive:
         manifest = f"""<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -42,6 +43,7 @@ def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust", extra=
           <Identity Name="{ms.IDENTITY}" Publisher="{PUBLISHER}" Version="2.2.2.0"
            ProcessorArchitecture="{architecture}"/>
           <Applications><Application Id="LibManor" Executable="LibManor.exe" EntryPoint="Windows.FullTrustApplication">
+            <uap:VisualElements BackgroundColor="transparent" Square44x44Logo="Assets\\Square44x44Logo.png"/>
             <Extensions>
               <uap:Extension Category="windows.protocol"><uap:Protocol Name="libmanor"/></uap:Extension>
               <uap:Extension Category="windows.protocol"><uap:Protocol Name="vrclibman"/></uap:Extension>
@@ -61,9 +63,22 @@ def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust", extra=
             assert before in manifest
             manifest = manifest.replace(before, after, 1)
         archive.writestr("AppxManifest.xml", manifest)
-        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill/vrclibman/SKILL.md",
-                     "unity-package/app.vrclibman.unity/Editor/Bridge.cs"):
-            archive.writestr(name, "content")
+        payload = {"LibManor.exe": b"refs/libmanor/catalog unity-migration-pending.json"}
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill/vrclibman/SKILL.md",
+                     "unity-package/app.vrclibman.unity/Editor/Bridge.cs",
+                     "unity-package/app.vrclibman.unity/Editor/VisualHistorySync.cs",
+                     "git/manifest.json", "git/licenses/Git-GPLv2.txt", "git/NOTICE.txt",
+                     "git/licenses/retention.patch"):
+            payload[name] = b"content"
+        payload.update({"git/" + name: name.encode() for name in ms.HISTORY_RUNTIME})
+        payload["resources.pri"] = b"index"
+        for size in (16, 24, 32, 44, 48, 64, 128, 256):
+            for form in ("unplated", "lightunplated"):
+                payload[f"Assets/Square44x44Logo.targetsize-{size}_altform-{form}.png"] = b"icon"
+        payload.update(files or {})
+        for name, content in payload.items():
+            if content is not None:
+                archive.writestr(name, content)
         for name in ("extension/manifest.json", "unity-package/app.vrclibman.unity/package.json"):
             archive.writestr(name, json.dumps({"version": embedded}))
     return data.getvalue()
@@ -76,6 +91,9 @@ class StoreTests(unittest.TestCase):
         self.out = stack.enter_context(redirect_stdout(io.StringIO()))
         self.opener = stack.enter_context(patch.object(ms, "build_opener", side_effect=AssertionError("Network")))
         stack.enter_context(patch.object(ms.time, "sleep"))
+        stack.enter_context(patch.dict(ms.HISTORY_RUNTIME, {
+            name: hashlib.sha256(name.encode()).hexdigest() for name in ms.HISTORY_RUNTIME
+        }))
         self.data = msix()
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.object(ms, "ROOT", self.root))
@@ -159,6 +177,22 @@ class StoreTests(unittest.TestCase):
                 ms.main(["submit"])
             auth.assert_not_called()
 
+    def test_history_requires_pinned_git_and_enabled_engine(self):
+        for name, content in [("git/git.exe", None), ("git/git.exe", b"other"),
+                              ("git/zlib1.dll", b"other"), ("git/NOTICE.txt", None),
+                              ("git/licenses/Git-GPLv2.txt", b""), ("extra.EXE", b"extra"),
+                              ("extra.dll", b"extra"), ("LibManor.exe", b"stub")]:
+            with self.subTest(name=name), self.assertRaises(ms.Stop):
+                ms.check_package(msix(files={name: content}), "2.2.2", PUBLISHER)
+
+    def test_taskbar_requires_index_and_unplated_icons(self):
+        for name in ("resources.pri", "Assets/Square44x44Logo.targetsize-24_altform-unplated.png",
+                     "Assets/Square44x44Logo.targetsize-32_altform-lightunplated.png"):
+            with self.subTest(name=name), self.assertRaises(ms.Stop):
+                ms.check_package(msix(files={name: None}), "2.2.2", PUBLISHER)
+        with self.assertRaises(ms.Stop):
+            ms.check_package(msix(change=("transparent", "blue")), "2.2.2", PUBLISHER)
+
     def test_wrong_msix(self):
         for data, version, publisher in [(self.data, "2.2.3", PUBLISHER), (self.data, "2.2.2", "CN=Other"),
                                          (msix("arm64"), "2.2.2", PUBLISHER),
@@ -238,6 +272,16 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(sum(c.args[0] == "POST" for c in self.call.call_args_list), 2)
             self.assertLessEqual(self.call.call_count, 18)
 
+    def test_versioned_certification_notes_are_verified_before_commit(self):
+        self.notes.with_suffix(".certification.txt").write_text("History\nGit\n", encoding="utf-8")
+        self.responses[3]["notesForCertification"] = "History\r\nGit"
+        self.responses[4]["notesForCertification"] = "Old notes"
+        with self.assertRaisesRegex(ms.Stop, "審査用メモ"):
+            self.run_flow()
+        self.assertEqual(self.call.call_args_list[3].args[2]["notesForCertification"], "History\nGit")
+        self.assertEqual(self.call.call_count, 5)
+        self.assertNotIn("notesForCertification", self.draft)
+
     def test_status_is_read_only(self):
         app = dict(APP, pendingApplicationSubmission={"id": "102"})
         call = Mock(side_effect=[app, LIVE, dict(self.saved, status="PendingPublication")])
@@ -254,6 +298,39 @@ class StoreTests(unittest.TestCase):
             ms.upload(SAS, NAME, self.data)
         self.assertNotIn("private", str(err.exception))
         self.assertIsNone(self.opener.call_args.args[0].redirect_request())
+
+    def test_manual_status_checks_access_even_if_listing_is_forbidden(self):
+        guid = "00000000-0000-0000-0000-000000000001"
+        with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,
+                                     "MSSTORE_EXPECTED_CLIENT_SHA256": hashlib.sha256(guid.encode()).hexdigest(),
+                                     "MSSTORE_CLIENT_SECRET": "fake", "GITHUB_EVENT_NAME": "workflow_dispatch"}), \
+                patch.object(ms, "request", side_effect=[{"access_token": "private-token"}, ms.Stop("403"),
+                                                         APP, LIVE]) as http:
+            ms.main(["status"])
+        self.assertEqual([c.args[:2] for c in http.call_args_list[1:]], [
+            ("GET", ms.APPS + "?top=100"), ("GET", ms.APP), ("GET", ms.APP + "/submissions/101")])
+        self.assertIn("403", self.out.getvalue())
+        self.assertIn("指定の ID と一致しました", self.out.getvalue())
+        self.assertNotIn(guid, self.out.getvalue())
+        self.assertIn("Published", self.out.getvalue())
+        self.assertNotIn("private-token", self.out.getvalue())
+
+    def test_manual_client_id_mismatch_stops_before_authentication(self):
+        guid = "00000000-0000-0000-0000-000000000001"
+        with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,
+                                     "MSSTORE_CLIENT_SECRET": "fake", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                     "MSSTORE_EXPECTED_CLIENT_SHA256": "0" * 64}), \
+                patch.object(ms, "request") as http, self.assertRaisesRegex(ms.Stop, "一致しません"):
+            ms.main(["status"])
+        http.assert_not_called()
+
+    def test_listing_does_not_print_other_products_or_follow_links(self):
+        page = {"value": [{"id": "private-product"}, {"id": ms.PRODUCT}], "@nextLink": SAS}
+        with patch.object(ms, "request", return_value=page) as http:
+            ms.diagnose_access("private-token")
+        self.assertEqual(http.call_count, 1)
+        self.assertIn("製品 ID を確認", self.out.getvalue())
+        self.assertNotIn("private", self.out.getvalue())
 
     def test_authentication_and_api_hosts(self):
         guid = "00000000-0000-0000-0000-000000000001"

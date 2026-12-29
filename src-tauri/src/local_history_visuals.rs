@@ -681,8 +681,13 @@ fn validate_image_ext(ext: &str) -> Result<(), String> {
     }
 }
 
-/// `<app_data_dir>/local_history_visual_cache` を返す。
+/// Store の表示用画像だけは許可済みのプロジェクト画像領域に置く。
 pub fn display_cache_root(app_data_dir: &Path) -> PathBuf {
+    if crate::distribution::is_store() {
+        return app_data_dir
+            .join("project_thumbs")
+            .join(DISPLAY_CACHE_SUBDIR);
+    }
     app_data_dir.join(DISPLAY_CACHE_SUBDIR)
 }
 

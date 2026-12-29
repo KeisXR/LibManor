@@ -19,7 +19,8 @@ API = "https://manage.devcenter.microsoft.com"
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "9NSVWXFJN8ZS"
 IDENTITY = "KeisXR.LibManor"
-APP = f"{API}/v1.0/my/applications/{PRODUCT}"
+APPS = f"{API}/v1.0/my/applications"
+APP = f"{APPS}/{PRODUCT}"
 STATES = {
     "None", "Canceled", "PendingCommit", "CommitStarted", "CommitFailed",
     "PreProcessing", "PreProcessingFailed", "Certification", "CertificationFailed",
@@ -56,6 +57,33 @@ def package_name(app_version):
     return f"LibManor-{app_version}-msstore-x64.msix"
 
 
+# These are the six files in the verified sources.py distribution manifest.
+# The submit job receives an MSIX alone, so never trust hashes supplied by that MSIX.
+HISTORY_RUNTIME = {
+    "git.exe": "425cb3091b25d1324a8d311db419fcdbda5006bc7299f4e2a94b20c6c100d609",
+    "libiconv-2.dll": "7a282a854e01be726c6cccfe46f548c716aa45b3014818468253aaa4efbcd067",
+    "libintl-8.dll": "0537c3dd2378218508ebe3cc416d72a99ee2d24ae1c5525e23458f32544ef861",
+    "libpcre2-8-0.dll": "a499fb8a7eff453d6e4f0842576bc5171d40a1505d8f7f13fff6cee51b738a62",
+    "zlib1.dll": "93e9243a44c29200eeacaf9658efe2558581770e4b11ca4b500e18e424a6e3b5",
+    "libwinpthread-1.dll": "851f61482ad5b6aac7c6abc54bbe31d24f89e0ca683a75fcec2d47f86b2d2242",
+}
+
+
+def check_history(package, names):
+    binaries = {name for name in names if name.lower().endswith((".exe", ".dll"))}
+    expected = {"LibManor.exe"} | {"git/" + name for name in HISTORY_RUNTIME}
+    require(binaries == expected, "MSIX の実行ファイルまたは DLL の構成が一致しません。")
+    for name, digest in HISTORY_RUNTIME.items():
+        require(hashlib.sha256(package.read("git/" + name)).hexdigest() == digest,
+                "改変履歴の Git または DLL が配布用の固定版と一致しません。")
+    for name in ("git/NOTICE.txt", "git/licenses/Git-GPLv2.txt", "git/licenses/retention.patch",
+                 "git/manifest.json", "unity-package/app.vrclibman.unity/Editor/VisualHistorySync.cs"):
+        require(name in names and package.getinfo(name).file_size > 0, "改変履歴の同梱物が不足しています。")
+    exe = package.read("LibManor.exe")
+    require(all(marker in exe for marker in (b"refs/libmanor/catalog", b"unity-migration-pending.json")),
+            "改変履歴エンジンを確認できません。")
+
+
 def check_package(data, app_version, publisher):
     with ZipFile(io.BytesIO(data)) as package:
         names = package.namelist()
@@ -63,8 +91,14 @@ def check_package(data, app_version, publisher):
                 and "AppxManifest.xml" in names and all("\\" not in name
                 and not set(name.split("/")).intersection({"", ".", ".."}) for name in names)
                 and package.testzip() is None, "MSIX が破損しています。")
-        require(all(not name.lower().endswith(".exe") or name == "LibManor.exe" for name in names),
-                "MSIX に別の実行ファイルが含まれています。")
+        check_history(package, names)
+        require("resources.pri" in names and package.getinfo("resources.pri").file_size > 0,
+                "タスクバーアイコンのリソース索引がありません。")
+        for size in (16, 24, 32, 44, 48, 64, 128, 256):
+            for form in ("unplated", "lightunplated"):
+                name = f"Assets/Square44x44Logo.targetsize-{size}_altform-{form}.png"
+                require(name in names and package.getinfo(name).file_size > 0,
+                        "タスクバー用の背景なしアイコンが不足しています。")
         raw = package.read("AppxManifest.xml")
         root = ElementTree.fromstring(raw)
         base = "http://schemas.microsoft.com/appx/manifest/"
@@ -98,6 +132,10 @@ def check_package(data, app_version, publisher):
                 and apps[0].get("EntryPoint") == "Windows.FullTrustApplication",
                 "MSIX の起動先が一致しません。")
         extensions = apps[0].findall(f"{ns}Extensions/{{*}}Extension")
+        visual = apps[0].find("uap:VisualElements", uris)
+        require(visual is not None and visual.get("BackgroundColor") == "transparent"
+                and visual.get("Square44x44Logo") == r"Assets\Square44x44Logo.png",
+                "タスクバーアイコンの指定が一致しません。")
         protocols = apps[0].findall(".//uap:Extension[@Category='windows.protocol']/uap:Protocol", uris)
         aliases = apps[0].findall(".//uap5:Extension[@Category='windows.appExecutionAlias']/"
                                   "uap5:AppExecutionAlias/uap5:ExecutionAlias", uris)
@@ -143,22 +181,51 @@ def request(method, url, headers, body=None, *, upload=False):
             return json.load(response)
     except HTTPError as exc:
         exc.close()
+        if method == "GET" and exc.code == 403:
+            kind = (exc.headers or {}).get("Content-Type", "").lower()
+            response_type = "JSON" if "json" in kind else "HTML" if "text/html" in kind else "その他"
+            raise Stop(f"Microsoft API GET HTTP 403（{response_type}）。Partner Center のアプリ登録、"
+                       "Manager ロール、製品へのアクセスを確認してください。") from None
         raise Stop(f"Microsoft API {method} HTTP {exc.code}。再実行前に提出状況を確認してください。") from None
     except (ValueError, OSError):
         raise Stop("Microsoft API の通信・応答エラー。再実行前に提出状況を確認してください。") from None
 
 
-def authenticate():
+def diagnose_access(token):
+    # Only probe the first page. Do not log other apps or follow response URLs with the bearer.
+    try:
+        page = request("GET", APPS + "?top=100", {"Authorization": "Bearer " + token})
+        require(isinstance(page, dict) and isinstance(page.get("value"), list),
+                "一覧の応答形式を確認できません。")
+        if any(isinstance(item, dict) and item.get("id") == PRODUCT for item in page["value"]):
+            report("アプリ一覧の取得成功。対象の製品 ID を確認しました。")
+        elif page.get("@nextLink"):
+            report("アプリ一覧の取得成功。先頭ページに対象の製品 ID はありません。")
+        else:
+            report("アプリ一覧の取得成功。対象の製品 ID はありません。")
+    except Stop as exc:
+        report(f"アプリ一覧の取得失敗。{exc}")
+
+
+def authenticate(*, diagnose=False):
     tenant = os.environ["MSSTORE_TENANT_ID"]
     client = os.environ["MSSTORE_CLIENT_ID"]
     secret = os.environ["MSSTORE_CLIENT_SECRET"]
     require(secret and all(re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", x)
                            for x in (tenant, client)), "Microsoft Entra ID の認証設定を確認してください。")
+    if diagnose and (expected := os.getenv("MSSTORE_EXPECTED_CLIENT_SHA256")):
+        require(re.fullmatch(r"[a-fA-F0-9]{64}", expected), "クライアント ID の照合値が不正です。")
+        require(hashlib.sha256(client.lower().encode("ascii")).hexdigest() == expected.lower(),
+                "GitHub のクライアント ID が指定の ID と一致しません。")
+        report("GitHub のクライアント ID は指定の ID と一致しました。")
     form = urlencode(dict(grant_type="client_credentials", resource=API, client_id=client,
                           client_secret=secret)).encode()
     token = request("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/token",
                     {"Content-Type": "application/x-www-form-urlencoded"}, form)["access_token"]
     require(isinstance(token, str) and token, "アクセストークンを取得できませんでした。")
+    if diagnose:
+        report("Microsoft Entra ID の認証成功。")
+        diagnose_access(token)
 
     def call(method, path="", obj=None):
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -222,13 +289,15 @@ def japanese(record):
     return record["listings"][keys[0]]["baseListing"]
 
 
-def prepare(draft, name, notes):
+def prepare(draft, name, notes, certification=None):
     # POST returns a copy of the published submission. Preserve all other locales and fields.
     update = deepcopy(draft)
     update["targetPublishMode"] = "Manual"
     for key in ("id", "status", "statusDetails", "fileUploadUrl", "friendlyName", "targetPublishDate"):
         update.pop(key, None)
     japanese(update)["releaseNotes"] = notes
+    if certification is not None:
+        update["notesForCertification"] = certification
     old = single_package(update)
     old["fileStatus"] = "PendingDelete"
     update["applicationPackages"].append(dict(fileName=name, fileStatus="PendingUpload",
@@ -246,11 +315,19 @@ def verify_saved(record, sid, update):
         return sorted((p["fileName"], p["fileStatus"]) for p in item["applicationPackages"])
 
     require(files(record) == files(update), "保存されたパッケージ情報が一致しません。")
+    if "notesForCertification" in update:
+        require((record.get("notesForCertification") or "").splitlines()
+                == (update["notesForCertification"] or "").splitlines(), "審査用メモが一致しません。")
     require(not record.get("statusDetails", {}).get("errors"), "下書きにエラーがあります。")
 
 
 def submit(call, app_version, data, notes):
     name = package_name(app_version)
+    path = ROOT / ".github" / "msstore-notes" / (app_version + ".certification.txt")
+    certification = None
+    if path.is_file():
+        certification = path.read_text(encoding="utf-8").strip()
+        require(certification, "審査用メモが空です。")
     app = application(call)
     require(app.get("pendingApplicationSubmission") is None,
             "既存の下書き・審査・公開待ちの提出があります。上書きしません。")
@@ -268,7 +345,7 @@ def submit(call, app_version, data, notes):
     require(sid != published["id"] and state(draft) == "PendingCommit"
             and single_package(draft)["version"] == old["version"], "下書きの元の版が一致しません。")
     path = f"/submissions/{sid}"
-    update = prepare(draft, name, notes)
+    update = prepare(draft, name, notes, certification)
     verify_saved(call("PUT", path, update), sid, update)
     upload(draft["fileUploadUrl"], name, data)
     # Read back the server's decision just before the only irreversible operation.
@@ -285,10 +362,13 @@ def submit(call, app_version, data, notes):
 
 
 def show_status(call, github_tag):
+    report("LibManor の製品情報を確認します。")
     app = application(call)
+    report("製品 ID・パッケージ名・発行元が一致しました。")
     live = app.get("lastPublishedApplicationSubmission")
     if live:
         sid = submission_id(live)
+        report("公開済みの提出を確認します。")
         record = get_submission(call, sid)
         current = single_package(record)["version"]
         report(f"Store 公開版 {current} / 提出 {sid} / {state(record)}")
@@ -304,6 +384,7 @@ def show_status(call, github_tag):
         report("進行中の提出はありません。")
         return
     sid = submission_id(pending)
+    report("進行中の提出を確認します。")
     record = get_submission(call, sid)
     status = state(record)
     report(f"提出 {sid} / {status}")
@@ -325,7 +406,8 @@ def main(argv=None):
     require(env.get("MSSTORE_PRODUCT_ID") == PRODUCT and env.get("MSSTORE_IDENTITY_NAME") == IDENTITY
             and env.get("MSSTORE_PUBLISHER", "").startswith("CN="), "LibManor の Store 設定を確認してください。")
     if args.mode == "status":
-        show_status(authenticate(), env.get("LATEST_RELEASE"))
+        show_status(authenticate(diagnose=env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"),
+                    env.get("LATEST_RELEASE"))
         return
 
     app_version = json.loads((ROOT / "package.json").read_bytes())["version"]

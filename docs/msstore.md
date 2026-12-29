@@ -2,7 +2,20 @@
 
 LibManor の Windows 11 x64 版が対象です。初期状態では Microsoft に接続せず、[release](../.github/workflows/release.yml) で MSIX を生成・検査して Artifacts に保存します。自動提出を有効にすると、正式タグのビルド後、GitHub Release が下書きの段階で審査に出せます。**公開するには Partner Center で「Publish now」を押します。** GitHub Release の公開とは独立しています。
 
-GitHub 版 v2.3.0 と同じ版の MSIX は先に手動で提出し、公開済みです。GitHub 版のタグを push する前に `MSSTORE_AUTO_SUBMIT` が `false` または未設定であることを確認してください。
+v2.3.0 の MSIX は手動で提出し、公開済みです。v2.3.1 は正式タグからの自動提出を試します。事前に Microsoft Store status で公開版と進行中の提出を確認します。手動提出した版のタグを push する場合は `MSSTORE_AUTO_SUBMIT` をオフにしてください。
+
+## 改変履歴を含む MSIX の検査
+
+Store 版 v2.3.0 には改変履歴がありません。v2.3.1 以降では、Windows x64 の GitHub 版と同じ履歴エンジンと Git を組み込みます。
+
+Windows SDK の MakeAppx.exe と同じディレクトリに MakePri.exe が必要です。タスクバー用には既存の透過ロゴから 8 サイズずつの `unplated` と `lightunplated` を用意し、`resources.pri` に登録します。更新前後にタスクバーを確認し、Windows のアクセント色の四角い背景が付かないことを確かめます。
+
+`--test-history` では GitHub 版の履歴の引き継ぎも検査します。破損画像や重複先があるときの中断、元データを切り離した後の作業中バックアップの復元、同じ履歴への追加記録が対象です。配布前には [GitHub 版から Store 版へ引き継ぐ](local-history-recovery.md#github-版から-store-版へ引き継ぐ) の操作も確認します。
+
+1. [Windows 用のビルド環境](development.md#windows-x64-通常版の改変履歴入りインストーラー)を用意し、[配布用の環境変数](updater.md#microsoft-store-版の作成windows-11-x64)を設定し、`npm run build:msstore -- --test-history` で作成します。MSIX を再展開し、同梱の Git で一時プロジェクトを記録します。アプリ内データを空にした状態で標準の保存先を再検出し、別フォルダへの復元結果と元ファイルを照合します。
+2. `python -X utf8 -B -m scripts.msstore_submit check` で実行ファイル、Git と DLL 5 点の固定ハッシュ、ライセンス、Unity 拡張、起動宣言を検査します。Git の版を変更する場合は `scripts/local-history/sources.py` が検証した対応ソース ZIP 内の `manifest.json` と `HISTORY_RUNTIME` を照合してください。
+3. `git/NOTICE.txt` から案内する同じ版の `LibManor-git-sources.zip` が取得可能な状態で Store 版を公開します。Store の自動提出を有効にする必要はありません。
+4. 本番配布前に、登録済みのパッケージからの起動、既存のライブラリと設定の維持、初回記録、Unity 終了時の記録、画像の表示、別フォルダへの復元を確認します。標準の保存先は `%USERPROFILE%\LibManor Store Backups` です。管理情報は Store 専用領域、表示用キャッシュは `project_thumbs` 配下に置きます。
 
 ## いつ何が動くか
 
@@ -28,16 +41,20 @@ GitHub 版 v2.3.0 と同じ版の MSIX は先に手動で提出し、公開済�
    | `MSSTORE_CLIENT_ID` | アプリケーション（クライアント）ID |
    | `MSSTORE_CLIENT_SECRET` | クライアントシークレットの値。期限前に更新 |
 
-4. ビルド用の既存のリポジトリ変数を確認します。リポジトリ変数 `MSSTORE_STATUS_CHECK` だけを `true` にして [Microsoft Store status](../.github/workflows/msstore-status.yml) を main で手動実行し、製品・発行元・公開版・進行中の提出を照合します。このジョブは認証後に Store の GET だけを使います。認証に使うアプリ自体には Manager 権限があります。
-5. 初回公開後、次版の更新内容を準備したら、リポジトリ変数 `MSSTORE_AUTO_SUBMIT` を小文字の `true` にします。main で release を手動実行してからタグを作成します。新規の自動提出と定期確認を止めるにはこの変数を削除します。実行中の処理や提出済みの審査は取り消されません。
+4. ビルド用の既存のリポジトリ変数を確認します。リポジトリ変数 `MSSTORE_STATUS_CHECK` だけを `true` にして [Microsoft Store status](../.github/workflows/msstore-status.yml) を main で手動実行し、製品・発行元・公開版・進行中の提出を照合します。このジョブは認証後に Store の GET だけを使います。手動実行時はアプリ一覧の先頭ページにも対象の製品 ID があるか調べます。他の製品情報は出力しません。一覧の取得に失敗しても LibManor の直接照会を試みます。認証に使うアプリ自体には Manager 権限が必要です。
+5. 今後、自動提出へ切り替える場合に限り、リポジトリ変数 `MSSTORE_AUTO_SUBMIT` を小文字の `true` にします。main で release を手動実行してからタグを作成します。新規の自動提出と定期確認を止めるにはこの変数を削除します。実行中の処理や提出済みの審査は取り消されません。
 
 認証情報や署名付きアップロード URL をソース、ログ、問い合わせに貼らないでください。API が非対応の設定で 409 を返す場合は、進行中の提出を確認し、運用を手動に戻します。
 
+### 接続確認で 403 が返る場合
+
+Partner Center の「ユーザー管理 → Microsoft Entra アプリケーション」で提出用アプリの Windows ロールとクライアント ID を確認します。Microsoft Store status の手動実行時に、任意の `client_id_sha256` にクライアント ID（小文字、ハイフンあり、改行なし）の SHA-256 を 64 桁の 16 進数で渡すと、認証前に GitHub の設定と照合できます。入力値は実行履歴に残るのでクライアントシークレットやトークンは入力しないでください。不一致なら通信前に停止します。照合は定期確認や自動提出には適用しません。
+
 ## 版ごとの準備と公開
 
-- [版番号と同梱物](updater.md#版を公開する)を揃え、`.github/msstore-notes/<版>.txt` に日本語の変更点をプレーンテキストで用意します。[2.2.2 の例](../.github/msstore-notes/2.2.2.txt)を参照してください。上限は UTF-16 で 1,500 コード単位です。GitHub 版だけの改変履歴や GitHub 更新の説明は含めません。
+- [版番号と同梱物](updater.md#版を公開する)を揃え、`.github/msstore-notes/<版>.txt` に日本語の変更点をプレーンテキストで用意します。[2.2.2 の例](../.github/msstore-notes/2.2.2.txt)を参照してください。上限は UTF-16 で 1,500 コード単位です。GitHub 更新の説明は含めません。改変履歴の初回提供時には、既定でオフであることと記録の開始方法を記載します。
 - [提出スクリプト](../scripts/msstore_submit.py)は同じ実行の MSIX を取得し、ハッシュ、製品、版、発行元、CPU、制限付き機能、同梱物を確認します。公開版より新しい版だけを扱い、下書き・審査中・公開待ちの提出があると停止します。別の提出は削除しません。
-- [MSIX の提出 API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)で公開版を複製し、日本語の更新内容と x64 パッケージを差し替えます。既存パッケージの `PendingDelete` は新しい下書き内だけの指定です。価格、掲載画像、配布設定などは引き継ぎます。公開設定を `Manual` にして保存し、アップロード後に再取得します。設定を確認できなければ審査に送りません。
+- [MSIX の提出 API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)で公開版を複製し、日本語の更新内容と x64 パッケージを差し替えます。`.github/msstore-notes/<版>.certification.txt` があれば審査担当者向けメモも更新します。公開リポジトリなので認証情報や個人情報を記載しないでください。既存パッケージの `PendingDelete` は新しい下書き内だけの指定です。価格、掲載画像、配布設定などは引き継ぎます。公開設定を `Manual` にして保存し、アップロード後に再取得します。設定を確認できなければ審査に送りません。
 - Actions の Summary に表示された MSIX の SHA-256、提出番号、実行番号を控えます。提出ジョブの成功は審査の受付を示します。審査結果は状態確認で追跡します。
 - `PendingPublication` になったら、対象の提出番号・版を照合し、GitHub 版の公開に合わせて [Partner Center で公開を開始](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/manage-submission-options)します。公開処理には時間差があります。Store 公開後は実機で旧版からの更新、設定の配布元、既存ライブラリの保持を確認します。
 
