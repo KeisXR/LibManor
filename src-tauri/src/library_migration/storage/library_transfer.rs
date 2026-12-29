@@ -558,9 +558,11 @@ pub(crate) fn import(root: &Path, file: &Path) -> Result<Counts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library_migration::tests::migration_tempdir;
+
     #[test]
     fn transfer_round_trip_and_safety() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = migration_tempdir();
         let root = dir.path().join("original");
         assert_eq!(inspect(&root), Ok(None));
         assert!(!root.exists());
@@ -644,7 +646,7 @@ mod tests {
 
     #[test]
     fn rejects_unreadable_instead_of_counting_zero() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = migration_tempdir();
         assert_eq!(inspect(dir.path()), Ok(None));
         fs::write(dir.path().join(DB), b"invalid").unwrap();
         assert!(inspect(dir.path()).is_err());
