@@ -41,7 +41,7 @@ Windows SDK の MakeAppx.exe と同じディレクトリに MakePri.exe が必�
    | `MSSTORE_CLIENT_ID` | アプリケーション（クライアント）ID |
    | `MSSTORE_CLIENT_SECRET` | クライアントシークレットの値。期限前に更新 |
 
-4. ビルド用の既存のリポジトリ変数を確認します。リポジトリ変数 `MSSTORE_STATUS_CHECK` だけを `true` にして [Microsoft Store status](../.github/workflows/msstore-status.yml) を main で手動実行し、製品・発行元・公開版・進行中の提出を照合します。このジョブは認証後に Store の GET だけを使います。認証に使うアプリ自体には Manager 権限があります。
+4. ビルド用の既存のリポジトリ変数を確認します。リポジトリ変数 `MSSTORE_STATUS_CHECK` だけを `true` にして [Microsoft Store status](../.github/workflows/msstore-status.yml) を main で手動実行し、製品・発行元・公開版・進行中の提出を照合します。このジョブは認証後に Store の GET だけを使います。手動実行時はアプリ一覧の先頭ページにも対象の製品 ID があるか調べます。他の製品情報は出力しません。一覧の取得に失敗しても LibManor の直接照会を試みます。認証に使うアプリ自体には Manager 権限が必要です。
 5. 今後、自動提出へ切り替える場合に限り、リポジトリ変数 `MSSTORE_AUTO_SUBMIT` を小文字の `true` にします。main で release を手動実行してからタグを作成します。新規の自動提出と定期確認を止めるにはこの変数を削除します。実行中の処理や提出済みの審査は取り消されません。
 
 認証情報や署名付きアップロード URL をソース、ログ、問い合わせに貼らないでください。API が非対応の設定で 409 を返す場合は、進行中の提出を確認し、運用を手動に戻します。

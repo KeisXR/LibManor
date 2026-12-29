@@ -299,6 +299,27 @@ class StoreTests(unittest.TestCase):
         self.assertNotIn("private", str(err.exception))
         self.assertIsNone(self.opener.call_args.args[0].redirect_request())
 
+    def test_manual_status_checks_access_even_if_listing_is_forbidden(self):
+        guid = "00000000-0000-0000-0000-000000000001"
+        with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,
+                                     "MSSTORE_CLIENT_SECRET": "fake", "GITHUB_EVENT_NAME": "workflow_dispatch"}), \
+                patch.object(ms, "request", side_effect=[{"access_token": "private-token"}, ms.Stop("403"),
+                                                         APP, LIVE]) as http:
+            ms.main(["status"])
+        self.assertEqual([c.args[:2] for c in http.call_args_list[1:]], [
+            ("GET", ms.APPS + "?top=100"), ("GET", ms.APP), ("GET", ms.APP + "/submissions/101")])
+        self.assertIn("403", self.out.getvalue())
+        self.assertIn("Published", self.out.getvalue())
+        self.assertNotIn("private-token", self.out.getvalue())
+
+    def test_listing_does_not_print_other_products_or_follow_links(self):
+        page = {"value": [{"id": "private-product"}, {"id": ms.PRODUCT}], "@nextLink": SAS}
+        with patch.object(ms, "request", return_value=page) as http:
+            ms.diagnose_access("private-token")
+        self.assertEqual(http.call_count, 1)
+        self.assertIn("製品 ID を確認", self.out.getvalue())
+        self.assertNotIn("private", self.out.getvalue())
+
     def test_authentication_and_api_hosts(self):
         guid = "00000000-0000-0000-0000-000000000001"
         with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,

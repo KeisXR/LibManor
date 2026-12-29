@@ -19,7 +19,8 @@ API = "https://manage.devcenter.microsoft.com"
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "9NSVWXFJN8ZS"
 IDENTITY = "KeisXR.LibManor"
-APP = f"{API}/v1.0/my/applications/{PRODUCT}"
+APPS = f"{API}/v1.0/my/applications"
+APP = f"{APPS}/{PRODUCT}"
 STATES = {
     "None", "Canceled", "PendingCommit", "CommitStarted", "CommitFailed",
     "PreProcessing", "PreProcessingFailed", "Certification", "CertificationFailed",
@@ -180,12 +181,33 @@ def request(method, url, headers, body=None, *, upload=False):
             return json.load(response)
     except HTTPError as exc:
         exc.close()
+        if method == "GET" and exc.code == 403:
+            kind = (exc.headers or {}).get("Content-Type", "").lower()
+            response_type = "JSON" if "json" in kind else "HTML" if "text/html" in kind else "その他"
+            raise Stop(f"Microsoft API GET HTTP 403（{response_type}）。Partner Center のアプリ登録、"
+                       "Manager ロール、製品へのアクセスを確認してください。") from None
         raise Stop(f"Microsoft API {method} HTTP {exc.code}。再実行前に提出状況を確認してください。") from None
     except (ValueError, OSError):
         raise Stop("Microsoft API の通信・応答エラー。再実行前に提出状況を確認してください。") from None
 
 
-def authenticate():
+def diagnose_access(token):
+    # Only probe the first page. Do not log other apps or follow response URLs with the bearer.
+    try:
+        page = request("GET", APPS + "?top=100", {"Authorization": "Bearer " + token})
+        require(isinstance(page, dict) and isinstance(page.get("value"), list),
+                "一覧の応答形式を確認できません。")
+        if any(isinstance(item, dict) and item.get("id") == PRODUCT for item in page["value"]):
+            report("アプリ一覧の取得成功。対象の製品 ID を確認しました。")
+        elif page.get("@nextLink"):
+            report("アプリ一覧の取得成功。先頭ページに対象の製品 ID はありません。")
+        else:
+            report("アプリ一覧の取得成功。対象の製品 ID はありません。")
+    except Stop as exc:
+        report(f"アプリ一覧の取得失敗。{exc}")
+
+
+def authenticate(*, diagnose=False):
     tenant = os.environ["MSSTORE_TENANT_ID"]
     client = os.environ["MSSTORE_CLIENT_ID"]
     secret = os.environ["MSSTORE_CLIENT_SECRET"]
@@ -196,6 +218,9 @@ def authenticate():
     token = request("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/token",
                     {"Content-Type": "application/x-www-form-urlencoded"}, form)["access_token"]
     require(isinstance(token, str) and token, "アクセストークンを取得できませんでした。")
+    if diagnose:
+        report("Microsoft Entra ID の認証成功。")
+        diagnose_access(token)
 
     def call(method, path="", obj=None):
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -332,10 +357,13 @@ def submit(call, app_version, data, notes):
 
 
 def show_status(call, github_tag):
+    report("LibManor の製品情報を確認します。")
     app = application(call)
+    report("製品 ID・パッケージ名・発行元が一致しました。")
     live = app.get("lastPublishedApplicationSubmission")
     if live:
         sid = submission_id(live)
+        report("公開済みの提出を確認します。")
         record = get_submission(call, sid)
         current = single_package(record)["version"]
         report(f"Store 公開版 {current} / 提出 {sid} / {state(record)}")
@@ -351,6 +379,7 @@ def show_status(call, github_tag):
         report("進行中の提出はありません。")
         return
     sid = submission_id(pending)
+    report("進行中の提出を確認します。")
     record = get_submission(call, sid)
     status = state(record)
     report(f"提出 {sid} / {status}")
@@ -372,7 +401,8 @@ def main(argv=None):
     require(env.get("MSSTORE_PRODUCT_ID") == PRODUCT and env.get("MSSTORE_IDENTITY_NAME") == IDENTITY
             and env.get("MSSTORE_PUBLISHER", "").startswith("CN="), "LibManor の Store 設定を確認してください。")
     if args.mode == "status":
-        show_status(authenticate(), env.get("LATEST_RELEASE"))
+        show_status(authenticate(diagnose=env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"),
+                    env.get("LATEST_RELEASE"))
         return
 
     app_version = json.loads((ROOT / "package.json").read_bytes())["version"]
