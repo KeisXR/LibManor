@@ -21,6 +21,7 @@ PRODUCT = "9NSVWXFJN8ZS"
 IDENTITY = "KeisXR.LibManor"
 APPS = f"{API}/v1.0/my/applications"
 APP = f"{APPS}/{PRODUCT}"
+GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 STATES = {
     "None", "Canceled", "PendingCommit", "CommitStarted", "CommitFailed",
     "PreProcessing", "PreProcessingFailed", "Certification", "CertificationFailed",
@@ -182,10 +183,17 @@ def request(method, url, headers, body=None, *, upload=False):
     except HTTPError as exc:
         exc.close()
         if method == "GET" and exc.code == 403:
-            kind = (exc.headers or {}).get("Content-Type", "").lower()
+            headers = exc.headers or {}
+            kind = headers.get("Content-Type", "").lower()
             response_type = "JSON" if "json" in kind else "HTML" if "text/html" in kind else "その他"
-            raise Stop(f"Microsoft API GET HTTP 403（{response_type}）。Partner Center のアプリ登録、"
-                       "Manager ロール、製品へのアクセスを確認してください。") from None
+            # Correlate a denied read with Microsoft support without logging the body or arbitrary headers.
+            trace = " ".join(f"{key}={headers[key]}" for key in
+                             ("MS-CorrelationId", "MS-RequestId", "x-ms-request-id", "request-id")
+                             if GUID.fullmatch(headers.get(key, "")))
+            message = f"Microsoft API GET HTTP 403（{response_type}）。"
+            if trace:
+                message += f"問い合わせ用 ID {trace}"
+            raise Stop(message) from None
         raise Stop(f"Microsoft API {method} HTTP {exc.code}。再実行前に提出状況を確認してください。") from None
     except (ValueError, OSError):
         raise Stop("Microsoft API の通信・応答エラー。再実行前に提出状況を確認してください。") from None
@@ -207,17 +215,23 @@ def diagnose_access(token):
         report(f"アプリ一覧の取得失敗。{exc}")
 
 
+def compare_id(label, configured, expected):
+    if not expected:
+        return
+    require(re.fullmatch(r"[a-fA-F0-9]{64}", expected), f"{label} の照合値が不正です。")
+    require(hashlib.sha256(configured.lower().encode("ascii")).hexdigest() == expected.lower(),
+            f"GitHub の{label} が指定の ID と一致しません。")
+    report(f"GitHub の{label} は指定の ID と一致しました。")
+
+
 def authenticate(*, diagnose=False):
     tenant = os.environ["MSSTORE_TENANT_ID"]
     client = os.environ["MSSTORE_CLIENT_ID"]
     secret = os.environ["MSSTORE_CLIENT_SECRET"]
-    require(secret and all(re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", x)
-                           for x in (tenant, client)), "Microsoft Entra ID の認証設定を確認してください。")
-    if diagnose and (expected := os.getenv("MSSTORE_EXPECTED_CLIENT_SHA256")):
-        require(re.fullmatch(r"[a-fA-F0-9]{64}", expected), "クライアント ID の照合値が不正です。")
-        require(hashlib.sha256(client.lower().encode("ascii")).hexdigest() == expected.lower(),
-                "GitHub のクライアント ID が指定の ID と一致しません。")
-        report("GitHub のクライアント ID は指定の ID と一致しました。")
+    require(secret and GUID.fullmatch(tenant) and GUID.fullmatch(client), "Microsoft Entra ID の認証設定を確認してください。")
+    if diagnose:
+        compare_id("テナント ID", tenant, os.getenv("MSSTORE_EXPECTED_TENANT_SHA256"))
+        compare_id("クライアント ID", client, os.getenv("MSSTORE_EXPECTED_CLIENT_SHA256"))
     form = urlencode(dict(grant_type="client_credentials", resource=API, client_id=client,
                           client_secret=secret)).encode()
     token = request("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/token",
