@@ -356,6 +356,17 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
+    /// Distribution handoff must not create backups or repair the source registry.
+    pub(crate) fn read_for_handoff(data_dir: &Path) -> Result<Self, String> {
+        let Some(bytes) = read_regular(&data_dir.join(PROJECTS_REGISTRY_FILE))? else {
+            return Ok(Self::default());
+        };
+        let registry: Self = serde_json::from_slice(&bytes)
+            .map_err(|_| "GitHub 版の改変履歴の登録情報を読み取れません。")?;
+        registry.validate()?;
+        Ok(registry)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("未対応の履歴設定のため上書きを停止しました。".into());

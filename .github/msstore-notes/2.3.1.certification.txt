@@ -1,0 +1,10 @@
+LibManor is a packaged Win32 desktop app using Rust, Tauri and WebView2. The only restricted capability remains runFullTrust. It lets the app index local files in folders chosen by the user, manage a local SQLite library and open selected asset packages in Unity. Optional project history now runs bundled Git as a local child process to record selected projects and restore snapshots to a separate folder. No administrator privileges or Windows service are required.
+
+Testing on Windows 11 x64 with a clean profile
+
+1. Launch LibManor without the GitHub edition installed. Select 「新しく始める」 (Start fresh) and confirm. If a summary appears, choose 「このデータで続ける」 (Continue).
+2. In setup, choose 「内蔵ブラウザ」 (Built-in browser), then 「次へ」 (Next). Folder selection can be deferred with 「あとで設定する」 (Set up later). Complete setup.
+3. Check the taskbar icon and open 「設定」 → 「アプリ情報」 (Settings → App information) to check the Microsoft Store label.
+4. Open 「設定」 → 「Unity」. Project history (「改変履歴を使う」) defaults to off. 「GitHub 版の履歴を探す」 searches for existing local history on request. An empty result is expected on a clean profile. These checks require no login, purchase, Unity installation or browser extension.
+
+To test recording, use a disposable Unity project with Unity closed. Enable history, select the project in 「改変履歴」 and start recording. Default backups in LibManor Store Backups under the user profile survive uninstall. Copying earlier GitHub edition histories is optional and leaves the originals intact.

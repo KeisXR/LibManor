@@ -497,7 +497,7 @@ jobs:
       - name: Build Store package without GitHub updater keys
         env:
           MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
-        run: npm run build:msstore
+        run: npm run build:msstore -- --test-history
       - name: Validate MSIX offline and record digest
         id: check
         env:

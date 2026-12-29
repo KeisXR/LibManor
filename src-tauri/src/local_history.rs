@@ -748,7 +748,27 @@ fn resolve_history_root(app: &AppHandle, history: &LocalHistoryState) -> Result<
     if let Some(over) = std::env::var_os(ROOT_OVERRIDE_ENV).filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(over));
     }
+    // Store removes LocalState on uninstall. Keep the actual backups outside
+    // the package, separate from GitHub's library and its tracking registry.
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    if crate::distribution::is_store() {
+        let home = app
+            .path()
+            .home_dir()
+            .map_err(|_| "ユーザーフォルダを取得できません。")?;
+        return store_history_root(&home);
+    }
     Ok(resolve_app_data_dir(app, history)?.join(HISTORY_SUBDIR))
+}
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+fn store_history_root(home: &Path) -> Result<PathBuf, String> {
+    if !home.is_absolute() || !home.is_dir() {
+        return Err("改変履歴の保存先を確認できません。".into());
+    }
+    let root = home.join("LibManor Store Backups");
+    engine::reject_reparse_ancestors_absolute(&root)?;
+    Ok(root)
 }
 
 /// 保存時と新規記録の開始時に確認する。取り外されたドライブに代わりの領域を作らない。
@@ -1201,6 +1221,8 @@ mod vpm;
 
 #[cfg(all(windows, feature = "experimental-local-history"))]
 mod engine {
+    pub(super) mod github_import;
+
     use super::*;
     use crate::progress::ProgressGuard;
     use libmanor_history::{
@@ -10025,6 +10047,111 @@ pub async fn local_history_visual_ensure_full_cache(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubHistoryCandidate {
+    store_id: String,
+    display_name: String,
+    project_path: String,
+    last_captured_at: Option<String>,
+    unavailable: Option<String>,
+}
+
+#[cfg(all(windows, feature = "experimental-local-history"))]
+fn github_history_data(app: &AppHandle) -> Result<PathBuf, String> {
+    if !crate::distribution::is_store() || !crate::edition::formal() {
+        return Err(UNSUPPORTED_MSG.into());
+    }
+    if crate::edition::other()
+        .map_err(|_| "GitHub 版のインストール状況を確認できません。")?
+        .is_some()
+    {
+        return Err("アプリデータを残して GitHub 版をアンインストールしてください。".into());
+    }
+    // GitHub's roaming data, never the current package's LocalState.
+    app.path()
+        .app_data_dir()
+        .map_err(|_| "GitHub 版の保存先を確認できません。".into())
+}
+
+#[tauri::command(async)]
+pub async fn local_history_github_candidates(
+    view: tauri::Webview,
+    app: AppHandle,
+    history: State<'_, LocalHistoryState>,
+) -> Result<Vec<GithubHistoryCandidate>, String> {
+    require_main_view(&view)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let github = github_history_data(&app)?;
+        let data = resolve_app_data_dir(&app, &history)?;
+        let root = resolve_history_root(&app, &history)?;
+        blocking(move || {
+            let h = app.state::<LocalHistoryState>();
+            let current = {
+                let _lock = unpoisoned(&h.registry_lock);
+                ProjectRegistry::load(&data)?
+            };
+            engine::github_import::candidates(&github, &current, &root)
+        })
+        .await
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (app, history);
+        Err(UNSUPPORTED_MSG.into())
+    }
+}
+
+#[tauri::command(async)]
+pub async fn local_history_import_github(
+    view: tauri::Webview,
+    app: AppHandle,
+    history: State<'_, LocalHistoryState>,
+    store_id: String,
+) -> Result<usize, String> {
+    require_main_view(&view)?;
+    #[cfg(all(windows, feature = "experimental-local-history"))]
+    {
+        let github = github_history_data(&app)?;
+        let data = resolve_app_data_dir(&app, &history)?;
+        let root = resolve_history_root(&app, &history)?;
+        let git = engine::resolve_git_executable_strict(&app)?;
+        let worker = app.clone();
+        let job = "local-history-import-github";
+        history.try_register_exclusive_move_job(job.into())?;
+        let pg = crate::progress::ProgressGuard::new(app.clone(), job);
+        let result = blocking(move || {
+            let h = worker.state::<LocalHistoryState>();
+            let result = engine::github_import::import(
+                &h.registry_lock,
+                &github,
+                &data,
+                &root,
+                git,
+                &store_id,
+                |step, label| pg.update(step, 4, label),
+            );
+            match &result {
+                Ok(_) => pg.done("改変履歴を引き継ぎました"),
+                Err(_) => pg.fail("改変履歴を引き継げませんでした"),
+            }
+            result
+        })
+        .await;
+        history.finish_job(job);
+        let (path, points) = result?;
+        history.record_verified_points(&path, &points);
+        let _ = app.emit(CHANGED_EVENT, ());
+        Ok(points.len())
+    }
+    #[cfg(not(all(windows, feature = "experimental-local-history")))]
+    {
+        let _ = (app, history, store_id);
+        Err(UNSUPPORTED_MSG.into())
+    }
+}
+
 #[tauri::command(async)]
 pub async fn local_history_move_store(
     view: tauri::Webview,
@@ -12066,6 +12193,203 @@ mod tests {
             assert_eq!(project_usage(&data, &store), Some(original + 50));
             make_unity_project(&root, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "other");
             assert_eq!(project_usage(&data, &store), None);
+        }
+
+        #[test]
+        fn store_default_is_external_and_is_not_created_by_status() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = store_history_root(tmp.path()).unwrap();
+            assert_eq!(root, tmp.path().join("LibManor Store Backups"));
+            assert!(!root.exists());
+            assert!(store_history_root(Path::new("relative")).is_err());
+            assert!(store_history_root(&tmp.path().join("missing")).is_err());
+        }
+
+        #[test]
+        fn store_history_imports_github_without_changing_source() {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let github = home.join("Roaming/app.libmanor.desktop");
+            let standard = github.join(HISTORY_SUBDIR);
+            let data = home.join("LocalState/Library");
+            let root = store_history_root(home).unwrap();
+            let project = home.join("Avatar");
+            let git = test_git_exe();
+            let lock = Mutex::new(());
+            make_unity_project(&project, "0123456789abcdef0123456789abcdef", "v1");
+            let started = start_project_in_root(
+                &lock,
+                &github,
+                &standard,
+                &[],
+                git.clone(),
+                &project,
+                None,
+                None,
+                "new",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let src = PathBuf::from(started.project.store_path.unwrap());
+            let id = store_binding(&src).unwrap().store_id;
+            fs::write(project.join("Assets/avatar.mat"), "v2").unwrap();
+            let backup = capture_project_with_store(
+                &standard,
+                Some(&src),
+                Some(&github),
+                git.clone(),
+                &project,
+                None,
+                CaptureReason::WorkingBackup,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            fs::write(project.join("Assets/avatar.mat"), "v3").unwrap();
+            let original = fs::read(github.join("history_projects.json")).unwrap();
+            fs::remove_file(github.join("history_projects.json.bak")).unwrap();
+            let list = || {
+                github_import::candidates(&github, &ProjectRegistry::load(&data).unwrap(), &root)
+                    .unwrap()
+            };
+            assert_eq!(list()[0].unavailable, None);
+            let import = |key: &str| {
+                github_import::import(&lock, &github, &data, &root, git.clone(), key, |_, _| {})
+            };
+            assert!(import("../unknown").is_err());
+            // A corrupt visual must prevent publication without damaging the original.
+            let blobs = src.join("visuals/blobs/sha256");
+            fs::create_dir_all(&blobs).unwrap();
+            let bad = blobs.join("a".repeat(64));
+            fs::write(&bad, b"bad").unwrap();
+            assert!(import(&id).is_err());
+            assert!(bad.is_file());
+            assert!(ProjectRegistry::load(&data).unwrap().projects.is_empty());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            fs::remove_file(bad).unwrap();
+            let existing = root.join(format!("proj_{id}"));
+            fs::create_dir(&existing).unwrap();
+            fs::write(existing.join("keep"), b"unchanged").unwrap();
+            assert!(import(&id).is_err());
+            assert_eq!(fs::read(existing.join("keep")).unwrap(), b"unchanged");
+            fs::rename(existing, home.join("untouched")).unwrap();
+            let (dst, points) = import(&id).unwrap();
+            assert_eq!(points.len(), 2);
+            assert!(points.iter().any(|p| p.point_id == backup.point_id));
+            assert!(list()[0].unavailable.is_some());
+            assert!(import(&id).is_err());
+            assert_eq!(
+                fs::read(github.join("history_projects.json")).unwrap(),
+                original
+            );
+            assert!(!github.join("history_projects.json.bak").exists());
+            assert!(src.join("store.json").is_file());
+            assert_eq!(dst.parent(), Some(root.as_path()));
+            let rec = ProjectRegistry::load(&data).unwrap().projects.remove(0);
+            assert_eq!(rec.state, ProjectTrackingState::Paused);
+            assert_eq!(rec.store_binding, Some(store_binding(&dst).unwrap()));
+            assert_ne!(store_binding(&src).unwrap(), store_binding(&dst).unwrap());
+            fs::rename(&github, home.join("offline")).unwrap();
+            let dest = home.join("Restored");
+            fs::create_dir(&dest).unwrap();
+            let (_, approved) =
+                plan_export_in_store(&root, git.clone(), &dst, &backup.point_id, &dest).unwrap();
+            export_confirmed_plan_in_store(&root, git.clone(), approved, None, None).unwrap();
+            assert_eq!(fs::read(dest.join("Assets/avatar.mat")).unwrap(), b"v2");
+            assert_eq!(fs::read(project.join("Assets/avatar.mat")).unwrap(), b"v3");
+            set_project_state_in_data_dir(Some(&git), &data, &rec.tracking_id, "resume", None)
+                .unwrap();
+            let next = capture_project_with_store(
+                &root,
+                Some(&dst),
+                Some(&data),
+                git.clone(),
+                &project,
+                None,
+                CaptureReason::Manual,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(next.published);
+            assert_eq!(next.store_id, id);
+            assert_eq!(
+                list_stores_in_root(&root, git).unwrap().stores[0].live_points,
+                2
+            );
+        }
+
+        #[test]
+        fn store_history_survives_loss_of_package_state() {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let data = home.join("LocalState/Library");
+            let project = home.join("Avatar");
+            let git = test_git_exe();
+            if std::env::var_os("LIBMANOR_TEST_MSIX").is_some() {
+                assert!(crate::distribution::is_store());
+                assert!(supported());
+                assert_eq!(
+                    git,
+                    PathBuf::from(std::env::var_os(GIT_OVERRIDE_ENV).unwrap())
+                );
+                verify_bundled_git_runtime(&git, true).unwrap();
+                assert_eq!(
+                    crate::local_history_visuals::display_cache_root(&data),
+                    data.join("project_thumbs/local_history_visual_cache")
+                );
+            }
+            fs::create_dir_all(&data).unwrap();
+            make_unity_project(&project, "aaaaaaaa11111111aaaaaaaa11111111", "mat: v1");
+            let history = store_history_root(home).unwrap();
+            let point = capture_project_in_root(
+                &history,
+                Some(&data),
+                git.clone(),
+                &project,
+                None,
+                CaptureReason::Manual,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(point.published);
+            assert!(data.join(ROOTS_HINT_FILE).is_file());
+            fs::rename(&data, home.join("old-state")).unwrap();
+            fs::create_dir_all(&data).unwrap();
+            fs::write(project.join("Assets/avatar.mat"), "mat: v2").unwrap();
+
+            // Rediscover from the standard root without any database or hints.
+            let root = store_history_root(home).unwrap();
+            let listed = list_stores_in_root(&root, git.clone()).unwrap();
+            assert_eq!(listed.stores.len(), 1);
+            let dest = home.join("Restored");
+            fs::create_dir(&dest).unwrap();
+            let (_, approved) = plan_export_in_store(
+                &root,
+                git.clone(),
+                Path::new(&point.store_path),
+                &point.point_id,
+                &dest,
+            )
+            .unwrap();
+            export_confirmed_plan_in_store(&root, git, approved, None, None).unwrap();
+            assert_eq!(
+                fs::read(dest.join("Assets/avatar.mat")).unwrap(),
+                b"mat: v1"
+            );
+            assert_eq!(
+                fs::read(project.join("Assets/avatar.mat")).unwrap(),
+                b"mat: v2"
+            );
         }
 
         #[test]

@@ -11,8 +11,8 @@ const config = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(config, "../..");
 const source = join(root, "src-tauri");
 const [command, ...args] = process.argv.slice(2);
-if (!["test", "build", "run", "check", "metadata", "clippy", "installer", "standard"].includes(command)) {
-  throw new Error("Usage: node scripts/local-history/cargo.mjs <test|build|run|check|metadata|clippy|installer|standard> [args]");
+if (!["test", "build", "run", "check", "metadata", "clippy", "installer", "standard", "msstore"].includes(command)) {
+  throw new Error("Usage: node scripts/local-history/cargo.mjs <test|build|run|check|metadata|clippy|installer|standard|msstore> [args]");
 }
 
 // Resolve the normal cache location even on machines without a global target-dir.
@@ -29,7 +29,7 @@ try {
   const manifest = readFileSync(join(source, "Cargo.toml"), "utf8");
   const additions = readFileSync(join(config, "history.toml"), "utf8");
   const localCrate = process.env.VRCLIBMAN_LOCAL_HISTORY_CRATE?.trim();
-  if (command === "standard" && localCrate) throw new Error("Standard builds require the pinned engine");
+  if (["standard", "msstore"].includes(command) && localCrate) throw new Error("Standard builds require the pinned engine");
   writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" + additions);
   const lock = readFileSync(join(config, "Cargo.lock"), "utf8");
   writeFileSync(join(stage, "Cargo.lock"), lock);
@@ -60,7 +60,10 @@ try {
   }
   writeFileSync(join(stage, "Cargo.toml"), manifest + "\n" +
     additions.replace(/git = .*[\r\n]+rev = .*/, 'path = "history-engine"'));
-  const cargoArgs = localCrate
+  const cargoArgs = command === "msstore"
+    ? ["build", "--locked", "--release", "--bin", "tauri-app",
+      "--features", "experimental-local-history,tauri/custom-protocol", "--message-format=json-render-diagnostics"]
+    : localCrate
     ? [command, "--features", "experimental-local-history", ...args]
     : [command, "--locked", "--features", "experimental-local-history", ...args];
   if (command === "installer" && localCrate) {

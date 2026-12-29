@@ -5,6 +5,8 @@ import { errorText } from "../ui";
 import { LocalHistoryRecovery } from "./LocalHistoryRecovery";
 import { SettingRow } from "./SettingRow";
 import { HistoryStorageSettings } from "./localHistory/HistoryStorageSettings";
+import { GithubHistoryImport } from "./localHistory/GithubHistoryImport";
+import { isStore } from "../distribution";
 
 /**
  * 設定の「Unity」節の「改変履歴」。既定オフ（対応する Windows 版のみ）。
@@ -87,6 +89,7 @@ export function LocalHistorySettings({ history }: { history: HistorySettings }) 
         </label>
       </SettingRow>
       <HistoryStorageSettings history={history} />
+      {status?.supported && isStore() && <GithubHistoryImport history={history} />}
       {status?.supported && (
         <div className="project-sync-card">
           <p className="meta">以前の Unity 拡張では取り込みを開始できません。Unity を閉じて本体を更新し、同梱版を読み込み直してください。ALCOM で追加した場合は「エディタ拡張のフォルダ」の最新版を適用してから開き直してください。</p>

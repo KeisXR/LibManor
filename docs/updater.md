@@ -12,7 +12,7 @@ GitHub 版と Store 版はブラウザ拡張と Unity エディタ拡張の展�
 
 ### Microsoft Store 版の作成（Windows 11 x64）
 
-通常のビルド環境と Windows SDK の MakeAppx.exe を用意する。`npm ci` の後、[Partner Center の製品 ID 情報](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)を次の環境変数に設定して `npm run build:msstore` を実行する。
+通常のビルド環境と Windows SDK の MakeAppx.exe、MakePri.exe を用意する。`npm ci` の後、[Partner Center の製品 ID 情報](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)を次の環境変数に設定して `npm run build:msstore` を実行する。
 
 | 環境変数 | 値 |
 | --- | --- |
@@ -34,9 +34,10 @@ Store 版のビルドでは Tauri 設定に `libmanor-store` を埋め込み、G
 当面は両方の配布と更新を続ける予定で、切り替えは任意。同じ版の通常更新に ZIP は不要。利用者向けには[配布版の選び方](../README.md#対応環境)と[切り替え手順](../how-to-use.md#配布版を切り替える)を案内する。
 
 1. 元の版で作業を保存し、「設定 → アプリ情報 → 引き継ぎ用 ZIP を作る」から専用画面に再起動する。本人専用の同期しないフォルダに退避し、復元検査の成功を確認する。ZIP は暗号化されない。切替先が形式 v1 対応であることを確認する。
-2. 素材と Unity プロジェクトの本体、GitHub 版の改変履歴は別途保全する。トレイからも完全に終了し、Windows の「インストールされているアプリ」で手動で削除する。GitHub 版のアプリデータ削除は選ばない。Store 版のリセット・アンインストールでは内部データを失う。
+2. 素材と Unity プロジェクトの本体、改変履歴は別途保全する。トレイからも完全に終了し、Windows の「インストールされているアプリ」で手動で削除する。GitHub 版のアプリデータ削除は選ばない。Store 版のリセット・アンインストールでは内部データを失う。
 3. 移行先だけをインストールし、初回画面で自分の ZIP を読み込む。新しく始める場合は ZIP 不要。既存 DB があると従来のライブラリが開く。既存先への上書きや統合には対応しない。旧 VRCLibMan・Preview の引き継ぎがある場合は従来の案内が優先される。
 4. 件数を確認した後に続行する。素材フォルダと Unity プロジェクトを再指定し、BOOTH に再ログインする。ブラウザ拡張は再ペアリング、Unity エディタ拡張と MCP は接続先を再登録する。ログイン起動や URL の関連付けも確認する。
+5. GitHub 版から Store 版 v2.3.1 以降へ切り替えた場合は、必要に応じて「設定 → Unity → GitHub 版の履歴を探す」から[プロジェクト単位でコピー](local-history-recovery.md#github-版から-store-版へ引き継ぐ)する。履歴は ZIP と独立しており、自動記録の再開には確認が必要。
 
 両方がある場合は通常起動せず、表示中の版とその登録件数を示す。もう一方を確認するには「比較用に件数を残す」を選び、終了して 15 分以内にもう一方の版を開く。一覧は保存先を選ぶ目安で、件数だけで削除を判断しない。未対応の古い版が残る場合は先に未使用側を外す。
 
@@ -110,7 +111,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 ## Windows 用の改変履歴を含む配布
 
-- `LIBMANOR_CHANNEL=libmanor` の GitHub 版 Windows x64 ジョブだけが専用マニフェストで改変履歴を組み込みます。Cargo が [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を固定コミットで取得します。エンジン専用トークンは不要です。更新用の署名鍵は引き続き `release-signing` 環境で管理します。別ジョブの Store 版は標準の Cargo 定義を使い、履歴エンジンと Git は同梱しません。
+- `LIBMANOR_CHANNEL=libmanor` の Windows x64 では、GitHub 版と Store 版の両方が専用マニフェストで改変履歴を組み込みます。Cargo が [公開エンジン](https://github.com/KeisXR/libmanor-history-engine) を固定コミットで取得します。エンジン専用トークンは不要です。更新用の署名鍵は引き続き `release-signing` 環境で管理します。Store 版には GitHub の更新設定と署名鍵を渡しません。両版とも同じ Git と DLL、ライセンス、履歴エンジンの変更パッチを同梱します。Store 版 v2.3.0 はこの変更より前のため対象外です。
 - ビルドに失敗したら [手元のビルド手順](development.md) で確認します。履歴を抜いたインストーラーで代用しません。
 - main で手動実行し、`updater-windows-x64` と `windows-git-sources` を確認します。手動実行時は署名鍵を渡さない Windows ランナーで新規導入と公開済み 2.2.0 への上書き導入を別々に試します。旧インストーラーは実行前に SHA-256 を照合します。導入後に本体、Unity 拡張とライセンスを確認し、システム Git を PATH から外して同梱 Git を起動します。アプリ内更新と既存ライブラリの確認は別途必要です。
 - タグでは照合済みインストーラーと更新署名、`LibManor-git-sources.zip` を同じ下書きに添付します。以前のリリースのファイルは流用しません。公開前に Git と DLL の対応ソースの提供期間、履歴エンジンのソース入手先を確認します。

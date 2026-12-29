@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { previewConfig } from "../build-libmanor-preview.mjs";
 import { stageMinimalGit, verifyMinimalGit } from "../stage-local-history-git.mjs";
 
-function stageHistory(stage, root, input, standard) {
+function stageGit(root, dest, input, standard) {
   const env = { ...process.env };
   delete env.TAURI_SIGNING_PRIVATE_KEY;
   delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
@@ -13,7 +13,6 @@ function stageHistory(stage, root, input, standard) {
     execFileSync("python", [sourceScript, "--prepare"], { stdio: "inherit", env });
   }
   const git = standard ? join(root, "dist-artifacts/history/runtime") : input;
-  const dest = join(stage, "history-git");
   mkdirSync(dest);
   stageMinimalGit({ sourceDir: join(git, "mingw64/bin"), destDir: dest });
   verifyMinimalGit(dest);
@@ -44,10 +43,20 @@ function stageHistory(stage, root, input, standard) {
     "Before distribution, provide matching sources and build instructions for Git and the runtimes.",
   ]).join("\r\n") + "\r\n";
   writeFileSync(join(dest, "NOTICE.txt"), notice);
+  return notice;
+}
+
+export function stageStoreGit(root, packageDir) {
+  stageGit(root, join(packageDir, "git"), null, true);
+}
+
+function stageHistory(stage, root, input, standard) {
+  const dest = join(stage, "history-git");
+  const notice = stageGit(root, dest, input, standard);
   const licenseFile = standard ? "history-licenses.txt" : "preview-licenses.txt";
   writeFileSync(join(stage, licenseFile), [
     notice, readFileSync(join(root, "LICENSE"), "utf8"),
-    readFileSync(join(licenses, "Git-GPLv2.txt"), "utf8"),
+    readFileSync(join(dest, "licenses/Git-GPLv2.txt"), "utf8"),
   ].join("\r\n"));
   return { licenseFile, resources: { "history-git/": "git/" } };
 }
