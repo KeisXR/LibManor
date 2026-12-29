@@ -213,6 +213,11 @@ def authenticate(*, diagnose=False):
     secret = os.environ["MSSTORE_CLIENT_SECRET"]
     require(secret and all(re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", x)
                            for x in (tenant, client)), "Microsoft Entra ID の認証設定を確認してください。")
+    if diagnose and (expected := os.getenv("MSSTORE_EXPECTED_CLIENT_SHA256")):
+        require(re.fullmatch(r"[a-fA-F0-9]{64}", expected), "クライアント ID の照合値が不正です。")
+        require(hashlib.sha256(client.lower().encode("ascii")).hexdigest() == expected.lower(),
+                "GitHub のクライアント ID が指定の ID と一致しません。")
+        report("GitHub のクライアント ID は指定の ID と一致しました。")
     form = urlencode(dict(grant_type="client_credentials", resource=API, client_id=client,
                           client_secret=secret)).encode()
     token = request("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/token",

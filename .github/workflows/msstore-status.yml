@@ -2,6 +2,11 @@ name: Microsoft Store status
 
 on:
   workflow_dispatch:
+    inputs:
+      client_id_sha256:
+        description: "任意。Partner Center のクライアント ID（小文字）の SHA-256。シークレットは入力しないでください"
+        type: string
+        required: false
   schedule:
     - cron: "17 */6 * * *"
 
@@ -31,6 +36,7 @@ jobs:
           echo "LATEST_RELEASE=$tag" >> "$GITHUB_ENV"
       - name: Read submission and publication status
         env:
+          MSSTORE_EXPECTED_CLIENT_SHA256: ${{ inputs.client_id_sha256 }}
           MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME }}
           MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
           MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}

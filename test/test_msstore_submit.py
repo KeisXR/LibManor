@@ -302,6 +302,7 @@ class StoreTests(unittest.TestCase):
     def test_manual_status_checks_access_even_if_listing_is_forbidden(self):
         guid = "00000000-0000-0000-0000-000000000001"
         with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,
+                                     "MSSTORE_EXPECTED_CLIENT_SHA256": hashlib.sha256(guid.encode()).hexdigest(),
                                      "MSSTORE_CLIENT_SECRET": "fake", "GITHUB_EVENT_NAME": "workflow_dispatch"}), \
                 patch.object(ms, "request", side_effect=[{"access_token": "private-token"}, ms.Stop("403"),
                                                          APP, LIVE]) as http:
@@ -309,8 +310,19 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([c.args[:2] for c in http.call_args_list[1:]], [
             ("GET", ms.APPS + "?top=100"), ("GET", ms.APP), ("GET", ms.APP + "/submissions/101")])
         self.assertIn("403", self.out.getvalue())
+        self.assertIn("指定の ID と一致しました", self.out.getvalue())
+        self.assertNotIn(guid, self.out.getvalue())
         self.assertIn("Published", self.out.getvalue())
         self.assertNotIn("private-token", self.out.getvalue())
+
+    def test_manual_client_id_mismatch_stops_before_authentication(self):
+        guid = "00000000-0000-0000-0000-000000000001"
+        with patch.dict(os.environ, {"MSSTORE_TENANT_ID": guid, "MSSTORE_CLIENT_ID": guid,
+                                     "MSSTORE_CLIENT_SECRET": "fake", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                     "MSSTORE_EXPECTED_CLIENT_SHA256": "0" * 64}), \
+                patch.object(ms, "request") as http, self.assertRaisesRegex(ms.Stop, "一致しません"):
+            ms.main(["status"])
+        http.assert_not_called()
 
     def test_listing_does_not_print_other_products_or_follow_links(self):
         page = {"value": [{"id": "private-product"}, {"id": ms.PRODUCT}], "@nextLink": SAS}
