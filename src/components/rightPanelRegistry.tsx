@@ -22,6 +22,7 @@ function PreviewTab({ panel }: { panel: RightPanelValue }) {
       largePath={preview.largePath}
       phase={preview.phase}
       onOpenFiles={panel.openFilesAt}
+      details={panel.preview?.details}
       emptyText={
         panel.preview
           ? "商品を選ぶと、ここに画像を表示します。"

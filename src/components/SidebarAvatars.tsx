@@ -203,7 +203,9 @@ export function SidebarAvatars({
   state,
   collapsed,
   currentId,
+  children,
 }: {
+  children?: React.ReactNode;
   state: SidebarAvatarsState;
   /** The sidebar shows icons only. */
   collapsed: boolean;
@@ -318,17 +320,17 @@ export function SidebarAvatars({
 
   // Until the avatar list arrives, hold a place for each saved row so the items below do not move.
   const pending = cards === null ? ids.length : 0;
-  if (collapsed && rows.length === 0 && pending === 0) return null;
+  if (collapsed && rows.length === 0 && pending === 0) return children ?? null;
 
   return (
-    <div ref={sectionRef} className="nav-item-slot nav-pins" role="group" aria-label={SECTION_LABEL}>
+    <div ref={sectionRef} className="nav-item-slot nav-pins" role="group" aria-label={children ? "よく使う項目" : SECTION_LABEL}>
       <div className="nav-sep" role="separator" aria-hidden="true" />
       {!collapsed && (
         <div
           className="nav-group-head"
           {...contextMenuProps(contextMenu, buildSectionMenu, { label: SECTION_LABEL })}
         >
-          <div className="nav-group-label" aria-hidden="true">{SECTION_LABEL}</div>
+          <div className="nav-group-label" aria-hidden="true">{children ? "よく使う項目" : SECTION_LABEL}</div>
           <button
             ref={addRef}
             type="button"
@@ -399,6 +401,7 @@ export function SidebarAvatars({
           </button>
         )}
       </div>
+      {children}
       {pickerOpen && (
         <AvatarPicker
           anchor={activeAnchor}

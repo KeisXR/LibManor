@@ -1,5 +1,8 @@
 import { getName } from "@tauri-apps/api/app";
 import { isTauri } from "./api";
+import chromeWebStoreId from "./chromeWebStoreId.txt?raw";
+
+export const CHROME_WEB_STORE_URL = `https://chromewebstore.google.com/detail/libmanor/${chromeWebStoreId.trim()}`;
 
 // The browser demo follows the default desktop build. Tauri supplies the
 // actual product (including legacy and Preview) before the shell mounts.

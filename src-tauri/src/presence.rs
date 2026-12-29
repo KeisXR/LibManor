@@ -162,8 +162,15 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
     // assistant also has the "main" label, but is built separately.
     let builder = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|err| format!("ウィンドウを用意できません: {err}"))?;
+    let builder = if crate::edition::formal() {
+        builder.initialization_script("window.__LIBMANOR_TRANSFER__ = true;")
+    } else {
+        builder
+    };
     let builder = if crate::distribution::is_store() {
-        builder.initialization_script("window.__LIBMANOR_DISTRIBUTION__ = 'msstore';")
+        builder
+            .data_directory(crate::edition::local(app)?.join("WebView"))
+            .initialization_script("window.__LIBMANOR_DISTRIBUTION__ = 'msstore';")
     } else {
         builder
     };

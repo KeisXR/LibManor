@@ -31,7 +31,8 @@ import { scrollToAnchor } from "../anchorScroll";
 import { UnlinkedFiles } from "../components/UnlinkedFiles";
 import { ExistingImportPanel, type ExistingImportResult } from "../components/ExistingImportPanel";
 import { StagedDownloads } from "../components/StagedDownloads";
-import { ExtensionInstructions, LIBRARY_URL } from "../components/BoothImportSettings";
+import { ExtensionVersion } from "../components/ExtensionVersion";
+import { ExtensionInstructions, LIBRARY_URL, StoreLink } from "../components/BoothImportSettings";
 import { confirmAction } from "../confirm";
 import {
   importTargetTab,
@@ -167,7 +168,7 @@ export function ImportPage({
   const [walkReport, setWalkReport] = useState<LibraryWalkReport | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractStats, setExtractStats] = useState<{ boothSettled: number; ruleFilled: number } | null>(null);
-  const [receiverStatus, setReceiverStatus] = useState("確認中");
+  const [receiverError, setReceiverError] = useState("");
   const [pairingCode, setPairingCode] = useState("");
   const [codeCopied, setCodeCopied] = useState(0);
   const [staged, setStaged] = useState<StagedDownload[]>([]);
@@ -305,13 +306,7 @@ export function ImportPage({
         setIntegration(next);
         setStats(statsValue);
         setPairingCode(link.token);
-        setReceiverStatus(
-          !link.listening
-            ? link.error || "受信できません"
-            : next.paired
-              ? "ペアリング済み"
-              : "未接続",
-        );
+        setReceiverError(link.listening ? "" : link.error || "受信できません");
       },
       (err: unknown) => {
         if (!cancelled) fail(errorText(err));
@@ -374,7 +369,12 @@ export function ImportPage({
     let stop = () => {};
     void listenExtensionBridgeChanged((connected) => {
       if (!alive) return;
-      setIntegration((prev) => (prev ? { ...prev, extensionBridgeConnected: connected } : prev));
+      setIntegration((prev) => (prev ? { ...prev, paired: prev.paired || connected, extensionBridgeConnected: connected } : prev));
+      if (connected) {
+        void api.integrationStatus().then((next) => {
+          if (alive) setIntegration((prev) => prev?.extensionBridgeConnected ? next : prev);
+        }, () => undefined);
+      }
     }).then((unlisten) => {
       if (!alive) unlisten();
       else stop = unlisten;
@@ -627,6 +627,8 @@ export function ImportPage({
   const mode = integration?.mode ?? (builtinBrowser ? "both" : "extension");
   const browserActive = mode !== "extension" && builtinBrowser;
   const extensionConnected = Boolean(integration?.extensionBridgeConnected);
+  const paired = Boolean(integration?.paired || extensionConnected);
+  const receiverStatus = receiverError || (!integration ? "確認中" : paired ? "ペアリング済み" : "未接続");
   const canDirectWalk = browserActive || (mode === "extension" && extensionConnected);
   const latestImport = latestReceiptTime(integration);
   const assetStatus = assetUpdate.status;
@@ -927,22 +929,24 @@ export function ImportPage({
                       <p>
                         {extensionConnected
                           ? "接続中の Chrome / Edge の拡張機能を使って、購入・ギフト・無料ダウンロードの商品一覧を読み込み、分類まで自動で行います（ファイルはダウンロードしません）。"
-                          : "普段のブラウザ（Chrome / Edge）の拡張機能から BOOTH のライブラリをすべて読み込みます。Chrome / Edge を開くとアプリから直接取り込めます。"}
+                          : paired ? "接続した Chrome / Edge を開き、BOOTH にログインしてください。"
+                          : "拡張機能を追加して接続したら、同じブラウザで BOOTH にログインしてください。"}
                       </p>
-                      {pairingCode && (
-                        <div className="import-pairing-inline">
-                          <span className="meta">ペアリングコード</span>
-                          <code className="pairing-code">{pairingCode}</code>
-                          <button
-                            className="button secondary"
-                            type="button"
-                            onClick={copyPairingCode}
-                          >
-                            {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
-                          </button>
-                          <span className="meta">{extensionConnected ? "拡張接続中" : receiverStatus}</span>
-                        </div>
+                      {integration && (
+                        <ExtensionInstructions paired={paired}>
+                          {pairingCode && (
+                            <div className="import-pairing-inline">
+                              <span className="meta">ペアリングコード</span>
+                              <code className="pairing-code">{pairingCode}</code>
+                              <button className="button secondary" type="button" onClick={copyPairingCode}>
+                                {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
+                              </button>
+                            </div>
+                          )}
+                        </ExtensionInstructions>
                       )}
+                      {receiverError && <p className="error-text" role="alert">{receiverError}</p>}
+                      {integration?.extensionLastSeenAt && <p className="meta">最後の通信　<ExtensionVersion state={integration} /></p>}
                       <div className="row-actions">
                         <button
                           className={extensionConnected ? "button primary" : "button secondary"}
@@ -954,7 +958,7 @@ export function ImportPage({
                           すべて取り込んで分類する
                         </button>
                         <button
-                          className={extensionConnected ? "button secondary" : "button primary"}
+                          className={paired && !extensionConnected ? "button primary" : "button secondary"}
                           type="button"
                           onClick={() => void openExternal(LIBRARY_URL)}
                         >
@@ -991,10 +995,6 @@ export function ImportPage({
                           {walkResultSummary(walkReport)}
                         </p>
                       )}
-                      <details className="settings-details">
-                        <summary>拡張機能の入れ方 <span className="label-detail">4 手順</span></summary>
-                        <ExtensionInstructions />
-                      </details>
                     </>
                   )}
                   {step1Done && stats && (
@@ -1166,7 +1166,7 @@ export function ImportPage({
             <div>
               <h2 id="import-booth">BOOTH からの取得</h2>
               <p className="import-card-sub">
-                {mode !== "extension"
+                {!integration ? "読み込み方を確認しています。" : mode !== "extension"
                   ? canIncrementalWalk
                     ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの紐づけまで自動で行います。"
                     : "BOOTH から商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
@@ -1176,10 +1176,10 @@ export function ImportPage({
                       : "接続中の拡張機能から BOOTH の商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
                     : integration?.paired
                       ? "Chrome / Edge を開くとアプリから直接取り込めます。普段のブラウザで BOOTH を開き、拡張機能から送ることもできます。"
-                      : "まず「管理・詳細」タブのペアリングコードで拡張機能を接続してください。Chrome / Edge を開くとアプリから直接取り込めます。"}
+                      : "Chrome / Edge に拡張機能を追加し、「ペアリング設定を開く」でコードを確認してください。"}
               </p>
             </div>
-            {mode === "extension" && (
+            {integration && mode === "extension" && (
               <span className={`state-chip ${extensionConnected ? "done" : integration?.paired ? "running" : "todo"}`}>
                 {extensionConnected ? "拡張接続中" : integration?.paired ? "ペアリング済み" : "未接続"}
               </span>
@@ -1192,6 +1192,7 @@ export function ImportPage({
             )}
           </div>
 
+          {mode === "extension" && integration && !paired && <StoreLink />}
           <div className="row-actions" id="import-library-walk">
             {mode !== "extension" ? (
               <>
@@ -1234,13 +1235,13 @@ export function ImportPage({
                   {canIncrementalWalk ? "新しい商品を取り込む" : "すべて取り込む"}
                 </button>
                 <button
-                  className={extensionConnected ? "button secondary" : "button primary"}
+                  className={paired && !extensionConnected ? "button primary" : "button secondary"}
                   type="button"
                   onClick={() => void openExternal(LIBRARY_URL)}
                 >
                   BOOTH ライブラリを開く
                 </button>
-                {!integration?.paired && (
+                {integration && !paired && (
                   <button
                     className="button secondary"
                     type="button"
@@ -1265,9 +1266,9 @@ export function ImportPage({
             )}
           </div>
 
-          {mode === "extension" && !extensionConnected && (
+          {mode === "extension" && paired && !extensionConnected && (
             <p className="meta">
-              Chrome / Edge を開くとアプリから直接取り込めます。
+              接続した Chrome / Edge を開いてください。
             </p>
           )}
 
@@ -1758,11 +1759,10 @@ export function ImportPage({
                 onToggle={(event) => setExtHelpOpen(event.currentTarget.open)}
               >
                 <summary>拡張機能の使い方・受信履歴</summary>
-                <ExtensionInstructions />
+                <ExtensionInstructions paired={paired} />
                 {integration?.extensionLastSeenAt && (
                   <p className="section-note">
-                    最後の通信:{" "}
-                    {new Date(integration.extensionLastSeenAt).toLocaleString("ja-JP")}
+                    最後の通信　{new Date(integration.extensionLastSeenAt).toLocaleString("ja-JP")}　<ExtensionVersion state={integration} />
                   </p>
                 )}
                 {integration?.extensionImport && (

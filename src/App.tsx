@@ -29,6 +29,7 @@ import { useProjectSyncRoute } from "./projectSyncBackground";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import type { ProjectView } from "./unityProjects";
 import { AssetsPage } from "./pages/AssetsPage";
+import { AssetWorkspace, SidebarFavorites } from "./components/AssetWorkspace";
 import { SearchPage } from "./pages/SearchPage";
 import { PurchasesPage } from "./pages/PurchasesPage";
 import { claimWindowsAvHint } from "./unityOpen";
@@ -718,7 +719,7 @@ export default function App() {
   const rightPanel = useRightPanelState(fail, { builtinBrowser });
   const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
-  const frame = window.__LIBMANOR_FRAME__;
+  const frame = window.__LIBMANOR_FRAME__ ?? (document.documentElement.dataset.frame === "web" ? "web" : undefined);
   const sidebarSearchVisible = !!frame || !collapsed;
   const assetUpdateValue = useMemo(
     () => ({
@@ -793,7 +794,7 @@ export default function App() {
     { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 3 },
     { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings", group: 3 },
   ];
-  const visibleNavItems = !sidebarSearchVisible ? navItems : navItems.filter((item) => item.icon !== "search");
+  const visibleNavItems = navItems.filter(item => (!sidebarSearchVisible || item.icon !== "search") && item.icon !== "settings");
 
   // Pages read the shell and the panel through context. Dragging the right panel's edge or a
   // notice in the top bar draws the app shell again, but not the page itself.
@@ -806,7 +807,7 @@ export default function App() {
           {route.page === "avatar" && route.id && (
             <AvatarDetailPage id={route.id} fileBoothId={route.fileBoothId} />
           )}
-          {route.page === "assets" && <AssetsPage />}
+          {route.page === "assets" && <AssetsPage key={hash} />}
           {route.page === "worlds" && <WorldsPage />}
           {route.page === "sets" && <AssetSetsPage id={route.id} avatarId={route.avatarId} generic={route.generic} />}
           {route.page === "projects" && (route.id
@@ -915,7 +916,7 @@ export default function App() {
         className="search"
         type="search"
         aria-label="ライブラリ・設定を検索"
-        placeholder="検索"
+        placeholder={frame ? "ライブラリ・設定を検索" : "検索"}
         title="ライブラリ・設定を検索"
         value={searchQuery}
         onChange={(event) => {
@@ -955,6 +956,7 @@ export default function App() {
     <ShellContext.Provider value={shell}>
     <DownloadsProvider value={downloads}>
     <AssetSetsProvider>
+    <AssetWorkspace>
     <RightPanelProvider value={rightPanel}>
     <ContextMenuProvider>
       <BrowserAutoClassification railInset={railInset} />
@@ -1020,7 +1022,9 @@ export default function App() {
                     updateLabel={updateLabel}
                   />
                 </div>
-                {item.icon === "sets" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId} />}
+                {item.icon === "sets" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId}>
+                  <SidebarFavorites collapsed={collapsed} hash={hash} />
+                </SidebarAvatars>}
                 </Fragment>
               );
             })}
@@ -1029,6 +1033,7 @@ export default function App() {
           <div className="rail-foot">
             <SidebarClassificationHint revision={revision} compact={collapsed} />
             <SidebarDownloads compact={collapsed} />
+            <SidebarNavLink item={navItems.find(item => item.icon === "settings")!} collapsed={collapsed} pendingAssetUpdates={0} />
             <StartupUpdateCheck enabled={checkUpdateOnStartup} />
             <SidebarUpdaterBadge onOpenSettings={openAppUpdateSettings} compact={collapsed} workInProgress={working} />
             <SidebarAssetUpdateButton compact={collapsed} status={assetUpdate.status} running={assetUpdate.running} run={assetUpdate.run} />
@@ -1143,6 +1148,7 @@ export default function App() {
       </div>
     </ContextMenuProvider>
     </RightPanelProvider>
+    </AssetWorkspace>
     </AssetSetsProvider>
     </DownloadsProvider>
     </ShellContext.Provider>

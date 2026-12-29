@@ -13,6 +13,7 @@ export function previewConfig() {
   config.mainBinaryName = "LibManorPreview";
   config.app.windows[0].title = config.productName;
   config.bundle.publisher = config.productName;
+  config.bundle.windows.nsis.installerHooks = null; // Remove the stable-only install guard in the Tauri merge patch.
   config.bundle.createUpdaterArtifacts = false;
   config.plugins.updater = { pubkey: "", endpoints: [] };
   config.plugins["deep-link"].desktop.schemes = ["libmanor-preview"];

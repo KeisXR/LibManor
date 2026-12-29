@@ -164,6 +164,7 @@
 .confirmation-rail::after { background: var(--line-accent); }
 
 /* 直線の下線の書き方（例: 選択中のタブ）。left/right は角丸の内側、両端は縦棒と同じ丸み。
+ * アセットの表示切替にもこの直線を使う。角丸の辺に沿う片側の影は使わない。
  * .tab.active { position: relative; }
  * .tab.active::after {
  *   content: ""; position: absolute; pointer-events: none;

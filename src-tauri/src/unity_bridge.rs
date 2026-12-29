@@ -268,14 +268,12 @@ fn bundled_package(app: &AppHandle) -> Option<std::path::PathBuf> {
 pub(crate) const DEV_PACKAGE_FOLDER: &str = "unity-package-dev";
 
 pub(crate) fn package_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
     let folder = if cfg!(debug_assertions) {
         DEV_PACKAGE_FOLDER
     } else {
         PACKAGE_FOLDER
     };
-    app.path()
-        .app_local_data_dir()
+    crate::edition::integrations(app)
         .map(|dir| dir.join(folder).join(PACKAGE_NAME))
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())
 }

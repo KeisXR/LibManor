@@ -82,12 +82,7 @@ impl Drop for ClearRunning {
 
 // Use the same profile as startup for every Unity and MCP token write.
 fn bridge_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    if let Some(directory) = crate::dev_isolated_data_dir() {
-        return Ok(directory);
-    }
-    app.path()
-        .app_data_dir()
-        .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())
+    crate::edition::library(app)
 }
 
 /// Commands that only read the database for a screen run off the UI thread
@@ -566,10 +561,6 @@ pub fn set_booth_import_mode(
     let mut connection = db(&state)?;
     crate::integration::set_mode(&mut connection, &mode)?;
     drop(connection);
-    if mode != "browser" {
-        // 拡張を使い始めるときは、読み込ませるフォルダを先に用意しておく。失敗しても設定は保存済み。
-        let _ = crate::extension_package::refresh(&app, true);
-    }
     let _ = app.emit("library-changed", ());
     Ok(())
 }
@@ -927,10 +918,7 @@ fn remote_outside_app_data(app: &AppHandle, remote: &str) -> Result<(), String> 
     if remote.is_empty() {
         return Ok(());
     }
-    let data = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("アプリのデータフォルダを確認できません: {err}"))?;
+    let data = crate::edition::library(app)?;
     crate::remote_sync::validate_remote_outside_app_data(remote, &data)
 }
 
@@ -1102,6 +1090,9 @@ pub(crate) fn library_roots(app: &AppHandle) -> Result<(String, String), String>
 }
 
 pub(crate) fn unity_cache_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    if crate::distribution::is_store() || crate::dev_isolated_data_dir().is_some() {
+        return crate::edition::local(app);
+    }
     app.path()
         .app_cache_dir()
         .map_err(|_| "アプリのキャッシュフォルダが見つかりません".to_string())

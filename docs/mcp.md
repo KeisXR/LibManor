@@ -18,6 +18,8 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
    }
    ```
 
+   上の例は Windows の GitHub 版です。Microsoft Store 版は `%LOCALAPPDATA%\Microsoft\WindowsApps\LibManor.exe` の実行エイリアスを使います。配布版を切り替えたら、新しい本体の設定画面から実際のパスを含む設定をコピーし直してください。
+
    - Claude Code: プロジェクトの `.mcp.json`。または `claude mcp add vrclibman -- "<LibManor.exe のパス>" --mcp` を実行する。
    - Cursor: `.cursor/mcp.json`。
    - Linux のセルフビルドした AppImage は、展開先ではなく `.AppImage` ファイルそのもののパスを書く（設定画面はそのパスを出す）。

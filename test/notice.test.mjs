@@ -599,7 +599,7 @@ test("AgentClients auto-dismisses normal successes and only persists partial bat
   }
 });
 
-test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTICE_DURATION_MS", async () => {
+test("Store setup, pairing, manual fallback and reconnection keep copy feedback and do not reset credentials", async () => {
   const { parseHTML } = await import("linkedom");
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   window.location = new URL("http://localhost:1420/#/settings");
@@ -609,6 +609,7 @@ test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTI
   const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", clipboard: { writeText: async () => {} } } });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { setInterval, clearInterval, open } = window;
 
   let now = 1_000_000;
   let nextTimer = 1;
@@ -645,16 +646,25 @@ test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTI
     originalApi = { ...api };
     const { NOTICE_DURATION_MS } = await server.ssrLoadModule("/src/notice.ts");
     const { BoothImportSettings } = await server.ssrLoadModule("/src/components/BoothImportSettings.tsx");
-
-    api.integrationStatus = async () => ({
+    const copied = [];
+    navigator.clipboard.writeText = async value => { copied.push(value); };
+    const opened = [];
+    window.open = (...args) => opened.push(args);
+    let refresh;
+    window.setInterval = fn => { refresh = fn; return 100; };
+    window.clearInterval = () => {};
+    const status = {
       mode: "extension",
-      paired: true,
+      paired: false,
       expectedExtensionVersion: "0.9.8",
       extensionVersion: "0.9.8",
-      extensionLastSeenAt: "2026-12-01T00:00:00.000Z",
+      extensionLastSeenAt: null,
       browserImport: null,
       extensionImport: null,
-    });
+    };
+    api.integrationStatus = async () => ({ ...status });
+    let resets = 0;
+    api.regenerateExtensionToken = async () => { resets++; };
     api.extensionLink = async () => ({ listening: true, port: 17321, token: "ABCD-2345", error: null });
     api.extensionPackage = async () => ({ path: "C:/ext", bundledVersion: "0.9.8", installedVersion: "0.9.8", upToDate: true });
 
@@ -664,7 +674,24 @@ test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTI
       await tick();
     });
     const findBtn = (text) => [...document.querySelectorAll("button")].find((btn) => btn.textContent.trim() === text);
-    for (let i = 0; i < 40 && (!findBtn("パスをコピー") || !findBtn("コードをコピー")); i++) await act(tick);
+    for (let i = 0; i < 40 && !findBtn("コードをコピー"); i++) await act(tick);
+    const store = () => findBtn("Chrome Web Store で開く ↗");
+    const url = "https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol";
+    assert.ok(store().classList.contains("primary"));
+    assert.equal(store().closest("details"), null);
+    assert.match(document.body.textContent, /開発者モードは不要/);
+    assert.doesNotMatch(document.body.textContent, /デベロッパーモード|パスをコピー/);
+    await act(async () => { store().click(); findBtn("ストアの URL をコピー").click(); });
+    assert.deepEqual(opened, [[url, "_blank", "noopener,noreferrer"]]);
+    assert.deepEqual(copied, [url]);
+    await advance(NOTICE_DURATION_MS);
+    const manual = [...document.querySelectorAll("details")].find(el => el.querySelector("summary").textContent.includes("手動でインストール"));
+    await act(async () => {
+      manual.open = true;
+      manual.dispatchEvent(new window.Event("toggle"));
+      await tick();
+    });
+    assert.match(manual.textContent, /chrome:\/\/extensions/);
 
     const pathBtn = findBtn("パスをコピー");
     assert.ok(pathBtn);
@@ -687,9 +714,37 @@ test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTI
     assert.equal(codeBtn.textContent, "コピーしました");
     await advance(NOTICE_DURATION_MS);
     assert.equal(codeBtn.textContent, "コードをコピー");
+    assert.deepEqual(copied, [url, "C:/ext", "ABCD-2345"]);
+    Object.assign(status, { paired: true, extensionBridgeConnected: true, extensionVersion: "0.9.7",
+      extensionSource: "chromeWebStore", extensionLastSeenAt: "2026-12-01T00:00:00.000Z" });
+    await act(async () => { refresh(); await tick(); });
+    assert.match(document.querySelector(".connection-state").textContent, /接続中.*Chrome Web Store 版 v0.9.7/);
+    const info = () => document.querySelector('button[aria-label="ストア版の更新について"]');
+    assert.equal(info().getAttribute("aria-expanded"), "false");
+    await act(async () => { info().click(); });
+    const message = document.getElementById(info().getAttribute("aria-controls"));
+    assert.equal(message.hidden, false);
+    assert.match(message.textContent, /拡張機能に変更があったとき.*ストアの審査.*ブラウザが更新/);
+    assert.doesNotMatch(message.textContent, /遅れ|再展開|読み込み直/);
+    for (const [source, version, shown] of [
+      ["chromeWebStore", "0.9.8.0", false], ["chromeWebStore", "0.9.10", false],
+      ["manual", "0.9.7", false], [null, "0.9.7", false], ["chromeWebStore", "0.9.7", true],
+    ]) {
+      Object.assign(status, { extensionSource: source, extensionVersion: version });
+      await act(async () => { refresh(); await tick(); });
+      assert.equal(Boolean(info()), shown);
+    }
+    assert.ok(store().closest("details:not([open])"));
+    assert.ok(!findBtn("パスをコピー"));
+    status.extensionBridgeConnected = false;
+    await act(async () => { refresh(); await tick(); });
+    assert.match(document.querySelector(".connection-state").textContent, /ペアリング済み.*開いて/);
+    assert.ok(store().closest("details:not([open])"));
+    assert.equal(resets, 0);
   } finally {
     if (apiRef && originalApi) Object.assign(apiRef, originalApi);
     if (root) await act(async () => root.unmount());
+    Object.assign(window, { setInterval, clearInterval, open });
     window.setTimeout = realSetTimeout;
     window.clearTimeout = realClearTimeout;
     Date.now = realNow;

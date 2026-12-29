@@ -3,7 +3,7 @@
 「このアバターに着せられる衣装、何を持っていたっけ？」「落とした zip はどのフォルダに置いた？」。  
 LibManor は、BOOTH の購入情報と PC の手元ファイルを結び付け、改変に使いたいアセットをすぐ見つけられるデスクトップアプリです。
 
-**[ダウンロード（GitHub Releases）](https://github.com/KeisXR/LibManor/releases) · [画面付きの使い方ガイド](../how-to-use.md) · [対応環境と注意](../README.md)**
+**[Microsoft Store](https://apps.microsoft.com/detail/9NSVWXFJN8ZS) · [Windows 版の選び方](../README.md#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [画面付きの使い方ガイド](../how-to-use.md) · [対応環境と注意](../README.md)**
 
 ---
 
@@ -61,9 +61,12 @@ Unity エディタ拡張を入れると、Unity のメニュー（`Tools > LibMa
 
 ## 初回起動から商品を探すまで
 
+Windows では GitHub 版か Microsoft Store 版（Windows 11 x64）のどちらか一方を使います。当面は両方の更新を続ける予定です。今お使いの版から移行する必要はありません。[初めてインストールする方](../how-to-use.md#1-インストールと初回起動)と[配布版を切り替える方](../how-to-use.md#配布版を切り替える)で手順が異なります。
+
 1. **基本設定を選ぶ**　[初回の 4 ステップ](../how-to-use.md#2-初回セットアップ) で読み込み方（既定・推奨は拡張機能）、保存先、Unity に渡す前のセキュリティ、終了と起動の動作を選びます。
-2. **BOOTH の購入リストを取り込む**　Chrome / Edge 拡張機能（または内蔵ブラウザ）から購入リストを取り込むと、分類と保存先フォルダの照合まで自動で進みます。2 回目以降は新しい商品だけを取り込めます。
-3. **アバターやプロジェクトから使う**　対応衣装を探したり、必要なファイルを Unity の Import 画面へ渡したりできます。
+2. **拡張機能をつなぐ**　Chrome / Edge で [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) から LibManor を追加します。開発者モードは不要です。拡張機能に本体のペアリングコードを貼り付けて接続します。[導入手順と手動版からの移行](browser-extension.md#導入と接続)
+3. **BOOTH の購入リストを取り込む**　同じブラウザで BOOTH にログインし、本体で「すべて取り込んで分類する」を押すと、分類と保存先フォルダの照合まで自動で進みます。2 回目以降は新しい商品だけを取り込めます。
+4. **アバターやプロジェクトから使う**　対応衣装を探したり、必要なファイルを Unity の Import 画面へ渡したりできます。
 
 > BOOTH の非公式アプリです。利用前に [アカウントと利用規約についての注意](../README.md#プライバシーとアカウントに関する注意) を確認してください。  
 > 詳しい手順は [画面付きの使い方ガイド](../how-to-use.md) へ進んでください。

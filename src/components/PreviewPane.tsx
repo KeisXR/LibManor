@@ -215,6 +215,7 @@ function preferredFilesTabPath(item: ItemView): { path: string; isZip: boolean }
 }
 
 export function PreviewPane({
+  details,
   item,
   largePath,
   phase,
@@ -226,6 +227,7 @@ export function PreviewPane({
   phase: Phase;
   onOpenFiles?: (path: string) => void;
   emptyText?: string;
+  details?: React.ReactNode;
 }) {
   const contextMenu = useContextMenu();
   const shell = useOptionalShell();
@@ -286,7 +288,7 @@ export function PreviewPane({
   return (
     <section className="panel preview-pane" id="asset-preview" aria-label="プレビュー" {...paneMenuProps}>
       {item == null ? (
-        <p className="meta">{emptyText}</p>
+        details ?? <p className="meta">{emptyText}</p>
       ) : (
         <>
           <PreviewVisual
@@ -330,6 +332,7 @@ export function PreviewPane({
             </div>
             <UnityInstalls boothId={item.boothId} />
           </dl>
+          {details}
           <div className="row-actions">
             <button className="button" type="button" onClick={() => void openBoothLink(item.url)}>
               BOOTH

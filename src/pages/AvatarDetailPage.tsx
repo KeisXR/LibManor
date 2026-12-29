@@ -311,7 +311,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     if (!await confirmAction(mergeConfirmText(detail.displayName, into))) return;
     try {
       await api.mergeAvatars(detail.id, intoId);
-      notify("アバターを統合し、紐づけをやり直しました");
+      notify("アバターを統合し、対応づけをやり直しました");
       window.location.hash = `#/avatar/${encodeURIComponent(intoId)}`;
       refresh();
     } catch (err) {
@@ -392,7 +392,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
                 },
                 {
                   id: "hero-reset",
-                  label: "ヒーロー画像をサムネイルに戻す",
+                  label: "ヒーロー画像をサムネに戻す",
                   disabled: detail.heroImagePath == null,
                   onSelect: () => {
                     void api
@@ -563,7 +563,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
             </details>
           )}
           {!hasItems && (
-            <p className="empty">このアバターに紐づいた衣装・髪・ギミックはまだありません。</p>
+            <p className="empty">このアバターに結び付いた衣装・髪・ギミックはまだありません。</p>
           )}
           {hasItems && filterActive && filteredItemCount === 0 && (
             <p className="empty">条件に合う対応アイテムはありません。</p>
@@ -1028,6 +1028,11 @@ export function matchesItemStatus(
   return !hasLocal && !hasRemote && item.downloads.some((file) => file.state === "missing");
 }
 
+export interface AssetRowOptions {
+  select: (event: React.MouseEvent | React.KeyboardEvent, checkbox: boolean) => void;
+  status: string;
+}
+
 export function ItemCard({
   item,
   movable = false,
@@ -1045,7 +1050,11 @@ export function ItemCard({
   setAvatarId,
   genreKind,
   onPreviewItem,
+  explorer,
+  filesOnly = false,
 }: {
+  explorer?: AssetRowOptions;
+  filesOnly?: boolean;
   item: ItemView;
   movable?: boolean;
   onDragChange?: (boothId: string | null) => void;
@@ -1126,32 +1135,35 @@ export function ItemCard({
     }
   }
 
+  const avatars = item.compatibleAvatars ?? [];
   return (
     <article
       id={selectable || focused ? `product-${item.boothId}` : undefined}
-      className={`item${selected ? " selected" : ""}${focused ? " focused" : ""}`}
+      className={`item${explorer ? " asset-row" : filesOnly ? " asset-files" : ""}${selected ? " selected" : ""}${focused ? " focused" : ""}`}
       aria-current={selected ? "true" : undefined}
       tabIndex={selectable ? (tabStop ? 0 : -1) : undefined}
       draggable={canDrag}
       onClick={(event) => {
-        if (!onSelect) return;
+        if (!onSelect && !explorer) return;
         const target = event.target;
         if (target instanceof Element && target.closest("button:not(.presence), a, input, textarea, select, summary, label, [role='menu'], [role='dialog']")) return;
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
-        onSelect();
+        if (explorer) explorer.select(event, false);
+        else onSelect?.();
       }}
       onContextMenu={menuHandlers.onContextMenu}
       onKeyDown={(event) => {
         menuHandlers.onKeyDown(event);
         if (event.defaultPrevented) return;
-        if (!onSelect) return;
-        if (event.key !== " " && event.key !== "Spacebar") return;
+        if (!onSelect && !explorer) return;
+        if (event.key !== " " && event.key !== "Spacebar" && !(explorer && event.key === "Enter")) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest("button, a, input, textarea, select, summary, label")) return;
         event.preventDefault();
-        onSelect();
+        if (explorer) explorer.select(event, event.key !== "Enter");
+        else onSelect?.();
       }}
       onDragStart={(event) => {
         if (!canDrag) return;
@@ -1175,9 +1187,12 @@ export function ItemCard({
         setDrag.endDrag();
       }}
     >
-      <Thumb path={item.thumbnailPath} url={item.thumbnailUrl} name={item.title} small />
-      <div>
-        <h3>
+      {explorer && <input type="checkbox" checked={selected} aria-label={item.title + " を選択"}
+        onChange={() => {}} onClick={event => explorer.select(event, true)} />}
+      {!filesOnly && <Thumb path={item.thumbnailPath} url={item.thumbnailUrl} name={item.title} small />}
+      <div className={explorer ? "asset-title" : undefined}>
+        {!filesOnly && <>
+        <h3 title={item.title}>
           {item.title}
           {item.classificationPinned && <span className="badge">手動</span>}
           {item.editionUnset && <span className="badge" title={EDITION_UNSET_HINT}>対応版未設定</span>}
@@ -1189,10 +1204,10 @@ export function ItemCard({
               {unityInstall.verdict === "installed" ? "導入済み" : "一部導入済み"}
             </span>
           )}
-          <FileMark
+          {!explorer && <FileMark
             presence={filePresence(item.downloads, item.localFileCount)}
             onClick={() => document.getElementById(`files-${item.boothId}`)?.scrollIntoView({ block: "nearest" })}
-          />
+          />}
         </h3>
         <div className="meta">
           {item.shop}
@@ -1221,13 +1236,14 @@ export function ItemCard({
             )}
           </div>
         )}
-        {item.isAdult && item.descriptionSnippet && (
+        </>}
+        {!explorer && item.isAdult && item.descriptionSnippet && (
           <details className="adult-note">
             <summary>説明を表示</summary>
             <p>{item.descriptionSnippet}</p>
           </details>
         )}
-        {item.variations.length > 0 && (
+        {!explorer && item.variations.length > 0 && (
           <div className="variations">
             {item.variations.map((variation) => (
               <span key={variation.name} className={variation.owned ? "variation-chip" : "variation-chip off"}>
@@ -1236,7 +1252,7 @@ export function ItemCard({
             ))}
           </div>
         )}
-        <div id={`files-${item.boothId}`}>
+        {!explorer && <div id={`files-${item.boothId}`}>
           {/* 「ファイル情報なし」は題の横の印で分かる。ファイルを読むボタンが無いときだけ、次にすることを添える。 */}
           {!hideFiles && item.downloads.length === 0 && item.localFileCount === 0 && !checkKind && (
             <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを紐づける」でフォルダをスキャンしてください。</p>
@@ -1299,13 +1315,24 @@ export function ItemCard({
               )}
             </ul>
           )}
-        </div>
+        </div>}
       </div>
-      <div className="row-actions">
+      {explorer && <>
+        <span className="asset-shop" title={item.shop}>{item.shop || "—"}</span>
+        <span className="asset-target" title={avatars.map(a => a.displayName).join("、")}>
+          {avatars[0] ? <a href={"#/avatar/" + encodeURIComponent(avatars[0].id)}>{avatars[0].displayName}</a> : item.isGeneric ? "汎用" : "—"}
+          {avatars.length > 1 && <small> +{avatars.length - 1}</small>}
+        </span>
+        <span className="asset-status" data-saved={item.localFileCount > 0 || item.downloads.some(d => d.state === "local")}>{explorer.status}</span>
+      </>}
+      {!filesOnly && <div className="row-actions">
         <ProductSetQuickAction item={item} />
+        {explorer && <button type="button" className="asset-detail-button" title="詳細を開く" aria-label={item.title + " の詳細を開く"} onClick={onPreviewItem}>
+          <svg width="17" height="17" viewBox="0 0 18 18" className="nav-icon" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M10 3v12"/></svg>
+        </button>}
         <button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button>
         <ExcludeProductButton setItem={item} boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} />
-      </div>
+      </div>}
       {localOpener.dialog}
       {setDrag.tray}
       {productMenu.dialog}

@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod library_transfer;
+
 pub(super) const DB: &str = "library.sqlite";
 pub(super) const MARKER: &str = ".libmanor-import-v1";
 const SOURCE: &str = ".libmanor-source-v1";
@@ -43,7 +45,7 @@ pub(super) fn exists(path: &Path, dir: bool) -> Result<bool> {
     }
 }
 
-fn source_file(path: &Path) -> Result<File> {
+pub(super) fn source_file(path: &Path) -> Result<File> {
     read_file(path, false)
 }
 

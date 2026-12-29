@@ -13,7 +13,17 @@ const browserParams = new URLSearchParams(location.search);
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 
 // Dedicated windows load only their own controls, not the main app shell.
-if (browserParams.get("libraryMigration") === "1") {
+async function showEditionSetup() {
+  document.title = "LibManor  •  データの確認";
+  document.documentElement.dataset.product = "libmanor";
+  syncDocumentIcon("/libmanor.svg");
+  const { EditionSetup } = await import("./components/EditionSetup");
+  root.render(<AppErrorBoundary><EditionSetup /></AppErrorBoundary>);
+}
+
+if (browserParams.get("editionSetup") === "1") {
+  void showEditionSetup();
+} else if (browserParams.get("libraryMigration") === "1") {
   document.title = "LibManor への引き継ぎ";
   void import("./components/LibraryMigration").then(({ LibraryMigration }) => {
     root.render(
@@ -55,11 +65,15 @@ if (browserParams.get("libraryMigration") === "1") {
     );
   });
 } else {
+  if ("__LIBMANOR_TRANSFER__" in window) {
+    void import("@tauri-apps/api/event").then(({ listen }) => listen("edition-blocked", showEditionSetup));
+  }
   void Promise.all([import("./App"), loadProductName()]).then(([{ default: App }]) => {
     if (isLibManor() || window.__LIBMANOR_FRAME__) {
       const rootElement = document.documentElement;
       rootElement.dataset.product = "libmanor";
       if (window.__LIBMANOR_FRAME__) rootElement.dataset.frame = window.__LIBMANOR_FRAME__;
+      else if (!("__TAURI_INTERNALS__" in window)) rootElement.dataset.frame = "web";
       if (window.__LIBMANOR_BACKDROP__) rootElement.dataset.backdrop = "true";
     }
     root.render(

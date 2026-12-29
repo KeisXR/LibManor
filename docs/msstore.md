@@ -2,6 +2,8 @@
 
 LibManor の Windows 11 x64 版が対象です。初期状態では Microsoft に接続せず、[release](../.github/workflows/release.yml) で MSIX を生成・検査して Artifacts に保存します。自動提出を有効にすると、正式タグのビルド後、GitHub Release が下書きの段階で審査に出せます。**公開するには Partner Center で「Publish now」を押します。** GitHub Release の公開とは独立しています。
 
+GitHub 版 v2.3.0 と同じ版の MSIX は先に手動で提出し、公開済みです。GitHub 版のタグを push する前に `MSSTORE_AUTO_SUBMIT` が `false` または未設定であることを確認してください。
+
 ## いつ何が動くか
 
 | 操作 | 条件 | 結果 |

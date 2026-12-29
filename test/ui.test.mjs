@@ -19,6 +19,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
     "window",
     "document",
     "location",
+    "Element",
     "HTMLElement",
     "HTMLInputElement",
     "Event",
@@ -157,6 +158,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await click(button("内蔵ブラウザにする", wizard()));
         await wait(() => !wizard());
         await wait(() => !setup().textContent.includes("ペアリングコード"));
+        assert.doesNotMatch(setup().textContent, /Chrome Web Store/);
         assert.equal((await api.integrationStatus()).mode, "browser");
         assert.ok((await api.settings()).builtinBrowser);
         assert.equal(document.querySelector('.setup-screen a[href="#/import"]'), null, "no duplicate import link next to 次へ in setup");
@@ -351,9 +353,15 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         );
         assert.ok(text().includes(`アプリ v${packageJson.version}`));
         assert.ok(text().includes(`アプリに入っている拡張 v${manifest.version}`));
-        assert.ok(text().includes("拡張機能を再読み込みしてください"));
+        assert.doesNotMatch(text(), /拡張機能を読み込み直してください/);
         assert.match(extensionVersionMessage("0.1.12", "0.1.12"), /一致/);
-        assert.match(extensionVersionMessage("0.1.12", "0.1.11"), /再読み込み/);
+        assert.match(extensionVersionMessage("0.1.12", "0.1.11"), /公開時期/);
+        assert.match(extensionVersionMessage("0.1.12", "0.1.11", "manual"), /フォルダ/);
+        for (const version of ["0.1.11", "0.1.13"]) {
+          const message = extensionVersionMessage("0.1.12", version, "chromeWebStore");
+          assert.match(message, /ブラウザが更新/);
+          assert.doesNotMatch(message, /フォルダ|同梱|読み込み直|再展開/);
+        }
         assert.match(extensionVersionMessage("0.1.12", null), /未確認/);
       },
     );
@@ -1164,7 +1172,9 @@ test("setup, import and version flows with synthetic local data", async (t) => {
     await t.test("left sidebar collapses to icons, keeps navigation and remembers the choice", async () => {
       const rail = () => document.querySelector("aside.rail");
       const toggle = () => rail().querySelector("button.rail-toggle");
-      const links = () => [...rail().querySelectorAll("nav a.nav-link")];
+      const links = () => [...rail().querySelectorAll("a.nav-link")];
+      assert.ok(rail().querySelector('.rail-foot a[href="#/settings"]'));
+      assert.ok(rail().querySelector(".rail-foot .sidebar-downloads-button"));
       const separator = () => document.querySelector('[role="separator"][aria-label="メインサイドバーの幅"]');
       await route("#/assets");
       await wait(() => document.querySelector("main h1")?.textContent === "アセット");
@@ -1176,7 +1186,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(rail().querySelector('a[href="#/search"]'), null, "expanded sidebar uses the top search box instead of a duplicate link");
       assert.deepEqual(
         [...rail().querySelectorAll(".nav-group-label")].map((node) => node.textContent),
-        ["ライブラリ", "よく使うアバター", "作業・記録", "管理"],
+        ["ライブラリ", "よく使う項目", "作業・記録", "管理"],
       );
       for (const link of links()) {
         assert.equal(link.querySelector("svg.nav-icon")?.getAttribute("aria-hidden"), "true");
@@ -1325,7 +1335,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => button("新しい商品を取り込む", document.querySelector("main")));
         assert.ok(!button("このページをインポート", document.querySelector("main")));
         await wait(() => !document.querySelector("main").textContent.includes("ペアリング"));
-        assert.ok(!document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
+        assert.doesNotMatch(document.querySelector("main").textContent, /拡張機能の使い方・受信履歴|Chrome Web Store/);
         assert.ok(!document.querySelector('.rail a[href="#/browser"]'));
         await route("#/settings");
         await wait(() => document.querySelector("main").textContent.includes("十分な間隔をあけて確認します"));

@@ -29,15 +29,40 @@ LIVE = {
 }
 
 
-def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust"):
+def msix(architecture="x64", embedded="2.2.2", capability="runFullTrust", extra="", alias="LibManor.exe", change=None):
     data = io.BytesIO()
     with ZipFile(data, "w") as archive:
-        archive.writestr("AppxManifest.xml", f"""<Package xmlns="urn:test">
+        manifest = f"""<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+          xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+          xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+          xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+          IgnorableNamespaces="uap uap5 uap10 desktop rescap">
           <Identity Name="{ms.IDENTITY}" Publisher="{PUBLISHER}" Version="2.2.2.0"
            ProcessorArchitecture="{architecture}"/>
-          <Capabilities><Capability Name="{capability}"/><Capability Name="unvirtualizedResources"/></Capabilities>
-        </Package>""")
-        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+          <Applications><Application Id="LibManor" Executable="LibManor.exe" EntryPoint="Windows.FullTrustApplication">
+            <Extensions>
+              <uap:Extension Category="windows.protocol"><uap:Protocol Name="libmanor"/></uap:Extension>
+              <uap:Extension Category="windows.protocol"><uap:Protocol Name="vrclibman"/></uap:Extension>
+              <uap5:Extension Category="windows.appExecutionAlias">
+                <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="{alias}"/></uap5:AppExecutionAlias>
+              </uap5:Extension>
+              <desktop:Extension Category="windows.startupTask" Executable="LibManor.exe"
+                EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--vrclibman-autostart">
+                <desktop:StartupTask TaskId="LibManorStartup" Enabled="false"/>
+              </desktop:Extension>
+            </Extensions>
+          </Application></Applications>
+          <Capabilities><rescap:Capability Name="{capability}"/>{extra}</Capabilities>
+        </Package>"""
+        if change:
+            before, after = change
+            assert before in manifest
+            manifest = manifest.replace(before, after, 1)
+        archive.writestr("AppxManifest.xml", manifest)
+        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill/vrclibman/SKILL.md",
+                     "unity-package/app.vrclibman.unity/Editor/Bridge.cs"):
             archive.writestr(name, "content")
         for name in ("extension/manifest.json", "unity-package/app.vrclibman.unity/package.json"):
             archive.writestr(name, json.dumps({"version": embedded}))
@@ -138,9 +163,27 @@ class StoreTests(unittest.TestCase):
         for data, version, publisher in [(self.data, "2.2.3", PUBLISHER), (self.data, "2.2.2", "CN=Other"),
                                          (msix("arm64"), "2.2.2", PUBLISHER),
                                          (msix(embedded="2.2.1"), "2.2.2", PUBLISHER),
+                                         (msix(extra='<rescap:Capability Name="unvirtualizedResources"/>'), "2.2.2", PUBLISHER),
+                                         (msix(extra='<FileSystemWriteVirtualization/>'), "2.2.2", PUBLISHER),
+                                         (msix(alias="Other.exe"), "2.2.2", PUBLISHER),
                                          (msix(capability="other"), "2.2.2", PUBLISHER)]:
             with self.assertRaises(ms.Stop):
                 ms.check_package(data, version, publisher)
+
+    def test_rejects_manifest_namespace_and_launch_drift(self):
+        for before, after in [
+            ('xmlns:rescap=', 'xmlns:old="http://schemas.microsoft.com/appx/manifest/virtualization/windows10" xmlns:rescap='),
+            ('uap uap5 uap10', 'uap uap uap5 uap10'),
+            ('/restrictedcapabilities"', '/wrong"'),
+            ('<Identity ', '<Identity FileSystemWriteVirtualization="disabled" '),
+            ('<Capabilities>', '<Capabilities><rescap:Capability Name="runFullTrust"/>'),
+            ('<Capabilities>', '<Capabilities/><Capabilities>'),
+            ('Name="libmanor"', 'Name="libmanor-preview"'),
+            ('Name="vrclibman"', 'Name="libmanor"'),
+            ('--vrclibman-autostart', '--other'),
+        ]:
+            with self.subTest(before=before, after=after), self.assertRaises(ms.Stop):
+                ms.check_package(msix(change=(before, after)), "2.2.2", PUBLISHER)
 
     def test_existing_submission_no_publication_or_other_app_blocks_creation(self):
         for change in ({"pendingApplicationSubmission": {"id": "103"}}, {"lastPublishedApplicationSubmission": None},

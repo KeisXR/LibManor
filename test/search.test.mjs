@@ -146,7 +146,7 @@ test("search page groups avatar, asset and world hits from the shell query", asy
 test("the shell wires the search page, collapsed nav icon and sidebar box", () => {
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /href: "#\/search", label: "検索"/, "search nav item exists for collapsed rail");
-  assert.match(app, /!sidebarSearchVisible \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/, "expanded sidebar omits duplicate search link");
+  // The sidebar integration test checks the rendered search link in both rail states.
   assert.match(app, /route\.page === "search" && <SearchPage localHistoryEnabled=\{localHistoryEnabled === true\} \/>/, "route passes the history availability to search");
   assert.match(app, /className="sidebar-search"/, "sidebar search box");
   assert.match(app, /onKeyDown/, "sidebar box handles Enter key");
@@ -318,7 +318,7 @@ test("jumping to an app entry opens closed details, scrolls and marks the row fo
     <section class="settings-section" id="settings-booth"><header><h2>BOOTH</h2></header></section>
   </body></html>`);
   window.location = new URL("http://127.0.0.1:1420/#/search");
-  for (const name of ["window", "document", "location", "HTMLElement"]) {
+  for (const name of ["window", "document", "location", "HTMLElement", "Event", "CustomEvent", "EventTarget"]) {
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
   }
   window.requestAnimationFrame = undefined;
@@ -326,18 +326,21 @@ test("jumping to an app entry opens closed details, scrolls and marks the row fo
   window.HTMLElement.prototype.scrollIntoView = function (options) { scrolled.push([this.id, options.block]); };
   await withModule("/src/appSearchJump.ts", async (jump) => {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const waitForScroll = async (id) => {
+      for (let i = 0; i < 50 && scrolled.at(-1)?.[0] !== id; i++) await wait(40);
+    };
     jump.jumpToAppLocation("#/settings", "settings-maintenance", "settings-debug");
     await wait(40);
     const row = document.getElementById("settings-maintenance");
     assert.ok(document.getElementById("settings-debug").hasAttribute("open"), "the closed debug section is opened");
     assert.ok(row.classList.contains(jump.APP_JUMP_CLASS), "the row is marked");
     // Scrolling waits until the page height has been quiet for a moment (sections load late).
-    await wait(300);
+    await waitForScroll("settings-maintenance");
     assert.equal(window.location.hash, "#/settings");
     assert.deepEqual(scrolled.at(-1), ["settings-maintenance", "center"]);
     assert.equal(jump.jumpBlock(document.getElementById("settings-booth")), "start", "sections scroll to their top");
     jump.jumpToAppLocation("#/settings", "settings-booth");
-    await wait(300);
+    await waitForScroll("settings-booth");
     assert.deepEqual(scrolled.at(-1), ["settings-booth", "start"]);
   });
 });

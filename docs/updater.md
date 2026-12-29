@@ -8,7 +8,7 @@ LibManor のアプリ内更新と、旧版の VRCLibMan と共通の配布手順
 
 同じコミットから GitHub 版（`github`）と Microsoft Store 版（`msstore`）を作る。アプリ・ブラウザ拡張・Unity パッケージの版は同じ数字のままにし、設定画面では配布元を別に表示する。例えばアプリ 2.2.0 の MSIX は 2.2.0.0。Store 用の第 4 区分は 0 に固定し、次に提出する版は先頭 3 区分のいずれかを上げる。
 
-GitHub 版と Store 版はブラウザ拡張と Unity エディタ拡張の展開先を共有する。公開時期がずれても、起動時や設定変更時に展開済みの新版を古い同梱版で上書きしない。Unity は展開先の版を設定画面に表示し、同じ版ならファイルの差分を修復する。ブラウザ拡張の「用意し直す」は、起動中のアプリの同梱版に手動で置き換える操作。巻き戻しを防ぐには、古い側のアプリにもこの処理が必要になる。
+GitHub 版と Store 版はブラウザ拡張と Unity エディタ拡張の展開先を分ける。公開時期がずれても、起動時や設定変更時に展開済みの新版を古い同梱版で上書きしない。Unity は展開先の版を設定画面に表示し、同じ版ならファイルの差分を修復する。ブラウザ拡張の「用意し直す」は、起動中のアプリの同梱版に手動で置き換える操作。巻き戻しを防ぐには、古い側のアプリにもこの処理が必要になる。
 
 ### Microsoft Store 版の作成（Windows 11 x64）
 
@@ -21,18 +21,24 @@ GitHub 版と Store 版はブラウザ拡張と Unity エディタ拡張の展�
 | `MSSTORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
 | `MSSTORE_PRODUCT_ID` | Microsoft Store の製品 ID。更新ボタンのリンク先 |
 
-出力は `dist-artifacts/msstore/LibManor-<版>-msstore-x64.msix`。署名は Store が行う。提出時には `runFullTrust`（デスクトップアプリ、Unity 等の起動）と `unvirtualizedResources`（既存ライブラリおよび連携先とのファイル共有）の利用理由を申告する。検証用の未署名インストール ID は使わない。
+出力は `dist-artifacts/msstore/LibManor-<版>-msstore-x64.msix`。署名は Store が行う。制限付き機能はデスクトップアプリ用の `runFullTrust` のみ。仮想化を除外しない。提出スクリプトもパッケージ内の manifest を確認する。
 
-Windows 11 の[フォルダ単位の仮想化除外](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)で、次の 2 か所だけを GitHub 版や外部プロセスと共有する。除外先のデータは MSIX をアンインストールしても残る。AppData の他の場所やレジストリには除外を指定しない。対象を限定しても、[制限付き機能](https://learn.microsoft.com/ja-jp/windows/apps/package-and-deploy/app-capability-declarations)の承認は必要。
-
-- `%APPDATA%\app.libmanor.desktop` — ライブラリ DB、設定、Unity・MCP の接続情報など。
-- `%LOCALAPPDATA%\app.libmanor.desktop` — ブラウザ拡張・Unity パッケージの展開先、Unity 索引、WebView のデータなど。
+Windows 版は同じユーザーでどちらか一方だけを使う。GitHub 版は従来の Roaming / Local を維持する。Store 版は `ApplicationData.Current.LocalFolder\Library` にライブラリ、画像、連携用ファイルを置き、専用の LocalCacheFolder にブラウザ、Unity 索引、取り出し用キャッシュを置く。Store 版は旧版からの自動コピーや GitHub 版のダウンロード保留分の起動時整理を行わない。
 
 GitHub Actions の release では、`LIBMANOR_CHANNEL=libmanor` と上の 4 項目をリポジトリ変数に登録する。MSIX はワークフローの成果物に保存し、GitHub の更新フィードには載せない。既定では提出も公開も手動。[Microsoft Store への自動提出](msstore.md)を有効にすると、正式タグのビルド後に審査まで進め、公開は Partner Center で手動で行う。release の「Run workflow」は常に提出しない。
 
 Store 版のビルドでは Tauri 設定に `libmanor-store` を埋め込み、GitHub 更新設定を取り除く。更新と自動起動のプラグインを登録せず、手動更新要求も拒否する。自動起動には Windows の StartupTask、MCP 登録には `%LOCALAPPDATA%\Microsoft\WindowsApps\LibManor.exe` を使用する。実行エイリアスを無効にするとエージェントは起動できない。
 
-どちらも `app.libmanor.desktop` と同じライブラリ・単一起動判定を使う。切り替え時は常駐中のアプリも終了する。両方をインストールした場合のログイン起動や URL の関連付けは Windows の設定も確認する。新しい形式の DB は古い版では開けない。配布元を変更したときは、以前の EXE を参照している外部エージェントを設定画面から登録し直す。
+### GitHub 版と Store 版を切り替える
+
+当面は両方の配布と更新を続ける予定で、切り替えは任意。同じ版の通常更新に ZIP は不要。利用者向けには[配布版の選び方](../README.md#対応環境)と[切り替え手順](../how-to-use.md#配布版を切り替える)を案内する。
+
+1. 元の版で作業を保存し、「設定 → アプリ情報 → 引き継ぎ用 ZIP を作る」から専用画面に再起動する。本人専用の同期しないフォルダに退避し、復元検査の成功を確認する。ZIP は暗号化されない。切替先が形式 v1 対応であることを確認する。
+2. 素材と Unity プロジェクトの本体、GitHub 版の改変履歴は別途保全する。トレイからも完全に終了し、Windows の「インストールされているアプリ」で手動で削除する。GitHub 版のアプリデータ削除は選ばない。Store 版のリセット・アンインストールでは内部データを失う。
+3. 移行先だけをインストールし、初回画面で自分の ZIP を読み込む。新しく始める場合は ZIP 不要。既存 DB があると従来のライブラリが開く。既存先への上書きや統合には対応しない。旧 VRCLibMan・Preview の引き継ぎがある場合は従来の案内が優先される。
+4. 件数を確認した後に続行する。素材フォルダと Unity プロジェクトを再指定し、BOOTH に再ログインする。ブラウザ拡張は再ペアリング、Unity エディタ拡張と MCP は接続先を再登録する。ログイン起動や URL の関連付けも確認する。
+
+両方がある場合は通常起動せず、表示中の版とその登録件数を示す。もう一方を確認するには「比較用に件数を残す」を選び、終了して 15 分以内にもう一方の版を開く。一覧は保存先を選ぶ目安で、件数だけで削除を判断しない。未対応の古い版が残る場合は先に未使用側を外す。
 
 ### GitHub 版のアプリ内更新
 
@@ -120,7 +126,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`scripts/local-history/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 8 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
 2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。Store への自動提出を有効にしたときは、同じコミットに `.github/msstore-notes/<アプリ版>.txt` も含めます。
-3. main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
+3. 同じ版を先に Store へ提出した場合は、[自動提出をオフにしていること](msstore.md)を確認します。main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
 4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
    - 本文の開始手順を実際の配布物で試し、そのビルドで利用できる機能だけを案内します。公開済みの 2.2.0 通常版には改変履歴がありません。履歴入りの Windows 通常版から案内し、初期状態ではオフであることとプロジェクト単位の開始操作を確認します。
 5. 実施した確認の結果を記録し、下書きの「Publish release」で公開します。

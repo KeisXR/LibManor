@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, appVersion, chooseFolder, openExternal } from "../api";
+import { api, edition, appVersion, chooseFolder, openExternal } from "../api";
 import { useShell } from "../App";
 import { BOOTH_ACCOUNT_COLORS, BOOTH_ACCOUNT_COLOR_LABEL } from "../types";
 import type { BoothAccountColor, BoothAccountInfo, CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
@@ -11,6 +11,7 @@ import { BoothImportSettings } from "../components/BoothImportSettings";
 import { BuiltinBrowserAccessSettings } from "../components/BuiltinBrowserControls";
 import { useSettingsAutosave } from "../useSettingsAutosave";
 import { extensionVersionMessage } from "../versions";
+import { ExtensionVersion } from "../components/ExtensionVersion";
 import { AppUpdater } from "../components/AppUpdater";
 import { ClassificationFeedback } from "../components/ClassificationFeedback";
 import { AssetUpdates } from "../components/AssetUpdates";
@@ -184,7 +185,7 @@ export function SettingsPage() {
     load("対応表", api.knowledge, setKnowledge);
     load("連携状態", api.integrationStatus, setIntegration);
     load("カタログ情報", api.catalogInfo, setCatalog);
-    load("アプリのバージョン", appVersion, setVersion);
+    load("アプリの版", appVersion, setVersion);
     void api.unityBridgeStatus().then((value) => { if (!cancelled) setUnityBridgeEnabled(value.enabled); }, () => { if (!cancelled) setUnityBridgeEnabled(null); });
     void api.mcpStatus().then((value) => { if (!cancelled) setMcpEnabled(value.enabled); }, () => { if (!cancelled) setMcpEnabled(null); });
     return () => {
@@ -651,7 +652,7 @@ export function SettingsPage() {
                 <p>BOOTH の商品情報をアプリへ読み込む方法です。「変更」で、できることを比べて選び直せます。</p>
               </header>
               <div className="section-body">
-                <BoothImportSettings onFail={fail} onChange={() => refresh()} pairingId="settings-extension-pairing" />
+                <BoothImportSettings active={!isHidden("settings-booth")} onFail={fail} onChange={() => refresh()} pairingId="settings-extension-pairing" />
               </div>
               {settings.builtinBrowser && <h3 className="settings-subhead">内蔵ブラウザ</h3>}
               {settings.builtinBrowser && (
@@ -918,6 +919,16 @@ export function SettingsPage() {
                 />
               </SettingRow>
 
+              {edition.supported() && <SettingRow label="配布版の引き継ぎ" help="登録内容と購入履歴を、復元を確認した ZIP に保存します。アプリを再起動して作業します。素材やプロジェクト本体、改変履歴、ログイン状態は含みません。">
+                <button type="button" disabled={!!workInProgress || knowledgeDirty} onClick={async () => {
+                  if (!await confirmAction("作業を保存し、引き継ぎ専用の画面に再起動しますか？")) return;
+                  try {
+                    await flush();
+                    await edition.act("prepare");
+                  } catch (error) { fail(errorText(error)); }
+                }}>引き継ぎ用 ZIP を作る</button>
+              </SettingRow>}
+
               <h3 className="settings-subhead">使い方・情報</h3>
               <SettingRow id="settings-help" label="使い方" help="画面付きの使い方ガイドを開くか、初回セットアップをもう一度進めます。セットアップをやり直しても、ライブラリと設定は消えません。">
                 <div className="inline-control">
@@ -925,19 +936,21 @@ export function SettingsPage() {
                   <button className="button secondary" type="button" onClick={() => void reopenSetup()}>セットアップを再表示</button>
                 </div>
               </SettingRow>
-              <SettingRow id="settings-version" label="バージョン" help="拡張機能はアプリと同じバージョン番号です。アプリのフォルダから読み込んだ拡張機能は、アプリの更新に合わせて新しくなります。">
+              <SettingRow id="settings-version" label="バージョン">
                 <div className="version-info">
                   <p>アプリ v{version || "確認中"}{productName === "LibManor" && ` · ${distributionLabel()}`}</p>
                   {integration && integration.mode !== "browser" && (
                     <>
-                      <details className="settings-details">
+                      <details className="settings-details" onToggle={(event) => {
+                        if (event.currentTarget.open) void api.integrationStatus().then(setIntegration, () => undefined);
+                      }}>
                         <summary>拡張機能のバージョン</summary>
                         <p>アプリに入っている拡張 v{integration.expectedExtensionVersion}</p>
-                        <p>最後に通信した拡張 {integration.extensionVersion ? `v${integration.extensionVersion}` : "未確認"}</p>
+                        <p>最後に通信した拡張　{integration.extensionLastSeenAt ? <ExtensionVersion state={integration} /> : "未確認"}</p>
+                        {integration.extensionSource !== "chromeWebStore" && integration.extensionVersion && integration.extensionVersion !== integration.expectedExtensionVersion && (
+                          <p className="meta">{extensionVersionMessage(integration.expectedExtensionVersion, integration.extensionVersion, integration.extensionSource)}</p>
+                        )}
                       </details>
-                      {integration.extensionVersion && integration.extensionVersion !== integration.expectedExtensionVersion && (
-                        <p className="warn-text">{extensionVersionMessage(integration.expectedExtensionVersion, integration.extensionVersion)}</p>
-                      )}
                     </>
                   )}
                 </div>

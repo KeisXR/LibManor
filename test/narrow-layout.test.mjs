@@ -94,7 +94,7 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
         railWidth: Math.round(railRect.width),
         collapsed: rail.dataset.collapsed,
         auto: rail.dataset.autoCollapsed ?? null,
-        toggle: !!document.querySelector('.rail-toggle'),
+        toggle: !!document.querySelector('[aria-controls="main-sidebar-nav"]'),
         navInView: nav.every((link) => { const r = link.getBoundingClientRect(); return r.bottom <= window.innerHeight && r.top >= 0 && r.right <= railRect.right; }),
         navScrolls: (() => { const n = document.querySelector('.rail nav'); return n.scrollHeight > n.clientHeight + 1; })(),
         genreColumn: !!document.querySelector('.genre-rail'),
@@ -139,8 +139,8 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       assert.equal(s.collapsed, "true");
       assert.equal(s.auto, "true");
       assert.ok(!s.toggle, "the toggle would change the saved state, so it is hidden");
-      assert.equal(s.railTop, 0);
-      assert.equal(s.railHeight, 520, "the rail is a full-height column, not a strip cut at 42vh");
+      assert.equal(s.railTop, 48);
+      assert.equal(s.railHeight, 520 - s.railTop, "the rail fills the area below the title bar");
       assert.equal(s.railWidth, 60);
       assert.ok(s.navInView, JSON.stringify(s));
       assert.ok(!s.navScrolls);
@@ -161,14 +161,15 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       await shot("pr1-700");
       const overflow = await evaluate("getComputedStyle(document.querySelector('.chip-bar-track')).overflowX");
       assert.equal(overflow, "auto");
-      // Scroll the page: the chip bar sticks below the banner area.
-      await evaluate("document.querySelector('.main').scrollTop = 600");
+      // The results scroll independently below the fixed commands and genre chips.
+      const before = await evaluate("Math.round(document.querySelector('.genre-chip-bar').getBoundingClientRect().top)");
+      await evaluate("document.querySelector('.asset-scroll').scrollTop = 600");
       await pause(100);
       const top = await evaluate("Math.round(document.querySelector('.genre-chip-bar').getBoundingClientRect().top)");
-      const topbar = await evaluate("Math.ceil(document.querySelector('.topbar').getBoundingClientRect().bottom)");
-      assert.ok(Math.abs(top - topbar) <= 1, `chip bar top ${top}, banner bottom ${topbar}`);
+      assert.equal(top, before);
+      assert.ok(await evaluate("document.querySelector('.asset-scroll').scrollTop > 0"));
       await shot("pr1-700-scrolled");
-      await evaluate("document.querySelector('.main').scrollTop = 0");
+      await evaluate("document.querySelector('.asset-scroll').scrollTop = 0");
       // Picking a genre in the bar routes like the column and marks it current.
       await evaluate("document.querySelectorAll('.genre-chip-bar .chip-bar-item')[1].click()");
       await waitFor("document.querySelector('.genre-chip-bar .chip-bar-item.active')?.getAttribute('aria-current') === 'page' && location.hash !== '#/assets'", "chip route");
@@ -209,7 +210,7 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       };
       const empty = await box();
       assert.equal(empty.right, empty.vw - 16);
-      assert.equal(empty.top, 16, "the empty preview is a small note in the corner where the panel opens");
+      assert.equal(empty.top, 48 + 16, "the empty preview floats below the title bar");
       assert.equal(empty.height, 136);
       assert.equal(await evaluate("document.querySelector('[aria-modal=\"true\"]')"), null, "nothing blocks the list");
 
@@ -233,7 +234,7 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       assert.ok(await evaluate("!!document.querySelector('.right-panel-float')"), "selecting keeps the floating panel");
       const first = await box();
       assert.equal(first.right, first.vw - 16);
-      assert.equal(first.top, 16);
+      assert.equal(first.top, empty.top);
       await shot("float-700-preview");
 
       // The empty part of the tab strip (between the add menu and the close button) moves it.
@@ -248,7 +249,11 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       assert.equal(grab.hit, "blank", JSON.stringify(grab));
       assert.equal(await drag(grab, -200, 60), true, "the docked page hides while the panel moves");
       const moved = await box();
-      assert.deepEqual([moved.left, moved.top, moved.width, moved.height], [first.left - 200, first.top + 60, first.width, first.height]);
+      // At 700 × 820 a 720px panel hits the bottom margin before the
+      // pointer completes the 60px drag. Keep testing both axes and size.
+      const expectedTop = Math.min(first.top + 60, first.vh - first.height - 8);
+      assert.ok(expectedTop > first.top, "there is room to move down");
+      assert.deepEqual([moved.left, moved.top, moved.width, moved.height], [first.left - 200, expectedTop, first.width, first.height]);
       assert.equal(await evaluate("document.body.classList.contains('right-panel-moving')"), false);
       await shot("float-700-moved");
 
@@ -281,7 +286,7 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       await pause(50);
       const back = await box();
       assert.equal(back.right, back.vw - 16);
-      assert.equal(back.top, 16);
+      assert.equal(back.top, empty.top);
       await evaluate("document.querySelector('.right-panel.floating .right-panel-close').click()");
       await waitFor("!document.querySelector('.right-panel-float')", "panel closed");
     });

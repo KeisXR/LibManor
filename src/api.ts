@@ -223,6 +223,25 @@ export interface LibraryMigrationStatus {
 
 export type LibmanorBridgePlatform = "windows" | "macos" | null;
 
+type EditionCounts = { assets: number; avatars: number; sets: number; orders: number };
+export type EditionStatus = {
+  store: boolean;
+  version: string;
+  other: string | null;
+  detectionFailed: boolean;
+  counts: EditionCounts | null;
+  unreadable: boolean;
+  previous: { time: number; counts: EditionCounts } | null;
+  fresh: boolean;
+  live: boolean;
+};
+export const edition = {
+  supported: () => "__LIBMANOR_TRANSFER__" in window,
+  status: () => invoke<EditionStatus>("edition_status"),
+  act: (action: "exit" | "prepare" | "settings" | "compare" | "continue" | "new" | "import" | "export") =>
+    invoke<string | null>("edition_action", { action }),
+};
+
 export const libraryMigration = {
   status: (): Promise<LibraryMigrationStatus> =>
     isTauri()

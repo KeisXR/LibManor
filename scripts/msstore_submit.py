@@ -59,16 +59,60 @@ def package_name(app_version):
 def check_package(data, app_version, publisher):
     with ZipFile(io.BytesIO(data)) as package:
         names = package.namelist()
-        require(len(set(names)) == len(names) and package.testzip() is None, "MSIX が破損しています。")
-        root = ElementTree.fromstring(package.read("AppxManifest.xml"))
-        identity = root.find("{*}Identity")
-        require(identity is not None and identity.get("Name") == IDENTITY
+        require(len({name.casefold() for name in names}) == len(names)
+                and "AppxManifest.xml" in names and all("\\" not in name
+                and not set(name.split("/")).intersection({"", ".", ".."}) for name in names)
+                and package.testzip() is None, "MSIX が破損しています。")
+        require(all(not name.lower().endswith(".exe") or name == "LibManor.exe" for name in names),
+                "MSIX に別の実行ファイルが含まれています。")
+        raw = package.read("AppxManifest.xml")
+        root = ElementTree.fromstring(raw)
+        base = "http://schemas.microsoft.com/appx/manifest/"
+        uris = {"": base + "foundation/windows10", "uap": base + "uap/windows10",
+                "uap5": base + "uap/windows10/5", "uap10": base + "uap/windows10/10",
+                "desktop": base + "desktop/windows10",
+                "rescap": base + "foundation/windows10/restrictedcapabilities"}
+        declared = [pair for _, pair in ElementTree.iterparse(io.BytesIO(raw), events=["start-ns"])]
+        require(sorted(declared) == sorted(uris.items())
+                and sorted(root.get("IgnorableNamespaces", "").split()) == sorted(set(uris) - {""})
+                and all("virtualiz" not in key.lower() and "ExcludedDirector" not in key
+                        and "ExcludedKey" not in key for node in root.iter() for key in (node.tag, *node.attrib)),
+                "MSIX の名前空間または仮想化の設定が変わりました。")
+        ns = "{" + uris[""] + "}"
+        identity = root.find(ns + "Identity")
+        require(identity is not None and root.findall(".//{*}Identity") == [identity]
+                and identity.get("Name") == IDENTITY
                 and publisher.startswith("CN=") and identity.get("Publisher") == publisher
                 and identity.get("Version") == app_version + ".0"
                 and identity.get("ProcessorArchitecture") == "x64", "MSIX の製品・発行元・版・CPU が一致しません。")
-        require({node.get("Name") for node in root.find("{*}Capabilities")}
-                == {"runFullTrust", "unvirtualizedResources"}, "制限付き機能が変わりました。手動で確認してください。")
-        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+        cap = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities}Capability"
+        groups = root.findall(".//{*}Capabilities")
+        require(root.tag == ns + "Package" and groups == [root.find(ns + "Capabilities")]
+                and len(groups[0]) == 1 and groups[0][0].tag == cap
+                and groups[0][0].attrib == {"Name": "runFullTrust"}
+                and root.findall(".//{*}Capability") == [groups[0][0]],
+                "制限付き機能は runFullTrust のみ許可します。")
+        apps = root.findall(f"{ns}Applications/{ns}Application")
+        require(len(apps) == 1 and apps[0].get("Id") == "LibManor"
+                and apps[0].get("Executable") == "LibManor.exe"
+                and apps[0].get("EntryPoint") == "Windows.FullTrustApplication",
+                "MSIX の起動先が一致しません。")
+        extensions = apps[0].findall(f"{ns}Extensions/{{*}}Extension")
+        protocols = apps[0].findall(".//uap:Extension[@Category='windows.protocol']/uap:Protocol", uris)
+        aliases = apps[0].findall(".//uap5:Extension[@Category='windows.appExecutionAlias']/"
+                                  "uap5:AppExecutionAlias/uap5:ExecutionAlias", uris)
+        startup = apps[0].findall(".//desktop:Extension[@Category='windows.startupTask']", uris)
+        task = startup[0].find("desktop:StartupTask", uris) if len(startup) == 1 else None
+        require(len(extensions) == 4 and root.findall(".//{*}Extension") == extensions
+                and len(protocols) == 2 and {p.get("Name") for p in protocols} == {"libmanor", "vrclibman"}
+                and [a.get("Alias") for a in aliases] == ["LibManor.exe"] and task is not None
+                and task.get("TaskId") == "LibManorStartup" and task.get("Enabled") == "false"
+                and startup[0].get("Executable") == "LibManor.exe"
+                and startup[0].get("EntryPoint") == "Windows.FullTrustApplication"
+                and startup[0].get("{" + uris["uap10"] + "}Parameters") == "--vrclibman-autostart",
+                "URL、実行エイリアスまたは自動起動の宣言が一致しません。")
+        for name in ("LibManor.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill/vrclibman/SKILL.md",
+                     "unity-package/app.vrclibman.unity/Editor/Bridge.cs"):
             require(package.getinfo(name).file_size > 0, "MSIX に必要な同梱物がありません。")
         for name in ("extension/manifest.json", "unity-package/app.vrclibman.unity/package.json"):
             require(json.loads(package.read(name))["version"] == app_version, "同梱物の版が一致しません。")

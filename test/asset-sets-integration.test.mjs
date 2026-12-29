@@ -11,7 +11,8 @@ test("the app connects saved sets, pinned editing, undo, navigation, and panel r
   // linkedom has no native dialog implementation.
   window.HTMLElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   window.HTMLElement.prototype.close = function () { this.removeAttribute("open"); };
-  for (const name of ["window","document","location","HTMLElement","HTMLInputElement","Event","CustomEvent","EventTarget"]) {
+  window.HTMLElement.prototype.scrollTo = function ({ top }) { this.scrollTop = top; };
+  for (const name of ["window","document","location","Element","HTMLElement","HTMLInputElement","Event","CustomEvent","EventTarget"]) {
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
   }
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test" } });
@@ -143,6 +144,42 @@ test("the app connects saved sets, pinned editing, undo, navigation, and panel r
     assert.deepEqual((await saved(child)).folders[0].entries, []);
     await click(button(".banner", "元に戻す"));
     assert.deepEqual((await saved(child)).folders[0].entries, folder.entries);
+
+    await route("#/assets/outfit");
+    await wait(() => find(".asset-row"));
+    const rows = () => [...document.querySelectorAll(".asset-row")];
+    assert.ok(rows().length >= 2);
+    assert.ok(!find(".grid-view"));
+    await click(rows()[0]);
+    await wait(() => find(".asset-inspector"));
+    await click(rows()[1].querySelector('input[type="checkbox"]'));
+    await wait(() => find(".asset-summary h2")?.textContent === "2件選択中");
+    await click(find('[aria-label="グリッド"]'));
+    assert.equal(find(".grid-view").querySelectorAll(".asset-row.selected").length, 2);
+    await click(find(".asset-add"));
+    await wait(() => find(".asset-batch"));
+    const add = find(".asset-batch footer button:last-child");
+    assert.ok(!add.disabled);
+    const selectedSet = find(".asset-batch option:nth-child(2)").textContent;
+    assert.equal(selectedSet, "基本メイク");
+    const before = (await saved(id)).entries.length;
+    const count = Number.parseInt(add.textContent);
+    await click(add);
+    await wait(() => button(".asset-batch", "一覧に戻る"));
+    assert.equal((await saved(id)).entries.length, before + count);
+    await click(button(".asset-batch", "固定を解除"));
+    await wait(() => button(".asset-batch", "セットを固定"));
+    assert.equal(find('.asset-favorites a[href="#/sets/' + id + '"]'), null);
+    await click(button(".asset-batch", "セットを固定"));
+    await wait(() => find('.asset-favorites a[href="#/sets/' + id + '"]'));
+    await click(button(".asset-batch", "一覧に戻る"));
+    await route("#/sets/" + id);
+    await wait(() => find(".as-hero-actions"));
+    await route("#/assets/outfit");
+    await wait(() => find(".grid-view")?.querySelectorAll(".asset-row.selected").length === 2);
+    await click(find(".asset-add"));
+    await wait(() => find(".asset-batch"));
+    assert.ok(find(".asset-batch footer button:last-child").disabled, "duplicates cannot overwrite file selections");
   } finally {
     await act(async () => root.unmount());
     await server.close();

@@ -7,6 +7,11 @@ import { ownValue } from "../lookup";
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
+  recent: <><circle cx="9" cy="9" r="6.5"/><path d="M9 5v4l3 1.8"/></>,
+  missing: <path d="M9 2v9m-4-4 4 4 4-4M3 12v3h12v-3"/>,
+  saved: <path d="M2 4h5l2 2h7v9H2zM6 10l2 2 4-4"/>,
+  updated: <path d="M3 8a6 6 0 0 1 11-2l1 1m0-4v4h-4M15 10A6 6 0 0 1 4 12l-1-1m0 4v-4h4"/>,
+  manual: <path d="M3 3h7l6 6-7 7-6-6zM6 6h1v1H6z"/>,
   // Four tiles: everything.
   all: <path d="M3 3h4.6v4.6H3zM10.4 3H15v4.6h-4.6zM3 10.4h4.6V15H3zM10.4 10.4H15V15h-4.6z" />,
   // A T-shirt.

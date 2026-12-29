@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, openExternal, revealInFolder } from "../api";
 import { importMethod } from "../importMethods";
 import type {
@@ -11,7 +11,8 @@ import { errorText } from "../ui";
 import { NOTICE_DURATION_MS } from "../notice";
 import { ImportMethodWizard } from "./ImportMethodWizard";
 import { confirmAction } from "../confirm";
-import { isLibManor, repositoryUrl } from "../desktopProduct";
+import { CHROME_WEB_STORE_URL, isLibManor, productName, repositoryUrl } from "../desktopProduct";
+import { ExtensionVersion } from "./ExtensionVersion";
 
 export const LIBRARY_URL = "https://accounts.booth.pm/library";
 
@@ -20,11 +21,11 @@ export function extensionFolderText(pkg: ExtensionPackage | null): string {
   if (!pkg) return "確認しています";
   if (!pkg.bundledVersion) return "このアプリには拡張機能が入っていません。Releases の zip を使ってください。";
   if (!pkg.installedVersion) return "まだ用意していません。「拡張機能を用意する」を押すと、このフォルダに作ります。";
-  if (pkg.upToDate) return `v${pkg.installedVersion} を用意しています。アプリを更新すると、このフォルダも同じバージョンに更新されます。`;
+  if (pkg.upToDate) return `v${pkg.installedVersion} を用意しています。`;
   return `今は v${pkg.installedVersion} です。アプリには v${pkg.bundledVersion} があります。「用意し直す」で置き換えます。`;
 }
 
-export function ExtensionInstructions({ collapsible = false }: { collapsible?: boolean }) {
+function ManualExtension() {
   const [pkg, setPkg] = useState<ExtensionPackage | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -56,7 +57,7 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
     }
   }
   const installed = Boolean(pkg?.installedVersion);
-  const steps = (
+  return (
     <div className="extension-instructions">
       <div className="extension-folder">
         <span className="meta">拡張機能のフォルダ</span>
@@ -95,34 +96,113 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
           Chrome は chrome://extensions、Edge は edge://extensions を開き、デベロッパーモードをオンにします。
         </li>
         <li>
-          {isLibManor()
-            ? "以前に zip から読み込んだ LibManor（または旧 VRCLibMan）の拡張機能があれば「削除」します。"
-            : "以前に zip から読み込んだ VRCLibMan の拡張機能があれば「削除」します。"}
-        </li>
-        <li>
           「パッケージ化されていない拡張機能を読み込む」を押し、上のフォルダを選びます。フォルダを選ぶ画面のアドレス欄に、コピーしたパスを貼り付けると早く選べます。
         </li>
         <li>拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。</li>
       </ol>
       <p className="meta">
-        以後はアプリを更新すると、このフォルダの拡張機能も同じバージョンに更新され、拡張機能が自動で再読み込みします。フォルダを移動・削除しないでください。
+        本体の起動時にこのフォルダも更新されます。拡張機能に「更新する」が出たら押してください。フォルダを移動・削除しないでください。
       </p>
       <button
         className="button secondary"
         type="button"
-        onClick={() => void openExternal(`${repositoryUrl()}/releases`)}
+        onClick={() => void openExternal(`${repositoryUrl()}/releases`).catch((err: unknown) => setError(errorText(err)))}
       >
         ZIP でインストール
       </button>
       <p className="meta">ZIP でインストールした拡張機能は自動更新されません。</p>
     </div>
   );
-  if (!collapsible) return steps;
+}
+
+export function StoreLink({ secondary = false }: { secondary?: boolean }) {
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(0), NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  function handle(action: Promise<void>, copy = false) {
+    setError("");
+    void action.then(() => { if (copy) setCopied((n) => n + 1); }, (err: unknown) => setError(errorText(err)));
+  }
+
+  if (!isLibManor()) return null;
   return (
-    <details className="settings-details extension-instructions-details">
-      <summary>拡張機能の入れ方 <span className="label-detail">4 手順</span></summary>
-      {steps}
+    <>
+      <div className="row-actions">
+        <button type="button" className={secondary ? "button secondary" : "button primary"}
+          onClick={() => handle(openExternal(CHROME_WEB_STORE_URL))}>
+          Chrome Web Store で開く ↗
+        </button>
+        <button type="button" className="button secondary"
+          onClick={() => handle(navigator.clipboard.writeText(CHROME_WEB_STORE_URL), true)}>
+          {copied ? "コピーしました" : "ストアの URL をコピー"}
+        </button>
+      </div>
+      {error && <p className="error-text" role="alert">{error}</p>}
+    </>
+  );
+}
+
+function ManualInstructions() {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="settings-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>同梱版を手動でインストールする</summary>
+      {open && <ManualExtension />}
     </details>
+  );
+}
+
+export function ExtensionInstructions({ paired, children, onRegenerate }: {
+  paired: boolean;
+  children?: ReactNode;
+  onRegenerate?: () => void;
+}) {
+  const setup = (
+    <>
+      {paired && <p className="note-strong">今の拡張機能はそのまま使えます。切り替えるときは「記録」で取得中・未送信がないことを確認し、今の拡張機能を無効にしてください。設定は引き継がれません。</p>}
+      {isLibManor() && (
+        <>
+          <StoreLink secondary={paired} />
+          <details className="settings-details">
+            <summary>Microsoft Edge で使う場合</summary>
+            <p>同じストアの URL を Edge で開きます。「他のストアからの拡張機能を許可する」と表示されたら許可してください。</p>
+          </details>
+          <ol className="setup-steps">
+            <li>Chrome / Edge に {productName} を追加します。開発者モードは不要です。</li>
+            <li>ツールバーの拡張機能から {productName} を開きます。</li>
+            <li>ペアリングコードを貼り付けて「接続する」を押します。</li>
+          </ol>
+        </>
+      )}
+      {children}
+      <ManualInstructions />
+    </>
+  );
+  return (
+    <>
+      {paired ? (
+        <details className="settings-details">
+          <summary>{children ? "ペアリングコード・拡張機能の切り替え" : "拡張機能の切り替え"}</summary>
+          {setup}
+        </details>
+      ) : setup}
+      <details className="settings-details">
+        <summary>接続できない場合</summary>
+        <p>本体と Chrome / Edge を開き、使う拡張機能だけが有効か確認してください。未接続なら現在のコードで接続します。</p>
+        <p>同梱版とストア版を同時に使うと、購入の登録やダウンロードの通知が重なることがあります。切り替えにコードの作り直しは不要です。</p>
+        {onRegenerate && (
+          <>
+            <p>コードを作り直すと、すべての拡張機能で再接続が必要になります。先に未送信の処理を確認してください。</p>
+            <button className="button secondary" type="button" onClick={onRegenerate}>コードを作り直す</button>
+          </>
+        )}
+      </details>
+    </>
   );
 }
 
@@ -136,14 +216,12 @@ function receivedAt(value: string): string {
  */
 export function extensionReceiveText(link: ExtensionLink, state: IntegrationStatus | null): { text: string; received: boolean } {
   if (!link.listening) return { text: link.error || "受信を開始できませんでした", received: false };
-  if (state?.extensionLastSeenAt) {
-    const version = state.extensionVersion ? `、拡張のバージョン ${state.extensionVersion}` : "";
-    return { text: `拡張機能から受信しました（最終: ${receivedAt(state.extensionLastSeenAt)}${version}）`, received: true };
+  if (state?.paired || state?.extensionBridgeConnected) {
+    const last = state.extensionLastSeenAt ? `最後の通信　${receivedAt(state.extensionLastSeenAt)}` : "";
+    const action = state.extensionBridgeConnected ? "" : "接続した Chrome / Edge を開いてください。";
+    return { text: [action, last].filter(Boolean).join(" "), received: Boolean(state.extensionLastSeenAt) };
   }
-  return {
-    text: "受信の準備ができています。まだ拡張機能から届いていません。拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押してください。届くと「拡張機能から受信しました」に変わります。",
-    received: false,
-  };
+  return { text: "まだ拡張機能から届いていません。", received: false };
 }
 
 /**
@@ -152,6 +230,7 @@ export function extensionReceiveText(link: ExtensionLink, state: IntegrationStat
  * 「まだ選んでいません」とする。拡張以外が保存されていれば、それは本人が選んだ値なので選択済みで見せる。
  */
 export function BoothImportSettings({
+  active = true,
   onChange,
   onFail,
   onReady,
@@ -159,6 +238,7 @@ export function BoothImportSettings({
   requireChoice = false,
   pairingId,
 }: {
+  active?: boolean;
   onChange?: (mode: BoothImportMode) => void;
   onFail: (message: string) => void;
   /** 選択が済み、保存中でないとき true。 */
@@ -211,22 +291,25 @@ export function BoothImportSettings({
     };
   }, []);
 
-  // 拡張をつないでいる途中は、受信できたかを少しずつ確かめる（ローカルの読み取りだけ）。
-  const waitingForExtension = Boolean(state && chosen && state.mode !== "browser" && !state.extensionLastSeenAt);
+  // 初回接続・切断・別の配布版への切り替えを反映する（ローカルの読み取りだけ）。
+  const showExtension = Boolean(active && state && chosen && state.mode !== "browser");
   useEffect(() => {
-    if (!waitingForExtension) return;
+    if (!showExtension) return;
     let alive = true;
-    const timer = window.setInterval(() => {
+    const update = () => {
+      if (document.hidden) return;
       void api.integrationStatus().then(
         (next) => { if (alive) setState((current) => (current ? { ...next, mode: current.mode } : next)); },
         () => undefined,
       );
-    }, 3000);
+    };
+    update();
+    const timer = window.setInterval(update, 3000);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [waitingForExtension]);
+  }, [showExtension]);
 
   /** 選ぶ画面で確定したとき。保存に失敗したら投げて、選ぶ画面に理由を出す。 */
   async function apply(mode: BoothImportMode) {
@@ -256,7 +339,7 @@ export function BoothImportSettings({
   async function regenerate() {
     if (
       !await confirmAction(
-        "コードを作り直すと、貼ってあるコードは使えなくなり、紐づいた拡張も外れます。",
+        "コードを作り直すと、貼ってあるコードは使えなくなり、結び付いた拡張も外れます。",
       )
     )
       return;
@@ -269,6 +352,7 @@ export function BoothImportSettings({
     }
   }
 
+  const paired = Boolean(state?.paired || state?.extensionBridgeConnected);
   const method = state && chosen ? importMethod(state.mode) : null;
   return (
     <div className="booth-import-settings">
@@ -314,54 +398,39 @@ export function BoothImportSettings({
       )}
       {state && chosen && state.mode !== "browser" && (
         <div className="import-guidance" id={pairingId}>
-          <h3>拡張機能をつなぐ</h3>
-          <ExtensionInstructions collapsible={false} />
-          {link && (
-            <>
-              <label className="field">
-                <span>ペアリングコード</span>
-                <input value={link.token} readOnly />
-              </label>
-              {(() => {
-                const receive = extensionReceiveText(link, state);
-                return (
-                  <p className="connection-state" role="status">
-                    <span className={`state-chip ${receive.received ? "done" : link.listening ? "running" : "unavailable"}`}>
-                      {receive.received ? "受信済み" : link.listening ? "受信待ち" : "受信できません"}
-                    </span>
-                    <span>{receive.text}</span>
-                  </p>
-                );
-              })()}
-              <div className="row-actions">
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(link.token).then(
-                      () => setCopied((count) => count + 1),
-                      (err: unknown) => onFail(errorText(err)),
-                    )
-                  }
-                >
+          <h3>{paired ? "拡張機能の接続" : "拡張機能をつなぐ"}</h3>
+          {link && (() => {
+            const receive = extensionReceiveText(link, state);
+            const connected = link.listening && state.extensionBridgeConnected;
+            return (
+              <p className="connection-state" role="status">
+                <span className={`state-chip ${!link.listening ? "unavailable" : connected ? "done" : "running"}`}>
+                  {!link.listening ? "受信できません" : connected ? "接続中" : state.paired ? "ペアリング済み" : "受信待ち"}
+                </span>
+                <span>{receive.text}{receive.received && <>　<ExtensionVersion state={state} /></>}</span>
+              </p>
+            );
+          })()}
+          <ExtensionInstructions paired={paired} onRegenerate={() => void regenerate()}>
+            {link && (
+              <div className="import-pairing-inline">
+                <span className="meta">ペアリングコード</span>
+                <code className="pairing-code">{link.token}</code>
+                <button className="button secondary" type="button"
+                  onClick={() => void navigator.clipboard.writeText(link.token).then(
+                    () => setCopied((count) => count + 1),
+                    (err: unknown) => onFail(errorText(err)),
+                  )}>
                   {copied > 0 ? "コピーしました" : "コードをコピー"}
                 </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => void regenerate()}
-                >
-                  コードを作り直す
-                </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => void openExternal(LIBRARY_URL)}
-                >
-                  ライブラリを開く
-                </button>
               </div>
-            </>
+            )}
+          </ExtensionInstructions>
+          {paired && (
+            <button className="button secondary" type="button"
+              onClick={() => void openExternal(LIBRARY_URL).catch((err: unknown) => onFail(errorText(err)))}>
+              ライブラリを開く
+            </button>
           )}
         </div>
       )}

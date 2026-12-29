@@ -254,7 +254,8 @@ test("extension receive status and remote sync summary reflect real state", asyn
     const integration = (extra) => ({ mode: "extension", paired: false, expectedExtensionVersion: "1", extensionVersion: null, extensionLastSeenAt: null, extensionImport: null, browserImport: null, ...extra });
     assert.equal(extensionReceiveText(link, integration({})).received, false, "an open receiver is not a received extension");
     assert.match(extensionReceiveText(link, integration({})).text, /まだ拡張機能から届いていません/);
-    assert.equal(extensionReceiveText(link, integration({ extensionLastSeenAt: "2026-11-11T00:00:00Z" })).received, true);
+    assert.equal(extensionReceiveText(link, integration({ paired: true, extensionLastSeenAt: "2026-11-11T00:00:00Z" })).received, true);
+    assert.equal(extensionReceiveText(link, integration({ extensionLastSeenAt: "2026-11-11T00:00:00Z" })).received, false, "old receipt after code reset");
     assert.equal(extensionReceiveText({ ...link, listening: false, error: "使用中" }, null).text, "使用中");
 
     const sync = { running: false, copied: 1, skipped: 2, missing: 1, missingFiles: ["1/a.zip"], conflicts: 1, conflictFiles: [], sourceMissing: 1, sourceMissingFiles: [], failed: 1, failures: [], lastCompletedAt: "2026-11-11T00:00:00Z", error: null };

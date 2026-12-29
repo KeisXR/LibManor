@@ -50,8 +50,10 @@ pub(crate) fn license_file(app: &AppHandle) -> Option<PathBuf> {
 }
 
 pub fn managed_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_local_data_dir()
+    if let Some(dir) = crate::dev_isolated_data_dir() {
+        return Ok(dir.join(FOLDER));
+    }
+    crate::edition::integrations(app)
         .map(|dir| dir.join(FOLDER))
         .map_err(|_| "拡張機能のフォルダの場所を決められません".to_string())
 }
@@ -109,40 +111,26 @@ pub fn install(app: &AppHandle) -> Result<PackageStatus, String> {
     status(app)
 }
 
-fn should_refresh(bundled: Option<&str>, installed: Option<&str>, uses_extension: bool) -> bool {
+fn should_refresh(bundled: Option<&str>, installed: Option<&str>) -> bool {
     match (bundled, installed) {
-        (None, _) => false,
-        (Some(_), None) => uses_extension,
+        (None, _) | (_, None) => false,
         (Some(bundled), Some(installed)) => {
             installed != bundled && !installed_is_newer(installed, bundled)
         }
     }
 }
 
-/// 起動時と読み込み方の変更時だけ版を比較する。手動の「用意し直す」は同梱版を展開する。
-pub fn refresh(app: &AppHandle, uses_extension: bool) -> Result<bool, String> {
+/// 初回展開は利用者の手動操作に限る。起動時は既存のフォルダだけを更新する。
+pub fn refresh(app: &AppHandle) -> Result<bool, String> {
     let current = status(app)?;
     if !should_refresh(
         current.bundled_version.as_deref(),
         current.installed_version.as_deref(),
-        uses_extension,
     ) {
         return Ok(false);
     }
     install(app)?;
     Ok(true)
-}
-
-pub fn refresh_from_settings(app: &AppHandle) -> Result<bool, String> {
-    let uses_extension = {
-        let state = app.state::<crate::AppState>();
-        let connection = state
-            .db
-            .lock()
-            .map_err(|_| "データベースをロックできません".to_string())?;
-        crate::integration::status(&connection)?.mode != "browser"
-    };
-    refresh(app, uses_extension)
 }
 
 fn relative_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -204,7 +192,7 @@ pub(crate) fn install_from(
     license: Option<&Path>,
 ) -> Result<(), String> {
     if manifest_version(source).is_none() {
-        return Err("同梱した拡張機能のバージョンを読めません".into());
+        return Err("同梱した拡張機能の版を読めません".into());
     }
     std::fs::create_dir_all(target).map_err(|_| "拡張機能のフォルダを作れません")?;
     let target = target
@@ -357,12 +345,10 @@ mod tests {
     fn automatic_refresh_never_downgrades_an_unpacked_extension() {
         let old = Some("2.2.0");
         let new = Some("2.2.1");
-        for enabled in [true, false] {
-            assert!(!should_refresh(old, new, enabled));
-            assert!(!should_refresh(new, new, enabled));
-            assert!(should_refresh(new, old, enabled));
-            assert!(!should_refresh(None, old, enabled));
-            assert_eq!(should_refresh(new, None, enabled), enabled);
-        }
+        assert!(!should_refresh(old, new));
+        assert!(!should_refresh(new, new));
+        assert!(should_refresh(new, old));
+        assert!(!should_refresh(None, old));
+        assert!(!should_refresh(new, None));
     }
 }

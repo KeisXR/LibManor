@@ -1,6 +1,26 @@
 //! The normal app is deliberately not initialized while the user decides about a copy.
 //! In particular no empty library, HTTP listener, sync service or image pruner may run.
 mod storage;
+pub(crate) fn plain_directory(dir: &std::path::Path) -> Result<bool> {
+    storage::exists(dir, true)
+}
+pub(crate) use storage::library_transfer;
+
+pub(crate) fn check_store_files(dir: &Path) -> Result<()> {
+    for name in [
+        DB,
+        "library.sqlite-wal",
+        "library.sqlite-shm",
+        "library.sqlite-journal",
+        "unity-token",
+        "mcp-token",
+    ] {
+        if exists(&dir.join(name), false)? {
+            storage::source_file(&dir.join(name))?;
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests;
 
@@ -142,6 +162,13 @@ impl Paths {
 }
 
 // The OS releases the lock on exit or crash. The marker file itself is reusable.
+pub(crate) fn release_for_restart(app: &AppHandle) -> Result<()> {
+    if let Some(lease) = app.try_state::<Lease>() {
+        lease.file.unlock().map_err(|_| FAILED)?;
+    }
+    Ok(())
+}
+
 struct Lease {
     file: File,
 }

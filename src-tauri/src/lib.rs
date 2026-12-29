@@ -26,6 +26,7 @@ mod commands;
 mod compat;
 mod db;
 mod distribution;
+mod edition;
 mod existing_import;
 mod extension_bridge;
 mod extension_delivery;
@@ -186,6 +187,7 @@ pub fn run() {
     if dev_isolated_data_dir().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if app.try_state::<AppState>().is_some() || app.get_window("main").is_some() {
+                edition::recheck(app);
                 presence::show_main_later(app);
             }
         }));
@@ -215,8 +217,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
+            if window.label()=="main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+                edition::recheck(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && library_migration::copying(window.app_handle())
+                && (edition::busy() || library_migration::copying(window.app_handle()))
             {
                 api.prevent_close();
                 return;
@@ -227,13 +232,20 @@ pub fn run() {
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
             let isolated_dev = dev_isolated_data_dir();
-            if isolated_dev.is_none() && library_migration::intercept(app)? {
+            // Resolve coexistence before the old migration assistant. Only offer a new
+            // library after checking for a pending VRCLibMan / Preview migration.
+            if edition::intercept(app, true)?
+                || (isolated_dev.is_none()
+                    && !distribution::is_store()
+                    && library_migration::intercept(app)?)
+                || edition::intercept(app, false)?
+            {
                 return Ok(());
             }
             updater::initialize(app.handle());
             let directory = match isolated_dev.clone() {
                 Some(dir) => dir,
-                None => app.path().app_data_dir()?,
+                None => edition::library(app.handle()).map_err(std::io::Error::other)?,
             };
             std::fs::create_dir_all(&directory)?;
             let thumbs = directory.join("thumbs");
@@ -245,7 +257,17 @@ pub fn run() {
             std::fs::create_dir_all(&previews)?;
             std::fs::create_dir_all(&hero_images)?;
             std::fs::create_dir_all(&project_thumbs)?;
-            std::fs::create_dir_all(&local_history_visual_cache)?;
+            if distribution::is_store() {
+                let scope = app.asset_protocol_scope();
+                for image in [&thumbs, &previews, &hero_images, &project_thumbs] {
+                    if !library_migration::plain_directory(image).map_err(std::io::Error::other)? {
+                        return Err(std::io::Error::other("画像フォルダが不正です。").into());
+                    }
+                    scope.allow_directory(image, true)?;
+                }
+            } else {
+                std::fs::create_dir_all(&local_history_visual_cache)?;
+            }
             #[cfg(debug_assertions)]
             if isolated_dev.is_some() {
                 let scope = app.asset_protocol_scope();
@@ -334,7 +356,11 @@ pub fn run() {
                     .iter()
                     .any(|url| matches!(url.scheme(), "libmanor" | "vrclibman" | "libmanor-preview"));
                 if ours {
+                    edition::recheck(&handle);
                     presence::show_main_later(&handle);
+                }
+                if edition::restricted(&handle) {
+                    return;
                 }
                 // 「プロジェクト同期」の通知を押したとき（覚えている番号の URL だけ。オフなら何もしない）。
                 project_sync::notify::open_urls(&handle, urls.iter().map(|url| url.as_str()));
@@ -350,7 +376,7 @@ pub fn run() {
                 browser_dark::set_enabled(settings.browser_force_dark);
                 // The staging directory in Downloads belongs to the installed
                 // product. A preview must not move its pending files on launch.
-                let left = if app.config().identifier == library_migration::PREVIEW_ID {
+                let left = if distribution::is_store() || app.config().identifier == library_migration::PREVIEW_ID {
                     Vec::new()
                 } else {
                     db::sweep_staged_downloads(&mut connection).left
@@ -371,10 +397,10 @@ pub fn run() {
             crate::unity_index_jobs::start(app.handle());
             crate::local_history::maybe_start_watcher(app.handle());
             {
-                // 同梱した拡張を、拡張を使う設定か展開済みのときだけ、決まったフォルダへ用意・更新する。
+                // 手動導入用に展開済みのフォルダだけを更新する。
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    let _ = crate::extension_package::refresh_from_settings(&handle);
+                    let _ = crate::extension_package::refresh(&handle);
                 });
             }
             {
@@ -400,7 +426,7 @@ pub fn run() {
                     }
                 });
             }
-            if let Ok(cache) = app.path().app_cache_dir() {
+            if let Ok(cache) = commands::unity_cache_root(app.handle()) {
                 // 「Unityで開く」で取り出した古いパッケージを消す。名前はログに出さない。
                 std::thread::spawn(move || {
                     let _ = unity_import::clean_cache(
@@ -414,7 +440,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(edition::guard(tauri::generate_handler![
+            edition::edition_status,
+            edition::edition_action,
             library_migration::library_migration_status,
             library_migration::migrate_library,
             library_migration::acknowledge_legacy_changes,
@@ -693,7 +721,7 @@ pub fn run() {
             local_history::local_history_visual_settings,
             local_history::local_history_visual_storage,
             local_history::local_history_visual_clear_cache,
-        ])
+        ]))
         .build(context)
         .expect("error while running tauri application")
         .run(presence::handle_run_event);

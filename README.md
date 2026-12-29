@@ -6,27 +6,35 @@ BOOTH で購入したアバターや衣装、ワールドを、手元の ZIP や
 
 アバターを選ぶと、手持ちの対応衣装や髪が一覧で見られます。Unity プロジェクトへの導入状況を確認して、必要なファイルを Import 画面に渡せます。改変に使った商品は、アバターの Prefab から[マイセットにまとめて保存](docs/asset-sets-guide.md#プロジェクトで見比べてから保存する)できます。
 
-**[LibManor でできること](docs/introduction.md) · [ダウンロード（GitHub Releases）](https://github.com/KeisXR/LibManor/releases) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
+**[LibManor でできること](docs/introduction.md) · [Microsoft Store](https://apps.microsoft.com/detail/9NSVWXFJN8ZS) · [Windows 版の選び方](#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store で拡張機能を追加](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
 
 ## 対応環境
 
+Windows では GitHub 版と Microsoft Store 版を選べます。当面は両方の配布と更新を続ける予定です。**今の版を使い続ける場合、移行は不要です。**
+
+同じ Windows ユーザーには片方だけをインストールしてください。ライブラリは別々です。切り替える場合は、元の版を削除する前に[引き継ぎ用 ZIP の作り方](how-to-use.md#配布版を切り替える)をご確認ください。
+
 | 環境 | 配布物 |
 | --- | --- |
-| Windows x64 | `LibManor_<version>_x64-setup.exe` |
+| Windows x64・GitHub 版 | [GitHub Releases](https://github.com/KeisXR/LibManor/releases) の `LibManor_<version>_x64-setup.exe`。アプリ内で更新できます。試験機能の「改変履歴」も使えます |
+| Windows 11 x64・Microsoft Store 版 | [Microsoft Store で「LibManor」](https://apps.microsoft.com/detail/9NSVWXFJN8ZS)を検索（製品 ID `9NSVWXFJN8ZS`）。更新はストアで管理します。「改変履歴」は含まれません |
 | Apple Silicon Mac（macOS 14 以降） | `LibManor_<version>_aarch64.dmg` |
-| Chrome / Edge 拡張（推奨） | アプリに同梱（手動導入用 `vrclibman-booth-export-<version>.zip`） |
+| Chrome / Edge 拡張（推奨） | [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol)（[手動インストール](docs/browser-extension.md#手動インストール)も可能） |
 | Unity エディタ拡張（Unity 2022.3） | アプリから直接追加、または [VCC / ALCOM で導入・更新](how-to-use.md#vpm-で導入する) |
 
-- Windows 版・Mac 版ともコード署名・公証をしていないため、初回起動時に OS の警告が出ることがあります（[警告が出たときの開き方](how-to-use.md#初回の起動で警告が出たとき)）。
+- GitHub 版は Windows インストーラーが未署名で、Mac 版が未公証のため、初回起動時に OS の警告が出ることがあります（[警告が出たときの開き方](how-to-use.md#初回の起動で警告が出たとき)）。
 - Intel Mac は非対応です。Windows 10 では WebView2 が別途必要になる場合があります。
 - Linux は公式配布の対象外です（セルフビルド手順は [Linux でのビルド](docs/linux.md) を参照）。
 
 ## 使い始める流れ
 
-1. [GitHub Releases](https://github.com/KeisXR/LibManor/releases) からインストーラーを入れて起動します（Mac は「アプリケーション」へ移動）。
-2. 初回セットアップで、**BOOTH の読み込み方**・**ファイルの保存先**・**Unity に渡す前の確認レベル**・**終了と起動の設定**を選びます。
-3. 拡張機能を接続した Chrome / Edge（推奨）、または内蔵ブラウザで BOOTH にログインします。アプリのインポート画面で **「すべて取り込んで分類する」** を押します。
-4. 取り込みが終わると、自動分類と保存先フォルダ内のファイル照合まで完了します。別フォルダ（Downloads 等）にあるファイルも同じ画面から結び付けられます。
+1. 上の表からお使いの環境に合う本体を 1 つ選んで[インストール](how-to-use.md#1-インストールと初回起動)します。Windows で初めて利用する場合は、ライブラリの準備画面で「新しく始める」を選びます。
+2. 初回セットアップで「拡張機能」を選び、Chrome / Edge で [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) から LibManor を追加します。開発者モードは不要です。
+3. ブラウザで拡張機能を開き、本体のペアリングコードを貼って「接続する」を押します。セットアップで保存先などを選び、完了します。
+4. 同じブラウザで BOOTH にログインし、ブラウザを開いたままにします。
+5. 本体の「インポート」で **「すべて取り込んで分類する」** を押します。自動分類と保存先の照合が終わったら、別フォルダのファイルも結び付けられます。
+
+すでに手動版の拡張機能をお使いなら、そのまま利用できます。[Chrome Web Store 版の拡張機能に切り替える場合](docs/browser-extension.md#配布版を切り替える)は、旧版と同時に有効にしないでください。
 
 > 商品情報の読み込みと、ファイル本体のダウンロードは別です。取り込みだけでファイルが自動ダウンロードされることはありません。  
 > 詳しい操作は [画面付きの使い方ガイド](how-to-use.md) をご覧ください。
@@ -57,12 +65,13 @@ BOOTH で購入したアバターや衣装、ワールドを、手元の ZIP や
 
 ## アプリの更新
 
-「設定 → アプリ情報 → アプリの更新」から最新版を確認し、アプリ内で更新できます（ライブラリと設定は引き継ぎます）。  
-アプリのフォルダから読み込んだ Chrome / Edge 拡張は、アプリ更新に合わせて自動で新しくなります。
+- **GitHub 版**は「設定 → アプリ情報 → アプリの更新」で確認・更新できます。
+- **Microsoft Store 版**は「Microsoft Store で開く」から製品ページで更新します。GitHub のインストーラーは使いません。
+- **ブラウザ拡張機能**は本体とは別です。Chrome Web Store 版はブラウザが更新します。本体のフォルダから読み込んだ手動版は、本体の更新後に起動すると更新されます。
 
 ## 開発・技術ドキュメント
 
-`npm ci` の後、`npm run tauri dev` で LibManor を起動し、`npm run tauri build` でビルドできます。インストール版とデータを共有するため、事前に[開発実行の注意点](docs/development.md#開発実行と画面見本)を確認してください。
+`npm ci` の後、`npm run tauri dev` で LibManor を起動し、`npm run tauri build` でビルドできます。インストール済みの GitHub 版と同じライブラリを使うため、事前に[開発実行の注意点](docs/development.md#開発実行と画面見本)を確認してください。
 
 - [開発ガイド（ビルド・テスト・通信と保存の仕組み）](docs/development.md)
 - [配布とアプリ内更新](docs/updater.md) / [検証記録](docs/verification.md)
