@@ -79,9 +79,9 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
    Secrets を操作できる GitHub CLI で登録する場合は、値をコマンド行へ貼らずに渡します。
 
    ```sh
-   gh secret set TAURI_SIGNING_PRIVATE_KEY --env release-signing --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release-signing --repo KeisXR/VRCLibMan
-   gh variable set TAURI_UPDATER_PUBLIC_KEY --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key.pub
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --env release-signing --repo KeisXR/LibManor < /安全な保存先/vrclibman-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release-signing --repo KeisXR/LibManor
+   gh variable set TAURI_UPDATER_PUBLIC_KEY --repo KeisXR/LibManor < /安全な保存先/vrclibman-updater.key.pub
    ```
 
    3. リポジトリの Secret に同名の 2 項目がないことを確認し、残っていれば消します。残っていると、Environment を通らないワークフローからも読めます。
@@ -95,7 +95,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 
 署名設定がない、または鍵が一致しない場合はリリースを失敗させます。公開済み Release の上書きはしません。公開鍵は CI の追加設定を通してアプリへ埋め込み、秘密鍵は署名工程だけに渡します。開発ビルド・通常の `cargo build` は、公開鍵を渡さなければアプリ内更新を無効として表示します。
 
-配布ファイルのビルドが成功し、更新情報だけを再生成したい場合は、Actions の `finalize updater manifest` を手動実行し、既存のタグ（例: `v0.1.8`）を指定します。main に含まれるタグの下書きだけが対象です。対象タグの生成スクリプトで必要な配布ファイルと署名を確認して `latest.json` を載せ直し、配布ファイルの再ビルド・タグの変更・Release の公開は行いません。
+配布ファイルのビルドが成功し、更新情報だけを再生成したい場合は、Actions の `finalize updater manifest` を手動実行し、既存のタグ（例: `v2.3.1`）を指定します。main に含まれるタグの下書きだけが対象です。対象タグの生成スクリプトで必要な配布ファイルと署名を確認してチャンネル別の更新マニフェスト（LibManor では `libmanor-latest.json`）を載せ直し、配布ファイルの再ビルド・タグの変更・Release の公開は行いません。
 
 既に配布したアプリは埋め込まれた公開鍵で将来の更新を検証します。鍵を紛失・変更すると従来のアプリから更新できなくなるため、毎回生成し直さないでください。更新ファイルの署名には版も含め、古い署名付きファイルに新しい版番号を付ける差し替えを拒否します。
 
@@ -128,7 +128,7 @@ LibManor の更新先は `https://github.com/KeisXR/LibManor/releases/latest/dow
 1. アプリの版を `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`scripts/local-history/Cargo.lock` で揃えて上げます。`extension/manifest.json` と Unity のエディタ拡張の `src-tauri/unity-package/app.vrclibman.unity/package.json` の版も同じ番号に上げます。`scripts/check-release-version.mjs` が 8 か所を照合します。拡張の版は数字だけなので、`-beta` などの接尾辞は付けません。
 2. `.github/release-notes/<アプリ版>.md` にその版の利用者向け変更を記載し、main にマージします。版別ファイルがなければリリース本文の生成は失敗します。Store への自動提出を有効にしたときは、同じコミットに `.github/msstore-notes/<アプリ版>.txt` も含めます。
 3. 同じ版を先に Store へ提出した場合は、[自動提出をオフにしていること](msstore.md)を確認します。main に含まれるコミットへ `v<版>` タグを付けて push します。`.github/workflows/release.yml` が下書き Release を作り、Windows NSIS、Apple Silicon dmg、ブラウザ拡張と Unity 拡張の ZIP、VPM 一覧を載せます。
-4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、`latest.json` と本文を確認します。`latest.json` には `windows-x86_64` と `darwin-aarch64` が必要です。
+4. 全2ターゲットのビルドと最後の `publish complete updater manifest` の成功後に、インストーラ、dmg、更新用 `.app.tar.gz`、対応する `.sig`、拡張の ZIP 2 件、`vpm.json`、対象チャンネルの更新マニフェスト（LibManor では `libmanor-latest.json`）と本文を確認します。更新マニフェストには `windows-x86_64` と `darwin-aarch64` が必要です。
    - 本文の開始手順を実際の配布物で試し、そのビルドで利用できる機能だけを案内します。公開済みの 2.2.0 通常版には改変履歴がありません。履歴入りの Windows 通常版から案内し、初期状態ではオフであることとプロジェクト単位の開始操作を確認します。
 5. 実施した確認の結果を記録し、下書きの「Publish release」で公開します。
 

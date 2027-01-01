@@ -9,9 +9,9 @@ LibManor を変更するときは、このファイルを先に読む。ここ�
 - 開発・テスト・計測: [開発ガイド](docs/development.md) / [検証記録](docs/verification.md)
 - デザイン・トークン・動き・用語: [デザインガイド](docs/design/README.md)（`src/styles.css` 変更時は `docs/design/tokens.css` も揃える。画面・エラー・通知の日本語は [画面の言葉と用語ガイドライン](docs/design/README.md#画面の言葉と用語ガイドライン) に従う）
 - ブラウザ・右パネル・拡張: [内蔵ブラウザ](docs/builtin-browser.md) / [右パネル](docs/right-panel.md) / [拡張の仕様](docs/browser-extension.md) / [通信の復旧](docs/communication-recovery.md)。拡張連携の設計・レビューでは [UX の確認項目](docs/extension-ux-review.md) を参照し、関連する取りこぼしや操作の行き止まりを先に指摘する。
-- 購入・分類・更新: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md)
-- Unity・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md) / [Linux でのビルド](docs/linux.md)
-- 既定オフの試験的機能: [プロジェクト同期](docs/project-sync.md)（同期エンジン vcc-git-sync を使う）
+- 購入・分類・更新・マイセット: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md) / [マイセット](docs/asset-sets.md) / [アバターからマイセット作成](docs/avatar-to-set.md)
+- Unity・セキュリティ・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [アセットの事前検査](docs/asset-security.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md) / [Microsoft Store 配布](docs/msstore.md) / [Linux でのビルド](docs/linux.md)
+- 既定オフの試験的機能: [プロジェクト同期](docs/project-sync.md)（同期エンジン vcc-git-sync を使う） / [改変履歴の修復と救出](docs/local-history-recovery.md)（ローカルの改変履歴・自動バックアップ）
 
 ## プロダクトと非目標
 
@@ -27,13 +27,13 @@ LibManor を変更するときは、このファイルを先に読む。ここ�
 - アプリ内への複数 AI エージェント組み込み、および言語モデル（ローカル・クラウド問わず）による商品分類
 - 一次情報（作者の明記）に基づかない共通素体の推測グループ化
 
-例外として、既定オフの試験的機能「プロジェクト同期」（利用者が自分で用意したサーバーとの間の同期。[プロジェクト同期](docs/project-sync.md)）は、上の「クラウド同期」と「ALCOM / VCC の領分」の明示した例外とする。
+例外として、既定オフの試験的機能「プロジェクト同期」（利用者が自分で用意したサーバーとの間の同期。[プロジェクト同期](docs/project-sync.md)）と「改変履歴」（ローカルでのプロジェクト自動バックアップ・見た目比較・復元。[改変履歴の修復と救出](docs/local-history-recovery.md)）は、上の「クラウド同期」および「ALCOM / VCC の領分」の明示した例外とする。
 
 ## セキュリティ・外部通信・データの境界
 
 - **認証情報とセッション分離**: BOOTH のパスワードは取得・保存しない。内蔵ブラウザのログイン状態はメイン画面とは別の専用 WebView データストアに分離し、外部ページ（`booth-tab-N`）には Tauri capability もカメラ・マイク等の権限も与えない。
 - **Cookie の利用範囲**: 内蔵ブラウザの Cookie を Rust 側で読むのは、利用者が明示的に 1 件の「ダウンロード」を実行した最初の `https://booth.pm/downloadables/{番号}` 要求だけに限定し、リダイレクト先へ再送しない。公開の商品 JSON・サムネイル・プレビュー取得には Cookie も `adult` クッキーも送らない。拡張は Cookie の値を読まず、アプリにも送らない。ログイン状態を使う取得（`credentials: "include"`）は、利用者が始めた購入ライブラリ・購入履歴・注文詳細の読み込み（`walker.js`）だけに限り、それ以外の取得は `credentials: "omit"` にする。`chrome.storage.local` は `TRUSTED_CONTEXTS` のみに制限する。
-- **WebView の公開範囲と CSP**: `tauri.conf.json` の asset scope は、画面が画像を読む `$APPDATA/thumbs/**`・`$APPDATA/previews/**`・`$APPDATA/hero_images/**`・`$APPDATA/project_thumbs/**` だけにする（外部ページタブにも asset プロトコルが登録されるため、広げると `library.sqlite` 等が読まれる）。メイン画面と操作バーの CSP（インラインスクリプト・`eval` 禁止、画像は自身・asset・`booth.pm` / `pximg.net` のみ）と `src/media.ts` の `remoteImageUrl` は同じ範囲を保つ。
+- **WebView の公開範囲と CSP**: `tauri.conf.json` の asset scope は、画面が画像を読む `$APPDATA/thumbs/**`・`$APPDATA/previews/**`・`$APPDATA/hero_images/**`・`$APPDATA/project_thumbs/**`・`$APPDATA/local_history_visual_cache/**` だけにする（外部ページタブにも asset プロトコルが登録されるため、広げると `library.sqlite` 等が読まれる）。メイン画面と操作バーの CSP（インラインスクリプト・`eval` 禁止、画像は自身・asset・`booth.pm` / `pximg.net` のみ）と `src/media.ts` の `remoteImageUrl` は同じ範囲を保つ。
 - **ローカル HTTP 受信口（`127.0.0.1:17321`）**: ループバックのみで待ち受ける。拡張向けルートは `chrome-extension://` Origin 検証・固定（同梱版 `ljogdbanapchdibbojckfaifjceffigj` と Chrome Web Store 版 `gngehcinnoepbclfdenmnicbdbhpchol` は固定先が異なっても許可）と Bearer 認証を必須とし、Bearer は `POST /pair` で渡す 128 ビットの接続鍵（設定 `extension_key`。ペアリングコードの作り直しで消し、画面・記録・診断に出さない）か、古い拡張のためのペアリングコード（`extension_token`）とする。拡張は接続鍵を送る前に `POST /extension/hello` で受信口に `HMAC-SHA256(接続鍵, "vrclibman-extension-server-proof-v1" || nonce)` を返させて確かめ、一度鍵を受け取ったあとはペアリングコードを送らない（コードを Bearer に送るのは、まだ鍵を受け取っていない間に `/pair` が 404 の古いアプリだけ）。`/mcp/` と `/unity/*` は `Origin` ヘッダのある要求をすべて 403 で拒否し、それぞれ独立したトークンの Bearer 認証と有効化設定を通す。`--mcp` と Unity エディタ拡張は、Bearer を送る前に `POST /mcp/hello`・`/unity/hello` で受信口に `HMAC-SHA256(トークン, 面ごとのラベル || クライアントの nonce)` を返させて確かめ、合わなければトークンを送らない（hello はトークン・鍵を受け取りも返しもせず、Origin の条件・有効化設定・本文上限を他のルートと共有し、失敗回数の締め出しには数えない。40 ビットのペアリングコードそのものには hello を作らない）。
 - **ファイル操作と OS 保護**: ライブラリへの配置・コピーは既存ファイルを上書きしない操作で行い、ステージング検査では所定ディレクトリ外・`..`・シンボリックリンクを拒否する。Windows で取得・移動するファイルには `Zone.Identifier`（`ZoneId=3`）を付与・継承する。手元ファイルを開く `open_local_path` は登録済みパスに限定し、実行可能形式は直接起動せず保存先フォルダの表示に留める。
 - **プライバシーとアクセス負荷**: 分類は端末内の規則だけで行い、商品情報を外部へ送らない。診断ログ・分類改善用 JSON にトークン、Cookie、ローカルパス、R-18 本文、クエリを含めない。BOOTH へのページ巡回・公開 JSON 取得は並列化せず、設定された間隔と 429 / 503 の停止規則を守る。

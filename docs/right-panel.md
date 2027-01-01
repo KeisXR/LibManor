@@ -43,7 +43,7 @@
 | 項目 | 挙動 | 実装 |
 | --- | --- | --- |
 | 位置 | アプリ全体のグリッドの右端の列 | `src/useAppLayout.tsx`、`src/components/RightPanel.tsx` の `RightPanelColumn` |
-| 開閉 | Ctrl+Shift+B（Mac は ⌘⇧B も可）、ヘッダーの ×。閉じている間は、ページ右上のパネルのボタン（タブの数を小さなバッジで添える）でも開く | `isRightPanelShortcut`（`src/rightPanel.ts`）、`RightPanelLauncher` |
+| 開閉 | Ctrl+Shift+B（Mac は ⌘⇧B も可）、ヘッダーの ×。閉じている間は、ページ右上の「パネル」ボタン（タブ数のバッジは出さない）でも開く | `isRightPanelShortcut`（`src/rightPanel.ts`）、`RightPanelLauncher` |
 | 幅 | 左端の区切りをドラッグする。矢印キーなら16px ずつ。Home かダブルクリックで既定幅 | `ResizeSeparator grows="left"` |
 | 浮かぶパネル | 窓幅が 1000px 未満なら、列にせずアプリの窓の中に浮かぶ小窓として表示。広い窓でもヘッダーの「ウィンドウとして浮かせる」で同じ表示にできる。動かせて大きさも変えられ、下の一覧は操作できる | `useAppLayout` の `narrow`、`panel.floating`、`FloatingPanel`、`src/floatingPanel.ts` |
 | 全面表示 | 一覧を隠し、パネルが中央の列を使う。その場限りで保存しない | `maximized`。このとき `.main` に `hidden` を付ける |
@@ -341,7 +341,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
   - 件数の上限は、フォルダ 2000、ZIP 5000 です（`truncated`）。7z・RAR は 5000 項目または展開後の合計 16 GiB を超えると開けません。
   - UTF-8 の印がない zip の名前は Shift_JIS として読みます（`encoding_rs`）。
   - リンクは表示するだけで、たどりません。
-- 詳しい約束は `AGENTS.md` の「ファイル」タブの段落にあります。
+- ファイル操作の安全境界は [AGENTS.md](../AGENTS.md#セキュリティ外部通信データの境界) を参照。
 
 ### 4.3 Web ページ（`web`）
 
@@ -362,7 +362,6 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
   - メニューは `document.body` にポータルして、ツールバーや本文カードの overflow に切られない位置に固定表示します。
   - 「⋯」メニュー（`.browser-more-popover`、`role="menu"`）には、ズーム（`−` / 倍率 / `+` と 100% リセット）、購入ライブラリを開く、ブックマーク追加・編集、このページをインポート（ライブラリ・商品ページ）、別ウィンドウで開くをまとめています。
   - 「インポート」は BOOTH のライブラリか商品ページ（`accounts`・`checkout`・`manage` と年齢確認を除く）のときだけ有効にします。
-  - 「別ウィンドウで開く」（`undock`）があります。
   - ツール行は、ブックマークバー（Ctrl か中クリックで新しいタブ、右クリックで編集）と、ズーム（− / 倍率 / ＋）です。
   - ブックマークの編集欄は、名前が100文字まで、URL が4096文字までです。保存は最大200件です（`MAX_BOOKMARKS`）。
 - 新しいタブの上限は全体で20です（`browser_tabs::MAX_TABS`）。右パネルと別窓の合計です。
@@ -524,7 +523,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 - 広い窓でも、ヘッダーの「ウィンドウとして浮かせる」で浮かせられます（`panel.floating`）。`useAppLayout` は浮かせたパネルを列に数えないので、一覧とジャンル列が幅を取り戻します。浮かせている間、広い窓ではヘッダーに「右側に戻す」を出します。狭い窓では列に戻せないので出しません。この選択は全面表示と同じくその場限りで、保存しません。狭い窓を経由して広げても浮いたままです。
 - 列の幅は `computeAppLayout`（`src/uiLayout.ts`）がまとめて決めます。パネルの幅を先に決め、一覧が 480px を切るならジャンル列をやめてチップ帯にし、パネルの幅をもう一度決めます（[デザインガイドの狭い窓](design/README.md#狭い窓)）。860px 以下でサイドバーがアイコンだけになるのはパネルが浮いているときだけなので、列のパネルと同時には起きません。
 - 左サイドバーの開閉は、右パネルが開いていても幅を動かします（`data-rail-motion="slide"`）。ドッキングしたページ（ネイティブビュー）は `useDockedArea` の rAF / ResizeObserver で矩形に追従します。パネルの矩形が変わらなければ `sameReport` で送信は起きません。
-  - 開閉でパネル自体の left / width が変わるとき（`fitRightPanelWidth` の上限で幅が変わる、最大化）。ジャンル列の出入りだけではパネルは動かないので隠しませんは、`railMotionHoldsPanel` が真になり、`.app-shell` に `data-rail-hold` が付きます。その 220ms は `browserPanelVisible` が false を返し、ドラッグ中と同じくページを隠して HTML の地を見せます。
+  - 開閉でパネル自体の left / width が変わるとき（`fitRightPanelWidth` の上限で幅が変わる、最大化）は、`railMotionHoldsPanel` が真になり、`.app-shell` に `data-rail-hold` が付きます（ジャンル列の出入りだけではパネルは動かないので隠しません）。その 220ms は `browserPanelVisible` が false を返し、ドラッグ中と同じくページを隠して HTML の地を見せます。
   - 実機（WebView2 / WKWebView）で追従中にちらつく場合は、右パネルが開いている開閉を常に hold にするのが代替案です。詳しくは[デザインガイドの動き](design/README.md#動き)。
 - `FloatingPanel`（`RightPanel.tsx`）は `document.body` へのポータルで、`.right-panel-float`（`position: fixed`、z-index 20）の中に `.right-panel.floating` を置きます。
   - 背景幕はなく、`aria-modal` も付けません。どのタブでも一覧を操作でき、一覧で選んだ商品はそのままプレビューに出ます。Escape や外側のクリックでは閉じません。閉じるのは × と Ctrl+Shift+B です。
@@ -716,7 +715,7 @@ ChatGPT アプリのサイドパネルにならい、タブ列はアプリの地
 
 - `.right-panel`：枠線なし、地は `--bg`。
 - `.right-panel-head`：`padding: var(--space-2) var(--space-2) var(--space-2) 0`、`gap: 4px`。タブの種類を切り替えても高さは変わりません。浮かぶパネルでは左を `--space-1` にして先頭に 24px 幅のつまみを置き、空いたところは `cursor: grab` です。全面表示では左にも `--space-2`。
-- ヘッダー右端の並びは、列のときは「ウィンドウとして浮かせる」・全面表示・×、浮かせているときは「右側に戻す」（広い窓だけ）・× です。
+- ヘッダー右端の並びは、列のときは「ウィンドウとして浮かせる」・全面表示・×、浮かせているときは「右側に戻す」（広い窓だけ）・全面表示・× です。
 - `.right-panel-tabs`：横スクロールで、スクロールバーは出しません（`scrollbar-width: none`）。`gap: 4px`。`flex: 0 1 auto` なので ＋ はタブの直後に並び、全面表示と × は `.right-panel-actions` の `margin-left: auto` で右端に寄せます。
   - タブが入りきらないときは、縦のホイールも横のスクロールに回し（動かす向きの端に着いたら回さない）、選んだタブを帯の中の見える位置へ寄せます。続きのある側の端は 24px の `mask-image` でぼかします（`data-more-start` / `data-more-end`、計算は `src/scrollEdges.ts`）。
 - `.right-panel-tab`
@@ -745,7 +744,7 @@ ChatGPT アプリのサイドパネルにならい、タブ列はアプリの地
 
 - パネルが閉じているときだけ、`.topbar` の右上（`position: absolute; top: 6px; right: var(--space-3)`）に高さ 28px のボタンを出します。`.topbar` は sticky なので、一覧をスクロールしても同じ位置に残ります。
 - 中身は、右の列がパネルになった窓の形のアイコン（`PanelGlyph`、18px、線は `stroke-width: 1.4`）と「パネル」の文字（13px、`.right-panel-launcher-label`）です。タブの数は出しません。以前はアイコンの右上に数字のバッジを添えていましたが、通知の件数に見え、何の数か分かりませんでした。タブはパネルを開くとタブ列で見えます。
-- 押すと `panel.toggle` で開きます。狭い窓と、浮かせることを選んでいるときは浮かぶパネルで開きます。aria-label は「右パネルを開く」、title に開くもの（プレビュー・ファイル・ブラウザ）とショートカットを出します。
+- 押すと `panel.toggle` で開きます。狭い窓と、浮かせることを選んでいるときは浮かぶパネルで開きます。aria-label は「右パネルを開く」、title に開くもの（プレビュー・ファイル・セット・ブラウザ）とショートカットを出します。
 - ボタンと重ならないよう、`.topbar` のバナーと進捗（`.banner`、`.progress`）の右の余白を広げ、狭い窓のジャンルのチップ帯（`.chip-bar-track`）にも右の余白を足します。
 - 全面表示では `.main` ごと隠れますが、そのときパネルは開いているので入口は要りません。
 

@@ -8,7 +8,7 @@
 - 実行方式: `-batchmode -nographics` のみ（GUI 操作なし）
 - 隔離・安全条件:
   - 使い捨ての一時プロジェクト（`%TEMP%\vrclibman-bridge-*\VRCLibManQueueCheck`）のみで実行し、起動中のアプリ・ユーザー所有プロジェクト・ユーザーデータには一切触れていない。
-  - `VRCLIBMAN_IDENTIFIER=app.vrclibman.bridge.test` かつ `!Bridge.HasToken()` を各フェーズで検証し、実口（`127.0.0.1:17321`）および実トークン（`%APPDATA%\app.vrclibman.desktop\unity-token`）へ接続しないことを保証している。
+  - `VRCLIBMAN_IDENTIFIER=app.vrclibman.bridge.test` かつ `!Bridge.HasToken()` を各フェーズで検証し、実口（`127.0.0.1:17321`）および実トークン（`%APPDATA%\app.libmanor.desktop\unity-token` / 旧版 `%APPDATA%\app.vrclibman.desktop\unity-token`）へ接続しないことを保証している。
   - 非対話 `AssetDatabase.ImportPackage(path, false)`（テキストおよび安全なテスト用 C# スクリプト）は、上記ガードを通過した使い捨て一時プロジェクトの自動テスト内に限定している。
 
 ## 自動テストの再現コマンド
