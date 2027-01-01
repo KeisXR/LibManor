@@ -186,6 +186,8 @@ Windows（NTFS）は、濁点などの文字コードだけが違う名前（NFC
 | `project_sync_history` | `path`, `skip`, `limit`（省略時 20、最大 200） | エンジンの `HistoryReport` のまま |
 | `project_sync_restore_view` | `path`, `target`（履歴の id）, `paths`（空ならプロジェクト全体） | エンジンの `RestorePlan` のまま |
 | `project_sync_restore_apply` | `path`, `target`, `paths`, `expectedHead`（確認の `head`。16 進の 40 か 64 文字） | エンジンの `RestoreReport` のまま（確認と違う状態なら `outcome: refused`） |
+| `project_sync_name_repair_view` | `path` | エンジンの `NameRepairPlan` のまま（同じ名前に見えるファイルの確認。書き換えない） |
+| `project_sync_name_repair_apply` | `path`, `fingerprint`, `choices` | エンジンの `NameRepairReport` のまま（確認後にフォルダが変わっていれば拒否） |
 | `project_sync_take_route` | なし | 押された OS の通知の行き先（`#/project-sync` かその行）。無いとき・オフの間・メイン画面以外は null。1 回だけ返す |
 | `project_sync_close_window` | なし | なし（初めて閉じたときの案内の「このまま閉じる」。メイン画面を閉じ直す） |
 | `project_sync_progress` | なし | いま動いている詳細進捗の一覧（`project-sync-progress` と同じ型）。メイン画面以外は空 |
