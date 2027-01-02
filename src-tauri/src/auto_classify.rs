@@ -7,7 +7,8 @@
 
 use crate::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::changes::{Change, NotifyChange};
+use tauri::{AppHandle, Manager};
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -60,7 +61,7 @@ async fn drain(app: AppHandle) {
     while PENDING.swap(false, Ordering::SeqCst) {
         match crate::commands::run_extract(&app, "unclassified").await {
             Ok(report) => {
-                let _ = app.emit("library-changed", ());
+                app.notify_change(Change::Library);
                 if report.cancelled {
                     PENDING.store(false, Ordering::SeqCst);
                     return;

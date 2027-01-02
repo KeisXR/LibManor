@@ -5069,7 +5069,9 @@ a.chip:hover { color: var(--text); }
   gap: var(--space-3);
 }
 .project-sync-card h2,
-.project-sync-card h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.project-sync-card h3,
+.project-sync-card h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.project-sync-card h4 { font-size: 14px; }
 .project-sync-card > p { margin: 0; }
 .history-capacity-bar { display: flex; height: 14px; border-radius: var(--radius-sm); overflow: hidden; }
 .history-capacity .capacity-project { --segment: var(--faint); }
@@ -5118,7 +5120,7 @@ a.chip:hover { color: var(--text); }
 .project-sync-plan p { margin: 0; }
 .project-sync-row.is-focused { box-shadow: 0 0 0 1px var(--selection-outline); }
 .project-sync-row.is-busy { box-shadow: 0 0 0 1px var(--control-border); }
-.project-sync-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
+.project-sync-row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
 .project-sync-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .project-sync-row-title .badge { margin-left: 0; }
 .project-sync-state[data-state="idle"] { color: var(--good); }

@@ -1,5 +1,7 @@
 # AI エージェントの設定と SKILL
 
+> **Windows 試用版 Classic 9**　接続先は試用版フォルダーの `LibManor.Host.exe --mcp`。「設定」→「AI エージェント」で連携をオンにしてから「エージェントを選ぶ」を開く。接続設定と手順書は別々に登録・解除できる。登録は次の起動時も残るが、試用版の受信は起動ごとにオフになる。ZIP を別の場所に展開した場合は登録先を確認する。[試用版での設定](uno-migration.md#classic-9-で確認できる操作)
+
 設定 → AI エージェント →「AI エージェント連携」をオンにすると出る「AI エージェントへの登録」。MCP for Unity の Client Configuration と同じ一覧から選び、そのエージェントの設定ファイルに `vrclibman` を書き込み、使い方の SKILL を配る。実装は `src-tauri/src/agent_setup.rs`、画面は `src/components/AgentClients.tsx`。
 
 ## LibManor へ移行したとき

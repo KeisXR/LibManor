@@ -1,6 +1,9 @@
 //! Deciding which products are owned avatar bodies and naming them.
 use super::*;
 
+#[cfg(feature = "uno-host")]
+pub(crate) mod owned_control;
+
 pub(crate) fn settle_dictionary(connection: &mut Connection) -> Result<u32, String> {
     let mut statement = connection
         .prepare(
@@ -583,6 +586,17 @@ pub(super) fn release_manual_owned_body(
     product: &Product,
     avatar_id: &str,
 ) -> Result<ClassificationSnapshot, String> {
+    let tx = connection.transaction().sql()?;
+    let snapshot = release_manual_owned_body_in_tx(&tx, product, avatar_id)?;
+    tx.commit().sql()?;
+    Ok(snapshot)
+}
+
+fn release_manual_owned_body_in_tx(
+    connection: &Connection,
+    product: &Product,
+    avatar_id: &str,
+) -> Result<ClassificationSnapshot, String> {
     let mut snapshot = classification_snapshot(product);
     snapshot.links_locked = Some(product.links_locked);
     snapshot.links = Some(snapshot_links(connection, &product.booth_id)?);
@@ -599,22 +613,21 @@ pub(super) fn release_manual_owned_body(
         .as_deref()
         .and_then(crate::genre::category_for_genre)
         .map(|category| category.as_str().to_string());
-    let tx = connection.transaction().sql()?;
-    tx.execute(
+    connection.execute(
         "UPDATE products SET category = ?1, category_locked = 0, genre_locked = 0, links_locked = 0,
          updated_at = ?2 WHERE booth_id = ?3",
         params![category, now_iso(), product.booth_id],
     )
     .sql()?;
-    delete_links(&tx, &product.booth_id)?;
-    if body_count(&tx, avatar_id)? == 0 {
-        tx.execute(
-            "UPDATE avatars SET owned = 0 WHERE id = ?1",
-            params![avatar_id],
-        )
-        .sql()?;
+    delete_links(connection, &product.booth_id)?;
+    if body_count(connection, avatar_id)? == 0 {
+        connection
+            .execute(
+                "UPDATE avatars SET owned = 0 WHERE id = ?1",
+                params![avatar_id],
+            )
+            .sql()?;
     }
-    tx.commit().sql()?;
     Ok(snapshot)
 }
 
@@ -750,7 +763,7 @@ pub(crate) fn mark_owned_body(
         links
             .into_iter()
             .next()
-            .ok_or_else(|| "紐づいたアバターがありません".to_string())?
+            .ok_or_else(|| "結び付いたアバターがありません".to_string())?
     } else {
         let avatars = load_avatars(connection)?;
         let threshold = settings(connection)?.confidence_threshold;

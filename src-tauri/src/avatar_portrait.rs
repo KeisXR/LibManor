@@ -71,6 +71,14 @@ pub(crate) struct Registry {
     live: Mutex<HashMap<String, Live>>,
 }
 
+#[cfg(feature = "uno-host")]
+impl Registry {
+    pub(crate) fn disconnect(&self) -> Result<(), String> {
+        self.live.lock().map_err(|_| BAD)?.clear();
+        Ok(())
+    }
+}
+
 fn real_directory(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
@@ -414,6 +422,10 @@ pub(crate) fn query(
     drop(live);
     if new {
         changed(app, project, None);
+        #[cfg(feature = "uno-host")]
+        if app.try_state::<crate::uno_host::Desktop>().is_some() {
+            crate::uno_host::editor::portrait_ready(project);
+        }
     }
     Ok(indices)
 }
@@ -460,6 +472,10 @@ pub(crate) fn receive(app: &AppHandle, project: &str, photo: Photo) -> Result<()
     row.awaiting = false;
     drop(live);
     changed(app, project, Some(&id));
+    #[cfg(feature = "uno-host")]
+    if app.try_state::<crate::uno_host::Desktop>().is_some() {
+        crate::uno_host::editor::portrait_ready(project);
+    }
     Ok(())
 }
 

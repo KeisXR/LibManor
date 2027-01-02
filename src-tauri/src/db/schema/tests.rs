@@ -1,5 +1,61 @@
 use super::*;
 
+#[test]
+fn shared_startup_failure_rolls_back_defaults_and_the_hosts_seed_together() {
+    use libmanor_domain::schema::initialize;
+    let mut c = Connection::open_in_memory().unwrap();
+    let result = initialize(&mut c, false, |tx| {
+        assert!(!tx.is_autocommit());
+        check(
+            tx,
+            "SELECT value='212' FROM settings WHERE key='ui_rail_width'",
+        );
+        tx.execute_batch(
+            "INSERT INTO products(booth_id,title,imported_at,updated_at)
+             VALUES ('9001','temporary','t','t');",
+        )
+        .unwrap();
+        Err::<(), _>("seed failed".to_string())
+    });
+    assert_eq!(result.unwrap_err(), "seed failed");
+    assert!(c.is_autocommit());
+    check(
+        &c,
+        "SELECT NOT EXISTS (SELECT 1 FROM settings WHERE key='ui_rail_width')
+                   AND NOT EXISTS (SELECT 1 FROM products WHERE booth_id='9001')",
+    );
+    let c = finish_open(c, false).unwrap();
+    check(
+        &c,
+        "SELECT value='212' FROM settings WHERE key='ui_rail_width'",
+    );
+    check(&c, "SELECT value='1' FROM settings WHERE key='initialized'");
+}
+
+#[test]
+fn shared_startup_and_desktop_reopen_preserve_v18_ownership_and_preferences() {
+    let mut c = legacy_v18();
+    set_setting(&c, "ui_projects_view", "card").unwrap();
+    set_setting(&c, "library_folder", "original").unwrap();
+    libmanor_domain::schema::initialize(&mut c, false, |_| Ok(())).unwrap();
+    check(&c, "SELECT foreign_keys FROM pragma_foreign_keys");
+    check(
+        &c,
+        "SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)",
+    );
+    let c = finish_open(c, false).unwrap();
+    check(
+        &c,
+        "SELECT (SELECT COUNT(*) FROM booth_accounts)=1
+                   AND (SELECT value FROM settings WHERE key='ui_projects_view')='card'
+                   AND (SELECT value FROM settings WHERE key='library_folder')='original'
+                   AND EXISTS (SELECT 1 FROM purchase_orders WHERE order_id='1234'
+                               AND account_id IS NULL AND total_yen=1500)
+                   AND EXISTS (SELECT 1 FROM product_files WHERE booth_id='9001'
+                               AND filename='legacy.zip' AND downloadable_id='111')",
+    );
+}
+
 fn legacy_v18() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     migrate(&db).unwrap();
@@ -138,6 +194,6 @@ fn newer_library_is_rejected_before_schema_or_journal_changes() {
     }
     let before = std::fs::read(&path).unwrap();
     let error = open(&path).err().expect("future version must be rejected");
-    assert!(error.contains(&format!("バージョン {future}")), "{error}");
+    assert!(error.contains(&format!("版 {future}")), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

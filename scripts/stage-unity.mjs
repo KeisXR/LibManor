@@ -8,7 +8,7 @@ const packageId = "app.vrclibman.unity";
 const source = join(root, "src-tauri", "unity-package", packageId);
 
 export function stageUnity(channel, output = join(root, "dist-artifacts")) {
-  if (!["libmanor", "preview"].includes(channel)) throw new Error("Unknown Unity package channel");
+  if (!["libmanor", "preview", "trial"].includes(channel)) throw new Error("Unknown Unity package channel");
   const directory = join(output, channel + "-unity");
   const dest = join(directory, packageId);
   mkdirSync(output, { recursive: true });
@@ -41,7 +41,27 @@ export function stageUnity(channel, output = join(root, "dist-artifacts")) {
   // Unity warns about the orphaned LICENSE.meta if this is missing.
   cpSync(join(root, "LICENSE"), join(dest, "LICENSE"));
   writeFileSync(join(dest, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
-  writeFileSync(join(dest, "Editor", "Bridge.cs"), bridge.replace(marker, marker.replace("VRCLibMan", "LibManor")));
+  let code = bridge.replace(marker, marker.replace("VRCLibMan", "LibManor"));
+  if (channel === "trial") {
+    // This editor package must never discover a 2.x token or honor a profile
+    // override. The trial keeps its own token only while the user opts in.
+    const from = code.indexOf("        const string LegacyIdentifier");
+    const to = code.indexOf("        /// 認証コードのファイルが存在するか", from);
+    const invocation = 'TokenPath(DataRoot(), Environment.GetEnvironmentVariable("VRCLIBMAN_IDENTIFIER"))';
+    if (from < 0 || to < 0 || code.split(invocation).length !== 3) throw new Error("Unexpected Unity token lookup");
+    const constants = code.slice(code.indexOf("        const int TimeoutMs", from), code.indexOf("        // A committed library", from));
+    if (!constants.includes("internal const int ImportProtocol")) throw new Error("Unexpected Unity protocol");
+    code = (code.slice(0, from) + constants + `        static string TrialTokenPath()
+        {
+            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return string.IsNullOrEmpty(root) ? null :
+                Path.Combine(root, "app.libmanor.uno.trial", "uno-live", "unity-token");
+        }
+
+` + code.slice(to)).replaceAll(invocation, "TrialTokenPath()");
+    manifest.displayName = "LibManor (Windows Trial)";
+  }
+  writeFileSync(join(dest, "Editor", "Bridge.cs"), code);
   return dest;
 }
 

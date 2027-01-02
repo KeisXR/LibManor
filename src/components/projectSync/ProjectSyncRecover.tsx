@@ -152,7 +152,7 @@ export function ProjectSyncRecover({
             <ul className="project-sync-lines">{changes.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
           </>
         )}
-        {view && changes.length === 0 && <p className="meta">この PC に未記録の変更はありません。</p>}
+        {view && changes.length === 0 && <p className="meta">このPCに未記録の変更はありません。</p>}
       </div>
       {error && (
         <div className="project-sync-dialog-alert" id="project-sync-recover-error" role="alert">

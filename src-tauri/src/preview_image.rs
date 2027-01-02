@@ -2,8 +2,11 @@
 //! Cookie は送らない。失敗したときは 150px のサムネイルのままにする。
 
 use crate::thumb::{self, MAX_BYTES};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use url::Url;
+
+pub(crate) const EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreviewSave {
@@ -51,7 +54,7 @@ pub fn cached_preview(directory: &Path, booth_id: &str, source_url: &str) -> Opt
     if recorded.trim() != source_url {
         return None;
     }
-    for extension in ["jpg", "jpeg", "png", "webp", "gif"] {
+    for extension in EXTENSIONS {
         let path = directory.join(format!("{booth_id}.{extension}"));
         if path.is_file() {
             return Some(path);
@@ -74,18 +77,28 @@ pub fn store_preview_body(
     let Some(extension) = accepted_image(status, content_type, body) else {
         return Ok(PreviewSave::Fallback);
     };
-    std::fs::create_dir_all(directory)
-        .map_err(|err| format!("プレビューを保存できません: {err}"))?;
-    for old in ["jpg", "jpeg", "png", "webp", "gif"] {
+    let failed = |_| "プレビューを保存できません".to_string();
+    std::fs::create_dir_all(directory).map_err(failed)?;
+    // Never truncate an existing entry. Publish the source marker last, so
+    // a failed replacement cannot associate a new image with an old URL.
+    let mut image = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    image.write_all(body).map_err(failed)?;
+    let mut marker = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    marker.write_all(source_url.as_bytes()).map_err(failed)?;
+    let source = directory.join(format!("{booth_id}.source"));
+    let remove = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
+        _ => Ok(()),
+    };
+    remove(&source)?;
+    for old in EXTENSIONS {
         if old != extension {
-            let _ = std::fs::remove_file(directory.join(format!("{booth_id}.{old}")));
+            remove(&directory.join(format!("{booth_id}.{old}")))?;
         }
     }
     let destination = directory.join(format!("{booth_id}.{extension}"));
-    std::fs::write(&destination, body)
-        .map_err(|err| format!("プレビューを保存できません: {err}"))?;
-    std::fs::write(directory.join(format!("{booth_id}.source")), source_url)
-        .map_err(|err| format!("プレビューを保存できません: {err}"))?;
+    image.persist(&destination).map_err(|e| failed(e.error))?;
+    marker.persist(&source).map_err(|e| failed(e.error))?;
     Ok(PreviewSave::Saved(destination))
 }
 
@@ -95,8 +108,18 @@ pub async fn download_preview(
     directory: &Path,
     booth_id: &str,
 ) -> Result<PathBuf, String> {
+    let bytes = fetch_body(client, url).await?;
+    match store_preview_body(directory, booth_id, url.as_str(), 200, None, &bytes)? {
+        PreviewSave::Saved(path) => Ok(path),
+        PreviewSave::Fallback => Err("プレビューを保存できません".into()),
+    }
+}
+
+/// The desktop host rechecks consent and source after the request, before
+/// writing. Both frontends use the same redirect, image and byte limits.
+pub(crate) async fn fetch_body(client: &reqwest::Client, url: &Url) -> Result<Vec<u8>, String> {
     thumb::ensure_allowed_host(url)?;
-    let response = client
+    let mut response = client
         .get(url.clone())
         .header(reqwest::header::USER_AGENT, thumb::USER_AGENT)
         .header(reqwest::header::REFERER, "https://booth.pm/")
@@ -111,21 +134,23 @@ pub async fn download_preview(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|_| "プレビューを読めません".to_string())?;
-    match store_preview_body(
-        directory,
-        booth_id,
-        url.as_str(),
-        status.as_u16(),
-        content_type.as_deref(),
-        &bytes,
-    )? {
-        PreviewSave::Saved(path) => Ok(path),
-        PreviewSave::Fallback => Err("プレビューを保存できません".into()),
+    const INVALID: &str = "プレビューを読めません";
+    if !status.is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > MAX_BYTES as u64)
+    {
+        return Err(INVALID.into());
     }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| INVALID)? {
+        if chunk.len() > MAX_BYTES - bytes.len() {
+            return Err(INVALID.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    accepted_image(status.as_u16(), content_type.as_deref(), &bytes).ok_or(INVALID)?;
+    Ok(bytes)
 }
 
 fn accepted_image(status: u16, content_type: Option<&str>, body: &[u8]) -> Option<&'static str> {
@@ -147,7 +172,7 @@ fn accepted_image(status: u16, content_type: Option<&str>, body: &[u8]) -> Optio
     sniff_image(body)
 }
 
-fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some("jpg");
     }
@@ -301,6 +326,32 @@ mod tests {
             .contains("商品ID")
         );
         assert!(!directory.path().join("../8800.jpg").exists());
+    }
+
+    #[test]
+    fn publishing_never_truncates_linked_files_and_invalidates_a_failed_replacement() {
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("previews");
+        fs::create_dir(&cache).unwrap();
+        let private = root.path().join("private");
+        fs::write(&private, b"keep").unwrap();
+        let image = cache.join("8800101.jpg");
+        let marker = cache.join("8800101.source");
+        fs::hard_link(&private, &image).unwrap();
+        fs::hard_link(&private, &marker).unwrap();
+        let save = |url| store_preview_body(&cache, "8800101", url, 200, None, &[0xff, 0xd8, 0xff]);
+        let source = "https://booth.pximg.net/aa11/i/8800101/image.jpg";
+        assert_eq!(save(source).unwrap(), PreviewSave::Saved(image));
+        assert_eq!(fs::read(&private).unwrap(), b"keep");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), source);
+
+        // Failure after staging may leave an old image, but no matching URL.
+        fs::create_dir(cache.join("8800101.png")).unwrap();
+        assert!(save("https://booth.pximg.net/aa11/i/8800101/other.jpg").is_err());
+        assert!(!marker.exists());
+        assert!(cached_preview(&cache, "8800101", source).is_none());
     }
 
     #[test]

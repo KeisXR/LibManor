@@ -31,6 +31,17 @@ pub(crate) struct Catalog {
     avatars: Vec<Avatar>,
     warnings: Vec<String>,
 }
+#[cfg(feature = "uno-host")]
+impl Catalog {
+    pub(crate) fn portrait_id(&self, key: &str) -> Result<String, String> {
+        self.avatars
+            .iter()
+            .find(|a| a.key == key)
+            .and_then(|a| a.portrait.as_ref())
+            .map(|p| p.portrait_id.clone())
+            .ok_or_else(|| STALE.to_string())
+    }
+}
 #[derive(Serialize)]
 struct Avatar {
     key: String,
@@ -49,7 +60,7 @@ pub(crate) struct Evidence {
     pub warnings: Vec<String>,
 }
 
-fn scan(project: &UnityProject, guard: &ProgressGuard<AppHandle>) -> Result<Assets, String> {
+fn scan(project: &UnityProject, guard: &ProgressGuard) -> Result<Assets, String> {
     if project.state != "ok" {
         return Err("プロジェクトの場所を確認してください".into());
     }
@@ -97,7 +108,11 @@ pub(crate) fn list(app: &AppHandle, project: UnityProject) -> Result<Catalog, St
     );
     Ok(catalog)
 }
-fn evidence(app: &AppHandle, project: &UnityProject, key: &str) -> Result<Evidence, String> {
+pub(crate) fn evidence(
+    app: &AppHandle,
+    project: &UnityProject,
+    key: &str,
+) -> Result<Evidence, String> {
     let _lock = SCAN.lock().map_err(|_| SCAN_FAILED)?;
     let guard = ProgressGuard::new(app.clone(), "saved-avatar-collect");
     let assets = scan(project, &guard)?;
@@ -122,7 +137,7 @@ pub(crate) fn inspect(
 }
 pub(crate) fn prepare(app: &AppHandle, project: UnityProject, key: &str) -> Result<String, String> {
     let evidence = evidence(app, &project, key)?;
-    crate::avatar_set::receive_saved(app, (project.id, project.name), evidence)
+    crate::avatar_set::receive_saved(app, (project.id, project.name), evidence, key)
 }
 
 // The first digest lets us find the enumerated source without opening every

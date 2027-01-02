@@ -37,8 +37,8 @@ use super::{ProjectSyncState, blocking};
 
 const EMPTY_PATH: &str = "ファイル・フォルダのパスが空です。";
 const BAD_TARGET: &str = "戻す時点が分かりません。履歴から選び直してください。";
-const BAD_HEAD: &str = "確認したときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確認してください。";
-const BAD_FINGERPRINT: &str = "確認した内容が分からないため、まとめていません。もう一度「名前の重複を直す…」から確認してください。";
+const BAD_HEAD: &str = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
+const BAD_FINGERPRINT: &str = "確かめた内容が分からないため、まとめていません。もう一度「名前の重複を直す…」から確かめてください。";
 
 fn not_relative(path: &str) -> String {
     format!("プロジェクトのフォルダの中の相対パスで指定してください: {path}")
@@ -68,7 +68,7 @@ fn commit_id(target: &str) -> Result<String, String> {
 
 /// 画面で確かめた確認（エンジンの `restore_view` が返した `RestorePlan::head`）の履歴の先頭。完全な id
 /// （16 進の 40 か 64 文字）だけ。短い id や名前（`HEAD`・`main`）は、エンジンもエラーにする。
-fn plan_head(head: &str) -> Result<String, String> {
+pub(crate) fn plan_head(head: &str) -> Result<String, String> {
     let head = head.trim();
     if matches!(head.len(), 40 | 64) && head.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(head.to_string())
@@ -78,7 +78,7 @@ fn plan_head(head: &str) -> Result<String, String> {
 }
 
 /// 名前の重複の確認（エンジンの `name_repair_view` が返した `NameRepairPlan::fingerprint`）。16 進の 64 文字だけ。
-fn repair_fingerprint(fingerprint: &str) -> Result<String, String> {
+pub(crate) fn repair_fingerprint(fingerprint: &str) -> Result<String, String> {
     let fingerprint = fingerprint.trim();
     if fingerprint.len() == 64 && fingerprint.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(fingerprint.to_string())
@@ -89,7 +89,7 @@ fn repair_fingerprint(fingerprint: &str) -> Result<String, String> {
 
 /// 残す方として選んだファイル。パスは確認（エンジンの `name_repair_view`）が出した候補で、エンジンが候補に
 /// あるかを確かめる。ここでは相対パスであることだけを確かめる。
-fn repair_choices(choices: Vec<NameChoice>) -> Result<Vec<NameChoice>, String> {
+pub(crate) fn repair_choices(choices: Vec<NameChoice>) -> Result<Vec<NameChoice>, String> {
     for choice in &choices {
         relative_path(&choice.id)?;
         relative_path(&choice.take)?;
@@ -134,12 +134,12 @@ fn relative_path(raw: &str) -> Result<String, String> {
 }
 
 /// 戻すファイル・フォルダ。空の一覧はプロジェクト全体。
-fn relative_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
+pub(crate) fn relative_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
     paths.iter().map(|path| relative_path(path)).collect()
 }
 
 /// 競合で選んだファイル。パスは競合の画面（エンジンの `conflict_view`）が出したもの。
-fn conflict_choices(choices: Vec<Choice>) -> Result<Vec<Choice>, String> {
+pub(crate) fn conflict_choices(choices: Vec<Choice>) -> Result<Vec<Choice>, String> {
     choices
         .into_iter()
         .map(|choice| {
@@ -152,7 +152,7 @@ fn conflict_choices(choices: Vec<Choice>) -> Result<Vec<Choice>, String> {
 }
 
 /// 履歴の 1 ページの件数。既定はエンジンの既定（20 件）、上限はエンジンの上限。
-fn page_limit(limit: Option<u32>) -> u32 {
+pub(crate) fn page_limit(limit: Option<u32>) -> u32 {
     limit
         .unwrap_or(HISTORY_DEFAULT_LIMIT)
         .clamp(1, HISTORY_MAX_LIMIT)

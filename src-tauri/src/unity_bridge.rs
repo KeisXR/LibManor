@@ -29,9 +29,9 @@ pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
 /// ビジュアル改変履歴の自動撮影送信（全身＋顔アップ Base64 PNG ＋スナップショット JSON）の上限。
 pub(crate) const VISUAL_CAPTURE_BODY_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
-/// アプリのローカルデータに写すエディタ拡張のフォルダ（ALCOM のユーザーパッケージに足す）。
-pub(crate) const PACKAGE_FOLDER: &str = "unity-package";
-pub(crate) const PACKAGE_NAME: &str = "app.vrclibman.unity";
+pub(crate) use libmanor_domain::unity_projects::bridge_paths::{
+    DEV_PACKAGE_FOLDER, PACKAGE_FOLDER, PACKAGE_NAME,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -264,9 +264,6 @@ fn bundled_package(app: &AppHandle) -> Option<std::path::PathBuf> {
         .filter(|dir| dir.join("package.json").is_file())
 }
 
-/// 開発版と配布版の起動順で参照先のスクリプトが入れ替わらないように分ける。
-pub(crate) const DEV_PACKAGE_FOLDER: &str = "unity-package-dev";
-
 pub(crate) fn package_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let folder = if cfg!(debug_assertions) {
         DEV_PACKAGE_FOLDER
@@ -324,7 +321,7 @@ pub(crate) fn install_package(
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     if package_version(source).is_none() {
-        return Err("同梱したエディタ拡張のバージョンを読めません".into());
+        return Err("同梱したエディタ拡張の版を読めません".into());
     }
     std::fs::create_dir_all(target).map_err(|_| "エディタ拡張のフォルダを作れません")?;
     let mut files = package_files(source)?;
@@ -367,7 +364,7 @@ pub(crate) fn install_package(
 }
 
 /// 実際に Unity が参照する版を返す。新版のファイル差分を旧版で修復しない。
-fn prepare_package(
+pub(crate) fn prepare_package(
     source: &Path,
     target: &Path,
     bundled: &str,
@@ -498,9 +495,9 @@ fn checked_manifest(
         .filter(|meta| meta.file_type().is_file())
         .ok_or_else(|| "このプロジェクトに Packages/manifest.json が見つかりません".to_string())?;
     let root = std::fs::canonicalize(project_dir)
-        .map_err(|_| "プロジェクトのフォルダを確認できませんでした".to_string())?;
+        .map_err(|_| "プロジェクトのフォルダを確かめられませんでした".to_string())?;
     let target = std::fs::canonicalize(manifest_path)
-        .map_err(|_| "Packages/manifest.json を確認できませんでした".to_string())?;
+        .map_err(|_| "Packages/manifest.json を確かめられませんでした".to_string())?;
     if !target.starts_with(&root) || target == root {
         return Err(linked.into());
     }
@@ -553,10 +550,10 @@ pub(crate) fn update_project_manifest(
         .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
     let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut root: Value = serde_json::from_str(stripped).map_err(|_| {
-        "Packages/manifest.json の形式を読めないため、書き換えませんでした".to_string()
+        "Packages/manifest.json の形を読めないため、書き換えませんでした".to_string()
     })?;
     let Some(object) = root.as_object_mut() else {
-        return Err("Packages/manifest.json の形式を読めないため、書き換えませんでした".into());
+        return Err("Packages/manifest.json の形を読めないため、書き換えませんでした".into());
     };
     let deps_entry = object
         .entry("dependencies".to_string())
@@ -647,12 +644,12 @@ pub(crate) fn gate(
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err((
             401,
-            "接続用のコードが違います。アプリの「設定 → Unity → Unity の中から使う」を確認してください",
+            "接続用のコードが違います。アプリの「設定 → Unity → Unity の中から使う」を確かめてください",
         ));
     }
     route(path.split('?').next().unwrap_or("")).ok_or((
         404,
-        "この操作には対応していません。アプリ本体とエディタ拡張のバージョンをそろえてください",
+        "この操作には対応していません。アプリ本体とエディタ拡張の版をそろえてください",
     ))
 }
 
@@ -795,7 +792,7 @@ fn check_protocol(protocol: u32, id: &str) -> Result<(), (u16, String)> {
             "本体を更新してください。"
         };
         return Err(bad_request(&format!(
-            "取り込み手順のバージョンが異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
+            "取り込み手順の版が異なります（本体 {IMPORT_PROTOCOL}、拡張 {protocol}）。Unity を閉じて{action}"
         )));
     }
     if !crate::mcp_api::token_ok(id) {
@@ -882,7 +879,7 @@ fn open_route(
 
 /// `/unity/check` で、足りないものを確かめられたか。`entries` の空の名前はファイルそのものを指す。
 /// 単体のファイル（画像・音声・モデルなど）は外のものを指さないので、プロジェクトの結果が新しければ確かめられる。
-fn needs_known_for(
+pub(crate) fn needs_known_for(
     connection: &Connection,
     project_id: &str,
     path: &str,
@@ -914,7 +911,10 @@ fn needs_known_for(
 /// 確かめられたか（`checked`）と、確かめられなかったわけ（`uncheckedReason`: `"project"`・`"package"`）を添える。
 /// エディタ拡張は `checked` が真で言うことが無いときだけ、確認画面で止めずに Import 画面を開く
 /// （この欄を返さない古いアプリでは偽と読まれ、止まる側に倒れる）。
-fn check_reply(check: Option<Value>, known: crate::unity_index_store::NeedsKnown) -> Value {
+pub(crate) fn check_reply(
+    check: Option<Value>,
+    known: crate::unity_index_store::NeedsKnown,
+) -> Value {
     use crate::unity_index_store::NeedsKnown;
     let mut reply =
         check.unwrap_or_else(|| json!({ "installed": false, "missing": [], "bundled": [] }));
@@ -937,13 +937,13 @@ pub(crate) fn version_text(note: &crate::unity_index::VersionNote) -> String {
     use crate::unity_index::VersionNote;
     match note {
         VersionNote::Older { newer } => {
-            format!("古いバージョンが入っています。新しいファイル（{newer}）があります")
+            format!("古い版が入っています。新しいファイル（{newer}）があります")
         }
         VersionNote::Differs { files, versions } if *versions >= 2 => format!(
-            "ローカルのどのバージョンとも違うテクスチャ・モデルなどが {files} 個あります。改変したか、ローカルにないバージョンです"
+            "手元のどの版とも違うテクスチャ・モデルなどが {files} 個あります。改変したか、手元に無い版です"
         ),
         VersionNote::Differs { files, .. } => format!(
-            "ローカルのファイルと違うテクスチャ・モデルなどが {files} 個あります。古いバージョンか、改変した可能性があります"
+            "手元のファイルと違うテクスチャ・モデルなどが {files} 個あります。古い版か、改変した可能性があります"
         ),
     }
 }
@@ -2222,14 +2222,14 @@ mod tests {
                 files: 2,
                 versions: 1
             })
-            .contains("古いバージョンか、改変した可能性")
+            .contains("古い版か、改変した可能性")
         );
         assert!(
             version_text(&VersionNote::Differs {
                 files: 1,
                 versions: 3
             })
-            .contains("どのバージョンとも違う")
+            .contains("どの版とも違う")
         );
     }
 

@@ -7,6 +7,7 @@ use std::{
     sync::{Mutex, OnceLock, mpsc},
     time::Duration,
 };
+use crate::changes::{Change, NotifyChange};
 use tauri::{AppHandle, Emitter, Manager, Webview, webview::DownloadEvent};
 use url::Url;
 
@@ -75,7 +76,7 @@ fn decoded(raw: &str) -> Result<serde_json::Value, String> {
 }
 
 fn changed(app: &AppHandle, prompt: bool) {
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     let _ = app.emit_to("main", "browser-auto-pending", ());
     if prompt {
         crate::arrival_notice::ask_to_classify(app);
@@ -157,7 +158,7 @@ pub(crate) fn page_loaded(view: &Webview, url: &Url) {
                 })
                 .unwrap_or(false);
             if recorded {
-                let _ = app.emit("purchases-changed", ());
+                app.notify_change(Change::Purchases);
             }
             let result = (|| {
                 if !browser::account_generation_matches(&account_id, generation) {
@@ -278,7 +279,7 @@ fn orders_page_loaded(view: &Webview, url: &Url) {
             };
             drop(c);
             if stored {
-                let _ = app.emit("purchases-changed", ());
+                app.notify_change(Change::Purchases);
             }
         });
     });

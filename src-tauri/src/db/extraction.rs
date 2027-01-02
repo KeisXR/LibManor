@@ -486,12 +486,18 @@ pub(super) fn reresolve_after_edit(connection: &mut Connection) -> Result<u32, S
 }
 
 pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, String> {
-    let threshold = settings(connection)?.confidence_threshold;
     let tx = connection.transaction().sql()?;
+    let processed = reresolve_products_in(&tx)?;
+    tx.commit().sql()?;
+    Ok(processed)
+}
+
+pub(super) fn reresolve_products_in(tx: &rusqlite::Transaction<'_>) -> Result<u32, String> {
+    let threshold = settings(tx)?.confidence_threshold;
     let mut processed = 0;
     // A second pass picks up readings learned from 名前(読み) pairs in the first pass.
     for _pass in 0..2 {
-        let products = load_products(&tx)?;
+        let products = load_products(tx)?;
         let readings = jp_readings(&products);
         processed = 0;
         for product in products {
@@ -500,7 +506,7 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
             {
                 continue;
             }
-            let avatars = load_avatars(&tx)?;
+            let avatars = load_avatars(tx)?;
             let mut names = if product.category == Some(Category::World) {
                 Vec::new()
             } else {
@@ -538,7 +544,7 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
                 },
                 &avatars,
             );
-            let established = established_avatar_sources(&tx, threshold)?;
+            let established = established_avatar_sources(tx, threshold)?;
             output.needs_review = review_with_established_placeholders(
                 &output,
                 &product.booth_id,
@@ -558,9 +564,9 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
                 output.needs_review = true;
             }
             for draft in &output.created_avatars {
-                insert_placeholder(&tx, &draft.id, &draft.display_name, &draft.aliases)?;
+                insert_placeholder(tx, &draft.id, &draft.display_name, &draft.aliases)?;
             }
-            remember_readings(&tx, &output.readings)?;
+            remember_readings(tx, &output.readings)?;
             let confirmed = if reopen {
                 false
             } else {
@@ -580,7 +586,7 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
                 ],
             )
             .sql()?;
-            replace_links(&tx, &product.booth_id, &output.avatar_ids, "extracted")?;
+            replace_links(tx, &product.booth_id, &output.avatar_ids, "extracted")?;
             processed += 1;
         }
     }
@@ -589,7 +595,6 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
         [],
     )
     .sql()?;
-    tx.commit().sql()?;
     Ok(processed)
 }
 

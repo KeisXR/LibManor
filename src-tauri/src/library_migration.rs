@@ -21,6 +21,8 @@ pub(crate) fn check_store_files(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "uno-host")]
+pub(crate) use storage::trial;
 #[cfg(test)]
 mod tests;
 
@@ -35,8 +37,7 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 type Problem = &'static str;
 type Result<T> = std::result::Result<T, Problem>;
-pub(crate) const OLD_ID: &str = "app.vrclibman.desktop";
-pub(crate) const NEW_ID: &str = "app.libmanor.desktop";
+pub(crate) use libmanor_domain::unity_projects::bridge_paths::{NEW_ID, OLD_ID};
 pub(crate) const PREVIEW_ID: &str = "app.libmanor.preview";
 const CONFLICT: Problem = "既存の LibManor の保存先が見つかりました。上書きせず停止しました。両方のデータを保全してから保存先を確認してください。";
 const BUSY: Problem =
@@ -185,6 +186,13 @@ fn lock(parent: &Path) -> Result<Lease> {
         .map_err(|_| FAILED)?;
     file.try_lock().map_err(|_| BUSY)?;
     Ok(Lease { file })
+}
+
+// Trial sync uses the same OS lock (and the same parent) as prepare(). No
+// migration, database or persistent setting is involved in this lease.
+#[cfg(feature = "uno-host")]
+pub(crate) fn sync_lease(parent: &Path) -> Result<File> {
+    lock(parent).map(|lease| lease.file)
 }
 
 // Pre-bridge builds don't know the shared lock. Match the platform singleton used

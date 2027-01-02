@@ -131,6 +131,7 @@ pub(crate) struct Selection {
 }
 
 struct Input {
+    saved_key: Option<String>,
     saved_source: Option<String>,
     project: (String, String),
     name: String,
@@ -243,6 +244,7 @@ impl Inbox {
                     id: crate::mcp_api::generate_token(),
                     expires: Instant::now() + RECEIVING,
                     phase: Phase::Upload(Input {
+                        saved_key: None,
                         saved_source: None,
                         name: chunk.name.trim().to_string(),
                         project,
@@ -369,6 +371,7 @@ pub(crate) fn inspect_saved(
     evidence: crate::saved_avatar::Evidence,
 ) -> Result<Draft, String> {
     let input = Input {
+        saved_key: None,
         saved_source: Some(evidence.source),
         project,
         name: evidence.name,
@@ -394,6 +397,7 @@ pub(crate) fn receive_saved(
     app: &AppHandle,
     project: (String, String),
     evidence: crate::saved_avatar::Evidence,
+    key: &str,
 ) -> Result<String, String> {
     let inbox = app.state::<Inbox>();
     let request = format!("saved-{}", crate::mcp_api::generate_token());
@@ -411,6 +415,7 @@ pub(crate) fn receive_saved(
         .push(chunk, Some(project))
         .map_err(|(_, msg)| msg)?
         .ok_or(INVALID)?;
+    input.saved_key = Some(key.to_owned());
     input.saved_source = Some(evidence.source);
     let mut matches = resolve(app, &input).inspect_err(|_| {
         let _ = inbox.cancel(&request);
@@ -507,6 +512,64 @@ fn check_selection(
         tools.push(tool.clone());
     }
     Ok((entries, tools))
+}
+
+#[cfg(feature = "uno-host")]
+impl Inbox {
+    pub(crate) fn editor_drafts(&self) -> Result<Vec<Draft>, String> {
+        Ok(self
+            .pending()?
+            .into_iter()
+            .filter(|draft| draft.saved_source.is_none())
+            .collect())
+    }
+
+    pub(crate) fn dismiss_editor(&self, id: &str) -> Result<(), String> {
+        if self.review(id)?.input.saved_key.is_some() {
+            return Err(EXPIRED.into());
+        }
+        self.dismiss(id)
+    }
+
+    pub(crate) fn clear_editor(&self) -> Result<(), String> {
+        // A wire request id is always a GUID. Saved reviews are local-only.
+        for session in self
+            .sessions()?
+            .iter_mut()
+            .filter(|s| !s.request.starts_with("saved-"))
+        {
+            session.close();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn saved_draft(&self, id: &str) -> Result<Draft, String> {
+        let ready = self.review(id)?;
+        if ready.input.saved_key.is_none() {
+            return Err(EXPIRED.into());
+        }
+        Ok(ready.draft.clone())
+    }
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) fn create_editor(app: &AppHandle, selection: Selection) -> Result<Mutation, String> {
+    let ready = app.state::<Inbox>().review(&selection.id)?;
+    if ready.input.saved_key.is_some() {
+        return Err(EXPIRED.into());
+    }
+    crate::uno_host::projects::avatar_project(app, &ready.draft.project_id)?;
+    create(app, selection)
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) fn create_saved(app: &AppHandle, selection: Selection) -> Result<Mutation, String> {
+    let ready = app.state::<Inbox>().review(&selection.id)?;
+    let key = ready.input.saved_key.as_deref().ok_or(EXPIRED)?;
+    let project = crate::uno_host::projects::avatar_project(app, &ready.draft.project_id)?;
+    // Re-read the same graph by its original content-bound key after confirmation.
+    crate::saved_avatar::evidence(app, &project, key)?;
+    create(app, selection)
 }
 
 pub(crate) fn create(app: &AppHandle, selection: Selection) -> Result<Mutation, String> {

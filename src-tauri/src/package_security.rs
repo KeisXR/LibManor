@@ -117,7 +117,7 @@ const RULES: &[RuleSpec] = &[
     RuleSpec {
         bit: RULE_EDITOR_SCRIPT,
         kind: "editor_script",
-        label: "エディタ用スクリプト",
+        label: "エディター用スクリプト",
         review: true,
     },
     RuleSpec {
@@ -1132,20 +1132,7 @@ fn parse_tar_file_name(name: &str) -> Result<(Guid, TarLeaf), String> {
     Ok((guid, leaf))
 }
 
-pub(crate) fn is_unsafe_char(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{061C}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
-}
+pub(crate) use libmanor_domain::archive::is_unsafe_char;
 
 /// `pathname` 本文を検証して相対パスを返す。
 /// 既存 Unity / テストの末尾形式（末尾改行および 2 行目の `00`）のみ許容し、それ以外の複数行や

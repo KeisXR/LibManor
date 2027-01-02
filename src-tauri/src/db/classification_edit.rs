@@ -58,8 +58,264 @@ pub(crate) fn move_product_genre(
     move_product_genre_with_avatars(connection, booth_id, kind, genre, None)
 }
 
+/// Do not overwrite a manual edit made between opening and confirming a suggestion.
+#[cfg(feature = "uno-host")]
+pub(crate) fn confirm_pending_selection(
+    connection: &mut Connection,
+    id: &str,
+    kind: &str,
+    genre: &str,
+    avatars: Option<Vec<String>>,
+) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .sql()?;
+    if !browser_auto_pending(&tx)?.iter().any(|p| p.booth_id == id) {
+        return Err("この商品は分類済みか除外中です。一覧を読み直してください。".into());
+    }
+    let product = require_product(&tx, id)?;
+    if product.category == Some(Category::Avatar)
+        || (avatars.is_some() && (product.links_locked || kind != "asset"))
+    {
+        return Err("現在の本体登録や手動設定を確認してください。".into());
+    }
+    move_product_genre_in_tx(&tx, id, kind, genre, avatars)?;
+    finish_pending_in(&tx, id)?;
+    tx.commit().sql()
+}
+
+/// The WinUI host retains this snapshot. Clients only get its revision.
+#[cfg(feature = "uno-host")]
+pub(crate) struct ClassificationUndo {
+    before: ClassificationSnapshot,
+    pub(crate) revision: String,
+}
+
+#[cfg(feature = "uno-host")]
+impl ClassificationUndo {
+    pub(crate) fn restore(
+        &self,
+        connection: &mut Connection,
+        id: &str,
+        expected: &str,
+    ) -> Result<(), String> {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .sql()?;
+        let current = require_product(&tx, id)?;
+        if id != self.before.booth_id
+            || expected != self.revision
+            || current.category == Some(Category::Avatar)
+            || product_excluded(&tx, id)?
+            || owned_control::revision(&tx, &current)? != self.revision
+        {
+            return Err("商品またはライブラリが変更されたため、分類を元に戻せません。".into());
+        }
+        restore_product_classification_in_tx(&tx, &self.before)?;
+        tx.commit().sql()
+    }
+}
+
+/// WinUI edits the selected rows as one operation, including the move log.
+/// An explicit destination never relaxes the single-kind source selection.
+#[cfg(feature = "uno-host")]
+pub(crate) fn classify_selection(
+    connection: &mut Connection,
+    ids: &[String],
+    label: Option<&str>,
+    target_kind: Option<&str>,
+    can_undo: bool,
+) -> Result<Option<ClassificationUndo>, String> {
+    if target_kind.is_some() && label.is_none() {
+        return Err("移動先のジャンルを選んでください。".into());
+    }
+    if can_undo && (ids.len() != 1 || label.is_some() && target_kind.is_none()) {
+        return Err("商品を1件選び、移動先の種類とジャンルを確認してください。".into());
+    }
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .sql()?;
+    let mut products = Vec::with_capacity(ids.len());
+    let mut source_kind = None;
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        let product = require_product(&tx, id)?;
+        if !seen.insert(id)
+            || product.category == Some(Category::Avatar)
+            || product_excluded(&tx, id)?
+        {
+            return Err("一覧を更新し、対象の商品を選び直してください。".into());
+        }
+        let row = if product.category == Some(Category::World) {
+            "world"
+        } else {
+            "asset"
+        };
+        if source_kind
+            .replace(row)
+            .is_some_and(|previous| previous != row)
+        {
+            return Err("アセットとワールドは別々に選択してください。".into());
+        }
+        if label.is_none() && !classification_pinned(&product) {
+            return Err(
+                "手動で固定した商品だけを選んでください。変更は保存されていません。".into(),
+            );
+        }
+        products.push(product);
+    }
+    let source_kind = source_kind.ok_or("商品を選んでください。")?;
+    let start_changes = tx.total_changes();
+    if let Some(label) = label {
+        let kind = target_kind.unwrap_or(source_kind);
+        let genre = crate::genre::kind_genres(kind)
+            .ok_or("移動先の種類を確認してください。")?
+            .iter()
+            .find(|(_, name)| *name == label)
+            .map(|(key, _)| *key)
+            .ok_or("ジャンルを確認してください。")?;
+        for id in ids {
+            move_product_genre_in_tx(&tx, id, kind, genre, None)?;
+        }
+    } else {
+        for product in &products {
+            unpin_regular(&tx, product)?;
+        }
+    }
+    let undo = if can_undo && tx.total_changes() != start_changes {
+        // These moves never replace links. Capture the same classification
+        // fields as a 2.x genre move or unpin, before committing the write.
+        let before = classification_snapshot(&products[0]);
+        let current = require_product(&tx, &before.booth_id)?;
+        Some(ClassificationUndo {
+            before,
+            revision: owned_control::revision(&tx, &current)?,
+        })
+    } else {
+        None
+    };
+    tx.commit().sql()?;
+    Ok(undo)
+}
+
+/// Read a consistent edit sheet. The revision is also bound to the product:
+/// several products can share the same update timestamp after a bulk import.
+#[cfg(feature = "uno-host")]
+pub(crate) fn product_editor(
+    connection: &mut Connection,
+    id: &str,
+) -> Result<(crate::view::ProductEditView, String), String> {
+    let tx = connection.transaction().sql()?;
+    let snapshot = load_snapshot(&tx)?;
+    let product = snapshot
+        .products
+        .iter()
+        .find(|p| p.booth_id == id)
+        .ok_or("商品が見つかりません。")?;
+    let revision = editor_revision(&tx, product)?;
+    let view = crate::view::product_edit_view(&snapshot, id).ok_or("商品が見つかりません。")?;
+    tx.commit().sql()?;
+    Ok((view, revision))
+}
+
+#[cfg(feature = "uno-host")]
+fn editor_revision(connection: &Connection, product: &Product) -> Result<String, String> {
+    Ok(format!(
+        "{}/{}",
+        product.booth_id,
+        owned_control::revision(connection, product)?
+    ))
+}
+
+/// Old desktop clients can submit a full selection even when it didn't change.
+/// A replacement would implicitly fix the links as manual, including an empty set.
+#[cfg(feature = "uno-host")]
+pub(crate) fn update_product_selection(
+    connection: &mut Connection,
+    mut update: ProductUpdate,
+    revision: Option<&str>,
+) -> Result<bool, String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .sql()?;
+    let current = require_product(&tx, &update.booth_id)?;
+    if product_excluded(&tx, &update.booth_id)? {
+        return Err("この商品は管理対象から除外されています。".into());
+    }
+    if let Some(revision) = revision {
+        if editor_revision(&tx, &current)? != revision {
+            return Err(
+                "編集中にライブラリが更新されました。商品を開き直して変更内容を確認してください。"
+                    .into(),
+            );
+        }
+        if update.category.as_deref() == current.category.map(Category::as_str) {
+            update.category = None;
+        }
+        let category = match update.category.as_deref() {
+            Some(key) => Some(Category::parse(key).ok_or("カテゴリを選び直してください。")?),
+            None => current.category,
+        };
+        if let Some(key) = update.genre.as_deref() {
+            if !category.is_some_and(|c| {
+                crate::genre::genres(c)
+                    .iter()
+                    .any(|(genre, _)| *genre == key)
+            }) {
+                return Err("カテゴリに対応するジャンルを選んでください。".into());
+            }
+            if current.genre_locked
+                && update.category.is_none()
+                && current.genre == update.genre
+                && !update.reset_genre
+            {
+                update.genre = None;
+            }
+        }
+        if update.category.is_some() && update.genre.is_none() {
+            update.reset_genre = true;
+        }
+        if update.is_generic == Some(current.is_generic) {
+            update.is_generic = None;
+        }
+    } else if update.category.is_some() || update.genre.is_some() || update.reset_genre {
+        return Err("商品の分類は「分類を編集」から変更してください。".into());
+    }
+    if let Some(ids) = &update.avatar_ids {
+        let original = link_ids(&tx, &update.booth_id)?;
+        if original.iter().collect::<std::collections::HashSet<_>>() == ids.iter().collect() {
+            update.avatar_ids = None;
+        }
+    }
+    if update.avatar_ids.is_none()
+        && update.purchased_editions.is_none()
+        && update.is_generic.is_none()
+        && update.category.is_none()
+        && update.genre.is_none()
+        && !update.reset_genre
+    {
+        return Ok(false);
+    }
+    update_product_in_tx(&tx, &update)?;
+    tx.commit().sql()?;
+    Ok(true)
+}
+
 pub(crate) fn move_product_genre_with_avatars(
     connection: &mut Connection,
+    booth_id: &str,
+    kind: &str,
+    genre: &str,
+    avatar_ids: Option<Vec<String>>,
+) -> Result<ClassificationSnapshot, String> {
+    let tx = connection.transaction().sql()?;
+    let snapshot = move_product_genre_in_tx(&tx, booth_id, kind, genre, avatar_ids)?;
+    tx.commit().sql()?;
+    Ok(snapshot)
+}
+
+fn move_product_genre_in_tx(
+    connection: &rusqlite::Transaction<'_>,
     booth_id: &str,
     kind: &str,
     genre: &str,
@@ -96,7 +352,7 @@ pub(crate) fn move_product_genre_with_avatars(
             category: Some(category.as_str().to_string()),
             genre: Some(validated.to_string()),
         };
-        update_product(
+        update_product_in_tx(
             connection,
             &ProductUpdate {
                 purchased_editions: None,
@@ -120,7 +376,16 @@ pub(crate) fn restore_product_classification(
     connection: &mut Connection,
     snapshot: &ClassificationSnapshot,
 ) -> Result<(), String> {
-    let product = require_product(connection, &snapshot.booth_id)?;
+    let tx = connection.transaction().sql()?;
+    restore_product_classification_in_tx(&tx, snapshot)?;
+    tx.commit().sql()
+}
+
+pub(super) fn restore_product_classification_in_tx(
+    tx: &Connection,
+    snapshot: &ClassificationSnapshot,
+) -> Result<(), String> {
+    let product = require_product(tx, &snapshot.booth_id)?;
     if let Some(category) = snapshot.category.as_deref()
         && Category::parse(category).is_none()
     {
@@ -134,7 +399,6 @@ pub(crate) fn restore_product_classification(
     let changed = from != to
         || product.category_locked != snapshot.category_locked
         || product.genre_locked != snapshot.genre_locked;
-    let tx = connection.transaction().sql()?;
     tx.execute(
         "UPDATE products SET category = ?1, category_locked = ?2, genre = ?3, genre_locked = ?4,
          user_confirmed = ?5, needs_review = ?6, updated_at = ?7 WHERE booth_id = ?8",
@@ -158,7 +422,7 @@ pub(crate) fn restore_product_classification(
         .sql()?;
     }
     if let Some(links) = &snapshot.links {
-        delete_links(&tx, &snapshot.booth_id)?;
+        delete_links(tx, &snapshot.booth_id)?;
         for link in links {
             tx.execute(
                 "INSERT OR IGNORE INTO product_avatars (product_id, avatar_id, source) VALUES (?1, ?2, ?3)",
@@ -168,7 +432,7 @@ pub(crate) fn restore_product_classification(
         }
     }
     for avatar in &snapshot.owned_avatars {
-        apply_owned_restore(&tx, avatar)?;
+        apply_owned_restore(tx, avatar)?;
     }
     if let Some(names) = &snapshot.compatible_avatars {
         tx.execute(
@@ -194,9 +458,8 @@ pub(crate) fn restore_product_classification(
     // Genre-move undo is the history #72 records. An owned-body snapshot carries
     // links, and that registration stays out of classification_moves.
     if changed && snapshot.links.is_none() {
-        record_classification_move(&tx, &snapshot.booth_id, "restore", &from, Some(&to))?;
+        record_classification_move(tx, &snapshot.booth_id, "restore", &from, Some(&to))?;
     }
-    tx.commit().sql()?;
     Ok(())
 }
 
@@ -215,8 +478,16 @@ pub(crate) fn unpin_product_classification(
     if let Some(avatar_id) = manual_owned_body(connection, &product)? {
         return release_manual_owned_body(connection, &product, &avatar_id);
     }
-    let snapshot = classification_snapshot(&product);
-    let from = placement_of(&product);
+    unpin_regular(connection, &product)
+}
+
+fn unpin_regular(
+    connection: &Connection,
+    product: &Product,
+) -> Result<ClassificationSnapshot, String> {
+    let booth_id = &product.booth_id;
+    let snapshot = classification_snapshot(product);
+    let from = placement_of(product);
     connection
         .execute(
             "UPDATE products SET category_locked = 0, genre_locked = 0, updated_at = ?1 WHERE booth_id = ?2",
@@ -479,6 +750,17 @@ pub(crate) fn register_manual_owned_body(
     booth_id: &str,
     name: Option<&str>,
 ) -> Result<RegisterOwnedBodyResult, String> {
+    let tx = connection.transaction().sql()?;
+    let result = register_manual_owned_body_in_tx(&tx, booth_id, name)?;
+    tx.commit().sql()?;
+    Ok(result)
+}
+
+pub(super) fn register_manual_owned_body_in_tx(
+    connection: &Connection,
+    booth_id: &str,
+    name: Option<&str>,
+) -> Result<RegisterOwnedBodyResult, String> {
     if product_excluded(connection, booth_id)? {
         return Err("この商品は除外されています".into());
     }
@@ -519,38 +801,38 @@ pub(crate) fn register_manual_owned_body(
             remove_if_unused: !existed,
         });
     }
-    let tx = connection.transaction().sql()?;
-    tx.execute(
-        "UPDATE products SET category_locked = 0, links_locked = 0 WHERE booth_id = ?1",
-        params![booth_id],
-    )
-    .sql()?;
+    connection
+        .execute(
+            "UPDATE products SET category_locked = 0, links_locked = 0 WHERE booth_id = ?1",
+            params![booth_id],
+        )
+        .sql()?;
     if target.created {
         if existed {
-            tx.execute(
-                "UPDATE avatars SET display_name = ?1 WHERE id = ?2 AND is_builtin = 0",
-                params![target.display, target.avatar_id],
-            )
-            .sql()?;
+            connection
+                .execute(
+                    "UPDATE avatars SET display_name = ?1 WHERE id = ?2 AND is_builtin = 0",
+                    params![target.display, target.avatar_id],
+                )
+                .sql()?;
         } else {
-            insert_placeholder(&tx, &target.avatar_id, &target.display, &[])?;
+            insert_placeholder(connection, &target.avatar_id, &target.display, &[])?;
         }
     }
-    let unlocked = require_product(&tx, booth_id)?;
-    let from_catalog =
-        !supplied && catalog_body(&tx, booth_id)?.is_some_and(|(id, _)| id == target.avatar_id);
+    let unlocked = require_product(connection, booth_id)?;
+    let from_catalog = !supplied
+        && catalog_body(connection, booth_id)?.is_some_and(|(id, _)| id == target.avatar_id);
     if from_catalog {
-        write_catalog_body(&tx, booth_id, &target.avatar_id, &target.display)?;
+        write_catalog_body(connection, booth_id, &target.avatar_id, &target.display)?;
     } else {
-        save_owned_body(&tx, &unlocked, &target.avatar_id)?;
+        save_owned_body(connection, &unlocked, &target.avatar_id)?;
     }
-    tx.execute(
+    connection.execute(
         "UPDATE products SET category_locked = 1, genre_locked = 1, links_locked = 1, updated_at = ?1
          WHERE booth_id = ?2",
         params![now_iso(), booth_id],
     )
     .sql()?;
-    tx.commit().sql()?;
     let display_name = avatar_display(connection, &target.avatar_id)?;
     Ok(RegisterOwnedBodyResult::Registered {
         snapshot,
@@ -600,6 +882,15 @@ pub(crate) fn attach_product_to_avatar(
 
 pub(crate) fn update_product(
     connection: &mut Connection,
+    update: &ProductUpdate,
+) -> Result<(), String> {
+    let tx = connection.transaction().sql()?;
+    update_product_in_tx(&tx, update)?;
+    tx.commit().sql()
+}
+
+fn update_product_in_tx(
+    connection: &rusqlite::Transaction<'_>,
     update: &ProductUpdate,
 ) -> Result<(), String> {
     let mut product = require_product(connection, &update.booth_id)?;
@@ -660,8 +951,7 @@ pub(crate) fn update_product(
     let category = product
         .category
         .map(|category| category.as_str().to_string());
-    let tx = connection.transaction().sql()?;
-    tx.execute(
+    connection.execute(
         "UPDATE products SET category = ?1, category_locked = ?2, genre = ?3, genre_locked = ?4, is_generic = ?5,
          unresolved_names_json = ?6, links_locked = ?7, user_confirmed = ?8, needs_review = ?9,
          updated_at = ?10 WHERE booth_id = ?11",
@@ -681,12 +971,11 @@ pub(crate) fn update_product(
     )
     .sql()?;
     if let Some(ids) = replacement {
-        replace_links(&tx, &product.booth_id, &ids, "manual")?;
+        replace_links(connection, &product.booth_id, &ids, "manual")?;
     }
     if let Some(choice) = &update.purchased_editions {
-        crate::purchased_editions::save(&tx, &product.booth_id, choice)?;
+        crate::purchased_editions::save(connection, &product.booth_id, choice)?;
     }
-    tx.commit().sql()?;
     Ok(())
 }
 
@@ -708,6 +997,142 @@ pub(super) fn automatic_genre(
         category,
         preferred.or(from_tags).or(from_text).as_deref(),
     ))
+}
+
+#[cfg(all(test, feature = "uno-host"))]
+mod classification_selection_tests {
+    use super::*;
+
+    fn fixture() -> Connection {
+        let db = open_memory().unwrap();
+        db.execute_batch(
+            "INSERT INTO products (booth_id, title, shop, category, genre, imported_at, updated_at)
+             VALUES ('101', '髪', '', 'hair', 'hair', 't', 't'),
+                    ('102', '未分類', '', NULL, NULL, 't', 't'),
+                    ('103', '空', '', 'world', 'skybox', 't', 't'),
+                    ('104', '本体', '', 'avatar', NULL, 't', 't'),
+                    ('105', '除外', '', 'hair', 'hair', 't', 't');
+             INSERT INTO product_exclusions (booth_id, excluded_at) VALUES ('105', 't');
+             UPDATE products SET links_locked=1, is_generic=1 WHERE booth_id='101';",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn classification_selection_rejects_mixed_or_invalid_sources_before_writing() {
+        let mut db = fixture();
+        let initial = db.total_changes();
+        for other in ["101", "103", "104", "105", "missing"] {
+            for ids in [["101".into(), other.into()], [other.into(), "101".into()]] {
+                assert!(
+                    classify_selection(&mut db, &ids, Some("Skybox"), Some("world"), false)
+                        .is_err()
+                );
+            }
+        }
+        let ids = ["101".into(), "102".into()];
+        for (label, kind, undo) in [
+            (Some("Skybox"), None, false),
+            (Some("Skybox"), Some("asset"), false),
+            (Some("髪型"), Some("world"), false),
+            (Some("髪型"), Some("avatar"), false),
+            (Some("Skybox"), Some("world"), true),
+        ] {
+            assert!(classify_selection(&mut db, &ids, label, kind, undo).is_err());
+        }
+        assert_eq!(db.total_changes(), initial);
+    }
+
+    #[test]
+    fn classification_selection_moves_in_both_directions_and_rolls_back_the_log() {
+        let mut db = fixture();
+        let ids = ["101".into(), "102".into()];
+        db.execute_batch(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON classification_moves
+             WHEN NEW.booth_id='102' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        let move_world = |db: &mut Connection| {
+            classify_selection(db, &ids, Some("Skybox"), Some("world"), false)
+        };
+        assert!(move_world(&mut db).is_err());
+        assert_eq!(
+            require_product(&db, "101").unwrap().category,
+            Some(Category::Hair)
+        );
+        assert_eq!(require_product(&db, "102").unwrap().category, None);
+        let moves: i64 = db
+            .query_row("SELECT count(*) FROM classification_moves", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(moves, 0);
+        db.execute_batch("DROP TRIGGER reject_second").unwrap();
+        assert!(move_world(&mut db).unwrap().is_none());
+        for id in &ids {
+            let p = require_product(&db, id).unwrap();
+            assert_eq!(p.category, Some(Category::World));
+            assert_eq!(p.genre.as_deref(), Some("skybox"));
+            assert!(classification_pinned(&p));
+        }
+        classify_selection(&mut db, &ids, Some("靴・靴下"), Some("asset"), false).unwrap();
+        for id in &ids {
+            let p = require_product(&db, id).unwrap();
+            assert_eq!(p.category, Some(Category::Outfit));
+            assert_eq!(p.genre.as_deref(), Some("shoes_socks"));
+        }
+        let first = require_product(&db, "101").unwrap();
+        assert!(first.links_locked && first.is_generic);
+    }
+
+    #[test]
+    fn classification_selection_undo_restores_locks_and_rejects_intervening_writes() {
+        let mut db = fixture();
+        let ids = ["101".into()];
+        let move_world = |db: &mut Connection| {
+            classify_selection(db, &ids, Some("Skybox"), Some("world"), true).unwrap()
+        };
+        let moved = move_world(&mut db).unwrap();
+        assert!(move_world(&mut db).is_none());
+        assert!(moved.restore(&mut db, "102", &moved.revision).is_err());
+        assert!(moved.restore(&mut db, "101", "other").is_err());
+        moved.restore(&mut db, "101", &moved.revision).unwrap();
+        let restored = require_product(&db, "101").unwrap();
+        assert_eq!(restored.category, Some(Category::Hair));
+        assert!(!restored.category_locked && !restored.genre_locked);
+        assert!(restored.links_locked && restored.is_generic);
+        assert!(moved.restore(&mut db, "101", &moved.revision).is_err());
+
+        move_world(&mut db).unwrap();
+        assert!(classify_selection(&mut db, &ids, None, Some("world"), true).is_err());
+        let released = classify_selection(&mut db, &ids, None, None, true)
+            .unwrap()
+            .unwrap();
+        assert!(!classification_pinned(
+            &require_product(&db, "101").unwrap()
+        ));
+        released
+            .restore(&mut db, "101", &released.revision)
+            .unwrap();
+        assert!(classification_pinned(&require_product(&db, "101").unwrap()));
+        let released = classify_selection(&mut db, &ids, None, None, true)
+            .unwrap()
+            .unwrap();
+        db.execute(
+            "UPDATE products SET title='新しい題' WHERE booth_id='102'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            released
+                .restore(&mut db, "101", &released.revision)
+                .is_err()
+        );
+        assert!(!classification_pinned(
+            &require_product(&db, "101").unwrap()
+        ));
+    }
 }
 
 #[cfg(test)]

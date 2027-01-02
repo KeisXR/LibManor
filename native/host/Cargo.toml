@@ -1,0 +1,12 @@
+[package]
+name = "libmanor-host"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+libmanor-domain = { path = "../domain" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net"] }
+getrandom = "0.3"
+serde_json = { version = "1", features = ["preserve_order"] }

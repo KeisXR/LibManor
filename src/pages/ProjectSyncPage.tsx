@@ -28,7 +28,7 @@ function withNote(text: string, note: string | null | undefined): string {
  * サーバーへの登録（ペアリングコード・接続文字列）と、その状態の確認。
  * ペアリングコードと接続文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま、
  * 上部のポップアップ帯に出す。
- * `focus` は通知などから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
+ * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
  * もう一度届いた回数（OS の通知を続けて押したとき）。
  */
 export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: string | null; focusRequest?: number } = {}) {
@@ -358,10 +358,10 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
 
         <section className="settings-section" aria-labelledby="project-sync-later">
           <header>
-            <h2 id="project-sync-later">制限事項・機能の無効化</h2>
+            <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
             <p>
               同期は {productName} が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
-              競合と、手を入れるまで同期が止まるエラーは OS の通知でもお知らせします（ロック待ち・オフラインはこのタブの「通知」だけ）。
+              競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます（ロック待ち・オフラインはこのタブの「通知」だけ）。
               Unity エディタ拡張からの同期操作には現在対応していません。
             </p>
           </header>

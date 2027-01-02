@@ -10,16 +10,15 @@
 //!   `-importPackage` やプロジェクトへの書き込みはしない。
 //! - パスやファイル名はログに書かない。
 
-use crate::file_browser::{NO_ANSWER, optional_root, read_zip, requested_path, resolve};
-use crate::library_files::wait_for;
+use libmanor_domain::archive::is_package_name;
+pub(crate) use libmanor_domain::unity_import::*;
 use serde::Serialize;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-/// 取り出す 1 件の上限。大きなアバター本体でも数 GB に収まる。
-pub(crate) const MAX_PACKAGE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// キャッシュのフォルダ名。アプリのキャッシュフォルダの下に作る。
 pub(crate) const CACHE_DIR: &str = "unity-import";
 /// 起動時に消す古さ。
@@ -29,8 +28,6 @@ pub(crate) const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 残りは利用者が「続きを渡す」を押してから渡す。
 pub(crate) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(20);
 
-const NOT_PACKAGE: &str = "ZIP・7z・RAR か .unitypackage、または Unity に入れられるファイル（mp3・png・fbx など）を選んでください";
-const OUTSIDE: &str = "ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity で開けます";
 const NO_EDITOR: &str =
     "既定の Unity が設定されていません。設定の「Unity」で選ぶか、関連付けで開いてください";
 const EDITOR_MISSING: &str =
@@ -38,40 +35,6 @@ const EDITOR_MISSING: &str =
 const EDITOR_NOT_RUNNING: &str =
     "Unity が起動していません。設定した Unity でプロジェクトを開いてから、もう一度押してください";
 const OTHER_EDITOR_RUNNING: &str = "起動中の Unity は、設定した Unity と別のバージョンです。設定した Unity でプロジェクトを開くか、設定の「Unity」で起動中のバージョンを選んでください";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UnityPackageEntry {
-    /// zip 内のパス（`/` 区切り）。単体の `.unitypackage` では空文字。
-    pub entry: String,
-    /// 表示するファイル名。
-    pub name: String,
-    pub size: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UnityPackageList {
-    /// 解決したパス。
-    pub path: String,
-    /// "zip" か "package"、包んで渡す素材は単体なら "loose"、zip 内なら "looseZip"。
-    pub kind: &'static str,
-    pub packages: Vec<UnityPackageEntry>,
-    /// zip の項目が多く、一部だけを読んだ。
-    pub truncated: bool,
-    /// 素材が Unity の中で入る場所。zip のときは末尾が / のフォルダ。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub destination: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PreparedPackage {
-    pub name: String,
-    /// Unity に渡す、操作ごとのキャッシュ内のファイル。
-    pub path: String,
-    pub size: u64,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,281 +61,6 @@ impl LaunchMode {
             _ => Err("開き方が正しくありません".into()),
         }
     }
-}
-
-fn has_extension(path: &Path, ext: &str) -> bool {
-    path.extension()
-        .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case(ext))
-}
-
-fn is_package_name(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".unitypackage")
-}
-
-/// 受け付けるのは、ライブラリかリモートライブラリの中にある対応形式のファイルだけ。
-pub(crate) fn allowed_source(raw: &str, library: &str, remote: &str) -> Result<PathBuf, String> {
-    allowed_source_location(raw, library, remote).map(|(path, _)| path)
-}
-
-/// 実ファイルと、許可判定に使った解決済みのローカルルートに属するかを返す。
-pub(crate) fn allowed_source_location(
-    raw: &str,
-    library: &str,
-    remote: &str,
-) -> Result<(PathBuf, bool), String> {
-    if raw.trim().is_empty() {
-        return Err(NOT_PACKAGE.into());
-    }
-    let requested = requested_path(raw, "")?;
-    let loose = requested
-        .file_name()
-        .is_some_and(|name| crate::unity_wrap::is_loose_name(&name.to_string_lossy()));
-    if !crate::archive::supported(&requested)
-        && !has_extension(&requested, "unitypackage")
-        && !loose
-    {
-        return Err(NOT_PACKAGE.into());
-    }
-    let resolved = resolve(&requested)?;
-    if !resolved.is_file() {
-        return Err(NOT_PACKAGE.into());
-    }
-    let contains = |root: PathBuf| resolved.starts_with(&root) && resolved != root;
-    let local = optional_root(library).is_some_and(contains);
-    if !local && !optional_root(remote).is_some_and(contains) {
-        return Err(OUTSIDE.into());
-    }
-    Ok((resolved, local))
-}
-
-fn last_part(entry: &str) -> &str {
-    entry.rsplit(['/', '\\']).next().unwrap_or(entry)
-}
-
-/// 圧縮ファイルまたは単体の `.unitypackage` から、Unity に渡せるものを一覧する。展開しない。
-pub(crate) fn list_packages(path: &Path) -> Result<UnityPackageList, String> {
-    let display = path.display().to_string();
-    if has_extension(path, "unitypackage") {
-        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return Ok(UnityPackageList {
-            path: display,
-            kind: "package",
-            packages: vec![UnityPackageEntry {
-                entry: String::new(),
-                name,
-                size,
-            }],
-            truncated: false,
-            destination: None,
-        });
-    }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if crate::unity_wrap::is_loose_name(&file_name) {
-        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        return Ok(UnityPackageList {
-            path: display,
-            kind: "loose",
-            packages: vec![UnityPackageEntry {
-                entry: String::new(),
-                name: file_name,
-                size,
-            }],
-            truncated: false,
-            destination: None,
-        });
-    }
-    let read_from = path.to_path_buf();
-    let (entries, truncated) = match wait_for(crate::file_browser::LIST_TIMEOUT, move || {
-        read_zip(read_from)
-    }) {
-        None => return Err(NO_ANSWER.into()),
-        Some(result) => result?,
-    };
-    let loose = entries.iter().any(|entry| entry.unity_loose);
-    let packages = entries
-        .into_iter()
-        .filter(|entry| entry.unity_loose || (!entry.dir && is_package_name(&entry.path)))
-        .map(|entry| UnityPackageEntry {
-            name: crate::file_browser::display_zip_path(if loose {
-                entry.path.clone()
-            } else {
-                last_part(&entry.path).to_string()
-            }),
-            entry: entry.path,
-            size: entry.size,
-        })
-        .collect();
-    Ok(UnityPackageList {
-        path: display,
-        kind: if loose { "looseZip" } else { "zip" },
-        packages,
-        truncated,
-        destination: None,
-    })
-}
-
-/// 取り出し先のファイル名。zip 内のパスの最後の部分だけを使い、Windows で使えない文字を置き換える。
-pub(crate) fn safe_file_name(entry: &str) -> Option<String> {
-    let base = last_part(entry);
-    let mut cleaned: String = base
-        .chars()
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if crate::package_security::is_unsafe_char(ch) => '_',
-            ch => ch,
-        })
-        .collect();
-    cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if !is_package_name(&cleaned) || cleaned.len() <= ".unitypackage".len() {
-        return None;
-    }
-    // 長すぎる名前は先頭を残して縮める（拡張子は残す）。
-    const MAX_CHARS: usize = 120;
-    // Unix の 255 バイト上限にも収める。末尾には重複回避用の連番も付く。
-    if cleaned.chars().count() > MAX_CHARS || cleaned.len() > 240 {
-        let mut stem: String = cleaned
-            .chars()
-            .take(MAX_CHARS - ".unitypackage".len())
-            .collect();
-        while stem.len() + ".unitypackage".len() > 240 {
-            stem.pop();
-        }
-        cleaned = format!("{}.unitypackage", stem.trim_end_matches(['.', ' ']));
-    }
-    crate::library_files::safe_filename(&cleaned)
-}
-
-fn unique_name(taken: &mut Vec<String>, name: String) -> String {
-    let lower = |value: &str| value.to_lowercase();
-    if !taken.iter().any(|seen| lower(seen) == lower(&name)) {
-        taken.push(name.clone());
-        return name;
-    }
-    let stem = &name[..name.len() - ".unitypackage".len()];
-    for index in 2.. {
-        let candidate = format!("{stem} ({index}).unitypackage");
-        if !taken.iter().any(|seen| lower(seen) == lower(&candidate)) {
-            taken.push(candidate.clone());
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
-/// 選ばれた項目だけを `dest` に取り出す。`entries` は `list_packages` が返した `entry`。
-#[cfg(test)]
-pub(crate) fn extract_packages(
-    zip_path: &Path,
-    entries: &[String],
-    dest: &Path,
-    max_bytes: u64,
-) -> Result<Vec<PreparedPackage>, String> {
-    extract_packages_taking(zip_path, entries, dest, max_bytes, &mut Vec::new())
-}
-
-/// `extract_packages` の中身。`taken` は、この取り出しで使った名前。別の zip から同じ `dest` へ
-/// 続けて取り出すとき（Unity のエディタ拡張で複数のファイルを選んだとき）に共有し、
-/// 後の zip の同じ名前のパッケージが前のものを上書きしないようにする。
-#[cfg(test)]
-pub(crate) fn extract_packages_taking(
-    zip_path: &Path,
-    entries: &[String],
-    dest: &Path,
-    max_bytes: u64,
-    taken: &mut Vec<String>,
-) -> Result<Vec<PreparedPackage>, String> {
-    extract_packages_with_progress(
-        zip_path,
-        entries,
-        dest,
-        max_bytes,
-        taken,
-        |_, _, _| {},
-        &|| false,
-    )
-}
-
-/// 取り出しの 1 件ごとに進捗を通知できる `extract_packages_taking`。
-pub(crate) fn extract_packages_with_progress<F>(
-    zip_path: &Path,
-    entries: &[String],
-    dest: &Path,
-    max_bytes: u64,
-    taken: &mut Vec<String>,
-    mut on_step: F,
-    stop: &dyn Fn() -> bool,
-) -> Result<Vec<PreparedPackage>, String>
-where
-    F: FnMut(usize, usize, &str),
-{
-    if entries.is_empty() {
-        return Err("取り出す Unity パッケージを選んでください".into());
-    }
-    let mut archive = crate::archive::Archive::open(zip_path)?;
-    let mut index_of = std::collections::HashMap::new();
-    for (index, entry) in archive.complete_entries()? {
-        if !entry.dir && is_package_name(&entry.path) {
-            index_of.insert(entry.path, (index, entry.size));
-        }
-    }
-    std::fs::create_dir_all(dest).map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
-    let dest = std::fs::canonicalize(dest)
-        .map(|path| crate::library_files::without_verbatim_prefix(&path))
-        .map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
-    let mut indices = Vec::new();
-    let mut outputs = Vec::new();
-    let mut remaining = max_bytes;
-    for wanted in entries {
-        let &(index, size) = index_of
-            .get(wanted)
-            .ok_or("選んだ Unity パッケージが圧縮ファイルの中に見つかりません")?;
-        remaining = remaining
-            .checked_sub(size)
-            .ok_or("Unity パッケージの合計が大きすぎるため、取り出しません")?;
-        let name = safe_file_name(wanted).ok_or("Unity パッケージの名前が正しくありません")?;
-        let target = dest.join(unique_name(taken, name));
-        if target.parent() != Some(dest.as_path()) {
-            return Err("取り出し先がフォルダの外になるため、取り出しません".into());
-        }
-        indices.push(index);
-        outputs.push((target, size, None));
-    }
-    // 検査が最後まで通るまでは一時ファイルのまま。途中で失敗しても残さない。
-    let mut step = 0;
-    let failed = "取り出し先に書き込めません";
-    archive.visit(&indices, stop, |order, reader| {
-        let (_, size, temp) = &mut outputs[order];
-        on_step(step, entries.len(), last_part(&entries[order]));
-        step += 1;
-        let mut out = tempfile::NamedTempFile::new_in(&dest).map_err(|_| failed)?;
-        let copied = std::io::copy(&mut reader.take(*size + 1), &mut out)
-            .map_err(|_| "圧縮ファイルから取り出せません。破損や空き容量を確認してください")?;
-        if copied != *size {
-            return Err("圧縮ファイルのサイズが記録と一致しません".into());
-        }
-        out.flush().map_err(|_| failed)?;
-        *temp = Some(out.into_temp_path());
-        Ok(())
-    })?;
-    let mut prepared = Vec::new();
-    for (wanted, (target, size, temp)) in entries.iter().zip(outputs) {
-        temp.ok_or(failed)?
-            .persist_noclobber(&target)
-            .map_err(|_| failed)?;
-        prepared.push(PreparedPackage {
-            name: last_part(wanted).to_string(),
-            path: target.display().to_string(),
-            size,
-        });
-    }
-    Ok(prepared)
 }
 
 fn cache_link(meta: &std::fs::Metadata) -> bool {
@@ -669,25 +357,7 @@ mod running_editors {
     }
 }
 
-/// 起動中の Unity エディタの窓 1 つ。複数のプロジェクトを開いているとき、渡す先を選ぶのに使う。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UnityInstance {
-    /// 窓の番号（Windows の HWND を 10 進で）。渡すときに `pid` と一緒に返してもらう。
-    pub window: String,
-    pub pid: u32,
-    /// 窓のタイトルから読んだプロジェクト名。
-    pub project: String,
-    /// 開いているシーン名。読めなければ空。
-    pub scene: String,
-    /// 例：2022.3.22f1。読めなければ空。
-    pub version: String,
-    /// エディタ本体のパス。読めなければ空。
-    pub editor_path: String,
-    /// タイトルの「 - Unity 」より前（`editor_title_heading`）。画面には送らない。
-    #[serde(skip)]
-    pub heading: String,
-}
+pub(crate) use libmanor_domain::unity::UnityInstance;
 
 /// 渡す先として選ばれた Unity の窓。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -700,7 +370,7 @@ pub(crate) struct UnityTarget {
 const TARGET_GONE: &str = "選んだ Unity が見つかりません。閉じられたか、別のプロジェクトに切り替わりました。もう一度選んでください";
 const STILL_IMPORTING: &str = "Unity が前のパッケージの画面を開いています。Unity の Import 画面を閉じてから、もう一度押してください";
 const TARGET_BUSY: &str =
-    "選んだ Unity が応答しません。Unity の画面を確認してから、もう一度押してください";
+    "選んだ Unity が応答しません。Unity の画面を確かめてから、もう一度押してください";
 
 /// Unity の窓のタイトル（`Project - Scene - Platform - Unity 2022.3.22f1* <DX11>`）から、
 /// プロジェクト名・シーン名・版を読む。Unity のメインの窓の形でなければ `None`。
@@ -1072,7 +742,7 @@ pub(crate) fn launch_with_editor_tracked(
     };
     verify(0)?;
     let mut child = openfile_command(editor, package).spawn().map_err(|_| {
-        "Unity を起動できませんでした。設定の「Unity」を確認してください".to_string()
+        "Unity を起動できませんでした。設定の「Unity」を確かめてください".to_string()
     })?;
     *retained += 1;
     let started = std::time::Instant::now();
@@ -1081,7 +751,7 @@ pub(crate) fn launch_with_editor_tracked(
             Ok(Some(status)) if status.success() => break true,
             Ok(Some(_)) => {
                 return Err(
-                    "Unity が異常終了しました。Unity の起動状態と設定を確認してください".into(),
+                    "Unity が異常終了しました。Unity の起動状態と設定を確かめてください".into(),
                 );
             }
             Ok(None) if started.elapsed() >= handoff_timeout => break false,
@@ -1091,7 +761,7 @@ pub(crate) fn launch_with_editor_tracked(
                     let _ = child.wait();
                 });
                 return Err(
-                    "Unity の起動状態を確認できませんでした。Unity の画面を確認してください".into(),
+                    "Unity の起動状態を確認できませんでした。Unity の画面を確かめてください".into(),
                 );
             }
         }

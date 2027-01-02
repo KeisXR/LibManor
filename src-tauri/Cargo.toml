@@ -1,5 +1,6 @@
 [package]
 name = "tauri-app"
+default-run = "tauri-app"
 version = "2.3.0"
 description = "Local organizer for VRChat and Booth assets you already own"
 authors = ["VRCLibMan"]
@@ -20,7 +21,18 @@ crate-type = ["rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[[bin]]
+name = "libmanor-uno-host"
+path = "src/uno_main.rs"
+required-features = ["uno-host"]
+
+[features]
+uno-host = ["dep:libmanor-core", "libmanor-domain/file-stamps", "dep:libmanor-host"]
+
 [dependencies]
+libmanor-domain = { path = "../native/domain", features = ["unity-index"] }
+libmanor-core = { path = "../native/core", optional = true }
+libmanor-host = { path = "../native/host", optional = true }
 tauri = { version = "2", features = ["protocol-asset", "unstable", "tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-deep-link = "2"
@@ -53,8 +65,6 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 # .unitypackage entries, so only Deflate is enabled, through flate2 + zlib-rs which are already
 # in the tree (reqwest, tauri). No other compression methods or crates come in.
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-sevenz-rust2 = { version = "0.28", default-features = false, features = ["deflate", "ppmd", "bzip2"] }
-rar-reader = "0.1"
 # "Unityで開く" wraps a single mp3 / png / fbx into a .unitypackage (a gzipped tar). The same
 # flate2 + zlib-rs that zip already brings in; nothing new is downloaded.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
@@ -91,6 +101,7 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+libmanor-domain = { path = "../native/domain", features = ["test-support"] }
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 tauri = { version = "2", features = ["test"] }
 # Tests count commits with commit_hook. The app itself does not need the hooks API.

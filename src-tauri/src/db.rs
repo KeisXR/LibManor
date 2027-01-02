@@ -1,5 +1,4 @@
 use crate::import_data::ParsedExport;
-use crate::matching::{LabelScore, choose_match, contains_booth_id, score_label};
 use crate::model::{
     Avatar, AvatarInput, BaseBody, BaseBodyInput, CatalogInfo, CatalogRefresh, Category,
     ClassificationSnapshot, DownloadFact, DownloadFinished, Extraction, ImportReport,
@@ -9,8 +8,16 @@ use crate::model::{
     VariationFact, now_iso,
 };
 use crate::resolve::{ResolveInput, resolve_product};
+#[cfg(test)]
 use crate::scan::ScanOutcome;
 use crate::view::Snapshot;
+#[cfg(test)]
+use libmanor_domain::knowledge::avatar_id_for_booth;
+use libmanor_domain::knowledge::{
+    SeedFile, avatar_aliases, avatar_display, avatar_exists, base_body_exists as base_exists,
+    to_json,
+};
+use libmanor_domain::library::parse_list;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -405,7 +412,7 @@ fn delete_links(connection: &Connection, product_id: &str) -> Result<(), String>
     Ok(())
 }
 
-fn require_product(connection: &Connection, booth_id: &str) -> Result<Product, String> {
+pub(crate) fn require_product(connection: &Connection, booth_id: &str) -> Result<Product, String> {
     product_by_id(connection, booth_id)?.ok_or_else(|| "商品が見つかりません".into())
 }
 
@@ -437,168 +444,32 @@ pub(crate) fn product_preview_source(
 }
 
 fn product_by_id(connection: &Connection, booth_id: &str) -> Result<Option<Product>, String> {
-    connection
-        .query_row(
-            &format!("{PRODUCT_SELECT} WHERE booth_id = ?1"),
-            params![booth_id],
-            map_product,
-        )
-        .optional()
-        .sql()
+    libmanor_domain::library::product_by_id(connection, booth_id).sql()
 }
 
 fn load_products(connection: &Connection) -> Result<Vec<Product>, String> {
-    let mut statement = connection
-        .prepare(&format!(
-            "{PRODUCT_SELECT} WHERE booth_id NOT IN (SELECT booth_id FROM product_exclusions)"
-        ))
-        .sql()?;
-    let rows = statement.query_map([], map_product).sql()?;
-    rows.collect::<Result<Vec<_>, _>>().sql()
+    libmanor_domain::library::load_products(connection).sql()
 }
 
 pub(crate) fn load_avatars(connection: &Connection) -> Result<Vec<Avatar>, String> {
-    let mut statement = connection
-        .prepare(
-            "SELECT id, display_name, base_body, aliases_json, is_builtin, owned, notes, hero_image_path FROM avatars",
-        )
-        .sql()?;
-    let rows = statement
-        .query_map([], |row| {
-            let aliases: String = row.get(3)?;
-            Ok(Avatar {
-                id: row.get(0)?,
-                display_name: row.get(1)?,
-                base_body: row.get(2)?,
-                aliases: parse_list(&aliases),
-                is_builtin: row.get::<_, i64>(4)? != 0,
-                owned: row.get::<_, i64>(5)? != 0,
-                notes: row.get(6)?,
-                hero_image_path: row.get(7)?,
-            })
-        })
-        .sql()?;
-    rows.collect::<Result<Vec<_>, _>>().sql()
+    libmanor_domain::library::load_avatars(connection).sql()
 }
 
 fn load_bases(connection: &Connection) -> Result<Vec<BaseBody>, String> {
-    let mut statement = connection
-        .prepare("SELECT id, display_name, note FROM base_bodies")
-        .sql()?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(BaseBody {
-                id: row.get(0)?,
-                display_name: row.get(1)?,
-                note: row.get(2)?,
-            })
-        })
-        .sql()?;
-    rows.collect::<Result<Vec<_>, _>>().sql()
+    libmanor_domain::library::load_bases(connection).sql()
 }
 
 fn load_links(connection: &Connection) -> Result<Vec<Link>, String> {
-    let mut statement = connection
-        .prepare("SELECT product_id, avatar_id, source FROM product_avatars")
-        .sql()?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(Link {
-                product_id: row.get(0)?,
-                avatar_id: row.get(1)?,
-                source: row.get(2)?,
-            })
-        })
-        .sql()?;
-    rows.collect::<Result<Vec<_>, _>>().sql()
+    libmanor_domain::library::load_links(connection).sql()
 }
 
 fn load_files(connection: &Connection) -> Result<Vec<LocalFile>, String> {
-    let mut statement = connection
-        .prepare(
-            "SELECT path, filename, is_dir, size, linked_product_id, candidate_product_id, match_score, link_source
-             FROM local_files",
-        )
-        .sql()?;
-    let rows = statement
-        .query_map([], |row| {
-            let size: i64 = row.get(3)?;
-            Ok(LocalFile {
-                path: row.get(0)?,
-                filename: row.get(1)?,
-                is_dir: row.get::<_, i64>(2)? != 0,
-                size: size.max(0) as u64,
-                linked_product_id: row.get(4)?,
-                candidate_product_id: row.get(5)?,
-                match_score: row.get(6)?,
-                link_source: row.get(7)?,
-            })
-        })
-        .sql()?;
-    rows.collect::<Result<Vec<_>, _>>().sql()
-}
-
-const PRODUCT_SELECT: &str = "
-SELECT booth_id, title, shop, description_snippet, url, thumbnail_url, thumbnail_path,
-       category, category_locked, genre, genre_locked, compatible_avatars_json, unresolved_names_json,
-       is_generic, confidence, links_locked, user_confirmed, needs_review,
-       imported_at, updated_at, extracted_at
-FROM products
-";
-
-fn map_product(row: &rusqlite::Row<'_>) -> rusqlite::Result<Product> {
-    let category: Option<String> = row.get(7)?;
-    let compatible: String = row.get(11)?;
-    let unresolved: String = row.get(12)?;
-    Ok(Product {
-        booth_id: row.get(0)?,
-        title: row.get(1)?,
-        shop: row.get(2)?,
-        description_snippet: row.get(3)?,
-        url: row.get(4)?,
-        thumbnail_url: row.get(5)?,
-        thumbnail_path: row.get(6)?,
-        category: category.as_deref().and_then(Category::parse),
-        category_locked: row.get::<_, i64>(8)? != 0,
-        genre: row.get(9)?,
-        genre_locked: row.get::<_, i64>(10)? != 0,
-        compatible_avatars: parse_list(&compatible),
-        unresolved_names: parse_list(&unresolved),
-        is_generic: row.get::<_, i64>(13)? != 0,
-        confidence: row.get(14)?,
-        links_locked: row.get::<_, i64>(15)? != 0,
-        user_confirmed: row.get::<_, i64>(16)? != 0,
-        needs_review: row.get::<_, i64>(17)? != 0,
-        imported_at: row.get(18)?,
-        updated_at: row.get(19)?,
-        extracted_at: row.get(20)?,
-    })
+    libmanor_domain::library::load_files(connection).sql()
 }
 
 fn avatar_by_id(connection: &Connection, id: &str) -> Result<Option<Avatar>, String> {
     let avatars = load_avatars(connection)?;
     Ok(avatars.into_iter().find(|avatar| avatar.id == id))
-}
-
-fn base_body_exists(connection: &Connection, id: &str) -> Result<bool, String> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM base_bodies WHERE id = ?1)",
-            params![id],
-            |row| row.get::<_, bool>(0),
-        )
-        .sql()
-}
-
-fn avatar_exists(connection: &Connection, id: &str) -> Result<bool, String> {
-    let count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM avatars WHERE id = ?1",
-            params![id],
-            |row| row.get(0),
-        )
-        .sql()?;
-    Ok(count > 0)
 }
 
 fn normalize_base(connection: &Connection, value: Option<&str>) -> Result<Option<String>, String> {
@@ -662,17 +533,6 @@ fn generate_id(connection: &Connection, display: &str) -> Result<String, String>
     Err("IDを作れませんでした".into())
 }
 
-fn base_exists(connection: &Connection, id: &str) -> Result<bool, String> {
-    let count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM base_bodies WHERE id = ?1",
-            params![id],
-            |row| row.get(0),
-        )
-        .sql()?;
-    Ok(count > 0)
-}
-
 fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     let Some(first) = chars.next() else {
@@ -692,80 +552,6 @@ pub(crate) fn fnv(text: &str) -> u32 {
         hash = hash.wrapping_mul(16_777_619);
     }
     hash
-}
-
-fn to_json(values: &[String]) -> Result<String, String> {
-    serde_json::to_string(values).map_err(|err| err.to_string())
-}
-
-fn parse_list(value: &str) -> Vec<String> {
-    serde_json::from_str(value).unwrap_or_default()
-}
-
-fn normalize_path_key(path: &str) -> String {
-    normalize_path_key_os(path, cfg!(windows))
-}
-
-fn normalize_path_key_os(path: &str, windows: bool) -> String {
-    if windows {
-        path.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    } else {
-        path.trim_end_matches('/').to_string()
-    }
-}
-
-fn is_under(path: &str, root: &str) -> bool {
-    is_under_os(path, root, cfg!(windows))
-}
-
-fn is_under_os(path: &str, root: &str, windows: bool) -> bool {
-    let path = normalize_path_key_os(path, windows);
-    let root = normalize_path_key_os(root, windows);
-    let separator = if windows { "\\" } else { "/" };
-    path.starts_with(&(root + separator))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SeedFile {
-    /// Highest base-body revision. Raise it when a seed adds a base-body group.
-    #[serde(default = "first_seed_revision")]
-    revision: u32,
-    base_bodies: Vec<SeedBody>,
-    avatars: Vec<SeedAvatar>,
-}
-
-fn first_seed_revision() -> u32 {
-    1
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SeedBody {
-    id: String,
-    display_name: String,
-    note: String,
-    /// Seed revision that added this group; existing libraries receive it once.
-    #[serde(default = "first_seed_revision")]
-    revision: u32,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SeedAvatar {
-    id: String,
-    display_name: String,
-    base_body: Option<String>,
-    aliases: Vec<String>,
-    /// Booth item of the avatar, matching the bundled もちふぃった～ catalog.
-    #[serde(default)]
-    booth_id: Option<String>,
-    /// Seed revision that added this avatar. An avatar added to an older group
-    /// reaches existing libraries once, like a new group.
-    #[serde(default = "first_seed_revision")]
-    revision: u32,
 }
 
 #[cfg(test)]

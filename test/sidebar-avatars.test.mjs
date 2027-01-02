@@ -93,7 +93,7 @@ test("the sidebar's default width and the saved avatar list agree across CSS, th
   const tokens = read("docs/design/tokens.css");
   const layout = read("src/uiLayout.ts");
   const model = read("src-tauri/src/model.rs");
-  const schema = read("src-tauri/src/db/schema.rs");
+  const schema = read("native/domain/src/schema.rs");
   const preview = read("src/preview/api.ts");
 
   const width = Number(/UI_RAIL_WIDTH = \{ min: \d+, max: \d+, default: (\d+) \}/.exec(layout)?.[1]);

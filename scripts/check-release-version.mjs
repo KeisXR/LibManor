@@ -2,14 +2,18 @@
 // release tag is "v" + that version. The Chrome extension ships with the same version
 // number as the app (extension/manifest.json), so it is checked with the others.
 //
-// usage: node scripts/check-release-version.mjs [--tag vX.Y.Z]
+// usage: node scripts/check-release-version.mjs [--tag vX.Y.Z] [--uno-trial DIR [--history]]
 // Writes app_version / extension_version to $GITHUB_OUTPUT when it is set.
 import { appendFileSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 let tag = "";
+let trial;
+let history = false;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === "--tag") tag = args[++i] ?? "";
+  else if (args[i] === "--uno-trial" && args[i + 1]) trial = args[++i];
+  else if (args[i] === "--history") history = true;
   else {
     console.error(`unknown argument ${args[i]}`);
     process.exit(2);
@@ -40,6 +44,7 @@ const sources = {
 const extensionVersion = sources["extension/manifest.json"];
 
 const errors = [];
+if (history && !trial) errors.push("--history には --uno-trial の出力先が必要です。");
 for (const [file, version] of Object.entries(sources)) {
   console.log(`${file}: ${version ?? "(not found)"}`);
   if (!version) errors.push(`${file} にアプリの版がありません`);
@@ -67,6 +72,17 @@ if (tag && tag !== `v${appVersion}`) {
 if (errors.length > 0) {
   for (const error of errors) console.error(`::error::${error}`);
   process.exit(1);
+}
+
+if (trial) {
+  if (history) {
+    const { checkHistoryHost } = await import("./uno/notices.mjs");
+    const { join } = await import("node:path");
+    checkHistoryHost(join(trial, "LibManor.Host.exe"), true);
+  }
+  const { verifyTrial } = await import("./uno/verify-trial.mjs");
+  verifyTrial(trial, appVersion);
+  console.log(`OK: Windows x64 試用版 ${appVersion} の版・同梱物`);
 }
 
 if (process.env.GITHUB_OUTPUT) {

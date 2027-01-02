@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::setting;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 fn setup() -> Connection {
@@ -18,7 +20,8 @@ fn avatar_review_saves_one_document_and_tools_never_become_imports() {
     )
     .unwrap();
     let legacy = create(&mut db, "既存");
-    let untouched = setting(&db, &key(&legacy)).unwrap();
+    let legacy_key = format!("asset-set.v1:{legacy}");
+    let untouched = setting(&db, &legacy_key).unwrap();
     assert!(!untouched.as_ref().unwrap().contains("\"tools\""));
     let entry = Entry {
         booth_id: "11".into(),
@@ -38,7 +41,7 @@ fn avatar_review_saves_one_document_and_tools_never_become_imports() {
         vec![tool.clone()],
     )
     .unwrap();
-    assert_eq!(mutation.changed.len(), 1);
+    assert_eq!(json!(mutation)["changed"].as_array().unwrap().len(), 1);
     let saved = load(&db, &mutation.id).unwrap();
     assert_eq!(saved.avatar_ids, ["spring"]);
     assert_eq!(saved.tools, [tool.clone()]);
@@ -47,7 +50,7 @@ fn avatar_review_saves_one_document_and_tools_never_become_imports() {
     let copied = load(&db, &copy).unwrap();
     assert_eq!(copied.tools, [tool]);
     assert_eq!(copied.aggregated_entries(), [entry]);
-    assert_eq!(setting(&db, &key(&legacy)).unwrap(), untouched);
+    assert_eq!(setting(&db, &legacy_key).unwrap(), untouched);
     assert!(load(&db, &legacy).unwrap().tools.is_empty());
 }
 
@@ -114,7 +117,7 @@ fn put(
 }
 fn fork(db: &mut Connection, child: &str, parent: &str) -> String {
     run(db, json!({"type":"fork","setId":child,"parentId":parent})).unwrap();
-    load(db, child).unwrap().folders.last().unwrap().id.clone()
+    load(db, child).unwrap().sections().last().unwrap().id.clone()
 }
 #[test]
 fn ordered_products_and_file_choices_survive_missing_products() {
@@ -163,31 +166,34 @@ fn selective_sync_keeps_overrides_and_other_folders_and_rejects_stale_diff() {
     )
     .unwrap();
     put(&mut db, &parent, None, "11", "upstream").unwrap();
-    let revision = diff(&db, &child, &folder).unwrap().revision;
-    let sync = |direction: &str, ids: Value, revision: [i64; 2]| json!({"type":"sync","setId":child,"folderId":folder,"direction":direction,"boothIds":ids,"confirmRisks":["11","22"],"revision":revision});
+    // Exercise the serialized diff as consumed by the application.
+    let changes = |db: &Connection| json!(diff(db, &child, &folder).unwrap());
+    let prior = changes(&db);
+    let sync = |direction: &str, ids: Value, revision: &Value| json!({"type":"sync","setId":child,"folderId":folder,"direction":direction,"boothIds":ids,"confirmRisks":["11","22"],"revision":revision});
     put(&mut db, &parent, None, "33", "new").unwrap();
-    assert!(run(&mut db, sync("pull", json!(["11"]), revision)).is_err());
-    let d = diff(&db, &child, &folder).unwrap();
-    assert_eq!(d.changes.len(), 3);
-    assert_eq!(d.changes[0].base.as_ref().unwrap().files, ["original"]);
-    assert!(run(&mut db, sync("push", json!(["11", "bad"]), d.revision)).is_err());
+    assert!(run(&mut db, sync("pull", json!(["11"]), &prior["revision"])).is_err());
+    let d = changes(&db);
+    assert_eq!(d["changes"].as_array().unwrap().len(), 3);
+    assert_eq!(d["changes"][0]["base"]["files"], json!(["original"]));
+    assert!(run(&mut db, sync("push", json!(["11", "bad"]), &d["revision"])).is_err());
     assert_eq!(load(&db, &parent).unwrap().entries[0].files, ["upstream"]);
-    run(&mut db, sync("pull", json!(["33"]), d.revision)).unwrap();
-    let d = diff(&db, &child, &folder).unwrap();
-    assert_eq!(d.changes.len(), 2);
-    assert_eq!(d.changes[0].child.as_ref().unwrap().files, ["local"]);
-    assert!(d.changes[1].child.is_none());
-    run(&mut db, sync("push", json!(["11", "22"]), d.revision)).unwrap();
-    assert!(diff(&db, &child, &folder).unwrap().changes.is_empty());
+    run(&mut db, sync("pull", json!(["33"]), &d["revision"])).unwrap();
+    let d = changes(&db);
+    assert_eq!(d["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(d["changes"][0]["child"]["files"], json!(["local"]));
+    assert_eq!(d["changes"][1].get("child"), Some(&Value::Null));
+    run(&mut db, sync("push", json!(["11", "22"]), &d["revision"])).unwrap();
+    assert_eq!(changes(&db)["changes"], json!([]));
     let p = load(&db, &parent).unwrap();
     assert_eq!(p.entries.len(), 2);
     assert_eq!(p.entries[0].files, ["local"]);
     run(&mut db, json!({"type":"delete","setId":parent})).unwrap();
     let s = load(&db, &child).unwrap();
-    assert!(s.folders[0].parent_id.is_none());
-    assert!(s.folders[0].parent_deleted);
-    assert_eq!(s.folders[0].entries, p.entries);
-    assert_eq!(s.folders[1].entries[0].files, ["other"]);
+    let folders: Vec<_> = s.sections().collect();
+    assert!(folders[0].parent_id.is_none());
+    assert!(folders[0].parent_deleted);
+    assert_eq!(folders[0].entries, p.entries);
+    assert_eq!(folders[1].entries[0].files, ["other"]);
     assert!(diff(&db, &child, &folder).is_err());
     assert!(diff(&db, &child, &second).is_ok());
 }
@@ -203,16 +209,17 @@ fn detach_preserves_copy_and_duplicate_has_independent_folder_ids() {
     }
     let copy = run(&mut db, json!({"type":"duplicate","setId":c})).unwrap();
     run(&mut db, json!({"type":"detach","setId":c,"folderId":f})).unwrap();
-    assert_eq!(load(&db, &c).unwrap().folders[0].entries.len(), 1);
+    assert_eq!(load(&db, &c).unwrap().sections().next().unwrap().entries.len(), 1);
     run(
         &mut db,
         json!({"type":"removeFolder","setId":c,"folderId":f}),
     )
     .unwrap();
-    assert!(load(&db, &c).unwrap().folders.is_empty());
+    assert!(load(&db, &c).unwrap().sections().next().is_none());
     let cloned = load(&db, &copy).unwrap();
-    assert_ne!(cloned.folders[0].id, f);
-    assert_eq!(cloned.folders[0].parent_id.as_ref(), Some(&p));
+    let folder = cloned.sections().next().unwrap();
+    assert_ne!(folder.id, f);
+    assert_eq!(folder.parent_id.as_ref(), Some(&p));
 }
 
 #[test]
@@ -229,20 +236,23 @@ fn parent_notifications_and_sync_risk_confirmation() {
             .unwrap(),
     )
     .unwrap();
-    let card = result.changed.iter().find(|s| s.id == c).unwrap();
-    assert_eq!(card.folders[0].pending, 1);
-    assert_eq!(card.updated, before.updated);
+    let response = json!(result);
+    let card = response["changed"].as_array().unwrap().iter().find(|s| s["id"] == c).unwrap();
+    assert_eq!(card["folders"][0]["pending"], 1);
+    assert_eq!(card["updated"], before.updated);
     assert_eq!(
         list(&db)
             .unwrap()
             .iter()
             .find(|s| s.id == c)
             .unwrap()
-            .folders[0]
+            .sections()
+            .next()
+            .unwrap()
             .pending,
         1
     );
-    let rev = diff(&db, &c, &f).unwrap().revision;
+    let rev = json!(diff(&db, &c, &f).unwrap())["revision"].clone();
     let push = json!({"type":"sync","setId":c,"folderId":f,"direction":"push","boothIds":["11","22"],"revision":rev});
     assert!(run(&mut db, push).unwrap_err().contains("個別"));
     assert_eq!(load(&db, &p).unwrap().entries[0].booth_id, "22");
@@ -253,7 +263,9 @@ fn parent_notifications_and_sync_risk_confirmation() {
             .iter()
             .find(|s| s.id == c)
             .unwrap()
-            .folders[0]
+            .sections()
+            .next()
+            .unwrap()
             .pending,
         0
     );
@@ -264,10 +276,11 @@ fn parent_notifications_and_sync_risk_confirmation() {
     )
     .unwrap();
     let after = load(&db, &c).unwrap();
-    assert_eq!(after.folders[0].name, "用途別");
-    assert!(!after.folders[0].parent_deleted);
+    let folder = after.sections().next().unwrap();
+    assert_eq!(folder.name, "用途別");
+    assert!(!folder.parent_deleted);
     assert_eq!(after.created, before.created);
-    assert_eq!(after.folders[0].entries.len(), 2);
+    assert_eq!(folder.entries.len(), 2);
 }
 
 #[test]

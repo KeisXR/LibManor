@@ -47,7 +47,7 @@ LibManor は、BOOTH で入手したアバター・衣装・小物・ワール�
 Windows の GitHub 版と Microsoft Store 版は、当面どちらも配布と更新を続ける予定です。**今の版を使い続ける場合は、通常の[更新](#対応表とバージョン)だけで済みます。** 引き継ぎ用 ZIP の作成やアンインストールは不要です。
 
 - **Windows x64・GitHub 版**　[GitHub Releases](https://github.com/KeisXR/LibManor/releases) の `_x64-setup.exe` で終わるインストーラーを実行します。アプリ内で更新でき、試験機能の[改変履歴](#改変履歴を使う対応する-windows-版の試験機能)も使えます。Windows 10 では WebView2 の追加インストールが必要な場合があります。
-- **Windows 11 x64・Microsoft Store 版**　[Microsoft Store で「LibManor」](https://apps.microsoft.com/detail/9NSVWXFJN8ZS)（製品 ID `9NSVWXFJN8ZS`）を検索してインストールします。更新は Microsoft Store が管理します。改変履歴は使えません。
+- **Windows 11 x64・Microsoft Store 版**　Microsoft Store で「LibManor」（製品 ID `9NSVWXFJN8ZS`）を検索してインストールします。更新は Microsoft Store が管理します。改変履歴は使えません。
 - **Apple Silicon Mac（macOS 14 以降）**　[GitHub Releases](https://github.com/KeisXR/LibManor/releases) の `_aarch64.dmg` で終わるディスクイメージを開き、中のアプリを **「アプリケーション」** フォルダへ移します。
 - **Linux**　公式配布の対象外です。セルフビルド手順は [Linux でのビルド](docs/linux.md) を参照してください。
 
@@ -173,7 +173,6 @@ GitHub で配布する Windows インストーラーは未署名で、Mac 版は
 ### アセット・ワールド・全体検索
 
 - **アセット / ワールド**: 左サイドバーからジャンル別に絞り込めます。商品カードを左のジャンル列へドラッグ＆ドロップしてジャンル移動もできます。
-- **アセットの一括操作**　一覧のチェックボックスで複数の商品を選び、「セットに追加」でマイセットにまとめたり、ジャンルを変更したりできます。リストとグリッドを切り替えても選択は残ります。
 - **全体検索**　ウィンドウ上部中央の検索欄を押すか、`Ctrl+K`（Mac は `Cmd+K`）を押します。画面・設定・アバター・マイセット・プロジェクト・アセット・ワールドを横断して探せます。商品名を入力すると、その商品を使ったマイセットも見つかります。
 
 ![アセット一覧画面](docs/images/how-to-use/08-assets.png)

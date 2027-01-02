@@ -272,43 +272,12 @@ fn product(connection: &Connection, id: &str) -> Result<Value, String> {
     }))
 }
 
-fn is_unity_openable(filename: &str) -> bool {
-    let trimmed = filename.trim();
-    let Some(ext) = std::path::Path::new(trimmed)
-        .extension()
-        .and_then(|v| v.to_str())
-    else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "unitypackage"
-            | "zip"
-            | "7z"
-            | "rar"
-            | "mp3"
-            | "wav"
-            | "ogg"
-            | "aif"
-            | "aiff"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "psd"
-            | "tga"
-            | "fbx"
-            | "blend"
-            | "obj"
-            | "exr"
-            | "hdr"
-            | "mp4"
-    )
-}
+pub(crate) use libmanor_domain::unity_import::is_unity_openable;
 
 /// 登録済みの手元ファイル一覧。ローカルパスは一切返さず、安全な行 ID・ファイル名・サイズ・
 /// Unity で開けるかだけを返す。
 fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Value>, String> {
-    let failed = |_| "ローカルファイルを読めません".to_string();
+    let failed = |_| "手元のファイルを読めません".to_string();
     let excluded: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
@@ -404,6 +373,10 @@ fn local_files_for_product(connection: &Connection, id: &str) -> Result<Vec<Valu
     Ok(result)
 }
 
+pub(crate) fn supported_download(filename: &str) -> bool {
+    !has_explicit_ext(filename) || crate::library_files::is_packaged_asset(filename)
+}
+
 fn has_explicit_ext(filename: &str) -> bool {
     if crate::library_files::filename_is_number(filename) {
         return false;
@@ -463,8 +436,7 @@ fn download_files_for_product(connection: &Connection, id: &str) -> Result<Vec<V
                 && std::fs::symlink_metadata(p).is_ok_and(|meta| !meta.file_type().is_symlink())
         });
         let placeholder_name = crate::library_files::filename_is_number(&filename);
-        let supported =
-            !has_explicit_ext(&filename) || crate::library_files::is_packaged_asset(&filename);
+        let supported = supported_download(&filename);
         let resolution = db::resolve_extension_download_id(connection, id, &variation, &filename)?;
         let (downloadable_id, ambiguous) = match resolution {
             db::ExtensionDownloadId::Resolved(dl_id) => (Some(dl_id), false),
@@ -498,7 +470,7 @@ fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
     if !matches!(req.action.as_str(), "reveal" | "unity") {
         return Ok(Reply::error(400, "操作の指定が不正です"));
     }
-    let failed = |_| "ローカルファイルを読めません".to_string();
+    let failed = |_| "手元のファイルを読めません".to_string();
     let excluded: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM product_exclusions WHERE booth_id = ?1)",
@@ -553,7 +525,7 @@ fn open_file(connection: &Connection, body: &str) -> Result<Reply, String> {
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Ok(Reply::error(
             404,
-            "ファイルが見つかりません。フォルダを再スキャンしてください",
+            "ファイルが見つかりません。フォルダを調べ直してください",
         ));
     };
     if meta.file_type().is_symlink() {

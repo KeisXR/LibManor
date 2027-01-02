@@ -65,7 +65,7 @@ pub(crate) fn manifest_version(dir: &Path) -> Option<String> {
     valid_version(version).then(|| version.to_string())
 }
 
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     (1..=4).contains(&parts.len())
         && parts.iter().all(|part| {
@@ -87,6 +87,10 @@ pub(crate) fn installed_is_newer(installed: &str, bundled: &str) -> bool {
 
 /// 拡張が自分を読み込み直すかを決めるため、`/health` で知らせる版。展開していなければ無し。
 pub fn installed_version(app: &AppHandle) -> Option<String> {
+    #[cfg(feature = "uno-host")]
+    if app.try_state::<crate::uno_host::Desktop>().is_some() {
+        return crate::uno_host::bundle::installed_version(app);
+    }
     manifest_version(&managed_dir(app).ok()?)
 }
 
@@ -111,7 +115,7 @@ pub fn install(app: &AppHandle) -> Result<PackageStatus, String> {
     status(app)
 }
 
-fn should_refresh(bundled: Option<&str>, installed: Option<&str>) -> bool {
+pub(crate) fn should_refresh(bundled: Option<&str>, installed: Option<&str>) -> bool {
     match (bundled, installed) {
         (None, _) | (_, None) => false,
         (Some(bundled), Some(installed)) => {

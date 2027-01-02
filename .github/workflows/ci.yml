@@ -165,6 +165,9 @@ jobs:
           workspaces: "./src-tauri -> target"
           key: ${{ runner.arch }}-dbg-lt
 
+      - name: test shared Rust domain without a UI runtime
+        run: cargo test --locked --manifest-path native/domain/Cargo.toml --lib --target-dir src-tauri/target
+
       - name: test Rust library
         if: runner.os == 'Windows'
         working-directory: src-tauri

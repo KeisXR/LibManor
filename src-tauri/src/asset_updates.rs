@@ -1,175 +1,33 @@
 //! Opt-in public metadata checks. Never downloads files or uses a BOOTH session.
 use crate::model::{IncomingDownload, IncomingProduct};
 use crate::{AppState, booth_detail, db};
-use rusqlite::{Connection, OptionalExtension, params};
+pub(crate) use libmanor_domain::view::ProductFileWatch;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use crate::changes::{Change, NotifyChange};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// The switches for the whole feature: one small settings row. The per-product observations are
-/// rows of `asset_watch`, so a check writes the one product it looked at.
-const STATE_KEY: &str = "asset_update_state_v2";
-/// Until DB version 15 everything was one JSON value under this key. With every product as a
-/// target it grew to megabytes and was rewritten for each product checked.
-const LEGACY_KEY: &str = "asset_update_watch_v1";
-const HISTORY_LIMIT: usize = 200;
+#[cfg(feature = "uno-host")]
+pub(crate) mod desktop;
+
+pub(crate) use libmanor_domain::asset_watch::UpdateRecord;
+#[cfg(test)]
+pub(crate) use libmanor_domain::asset_watch::move_legacy_watch;
+#[cfg(test)]
+use libmanor_domain::asset_watch::{
+    HISTORY_LIMIT, LEGACY_KEY, STATE_KEY, TABLES, push_history, to_json,
+};
+use libmanor_domain::asset_watch::{
+    Meta, READ_ERROR, Row, Snapshot, UpdateFile, WRITE_ERROR, description_digest, json_column,
+    load_meta, record_delta, save_meta, save_row, stored_row, stored_rows, update_file,
+};
+
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static CHECK_DONE: AtomicUsize = AtomicUsize::new(0);
 static CHECK_TOTAL: AtomicUsize = AtomicUsize::new(0);
-
-/// `baseline` and `latest` are JSON snapshots (a digest of the description and the free file
-/// list). The file columns are JSON arrays. Local state, outside the sync export.
-pub(crate) const TABLES: &str = "
-CREATE TABLE IF NOT EXISTS asset_watch (
-    booth_id TEXT PRIMARY KEY REFERENCES products(booth_id) ON DELETE CASCADE,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    generation INTEGER NOT NULL DEFAULT 0,
-    attempted_at INTEGER,
-    checked_at TEXT,
-    error TEXT,
-    baseline TEXT,
-    latest TEXT,
-    new_files TEXT NOT NULL DEFAULT '[]',
-    current_files TEXT,
-    history_library_files TEXT
-);
-CREATE TABLE IF NOT EXISTS asset_watch_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    booth_id TEXT NOT NULL,
-    detected_at TEXT NOT NULL,
-    source TEXT NOT NULL,
-    description_changed INTEGER NOT NULL,
-    removed TEXT NOT NULL,
-    added TEXT NOT NULL
-);
-";
-
-const READ_ERROR: &str = "更新確認の設定を読めません";
-const WRITE_ERROR: &str = "更新確認の設定を保存できません";
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Meta {
-    #[serde(default)]
-    automatic: bool,
-    #[serde(default)]
-    all_products: bool,
-    #[serde(default)]
-    retry_after: Option<i64>,
-    #[serde(default)]
-    generation: u64,
-}
-#[derive(Clone)]
-struct Row {
-    booth_id: String,
-    enabled: bool,
-    generation: u64,
-    attempted_at: Option<i64>,
-    checked_at: Option<String>,
-    error: Option<String>,
-    baseline: Option<Snapshot>,
-    latest: Option<Snapshot>,
-    new_files: Vec<String>,
-    current_files: Option<Vec<String>>,
-    history_library_files: Option<Vec<UpdateFile>>,
-}
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateFile {
-    downloadable_id: Option<String>,
-    variation: String,
-    filename: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UpdateRecord {
-    booth_id: String,
-    detected_at: String,
-    source: String,
-    description_changed: bool,
-    removed: Vec<UpdateFile>,
-    added: Vec<UpdateFile>,
-}
-
-fn update_file(id: &str, variation: &str, filename: &str) -> UpdateFile {
-    UpdateFile {
-        downloadable_id: ((1..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| id.to_owned()),
-        variation: variation.to_owned(),
-        filename: filename.to_owned(),
-    }
-}
-
-fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_json::to_string(value).map_err(|_| WRITE_ERROR.to_string())
-}
-
-fn record_delta(
-    c: &Connection,
-    booth_id: &str,
-    source: &str,
-    before: &[UpdateFile],
-    after: &[UpdateFile],
-    description_changed: bool,
-) -> Result<bool, String> {
-    let mut removed: Vec<_> = before
-        .iter()
-        .filter(|f| !after.contains(f))
-        .cloned()
-        .collect();
-    let mut added: Vec<_> = after
-        .iter()
-        .filter(|f| !before.contains(f))
-        .cloned()
-        .collect();
-    if removed.is_empty() && added.is_empty() && !description_changed {
-        return Ok(false);
-    }
-    removed.sort();
-    removed.dedup();
-    added.sort();
-    added.dedup();
-    push_history(
-        c,
-        &UpdateRecord {
-            booth_id: booth_id.to_owned(),
-            detected_at: crate::model::now_iso(),
-            source: source.to_owned(),
-            description_changed,
-            removed,
-            added,
-        },
-    )?;
-    Ok(true)
-}
-
-/// Keeps the newest `HISTORY_LIMIT` records.
-fn push_history(c: &Connection, record: &UpdateRecord) -> Result<(), String> {
-    c.execute(
-        "INSERT INTO asset_watch_history (booth_id, detected_at, source, description_changed, removed, added)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            record.booth_id,
-            record.detected_at,
-            record.source,
-            record.description_changed,
-            to_json(&record.removed)?,
-            to_json(&record.added)?,
-        ],
-    )
-    .map_err(|_| WRITE_ERROR.to_string())?;
-    c.execute(
-        "DELETE FROM asset_watch_history WHERE id <= (
-             SELECT id FROM asset_watch_history ORDER BY id DESC LIMIT 1 OFFSET ?1
-         )",
-        params![HISTORY_LIMIT as i64],
-    )
-    .map_err(|_| WRITE_ERROR.to_string())?;
-    Ok(())
-}
 
 pub(crate) fn history(c: &Connection) -> Result<Vec<UpdateRecord>, String> {
     let titles = products(c)?;
@@ -200,40 +58,11 @@ pub(crate) fn history(c: &Connection) -> Result<Vec<UpdateRecord>, String> {
     }
     Ok(records)
 }
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
-    // A digest, not the text: the description is only compared with the one before. Empty for
-    // adult or unknown-age items. No tags, URL, cookies, prices, popularity, or signed links.
-    description_digest: String,
-    files: Vec<(String, String, String)>,
-}
-
-/// A stable digest of the compared description (FNV-1a, 64 bit). It must give the same value in
-/// every version of the app, because stored baselines are compared with later observations.
-fn description_digest(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
-
 struct FetchedObservation {
     snapshot: Snapshot,
     free_files: Vec<IncomingDownload>,
     is_free: Option<bool>,
     is_adult: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ProductFileWatch {
-    pub new_files: HashSet<String>,
-    pub current_files: Option<HashSet<String>>,
 }
 
 #[derive(Serialize)]
@@ -303,59 +132,6 @@ fn new_row(id: String) -> Row {
     }
 }
 
-fn load_meta(c: &Connection) -> Result<Meta, String> {
-    match db::setting(c, STATE_KEY)? {
-        Some(raw) => serde_json::from_str(&raw).map_err(|_| READ_ERROR.to_string()),
-        None => Ok(Meta::default()),
-    }
-}
-fn save_meta(c: &Connection, meta: &Meta) -> Result<(), String> {
-    db::set_setting(c, STATE_KEY, &to_json(meta)?)
-}
-
-const ROW_COLUMNS: &str = "booth_id, enabled, generation, attempted_at, checked_at, error, baseline, latest, new_files, current_files, history_library_files";
-
-/// A JSON column. A value that cannot be read counts as absent; the next check writes it again.
-fn json_column<T: serde::de::DeserializeOwned>(raw: Option<String>) -> Option<T> {
-    raw.and_then(|raw| serde_json::from_str(&raw).ok())
-}
-fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    Ok(Row {
-        booth_id: r.get(0)?,
-        enabled: r.get(1)?,
-        generation: r.get::<_, i64>(2)?.max(0) as u64,
-        attempted_at: r.get(3)?,
-        checked_at: r.get(4)?,
-        error: r.get(5)?,
-        baseline: json_column(r.get(6)?),
-        latest: json_column(r.get(7)?),
-        new_files: json_column(r.get(8)?).unwrap_or_default(),
-        current_files: json_column(r.get(9)?),
-        history_library_files: json_column(r.get(10)?),
-    })
-}
-/// The rows that were written, oldest first.
-fn stored_rows(c: &Connection) -> Result<Vec<Row>, String> {
-    let mut q = c
-        .prepare(&format!(
-            "SELECT {ROW_COLUMNS} FROM asset_watch ORDER BY rowid"
-        ))
-        .map_err(|_| READ_ERROR.to_string())?;
-    let rows = q
-        .query_map([], read_row)
-        .map_err(|_| READ_ERROR.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|_| READ_ERROR.to_string())
-}
-fn stored_row(c: &Connection, id: &str) -> Result<Option<Row>, String> {
-    c.query_row(
-        &format!("SELECT {ROW_COLUMNS} FROM asset_watch WHERE booth_id = ?1"),
-        [id],
-        read_row,
-    )
-    .optional()
-    .map_err(|_| READ_ERROR.to_string())
-}
 /// Every target. Whole-library consent includes later imports: a product without a written row
 /// is a target with the defaults, and existing disabled rows remain exceptions.
 fn target_rows(c: &Connection, meta: &Meta) -> Result<Vec<Row>, String> {
@@ -379,39 +155,6 @@ fn target_row(c: &Connection, meta: &Meta, id: &str) -> Result<Option<Row>, Stri
     }
     Ok(None)
 }
-fn save_row(c: &Connection, row: &Row) -> Result<(), String> {
-    let optional = |value: &Option<Snapshot>| value.as_ref().map(to_json).transpose();
-    c.execute(
-        "INSERT INTO asset_watch (booth_id, enabled, generation, attempted_at, checked_at, error, baseline, latest, new_files, current_files, history_library_files)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(booth_id) DO UPDATE SET
-             enabled = excluded.enabled,
-             generation = excluded.generation,
-             attempted_at = excluded.attempted_at,
-             checked_at = excluded.checked_at,
-             error = excluded.error,
-             baseline = excluded.baseline,
-             latest = excluded.latest,
-             new_files = excluded.new_files,
-             current_files = excluded.current_files,
-             history_library_files = excluded.history_library_files",
-        params![
-            row.booth_id,
-            row.enabled,
-            row.generation as i64,
-            row.attempted_at,
-            row.checked_at,
-            row.error,
-            optional(&row.baseline)?,
-            optional(&row.latest)?,
-            to_json(&row.new_files)?,
-            row.current_files.as_ref().map(to_json).transpose()?,
-            row.history_library_files.as_ref().map(to_json).transpose()?,
-        ],
-    )
-    .map_err(|_| WRITE_ERROR.to_string())?;
-    Ok(())
-}
 /// Runs several writes as one commit. Inside a caller's transaction it just runs them.
 fn in_one_commit<T>(
     c: &Connection,
@@ -426,99 +169,6 @@ fn in_one_commit<T>(
     let value = work(&tx)?;
     tx.commit().map_err(|_| WRITE_ERROR.to_string())?;
     Ok(value)
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct LegacyWatch {
-    automatic: bool,
-    all_products: bool,
-    retry_after: Option<i64>,
-    generation: u64,
-    rows: Vec<LegacyRow>,
-    history: Vec<UpdateRecord>,
-}
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct LegacyRow {
-    booth_id: String,
-    enabled: bool,
-    generation: u64,
-    attempted_at: Option<i64>,
-    checked_at: Option<String>,
-    error: Option<String>,
-    baseline: Option<LegacySnapshot>,
-    latest: Option<LegacySnapshot>,
-    new_files: Vec<String>,
-    current_files: Option<Vec<String>>,
-    history_library_files: Option<Vec<UpdateFile>>,
-}
-#[derive(Deserialize)]
-struct LegacySnapshot {
-    description: String,
-    files: Vec<(String, String, String)>,
-}
-
-/// Moves the single JSON value of older versions into the tables (DB version 15). The stored
-/// descriptions become digests of the same text, so a baseline still matches an unchanged page.
-/// A value that cannot be read is left where it is and the feature starts empty, as a library
-/// must still open. Rows of products that are gone are dropped.
-pub(crate) fn move_legacy_watch(c: &Connection) -> Result<(), String> {
-    let Some(raw) = db::setting(c, LEGACY_KEY)? else {
-        return Ok(());
-    };
-    let Ok(legacy) = serde_json::from_str::<LegacyWatch>(&raw) else {
-        return Ok(());
-    };
-    let snapshot = |old: Option<LegacySnapshot>| {
-        old.map(|old| Snapshot {
-            description_digest: description_digest(&old.description),
-            files: old.files,
-        })
-    };
-    for old in legacy.rows {
-        let exists: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM products WHERE booth_id = ?1)",
-                [&old.booth_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| READ_ERROR.to_string())?;
-        if !exists {
-            continue;
-        }
-        save_row(
-            c,
-            &Row {
-                booth_id: old.booth_id,
-                enabled: old.enabled,
-                generation: old.generation,
-                attempted_at: old.attempted_at,
-                checked_at: old.checked_at,
-                error: old.error,
-                baseline: snapshot(old.baseline),
-                latest: snapshot(old.latest),
-                new_files: old.new_files,
-                current_files: old.current_files,
-                history_library_files: old.history_library_files,
-            },
-        )?;
-    }
-    for record in &legacy.history {
-        push_history(c, record)?;
-    }
-    save_meta(
-        c,
-        &Meta {
-            automatic: legacy.automatic,
-            all_products: legacy.all_products,
-            retry_after: legacy.retry_after,
-            generation: legacy.generation,
-        },
-    )?;
-    c.execute("DELETE FROM settings WHERE key = ?1", [LEGACY_KEY])
-        .map_err(|_| WRITE_ERROR.to_string())?;
-    Ok(())
 }
 
 fn active(c: &Connection, id: &str) -> Result<bool, String> {
@@ -1262,7 +912,7 @@ pub async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
     CHECK_DONE.store(0, Ordering::Relaxed);
     CHECK_TOTAL.store(0, Ordering::Relaxed);
     let _ = app.emit_to("main", "asset-updates-changed", ());
-    let result = check_inner(app, manual).await;
+    let result = check_inner(app, manual, None, None).await;
     drop(guard);
     // Notify after releasing the lock on every exit, including library-read errors.
     let _ = app.emit_to("main", "asset-updates-changed", ());
@@ -1271,21 +921,38 @@ pub async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
     status(&c)
 }
 
-async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
+async fn check_inner(
+    app: &AppHandle,
+    manual: bool,
+    only: Option<&str>,
+    progress: Option<&crate::progress::ProgressGuard>,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if manual {
+    let stopped = || {
+        #[cfg(feature = "uno-host")]
+        if progress.is_some() {
+            return desktop::stopped(app);
+        }
+        false
+    };
+    if stopped() {
+        return Ok(());
+    }
+    // A single product check reads just its public metadata. Re-reading the
+    // complete purchase library is reserved for the explicit full check.
+    if manual && only.is_none() {
         let (use_browser, has_targets) = {
             let c = state.db.lock().map_err(|_| "設定を読めません")?;
             let meta = load_meta(&c)?;
             let has_targets = target_rows(&c, &meta)?.iter().any(|r| r.enabled);
             (
-                db::settings(&c)?.builtin_browser && has_targets,
+                progress.is_none() && db::settings(&c)?.builtin_browser && has_targets,
                 has_targets,
             )
         };
         if use_browser {
             let walk = crate::browser::import_library(app.clone()).await?;
-            let _ = app.emit("library-changed", ());
+            app.notify_change(Change::Library);
             state.extension_bridge.notify_library_changed();
             let _ = app.emit_to("main", "asset-updates-changed", ());
             if walk.cancelled || !walk.notice.is_empty() {
@@ -1296,7 +963,7 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
             }
         } else if has_targets && state.extension_bridge.is_connected() {
             let walk = crate::extension_bridge::import_library(app.clone(), false).await?;
-            let _ = app.emit("library-changed", ());
+            app.notify_change(Change::Library);
             state.extension_bridge.notify_library_changed();
             let _ = app.emit_to("main", "asset-updates-changed", ());
             if walk.cancelled || !walk.notice.is_empty() {
@@ -1316,7 +983,8 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
         (
             rows.iter()
                 .filter(|r| {
-                    (manual || meta.retry_after.is_none_or(|until| now >= until))
+                    only.is_none_or(|id| r.booth_id == id)
+                        && (manual || meta.retry_after.is_none_or(|until| now >= until))
                         && r.enabled
                         && (manual || (meta.automatic && due(r, now)))
                 })
@@ -1326,11 +994,17 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
         )
     };
     CHECK_TOTAL.store(ids.len(), Ordering::Relaxed);
+    if let Some(progress) = progress {
+        progress.update(0, ids.len() as u32, "アセットの更新を確認しています");
+    }
     let _ = app.emit_to("main", "asset-updates-changed", ());
     let mut age_gate_streak = 0usize;
     for (index, id) in ids.iter().enumerate() {
         if index > 0 {
             tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        if stopped() || (progress.is_some() && state.extension_bridge.library_walk_running()) {
+            break;
         }
         let revision = {
             let c = state.db.lock().map_err(|_| "設定を読めません")?;
@@ -1353,6 +1027,9 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
             row.generation
         };
         let result = fetch(id).await;
+        if stopped() {
+            break;
+        }
         let err = result.as_ref().err().map(String::as_str);
         let stop = err.is_some_and(|e| stops_batch(e));
         let (next_streak, too_many_age_gates) = next_age_gate_streak(age_gate_streak, err);
@@ -1412,9 +1089,16 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
             }
         }
         if files_updated {
-            let _ = app.emit("library-changed", ());
+            app.notify_change(Change::Library);
         }
         CHECK_DONE.store(index + 1, Ordering::Relaxed);
+        if let Some(progress) = progress {
+            progress.update(
+                (index + 1) as u32,
+                ids.len() as u32,
+                "アセットの更新を確認しています",
+            );
+        }
         let _ = app.emit_to("main", "asset-updates-changed", ());
         // A rate limit or a network failure ends the batch; do not continue requesting other
         // products. Several age gates in a row also pause this pass without locking the batch.

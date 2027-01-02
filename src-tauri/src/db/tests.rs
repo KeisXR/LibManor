@@ -587,17 +587,86 @@ fn stale_scan_cannot_revert_the_folder_or_replace_newer_results() {
         truncated: false,
     };
     set_setting(&connection, "library_folder", "/tmp/vrclibman-new").unwrap();
-    apply_library_scan(&mut connection, "/tmp/vrclibman-new", &outcome).unwrap();
+    let mut updates = Vec::new();
+    apply_library_scan(
+        &mut connection,
+        "/tmp/vrclibman-new",
+        &outcome,
+        |done, total| updates.push((done, total)),
+    )
+    .unwrap();
+    assert_eq!(updates, [(0, 1)]);
     let stale = ScanOutcome {
         entries: vec![],
         truncated: false,
     };
-    assert!(apply_library_scan(&mut connection, "/tmp/vrclibman-old", &stale).is_err());
+    assert!(
+        apply_library_scan(
+            &mut connection,
+            "/tmp/vrclibman-old",
+            &stale,
+            |_, _| panic!("stale scan")
+        )
+        .is_err()
+    );
     assert_eq!(
         settings(&connection).unwrap().library_folder,
         "/tmp/vrclibman-new"
     );
     assert_eq!(load_files(&connection).unwrap().len(), 1);
+}
+
+#[test]
+fn indexed_scan_reports_processed_rows_and_preserves_manual_and_ambiguous_matches() {
+    let mut connection = open_memory().unwrap();
+    let root = "/tmp/vrclibman-file-matches";
+    set_setting(&connection, "library_folder", root).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO products(booth_id,title,category,imported_at,updated_at) VALUES
+         ('12345','Blue Cape','outfit','',''), ('56789','Blue Cape','outfit','','');",
+        )
+        .unwrap();
+    let outcome = ScanOutcome {
+        entries: (0..129)
+            .map(|index| crate::scan::ScanEntry {
+                path: format!("{root}/{index}/Blue Cape.zip"),
+                filename: "Blue Cape.zip".into(),
+                is_dir: false,
+                size: 10,
+                labels: if index == 0 {
+                    vec!["Blue Cape".into()]
+                } else {
+                    vec!["１２３４５".into()]
+                },
+            })
+            .collect(),
+        truncated: false,
+    };
+    let mut updates = Vec::new();
+    let report = apply_library_scan(&mut connection, root, &outcome, |n, total| {
+        updates.push((n, total))
+    })
+    .unwrap();
+    assert_eq!(updates, [(0, 129), (64, 129), (128, 129)]);
+    assert_eq!(report.linked, 128);
+    let files = load_files(&connection).unwrap();
+    let ambiguous = files
+        .iter()
+        .find(|f| f.path == outcome.entries[0].path)
+        .unwrap();
+    assert!(ambiguous.linked_product_id.is_none());
+    assert!(ambiguous.candidate_product_id.is_some());
+    let saved = &outcome.entries[1].path;
+    link_file(&connection, saved, Some("56789")).unwrap();
+    apply_scan(&mut connection, root, &outcome).unwrap();
+    let manual = load_files(&connection)
+        .unwrap()
+        .into_iter()
+        .find(|f| &f.path == saved)
+        .unwrap();
+    assert_eq!(manual.linked_product_id.as_deref(), Some("56789"));
+    assert_eq!(manual.link_source.as_deref(), Some("manual"));
 }
 
 #[test]

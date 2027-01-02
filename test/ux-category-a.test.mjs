@@ -134,6 +134,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { previewDependencies } from "./preview-deps.mjs";
 
 const chromePath = process.env.CHROME_PATH ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((file) => existsSync(file));
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -141,11 +142,15 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 test("Category A interactive and layout verification in real Chromium", { timeout: 120000, skip: chromePath ? false : "Chrome not installed (set CHROME_PATH)" }, async (t) => {
   const { createServer } = await import("vite");
   const profile = await mkdtemp(path.join(os.tmpdir(), "vrclibman-cat-a-"));
-  const vite = await createServer({ server: { host: "127.0.0.1", port: 0 }, cacheDir: path.join(profile, "vite"), appType: "spa", logLevel: "error" });
+  const vite = await createServer({
+    server: { host: "127.0.0.1", port: 0 }, cacheDir: path.join(profile, "vite"), appType: "spa", logLevel: "error",
+    optimizeDeps: previewDependencies(),
+  });
   await vite.listen();
   const baseUrl = `http://127.0.0.1:${vite.httpServer.address().port}`;
   const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let socket;
+  const chromeClosed = new Promise((resolve) => chrome.once("close", resolve));
   try {
     let log = "";
     const wsUrl = await new Promise((resolve, reject) => {
@@ -348,8 +353,9 @@ test("Category A interactive and layout verification in real Chromium", { timeou
     });
   } finally {
     socket?.close();
-    chrome.kill();
-    await vite.close();
-    await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
+    // The child can still own the profile lock after kill() returns on Windows.
+    await Promise.all([vite.close(), chromeClosed]);
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });

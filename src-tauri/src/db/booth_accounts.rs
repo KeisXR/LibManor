@@ -6,77 +6,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) const DEFAULT_ACCOUNT_ID: &str = "default";
-pub(crate) const DEFAULT_STORE_ID: &str = "default";
-pub(crate) const DEFAULT_ACCOUNT_KEY: &str = "default_booth_account";
+pub(crate) use libmanor_domain::schema::{
+    DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_KEY, DEFAULT_STORE_ID, ensure_default_account,
+};
 pub(crate) const MAX_BOOTH_ACCOUNTS: usize = 5;
 /// Non-vermilion palette aligned with docs/design/README.md (vermilion is reserved for selection/progress/focus).
 pub(crate) const ACCOUNT_COLORS: &[&str] = &["blue", "amber", "purple", "green", "teal"];
 const LABEL_MAX_CHARS: usize = 40;
-
-pub(crate) const BOOTH_ACCOUNT_TABLES: &str = "
-CREATE TABLE IF NOT EXISTS booth_accounts (
-    id TEXT PRIMARY KEY,
-    label TEXT NOT NULL DEFAULT '',
-    color TEXT NOT NULL DEFAULT 'blue',
-    display_name TEXT NOT NULL DEFAULT '',
-    pixiv_id TEXT NOT NULL DEFAULT '',
-    avatar_url TEXT NOT NULL DEFAULT '',
-    store_id TEXT NOT NULL UNIQUE,
-    library_walk_complete INTEGER NOT NULL DEFAULT 0,
-    purchase_history_complete INTEGER NOT NULL DEFAULT 0,
-    last_library_import_at TEXT,
-    last_purchase_import_at TEXT,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS booth_account_products (
-    account_id TEXT NOT NULL REFERENCES booth_accounts(id) ON DELETE CASCADE,
-    booth_id TEXT NOT NULL,
-    received_gift INTEGER,
-    seen_at TEXT NOT NULL,
-    PRIMARY KEY (account_id, booth_id)
-);
-CREATE INDEX IF NOT EXISTS idx_booth_account_products_booth
-    ON booth_account_products(booth_id);
-CREATE TABLE IF NOT EXISTS booth_account_files (
-    account_id TEXT NOT NULL REFERENCES booth_accounts(id) ON DELETE CASCADE,
-    booth_id TEXT NOT NULL,
-    variation TEXT NOT NULL DEFAULT '',
-    filename TEXT NOT NULL,
-    downloadable_id TEXT NOT NULL DEFAULT '',
-    size_bytes INTEGER,
-    seen_at TEXT NOT NULL,
-    PRIMARY KEY (account_id, booth_id, variation, filename)
-);
-CREATE INDEX IF NOT EXISTS idx_booth_account_files_booth
-    ON booth_account_files(booth_id);
-CREATE INDEX IF NOT EXISTS idx_booth_account_files_downloadable
-    ON booth_account_files(booth_id, downloadable_id);
-CREATE TABLE IF NOT EXISTS extension_known_products (
-    booth_id TEXT PRIMARY KEY,
-    seen_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS extension_current_files (
-    booth_id TEXT NOT NULL,
-    variation TEXT NOT NULL DEFAULT '',
-    filename TEXT NOT NULL,
-    downloadable_id TEXT NOT NULL DEFAULT '',
-    size_bytes INTEGER,
-    seen_at TEXT NOT NULL,
-    PRIMARY KEY (booth_id, variation, filename)
-);
-CREATE INDEX IF NOT EXISTS idx_extension_current_files_booth
-    ON extension_current_files(booth_id);
-CREATE TABLE IF NOT EXISTS extension_purchase_walk_orders (
-    walk_id TEXT NOT NULL,
-    order_id TEXT NOT NULL,
-    seen_at TEXT NOT NULL,
-    PRIMARY KEY (walk_id, order_id)
-);
-CREATE INDEX IF NOT EXISTS idx_extension_purchase_walk_orders_order
-    ON extension_purchase_walk_orders(order_id);
-";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -226,30 +162,6 @@ fn random_hex(byte_len: usize) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
-}
-
-pub(crate) fn ensure_default_account(connection: &Connection) -> Result<(), String> {
-    let count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM booth_accounts", [], |row| row.get(0))
-        .sql()?;
-    if count == 0 {
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO booth_accounts (
-                    id, label, color, display_name, pixiv_id, avatar_url, store_id,
-                    library_walk_complete, purchase_history_complete, sort_order, created_at
-                 ) VALUES (?1, '', 'blue', '', '', '', ?2, 0, 0, 0, ?3)",
-                params![DEFAULT_ACCOUNT_ID, DEFAULT_STORE_ID, now_iso()],
-            )
-            .sql()?;
-    }
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
-            params![DEFAULT_ACCOUNT_KEY, DEFAULT_ACCOUNT_ID],
-        )
-        .sql()?;
-    Ok(())
 }
 
 fn map_slot(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoothAccountSlot> {

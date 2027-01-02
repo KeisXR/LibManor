@@ -238,6 +238,9 @@ pub struct TrackedProjectRecord {
     #[serde(default)]
     pub pending_relink: bool,
     pub needs_relink_reason: Option<String>,
+    /// Only the WinUI trial uses this opt-in. Older trial profiles are manual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial_automatic: bool,
     pub unity_was_running: bool,
     /// Only backups acknowledged during the current editor session qualify for crash recovery.
     #[serde(default)]
@@ -356,7 +359,7 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("未対応の履歴設定のため上書きを停止しました。".into());
         }
@@ -453,7 +456,7 @@ pub struct ImportLedger {
 }
 
 impl ImportLedger {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("未対応の履歴設定のため上書きを停止しました。".into());
         }

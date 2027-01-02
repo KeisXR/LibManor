@@ -6,7 +6,23 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "libmanor:ssr-tests",
+      apply: "serve",
+      config(config) {
+        if (!process.env.NODE_TEST_CONTEXT || config.appType !== "custom" || !config.server?.middlewareMode) return;
+        // These tests load modules via ssrLoadModule. Clear the React plugin's
+        // client includes after its pre hook so Vite never starts a browser bundle.
+        config.optimizeDeps = { ...config.optimizeDeps, noDiscovery: true, include: [] };
+      },
+    },
+  ],
+
+  // Scan only this checkout's app and browser fixtures. An archived worktree
+  // in dist-artifacts can otherwise supply a second React to the same page.
+  optimizeDeps: { entries: ["index.html", "test/fixtures/*.html"] },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
@@ -25,8 +41,9 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // The WinUI SDK, NuGet cache and published archives live under dist-artifacts.
+      // Watching a ZIP while it is being written also fails with EBUSY on Windows.
+      ignored: ["**/src-tauri/**", "**/dist-artifacts/**", "**/native/**/bin/**", "**/native/**/obj/**", "**/native/core/target/**"],
     },
   },
 }));

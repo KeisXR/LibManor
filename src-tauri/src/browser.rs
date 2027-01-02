@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::DownloadEvent;
+use crate::changes::{Change, NotifyChange};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -575,7 +576,8 @@ pub(crate) fn browser_enabled(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn local_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::edition::local(app).map_err(|err| format!("保存先を読めません: {err}"))
+    crate::edition::local(app)
+        .map_err(|err| format!("保存先を読めません: {err}"))
 }
 
 /// Windows の WebView2 は再入できない。同期コマンドの中で
@@ -594,7 +596,7 @@ where
         app.run_on_main_thread(move || {
             let _ = sender.send(work(&handle));
         })
-        .map_err(|err| format!("画面の処理を開始できません: {err}"))?;
+        .map_err(|err| format!("画面の処理を予約できません: {err}"))?;
         receiver
             .recv()
             .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
@@ -846,7 +848,7 @@ async fn drain_page_details(app: &AppHandle) {
             db::store_booth_detail(connection, &stored_id, &outcome)
         })
         .await;
-        let _ = app.emit("library-changed", ());
+        app.notify_change(Change::Library);
         if !matches!(stop, Ok(false)) {
             browser_log(app, "商品情報の確認を中断しました");
             clear_page_detail_queue();
@@ -945,7 +947,7 @@ fn destroy_session_windows_for(app: &AppHandle, account_id: &str) -> bool {
         browser_log(
             app,
             &format!(
-                "ログアウトのためウィンドウを閉じます ({})",
+                "ログアウトのため窓を閉じます ({})",
                 account_log_tag(account_id)
             ),
         );
@@ -1474,7 +1476,7 @@ impl FileReport {
             status.received = Some(received);
             status.total = total;
         }
-        let _ = self.app.emit(FILE_EVENT, status);
+        self.publish(status);
     }
 
     fn finish(&self, phase: &str, message: &str, path: Option<&std::path::Path>) {
@@ -1490,6 +1492,14 @@ impl FileReport {
             path,
         );
         self.attach_account(&mut status);
+        self.publish(status);
+    }
+
+    fn publish(&self, status: BoothFileStatus) {
+        #[cfg(feature = "uno-host")]
+        if crate::progress::desktop_download(&self.app, &status.phase, status.received, status.total) {
+            return;
+        }
         let _ = self.app.emit(FILE_EVENT, status);
     }
 }
@@ -1867,7 +1877,7 @@ fn open_profile_probe(
     // Windows の二本目抑止は同一枠の表示中タブだけを判定する（別枠 A の窓があっても B は作れる）。
     let host_open = crate::browser_surface::has_live_tab_for_account(app, account_id);
     if !account_probe_alongside_browser(alongside, host_open) {
-        return Err("表示中のブラウザがあるので、別のウィンドウは作りません".into());
+        return Err("表示中のブラウザがあるので、別の窓は作りません".into());
     }
     let label = probe_label_for(account_id);
     if let Some(window) = app.get_webview_window(&label) {
@@ -2249,7 +2259,7 @@ pub async fn download_one_file_for(
         Ok(placed) => {
             report.finish("done", "ライブラリに移しました", Some(&placed));
             browser_log(&app, "ファイルをライブラリへ移しました");
-            let _ = app.emit("library-changed", ());
+            app.notify_change(Change::Library);
             crate::unity_index_jobs::wake(&app);
             Ok(placed.display().to_string())
         }
@@ -3010,7 +3020,7 @@ pub async fn read_booth_account_for(
                             set_account_identity_confirmed(&account_id, false);
                             let _ = app.emit(
                                 "booth-account-notice",
-                                "別の BOOTH アカウントでログインされたため、このアカウントの取り込み履歴をリセットしました。ライブラリを再取得してください",
+                                "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
                             );
                         } else {
                             set_account_identity_confirmed(&account_id, true);
@@ -3297,7 +3307,7 @@ async fn read_settled_account(
     }
 }
 
-const WALK_DIFFERENT_USER_NOTICE: &str = "別の BOOTH アカウントでログインされていたため、このアカウントの取り込み履歴をリセットしました。もう一度やり直してください";
+const WALK_DIFFERENT_USER_NOTICE: &str = "別の BOOTH アカウントでログインされていたため、この枠の取り込み履歴をリセットしました。もう一度やり直してください";
 const WALK_IDENTITY_UNVERIFIED_NOTICE: &str = "ログイン中の BOOTH アカウントを確認できなかったため、保存せずに中止しました。時間をおいてもう一度お試しください";
 const WALK_INCOMPLETE_GAP_NOTICE: &str = "一部のページを読み取れなかったため、既存の所有情報は維持しました。時間をおいてもう一度お試しください";
 const WALK_SKIPPED_PRODUCTS_NOTICE: &str =
@@ -3458,7 +3468,7 @@ async fn verify_walk_identity(
                 set_account_identity_confirmed(&walk_target.account_id, false);
                 let _ = app.emit(
                     "booth-account-notice",
-                    "別の BOOTH アカウントでログインされたため、このアカウントの取り込み履歴をリセットしました。ライブラリを再取得してください",
+                    "別の BOOTH アカウントでログインされたため、この枠の取り込み履歴をリセットしました。ライブラリを再取得してください",
                 );
                 let _ = refresh_account_cache(app);
                 return WalkIdentityCheck::DifferentUser(WALK_DIFFERENT_USER_NOTICE.to_string());
@@ -4291,8 +4301,7 @@ pub async fn import_purchases_for(
                                                     match applied {
                                                         Ok(applied) => {
                                                             walk.accept_list(&snapshot, applied);
-                                                            let _ =
-                                                                app.emit("purchases-changed", ());
+                                                            app.notify_change(Change::Purchases);
                                                         }
                                                         Err(err)
                                                             if err == WALK_CANCELLED
@@ -4436,7 +4445,7 @@ pub async fn import_purchases_for(
                                         match applied {
                                             Ok(applied) => {
                                                 walk.accept_list(&snapshot, applied);
-                                                let _ = app.emit("purchases-changed", ());
+                                                app.notify_change(Change::Purchases);
                                             }
                                             Err(err)
                                                 if err == WALK_CANCELLED
@@ -4515,7 +4524,7 @@ pub async fn import_purchases_for(
                                             match applied {
                                                 Ok(applied) => {
                                                     walk.accept_detail(&snapshot, applied);
-                                                    let _ = app.emit("purchases-changed", ());
+                                                    app.notify_change(Change::Purchases);
                                                 }
                                                 Err(err)
                                                     if err == WALK_CANCELLED
@@ -4604,7 +4613,7 @@ pub async fn import_purchases_for(
     } else {
         progress.done_with(1, summary);
     }
-    let _ = app.emit("purchases-changed", ());
+    app.notify_change(Change::Purchases);
     drop(purchases_guard);
     drop(guard);
     if needs_login_open {
@@ -4957,7 +4966,7 @@ pub(crate) async fn store_purchased_files_for_account(
         Ok(stored)
     })
     .await?;
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(stored)
 }
 
@@ -5144,7 +5153,7 @@ async fn read_order_reader(
         crate::purchases::apply_detail_for_account(connection, &detail, Some(&acc_for_db))
     })
     .await?;
-    let _ = app.emit("purchases-changed", ());
+    app.notify_change(Change::Purchases);
     Ok(())
 }
 

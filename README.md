@@ -6,7 +6,7 @@ BOOTH で購入したアバターや衣装、ワールドを、手元の ZIP や
 
 アバターを選ぶと、手持ちの対応衣装や髪が一覧で見られます。Unity プロジェクトへの導入状況を確認して、必要なファイルを Import 画面に渡せます。改変に使った商品は、アバターの Prefab から[マイセットにまとめて保存](docs/asset-sets-guide.md#プロジェクトで見比べてから保存する)できます。
 
-**[LibManor でできること](docs/introduction.md) · [Microsoft Store](https://apps.microsoft.com/detail/9NSVWXFJN8ZS) · [Windows 版の選び方](#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store で拡張機能を追加](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
+**[LibManor でできること](docs/introduction.md) · [Windows 版の選び方](#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store で拡張機能を追加](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [字幕付きデモ](how-to-use.md#操作デモ) · [使い方ガイド](how-to-use.md)**
 
 ## 対応環境
 
@@ -17,7 +17,7 @@ Windows では GitHub 版と Microsoft Store 版を選べます。当面は両�
 | 環境 | 配布物 |
 | --- | --- |
 | Windows x64・GitHub 版 | [GitHub Releases](https://github.com/KeisXR/LibManor/releases) の `LibManor_<version>_x64-setup.exe`。アプリ内で更新できます。試験機能の「改変履歴」も使えます |
-| Windows 11 x64・Microsoft Store 版 | [Microsoft Store で「LibManor」](https://apps.microsoft.com/detail/9NSVWXFJN8ZS)を検索（製品 ID `9NSVWXFJN8ZS`）。更新はストアで管理します。「改変履歴」は含まれません |
+| Windows 11 x64・Microsoft Store 版 | Microsoft Store で「LibManor」を検索（製品 ID `9NSVWXFJN8ZS`）。更新はストアで管理します。「改変履歴」は含まれません |
 | Apple Silicon Mac（macOS 14 以降） | `LibManor_<version>_aarch64.dmg` |
 | Chrome / Edge 拡張（推奨） | [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol)（[手動インストール](docs/browser-extension.md#手動インストール)も可能） |
 | Unity エディタ拡張（Unity 2022.3） | アプリから直接追加、または [VCC / ALCOM で導入・更新](how-to-use.md#vpm-で導入する) |

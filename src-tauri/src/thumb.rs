@@ -1,3 +1,5 @@
+use libmanor_domain::thumbnail::card_image_url;
+pub(crate) use libmanor_domain::thumbnail::{ensure_allowed_host, is_allowed_url, is_pximg};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -137,60 +139,6 @@ pub(crate) async fn fetch_card_image(
     }
     let extension = extension_for(content_type.as_deref(), &final_url);
     Ok((bytes.to_vec(), extension))
-}
-
-pub(crate) fn is_allowed_url(raw: &str) -> bool {
-    card_image_url(raw).is_ok()
-}
-
-fn card_image_url(raw: &str) -> Result<Url, String> {
-    let url = Url::parse(raw.trim()).map_err(|_| "サムネイルURLが不正です".to_string())?;
-    ensure_allowed_host(&url)?;
-    if is_pximg(&url) {
-        Ok(resize_pximg(&url))
-    } else {
-        Ok(url)
-    }
-}
-
-pub(crate) fn ensure_allowed_host(url: &Url) -> Result<(), String> {
-    if url.scheme() != "https" {
-        return Err("サムネイルは https だけを保存します".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
-        return Err("サムネイルURLが不正です".into());
-    }
-    let host = url.host_str().unwrap_or("");
-    let allowed = host == "booth.pximg.net"
-        || host.ends_with(".pximg.net")
-        || host == "booth.pm"
-        || host.ends_with(".booth.pm");
-    if allowed {
-        Ok(())
-    } else {
-        Err("サムネイルの配布元がBOOTHではありません".into())
-    }
-}
-
-pub(crate) fn is_pximg(url: &Url) -> bool {
-    let host = url.host_str().unwrap_or("");
-    host == "booth.pximg.net" || host.ends_with(".pximg.net")
-}
-
-fn resize_pximg(url: &Url) -> Url {
-    let path = url.path();
-    // 360x360 と素の 300x300 は pximg が 403 を返す。150x150 は jpeg も png も返る。
-    let resized = if let Some(rest) = path.strip_prefix("/c/") {
-        match rest.find('/') {
-            Some(index) => format!("/c/150x150{}", &rest[index..]),
-            None => path.to_string(),
-        }
-    } else {
-        format!("/c/150x150{path}")
-    };
-    let mut updated = url.clone();
-    updated.set_path(&resized);
-    updated
 }
 
 fn extension_for(content_type: Option<&str>, url: &Url) -> &'static str {

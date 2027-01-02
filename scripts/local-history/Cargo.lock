@@ -2493,6 +2493,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "libmanor-core"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "libmanor-domain",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "libmanor-domain"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "flate2",
+ "getrandom 0.3.4",
+ "rar-reader",
+ "regex",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "sha2 0.10.9",
+ "tempfile",
+ "unicode-normalization",
+ "url",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
 name = "libmanor-history"
 version = "0.1.0"
 source = "git+https://github.com/KeisXR/libmanor-history-engine?rev=c70ee0ba28dec967f3944568915287fba960e4ef#c70ee0ba28dec967f3944568915287fba960e4ef"
@@ -2506,6 +2542,16 @@ dependencies = [
  "sha2 0.10.9",
  "unicode-normalization",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "libmanor-host"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libmanor-domain",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -4529,12 +4575,14 @@ dependencies = [
  "image",
  "keyring",
  "libc",
+ "libmanor-core",
+ "libmanor-domain",
  "libmanor-history",
+ "libmanor-host",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
- "rar-reader",
  "regex",
  "reqwest",
  "rusqlite",

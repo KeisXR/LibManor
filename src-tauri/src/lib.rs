@@ -10,7 +10,9 @@ mod av;
 mod avatar_portrait;
 mod avatar_set;
 mod avatar_set_match;
-mod booth_category;
+use libmanor_domain::{
+    booth_category, classifier, compat, genre, import_data, normalize, resolve, search,
+};
 mod booth_detail;
 mod browser;
 mod browser_auto;
@@ -21,9 +23,8 @@ mod browser_surface;
 mod browser_tabs;
 mod browser_url;
 mod catalog;
-mod classifier;
+mod changes;
 mod commands;
-mod compat;
 mod db;
 mod distribution;
 mod edition;
@@ -36,9 +37,9 @@ mod extension_purchases;
 mod extension_status;
 mod file_browser;
 mod free_files;
-mod genre;
 mod hero_image;
-mod import_data;
+#[cfg(feature = "uno-host")]
+mod history_locations;
 mod integration;
 mod library_files;
 mod library_migration;
@@ -48,14 +49,12 @@ mod local_history_registry;
 mod local_history_visual_diff;
 mod local_history_visuals;
 mod local_import;
-mod matching;
 mod mcp_api;
 pub mod mcp_stdio;
 mod migration_bridge;
 mod model;
 #[cfg(test)]
 mod nav_bench;
-mod normalize;
 mod package_security;
 mod presence;
 #[cfg(target_os = "linux")]
@@ -70,12 +69,12 @@ mod purchases;
 mod quiet;
 mod received_gifts;
 mod remote_sync;
-mod resolve;
+#[cfg(test)]
+mod resolve_dictionary_tests;
 mod retired_classifier;
 mod saved_avatar;
 mod scan;
 mod script_analysis;
-mod search;
 mod thumb;
 mod unity;
 mod unity_bridge;
@@ -84,8 +83,11 @@ mod unity_import;
 mod unity_index;
 mod unity_index_jobs;
 mod unity_index_store;
+mod unity_project_process;
 mod unity_projects;
 mod unity_wrap;
+#[cfg(feature = "uno-host")]
+pub mod uno_host;
 mod updater;
 mod view;
 

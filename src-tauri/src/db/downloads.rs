@@ -45,6 +45,13 @@ pub(super) fn load_download_rows(connection: &Connection) -> Result<Vec<Download
 }
 
 pub(super) fn load_product_flags(connection: &Connection) -> Result<Vec<ProductFlag>, String> {
+    product_flags_for(connection, None)
+}
+
+fn product_flags_for(
+    connection: &Connection,
+    booth_id: Option<&str>,
+) -> Result<Vec<ProductFlag>, String> {
     // 購入履歴に、贈ったギフトでない注文として載っている商品。カードは「無料配布のファイルを探す」の
     // 代わりに「購入したファイルを読み込む」を出す。ギフトかどうかは注文の詳細にしか出ないので、
     // 詳細を読んだ注文か、本人がギフトの印を決めた注文だけを数える（購入完了だけの記録は数えない）。
@@ -58,11 +65,11 @@ pub(super) fn load_product_flags(connection: &Connection) -> Result<Vec<ProductF
                     EXISTS (SELECT 1 FROM purchase_items i JOIN purchase_orders o ON o.order_id = i.order_id
                             WHERE i.booth_id = p.booth_id
                               AND o.detail_read_at IS NULL AND o.gift_override IS NULL)
-             FROM products p",
+             FROM products p WHERE ?1 IS NULL OR p.booth_id = ?1",
         )
         .sql()?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([booth_id], |row| {
             let free: Option<i64> = row.get(1)?;
             let adult: Option<i64> = row.get(2)?;
             let unpublished: Option<i64> = row.get(3)?;
@@ -79,91 +86,54 @@ pub(super) fn load_product_flags(connection: &Connection) -> Result<Vec<ProductF
     rows.collect::<Result<Vec<_>, _>>().sql()
 }
 
-pub(super) fn booth_id_in_path(path: &str, ids: &HashSet<String>) -> Option<String> {
-    let parts: Vec<&str> = path
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    let dirs = if parts.len() > 1 {
-        &parts[..parts.len() - 1]
-    } else {
-        &parts[..]
-    };
-    if let Some(exact) = dirs.iter().rev().find(|part| ids.contains(**part)) {
-        return Some((*exact).to_string());
+/// Entering a URL again is a way to resume a lookup. Never change the price
+/// flag or unhide a product that is already registered.
+#[cfg(feature = "uno-host")]
+pub(crate) fn native_register_free(
+    connection: &mut Connection,
+    booth_id: &str,
+) -> Result<bool, String> {
+    let existing = product_by_id(connection, booth_id)?.is_some();
+    if !existing {
+        add_free_product(connection, &format!("https://booth.pm/ja/items/{booth_id}"))?;
     }
-    let mut found = Vec::new();
-    for id in ids {
-        if contains_booth_id(path, id) {
-            found.push(id.clone());
-        }
-    }
-    if found.len() == 1 { found.pop() } else { None }
+    Ok(existing)
 }
 
-pub(super) fn sync_scanned_downloads(connection: &Connection) -> Result<(), String> {
-    let mut id_query = connection.prepare("SELECT booth_id FROM products").sql()?;
-    let product_ids: HashSet<String> = id_query
-        .query_map([], |row| row.get(0))
-        .sql()?
-        .collect::<Result<HashSet<_>, _>>()
-        .sql()?;
-    drop(id_query);
-    let mut statement = connection
-        .prepare("SELECT path, filename, size, linked_product_id FROM local_files WHERE is_dir = 0")
-        .sql()?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .sql()?
-        .collect::<Result<Vec<_>, _>>()
-        .sql()?;
-    drop(statement);
-    for (path, filename, size, linked) in rows {
-        let Some(filename) = crate::library_files::safe_filename(&filename) else {
-            continue;
-        };
-        let booth_id = linked
-            .filter(|id| product_ids.contains(id))
-            .or_else(|| booth_id_in_path(&path, &product_ids));
-        let Some(booth_id) = booth_id else {
-            continue;
-        };
-        let existing: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM product_files WHERE booth_id = ?1 AND filename = ?2",
-                params![booth_id, filename],
-                |row| row.get(0),
-            )
-            .sql()?;
-        if existing > 0 {
-            connection
-                .execute(
-                    "UPDATE product_files SET downloaded = 1, local_path = ?1,
-                       size_bytes = COALESCE(size_bytes, ?2)
-                     WHERE booth_id = ?3 AND filename = ?4
-                       AND (downloaded = 0 OR local_path IS NULL OR size_bytes IS NULL)",
-                    params![path, size, booth_id, filename],
-                )
-                .sql()?;
-        } else {
-            connection
-                .execute(
-                    "INSERT INTO product_files (
-                        booth_id, variation, filename, size_bytes, downloaded, local_path
-                     ) VALUES (?1, '', ?2, ?3, 1, ?4)",
-                    params![booth_id, filename, size, path],
-                )
-                .sql()?;
-        }
+/// Same precedence as src/freeFiles.ts. The source is resolved again by the host
+/// at click time; a stale free-file button cannot turn into a purchase lookup.
+#[cfg(feature = "uno-host")]
+pub(crate) fn native_file_check(
+    connection: &Connection,
+    booth_id: &str,
+) -> Result<&'static str, String> {
+    if !crate::library_files::valid_booth_id(booth_id) {
+        return Err("商品のIDを読めません".into());
     }
-    Ok(())
+    free_files_target(connection, booth_id)?;
+    let has_files: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM product_files WHERE booth_id=?1)
+             OR EXISTS(SELECT 1 FROM local_files WHERE linked_product_id=?1)",
+            [booth_id],
+            |row| row.get(0),
+        )
+        .sql()?;
+    if has_files {
+        return Ok("present");
+    }
+    let flag = product_flags_for(connection, Some(booth_id))?
+        .pop()
+        .ok_or("商品が見つかりません")?;
+    Ok(if flag.purchased {
+        "purchased"
+    } else if flag.purchase_unverified {
+        "unverified"
+    } else if flag.unpublished == Some(true) {
+        "unpublished"
+    } else {
+        "free"
+    })
 }
 
 pub(crate) fn add_free_product(connection: &mut Connection, url: &str) -> Result<String, String> {
@@ -535,7 +505,7 @@ pub(crate) fn record_extension_download(
         let Some(resolved) =
             resolve_download_filename_for_id(connection, booth_id, &variation, id)?
         else {
-            return Err("どのファイルか確認できません".into());
+            return Err("どのファイルか確かめられません".into());
         };
         if !filename_is_placeholder(&resolved, id) {
             migrate_placeholder_rows_to_real_filename(
@@ -1161,9 +1131,11 @@ pub(crate) fn linked_file_products(
         .prepare(
             "SELECT path, linked_product_id FROM local_files
               WHERE linked_product_id IS NOT NULL AND is_dir = 0
+                AND NOT EXISTS(SELECT 1 FROM product_exclusions x WHERE x.booth_id=local_files.linked_product_id)
              UNION ALL
              SELECT local_path, booth_id FROM product_files
-              WHERE local_path IS NOT NULL AND local_path <> ''",
+              WHERE local_path IS NOT NULL AND local_path <> ''
+                AND NOT EXISTS(SELECT 1 FROM product_exclusions x WHERE x.booth_id=product_files.booth_id)",
         )
         .sql()?;
     let rows = statement
@@ -1582,7 +1554,7 @@ pub(crate) fn local_source_for(
         .sql()?;
     scanned
         .map(std::path::PathBuf::from)
-        .ok_or_else(|| "ローカルにファイルがありません".into())
+        .ok_or_else(|| "手元にファイルがありません".into())
 }
 
 pub(crate) fn remember_file_size(

@@ -16,7 +16,7 @@ export interface ProjectSyncEnvironment {
   gitLfs: string | null;
 }
 
-/** 登録時にサーバーへ確認した結果（エンジンの `AccessReport`）。 */
+/** 登録時にサーバーへ確かめた結果（エンジンの `AccessReport`）。 */
 export interface ProjectSyncAccessReport {
   reachable: boolean;
   token_valid: boolean | null;
@@ -86,15 +86,15 @@ export function checkLines(check: ProjectSyncAccessReport | null | undefined): s
   const lines: string[] = [];
   if (check.reachable && check.token_valid && !(check.problems ?? []).length) {
     const base = check.can_create_repository
-      ? "サーバーに届き、トークンが有効で、取り込み（リポジトリの作成）と同期に要る権限があることを確認しました。"
-      : "サーバーに届き、トークンが有効なことを確認しました。";
+      ? "サーバーに届き、トークンが有効で、取り込み（リポジトリの作成）と同期に要る権限があることを確かめました。"
+      : "サーバーに届き、トークンが有効なことを確かめました。";
     const rootOk = check.root_url_status === "ok" ? "サーバーのアドレスの設定も合っています。" : "";
     lines.push(base + rootOk);
   }
   for (const problem of check.problems ?? []) lines.push(`要対応：${problem}`);
   const notes = [...(check.notes ?? [])];
   if (check.root_url_status === "unknown" && !notes.some((note) => note.includes("FORGEJO_ROOT_URL"))) {
-    notes.push("サーバーのアドレスの設定（FORGEJO_ROOT_URL）は確認できませんでした。");
+    notes.push("サーバーのアドレスの設定（FORGEJO_ROOT_URL）は確かめられませんでした。");
   }
   for (const note of notes) lines.push(`未確認：${note}`);
   return lines;

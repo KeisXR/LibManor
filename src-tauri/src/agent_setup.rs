@@ -371,7 +371,7 @@ const CLIENTS: &[Client] = &[
         skills: &[],
         detect: &[&[".openclaw"]],
         verified: false,
-        note: "OpenClaw は openclaw-mcp-bridge プラグイン経由で MCP を使います。プラグインの設定に下の内容を追加してください。",
+        note: "OpenClaw は openclaw-mcp-bridge プラグイン経由で MCP を使います。プラグインの設定に下の内容を足してください。",
     },
     Client {
         id: "pi",
@@ -605,7 +605,7 @@ fn merge_json(
         .entry(key.to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(servers) = container else {
-        return Err(format!("設定ファイルの「{key}」が想定と違う形式です"));
+        return Err(format!("設定ファイルの「{key}」が想定と違う形です"));
     };
     let changed = match entry {
         Some(entry) => {
@@ -861,8 +861,23 @@ fn skill_state_for_product(env: &Env, client: &Client, version: &str, product: &
 }
 
 pub(crate) fn statuses(env: &Env, exe: &str, version: &str) -> Vec<ClientStatus> {
+    selected_statuses(env, exe, version, None, true)
+}
+
+// A single change must recheck its own target. Isolated desktop tests must
+// never invoke a real CLI that resolves its own home directory.
+pub(crate) fn selected_statuses(
+    env: &Env,
+    exe: &str,
+    version: &str,
+    id: Option<&str>,
+    allow_cli: bool,
+) -> Vec<ClientStatus> {
     CLIENTS
         .iter()
+        .filter(|client| {
+            id.is_none_or(|id| client.id == id) && (allow_cli || client.format != Format::ClaudeCli)
+        })
         .map(|client| ClientStatus {
             id: client.id,
             label: client.label,
@@ -897,7 +912,7 @@ fn find(id: &str) -> Result<&'static Client, String> {
     CLIENTS
         .iter()
         .find(|client| client.id == id)
-        .ok_or_else(|| "不明なエージェントです".to_string())
+        .ok_or_else(|| "知らないエージェントです".to_string())
 }
 
 /// 設定を書く（`add`）か外す。
@@ -909,9 +924,7 @@ pub(crate) fn change_config(
 ) -> Result<ChangeReport, String> {
     let client = find(id)?;
     if crate::distribution::is_store() && client.id == "claude-desktop" {
-        return Err(
-            "Microsoft Store 版では Claude Desktop の設定を手動で登録してください。".into(),
-        );
+        return Err("Microsoft Store 版では Claude Desktop の設定を手動で登録してください。".into());
     }
     let mut report = ChangeReport {
         label: client.label,

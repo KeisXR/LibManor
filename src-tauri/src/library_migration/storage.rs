@@ -1,4 +1,6 @@
 //! Only a private stage is writable. The source is opened without CREATE, even on retry.
+#[cfg(feature = "uno-host")]
+pub(crate) mod trial;
 use super::{CONFLICT, Paths, Problem, Result, Source};
 use crate::db;
 use rusqlite::{
@@ -127,6 +129,10 @@ fn open_library(root: &Path, access: OpenFlags) -> Result<Connection> {
     }
     let conn = Connection::open_with_flags(root.join(DB), access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(|_| INVALID)?;
+    check_version(conn)
+}
+
+fn check_version(conn: Connection) -> Result<Connection> {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| INVALID)?;
@@ -597,28 +603,7 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
         .open(&dest)
         .and_then(|f| f.sync_all())
         .map_err(|_| IO)?;
-    for (i, (rel, size)) in data.images.iter().enumerate() {
-        if i % 32 == 0 {
-            progress(i as u32 + 1, data.files)
-        }
-        // Recheck the parent chain in case a directory was replaced after scanning.
-        let mut from = old.clone();
-        for part in rel.parent().ok_or(UNSAFE)? {
-            from.push(part);
-            if !exists(&from, true)? {
-                return Err(UNSAFE);
-            }
-        }
-        from.push(rel.file_name().ok_or(UNSAFE)?);
-        let to = stage.path().join(rel);
-        fs::create_dir_all(to.parent().ok_or(IO)?).map_err(|_| IO)?;
-        let mut input = source_file(&from)?;
-        let mut output = File::create_new(&to).map_err(|_| IO)?;
-        if io::copy(&mut input, &mut output).map_err(|_| IO)? != *size {
-            return Err(BUSY);
-        }
-        crate::library_files::carry_internet_mark(&from, &to);
-    }
+    copy_images(old, stage.path(), &data, &progress)?;
     if revision()? != before {
         return Err(BUSY);
     }
@@ -637,5 +622,36 @@ pub(super) fn transfer(paths: &Paths, progress: impl Fn(u32, u32)) -> Result<()>
     // Do not let TempDir clean up a path that no longer belongs to this transfer.
     let _ = stage.keep();
     progress(data.files, data.files);
+    Ok(())
+}
+
+fn copy_images(
+    old: &Path,
+    stage: &Path,
+    data: &Inventory,
+    progress: impl Fn(u32, u32),
+) -> Result<()> {
+    for (i, (rel, size)) in data.images.iter().enumerate() {
+        if i % 32 == 0 {
+            progress(i as u32 + 1, data.files)
+        }
+        // Recheck the parent chain in case a directory was replaced after scanning.
+        let mut from = old.to_path_buf();
+        for part in rel.parent().ok_or(UNSAFE)? {
+            from.push(part);
+            if !exists(&from, true)? {
+                return Err(UNSAFE);
+            }
+        }
+        from.push(rel.file_name().ok_or(UNSAFE)?);
+        let to = stage.join(rel);
+        fs::create_dir_all(to.parent().ok_or(IO)?).map_err(|_| IO)?;
+        let mut input = source_file(&from)?;
+        let mut output = File::create_new(&to).map_err(|_| IO)?;
+        if io::copy(&mut input, &mut output).map_err(|_| IO)? != *size {
+            return Err(BUSY);
+        }
+        crate::library_files::carry_internet_mark(&from, &to);
+    }
     Ok(())
 }

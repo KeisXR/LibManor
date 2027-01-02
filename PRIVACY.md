@@ -1,6 +1,6 @@
 # LibManor プライバシーポリシー
 
-最終更新日　2026年12月29日
+最終更新日　2026年12月25日
 
 この方針は、KeisXR が提供する LibManor の GitHub 版と Microsoft Store 版、ブラウザ拡張機能（[Chrome Web Store 版](docs/chrome-web-store/privacy.md)・同梱版）、同梱の Unity エディタ拡張に適用します。LibManor は BOOTH・pixiv・VRChat の非公式アプリです。
 

@@ -296,7 +296,9 @@ test("the docked browser keeps BOOTH addresses out of settings and follows the b
   const panel = readFileSync("src/components/RightPanel.tsx", "utf8");
   const browserPanel = readFileSync("src/components/BrowserPanel.tsx", "utf8");
   const kinds = readFileSync("src/rightPanel.ts", "utf8");
-  const model = readFileSync("src-tauri/src/model.rs", "utf8");
+  const model = readFileSync("native/domain/src/model.rs", "utf8");
+  assert.match(readFileSync("src-tauri/src/model.rs", "utf8"), /pub use libmanor_domain::model::\*/);
+  assert.match(readFileSync("native/core/src/projection.rs", "utf8"), /model::parse_right_panel_tabs\(&value\)/);
   // Only kinds and an index are saved; the browser tab never writes a page address.
   assert.doesNotMatch(browserPanel, /updateSettings|localStorage/);
   assert.match(kinds, /pageTabsAllowed/);

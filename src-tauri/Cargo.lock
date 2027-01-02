@@ -2306,6 +2306,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "libmanor-core"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "libmanor-domain",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "libmanor-domain"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "flate2",
+ "getrandom 0.3.4",
+ "rar-reader",
+ "regex",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "sha2",
+ "tempfile",
+ "unicode-normalization",
+ "url",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
+name = "libmanor-host"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libmanor-domain",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4254,11 +4300,13 @@ dependencies = [
  "image",
  "keyring",
  "libc",
+ "libmanor-core",
+ "libmanor-domain",
+ "libmanor-host",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
- "rar-reader",
  "regex",
  "reqwest",
  "rusqlite",

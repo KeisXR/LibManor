@@ -1006,7 +1006,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
         </table>
       )}
       <p className="meta">
-        ワールドと汎用品はそれぞれの枠に数えます。「対応版未設定」は対応先が登録されていて購入した対応版を判別できない商品、
+        ワールドと汎用品はそれぞれの枠に数えます。「対応版未設定」は対応先が登録されていて購入版を判別できない商品、
         「分類なし」はアバター別の集計先が決まっていない商品です。分類を直すと集計も変わります。
         贈ったギフトはアバター別に入れません。送料と手数料は含みません。
         {summary.unknownAmountItems > 0 && prices && ` 金額がまだ分からない商品が ${summary.unknownAmountItems} 件あります。`}

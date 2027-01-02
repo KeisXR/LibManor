@@ -21,31 +21,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(super) const TABLES: &str = "
-CREATE TABLE IF NOT EXISTS classification_runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    classifier TEXT NOT NULL DEFAULT '',
-    note TEXT
-);
-CREATE TABLE IF NOT EXISTS classification_entries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id INTEGER NOT NULL REFERENCES classification_runs(id) ON DELETE CASCADE,
-    booth_id TEXT NOT NULL,
-    before_category TEXT,
-    after_category TEXT,
-    before_links TEXT NOT NULL DEFAULT '[]',
-    after_links TEXT NOT NULL DEFAULT '[]',
-    confidence REAL,
-    unresolved_names TEXT NOT NULL DEFAULT '[]',
-    before_state TEXT NOT NULL DEFAULT '{}',
-    undone INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (run_id, booth_id)
-);
-CREATE INDEX IF NOT EXISTS idx_classification_entries_booth ON classification_entries(booth_id);
-";
-
 /// BOOTH import, including the listed-compatibility pass and dictionary settling it runs.
 pub(crate) const KIND_IMPORT: &str = "import";
 /// `extract_products`: the BOOTH category and title rules, plus the batch-end re-resolve.
@@ -636,7 +611,7 @@ pub(crate) fn run_entries(
     entry_views(connection, rows)
 }
 
-/// One product's history, by exact id or part of the title, newest first.
+/// Exact product ID first, then title matches. Newest first within each group.
 pub(crate) fn search_entries(
     connection: &Connection,
     query: &str,
@@ -646,11 +621,18 @@ pub(crate) fn search_entries(
     if needle.is_empty() {
         return Ok(Vec::new());
     }
+    // A newer title containing the same digits must not displace a product's
+    // own history at the limit. Keep the rowid scan for ordinary title searches.
+    let order = if needle.bytes().all(|b| b.is_ascii_digit()) {
+        "(e.booth_id = ?1) DESC, e.id DESC"
+    } else {
+        "e.id DESC"
+    };
     let mut statement = connection
         .prepare(&format!(
             "{ENTRY_SELECT}
              WHERE e.booth_id = ?1 OR instr(lower(IFNULL(p.title, '')), lower(?1)) > 0
-             ORDER BY e.id DESC LIMIT ?2"
+             ORDER BY {order} LIMIT ?2"
         ))
         .sql()?;
     let rows = statement
@@ -714,7 +696,7 @@ fn undo_blocker(connection: &Connection, row: &EntryRow) -> Result<Option<String
         return Ok(Some("すでに元に戻しています".into()));
     }
     if row.kind == KIND_UNDO {
-        return Ok(Some("取り消しの記録は元に戻せません".into()));
+        return Ok(Some("Undo の記録は元に戻せません".into()));
     }
     let Some(current) = product_state(connection, &row.booth_id)? else {
         return Ok(Some("商品が見つかりません".into()));
@@ -1159,6 +1141,84 @@ mod tests {
     }
 
     #[test]
+    fn catalog_refresh_resolves_new_names_once_and_keeps_manual_choices() {
+        use crate::catalog::{CatalogEntry, ParsedCatalog};
+
+        let mut connection = open_memory().unwrap();
+        let name = "架空ちゃん";
+        let body = "99999011";
+        let outfit = "99999012";
+        let manual = "99999013";
+        for id in [body, outfit, manual] {
+            product(&mut connection, id);
+        }
+        for id in [outfit, manual] {
+            apply_extraction(&mut connection, id, &outfit_for(&[name], 0.9), 0.6).unwrap();
+        }
+        assert!(link_ids(&connection, outfit).unwrap().is_empty());
+        let lime = lime_id(&connection);
+        update_product(
+            &mut connection,
+            &ProductUpdate {
+                booth_id: manual.into(),
+                category: Some("outfit".into()),
+                genre: Some("shoes_socks".into()),
+                reset_genre: false,
+                is_generic: None,
+                avatar_ids: Some(vec![lime.clone()]),
+                purchased_editions: None,
+            },
+        )
+        .unwrap();
+        let manual_log = entries(&connection, manual).len();
+        let mut catalog = ParsedCatalog {
+            fetched_on: String::new(),
+            upstream_updated: "2026-12-10".into(),
+            entries: vec![CatalogEntry {
+                booth_id: body.into(),
+                display_name: name.into(),
+                aliases: vec![],
+                author: String::new(),
+                shop: String::new(),
+                body_base: String::new(),
+            }],
+        };
+        let report = install_catalog(&mut connection, &catalog).unwrap();
+        assert_eq!((report.added, report.total), (1, 1));
+        let body_log = entries(&connection, body);
+        let settled = body_log.last().unwrap();
+        assert_eq!(settled.after_category.as_deref(), Some("avatar"));
+        let linked = entries(&connection, outfit);
+        let resolved = linked.last().unwrap();
+        assert!(resolved.before_links.is_empty());
+        assert_eq!(resolved.after_links, settled.after_links);
+        assert_eq!(resolved.after_links.len(), 1);
+        assert!(resolved.unresolved.is_empty());
+        assert_eq!(resolved.run_id, settled.run_id);
+        assert_eq!(run_of(&connection, resolved.run_id).0, KIND_CATALOG);
+
+        // An upstream snapshot without its own date still counts every entry.
+        // Re-reading it or reapplying the local table must not duplicate edits.
+        catalog.upstream_updated.clear();
+        let repeat = install_catalog(&mut connection, &catalog).unwrap();
+        assert_eq!((repeat.added, repeat.total), (0, 1));
+        assert_eq!(repeat.upstream_updated, "2026-12-10");
+        reapply_catalog(&mut connection).unwrap();
+        let info = catalog_info(&connection).unwrap();
+        assert_eq!(info.count, repeat.total);
+        assert_eq!(info.upstream_updated, repeat.upstream_updated);
+        assert!(!info.fetched_on.is_empty());
+        assert_eq!(entries(&connection, body).len(), body_log.len());
+        assert_eq!(entries(&connection, outfit).len(), linked.len());
+        assert_eq!(entries(&connection, manual).len(), manual_log);
+        let pinned = require_product(&connection, manual).unwrap();
+        assert!(pinned.category_locked && pinned.genre_locked && pinned.links_locked);
+        assert_eq!(pinned.category, Some(Category::Outfit));
+        assert_eq!(pinned.genre.as_deref(), Some("shoes_socks"));
+        assert_eq!(link_ids(&connection, manual).unwrap(), vec![lime]);
+    }
+
+    #[test]
     fn catalog_reapply_is_its_own_run() {
         let mut connection = open_memory().unwrap();
         product(&mut connection, "7009");
@@ -1474,7 +1534,7 @@ mod tests {
         assert!(
             undo_entry(&mut connection, undo_id)
                 .unwrap_err()
-                .contains("取り消し")
+                .contains("Undo")
         );
         assert!(undo_entry(&mut connection, 999_999).is_err());
     }
@@ -1558,6 +1618,35 @@ mod tests {
         assert_eq!(search_entries(&connection, "7108", 50).unwrap().len(), 2);
         assert!(search_entries(&connection, "71", 50).unwrap().is_empty());
         assert!(search_entries(&connection, "  ", 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn exact_product_history_precedes_newer_title_matches_before_limiting() {
+        let mut connection = open_memory().unwrap();
+        for id in ["7108", "7109"] {
+            product(&mut connection, id);
+            for name in ["ライム", "架空ちゃん"] {
+                apply_extraction(&mut connection, id, &outfit_for(&[name], 0.9), 0.6).unwrap();
+            }
+        }
+        connection
+            .execute(
+                "UPDATE products SET title='見本 7108' WHERE booth_id='7109'",
+                [],
+            )
+            .unwrap();
+        let ids = |query, limit| {
+            search_entries(&connection, query, limit)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        let recent = ids("見本", 4);
+        assert_eq!(recent.len(), 4);
+        assert!(recent.windows(2).all(|pair| pair[0] > pair[1]));
+        assert_eq!(ids(" 7108 ", 2), recent[2..]);
+        assert_eq!(ids("7108", 4), [&recent[2..], &recent[..2]].concat());
     }
 
     #[test]

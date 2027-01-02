@@ -28,16 +28,6 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_PACKAGES: usize = 256;
 const MAX_BYTES: u64 = 8 << 30;
 
-pub(crate) struct Interruptible<'a, R>(pub R, pub &'a dyn Fn() -> bool);
-impl<R: Read> Read for Interruptible<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if (self.1)() {
-            return Err(io::Error::other(STOPPED));
-        }
-        self.0.read(buf)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Desktop(LaunchMode, Option<UnityTarget>),
@@ -89,6 +79,20 @@ pub(crate) struct Review {
     skip_review: bool,
     operation_id: String,
     pub packages: Vec<Report>,
+    // Only the private desktop channel displays the captured local destination.
+    #[cfg(feature = "uno-host")]
+    #[serde(skip)]
+    pub destination_label: Option<String>,
+    #[cfg(feature = "uno-host")]
+    #[serde(skip)]
+    pub destination_project: Option<String>,
+    #[cfg(feature = "uno-host")]
+    #[serde(skip)]
+    pub expires_at_ms: u64,
+    // Display-only comparison after Import. Never sent over the public IPC.
+    #[cfg(feature = "uno-host")]
+    #[serde(skip)]
+    pub source_stamps: Vec<Option<String>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -105,6 +109,8 @@ struct Item {
 }
 
 pub(crate) struct Batch {
+    #[cfg(feature = "uno-host")]
+    source_stamps: Vec<Option<String>>,
     skip_review: bool,
     root: TempDir,
     items: Vec<Item>,
@@ -636,13 +642,38 @@ struct ImportReceipt {
     outcome: Option<ImportOutcome>,
 }
 
-struct Pending {
+// Unity can report the new import before the sender returns. Keep it separate
+// from the previous receipt until we know whether a package actually left.
+struct Dispatch {
+    indices: Vec<usize>,
     receipt: Option<ImportReceipt>,
+}
+
+struct Pending {
+    #[cfg(feature = "uno-host")]
+    direct_desktop: bool,
+    receipt: Option<ImportReceipt>,
+    dispatch: Option<Dispatch>,
     owner: Owner,
     request_id: Option<String>,
     expires: Instant,
     cancelled: Arc<AtomicBool>,
     ready: Option<Batch>,
+}
+
+impl Pending {
+    fn check_previous(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) || self.expires <= Instant::now() {
+            return Err(EXPIRED.into());
+        }
+        if matches!(
+            self.receipt.as_ref().and_then(|r| r.outcome),
+            Some(ImportOutcome::Failed | ImportOutcome::Cancelled)
+        ) {
+            return Err("前の Import が完了しなかったため、残りの受け渡しを停止しました".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -725,6 +756,20 @@ impl Registry {
         }
     }
 
+    #[cfg(feature = "uno-host")]
+    pub(crate) fn cancel_editor(&self) {
+        if let Ok(mut jobs) = self.0.lock() {
+            jobs.retain(|_, job| {
+                if matches!(job.owner, Owner::Extension(_)) {
+                    job.cancelled.store(true, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
     pub(crate) fn cancel_mcp_request(&self, id: &str) {
         if let Ok(mut active) = self.2.lock() {
             if active.current.as_deref() == Some(id)
@@ -781,12 +826,15 @@ impl Registry {
         pending.insert(
             id.clone(),
             Pending {
+                #[cfg(feature = "uno-host")]
+                direct_desktop: false,
                 owner,
                 request_id,
                 expires: Instant::now() + TTL,
                 cancelled: cancelled.clone(),
                 ready: None,
                 receipt: None,
+                dispatch: None,
             },
         );
         Ok((id, cancelled))
@@ -804,11 +852,40 @@ impl Registry {
         let job = pending.get_mut(&id).ok_or(STOPPED)?;
         job.expires = batch.deadline;
         let skip_review = batch.skip_review;
+        #[cfg(feature = "uno-host")]
+        let destination_project = match &batch.destination {
+            Some(commands::Destination::Window { registered, .. }) => registered.clone(),
+            _ => None,
+        };
+        #[cfg(feature = "uno-host")]
+        let destination_label = match &batch.destination {
+            Some(commands::Destination::Window {
+                project,
+                version,
+                target,
+                ..
+            }) => Some(format!("{project}　Unity {version}　PID {}", target.pid)),
+            Some(commands::Destination::Editor { path, .. }) => Some(path.display().to_string()),
+            Some(commands::Destination::System) => Some("OS の関連付け（.unitypackage）".into()),
+            _ => None,
+        };
+        #[cfg(feature = "uno-host")]
+        let expires_at_ms = batch.expires_at_ms();
+        #[cfg(feature = "uno-host")]
+        let source_stamps = batch.source_stamps.clone();
         job.ready = Some(batch);
         Ok(Review {
+            #[cfg(feature = "uno-host")]
+            source_stamps,
+            #[cfg(feature = "uno-host")]
+            expires_at_ms,
             skip_review,
             operation_id: id,
             packages,
+            #[cfg(feature = "uno-host")]
+            destination_label,
+            #[cfg(feature = "uno-host")]
+            destination_project,
         })
     }
 
@@ -862,7 +939,11 @@ impl Registry {
     pub(crate) fn watch_import(&self, id: &str, pid: u32, stamp: String) -> Result<(), String> {
         let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
         let job = pending.get_mut(id).ok_or(EXPIRED)?;
-        job.receipt = Some(ImportReceipt {
+        let dispatch = job.dispatch.as_mut().ok_or(EXPIRED)?;
+        if dispatch.receipt.is_some() || job.receipt.as_ref().is_some_and(|r| r.stamp == stamp) {
+            return Err(EXPIRED.into());
+        }
+        dispatch.receipt = Some(ImportReceipt {
             pid,
             stamp,
             outcome: None,
@@ -870,20 +951,31 @@ impl Registry {
         Ok(())
     }
 
+    // Re-check after file verification and immediately before sending to the
+    // window. Do not hold the registry lock across either operation.
+    pub(crate) fn authorize_import(&self, id: &str) -> Result<(), String> {
+        let pending = self.0.lock().map_err(|_| EXPIRED)?;
+        let job = pending.get(id).ok_or(EXPIRED)?;
+        if job.dispatch.is_none() {
+            return Err(EXPIRED.into());
+        }
+        job.check_previous()
+    }
+
     pub(crate) fn report_import(&self, pid: u32, stamp: &str, outcome: ImportOutcome) {
         let Ok(mut pending) = self.0.lock() else {
             return;
         };
         for job in pending.values_mut() {
-            if let Some(receipt) = &mut job.receipt
-                && receipt.pid == pid
-                && receipt.stamp == stamp
-                && receipt.outcome.is_none()
-                && job.expires > Instant::now()
-                && !job.cancelled.load(Ordering::Acquire)
-            {
-                receipt.outcome = Some(outcome);
-                return;
+            if job.expires <= Instant::now() || job.cancelled.load(Ordering::Acquire) {
+                continue;
+            }
+            let sending = job.dispatch.as_mut().and_then(|d| d.receipt.as_mut());
+            for receipt in job.receipt.iter_mut().chain(sending) {
+                if receipt.pid == pid && receipt.stamp == stamp && receipt.outcome.is_none() {
+                    receipt.outcome = Some(outcome);
+                    return;
+                }
             }
         }
     }
@@ -909,6 +1001,54 @@ impl Registry {
         })
     }
 
+    // The WinUI shortcut is offered only after the destination check. It
+    // never changes a finding or the owner's ordinary confirmation policy.
+    #[cfg(feature = "uno-host")]
+    pub(crate) fn offer_direct_desktop(&self, id: &str) -> bool {
+        let Ok(mut pending) = self.0.lock() else {
+            return false;
+        };
+        let Some(job) = pending.get_mut(id) else {
+            return false;
+        };
+        if !matches!(job.owner, Owner::Desktop(..)) || job.check_previous().is_err() {
+            return false;
+        }
+        let Some(batch) = job.ready.as_ref() else {
+            return false;
+        };
+        job.direct_desktop = batch.remaining.is_none()
+            && !batch.items.is_empty()
+            && batch.destination.is_some()
+            && (batch.skip_review
+                || batch.items.iter().all(|item| {
+                    item.report
+                        .allows_automatic_handoff(ImportConfirmation::Strict)
+                }));
+        job.direct_desktop
+    }
+
+    // The first request must contain *all* inspected packages, in order.
+    // Retries may only use the unsent suffix recorded by resume(). take()
+    // still checks the owner, window, expiry and selection before dispatch.
+    #[cfg(feature = "uno-host")]
+    pub(crate) fn permits_direct_desktop(&self, id: &str, indices: &[usize]) -> bool {
+        let Ok(pending) = self.0.lock() else {
+            return false;
+        };
+        let Some(job) = pending.get(id) else {
+            return false;
+        };
+        if !job.direct_desktop || job.check_previous().is_err() {
+            return false;
+        }
+        let Some(batch) = job.ready.as_ref() else {
+            return false;
+        };
+        (batch.remaining.is_some() || indices.len() == batch.items.len())
+            && batch.check_selection(indices, false).is_ok()
+    }
+
     pub(crate) fn take(
         &self,
         id: &str,
@@ -919,23 +1059,46 @@ impl Registry {
         let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
         let job = pending.get_mut(id).ok_or(EXPIRED)?;
         if job.owner != *owner {
+            // A changed desktop window must also retire the project-bound
+            // review, even though this error precedes Destination::send.
+            // Other callers (including extensions) cannot revoke the review.
+            if matches!(owner, Owner::Desktop(..))
+                && matches!(
+                    job.ready.as_ref().and_then(|b| b.destination.as_ref()),
+                    Some(commands::Destination::Window {
+                        project_scoped: true,
+                        ..
+                    })
+                )
+            {
+                job.cancelled.store(true, Ordering::Release);
+                let rejected = pending.remove(id);
+                drop(pending);
+                drop(rejected);
+            }
             return Err(EXPIRED.into());
         }
         let batch = job.ready.as_ref().ok_or(EXPIRED)?;
         batch.check_selection(indices, confirmed)?;
-        if matches!(
-            job.receipt.as_ref().and_then(|r| r.outcome),
-            Some(ImportOutcome::Failed | ImportOutcome::Cancelled)
-        ) {
-            return Err("前の Import が完了しなかったため、残りの受け渡しを停止しました".into());
-        }
-        job.receipt = None;
+        job.check_previous()?;
+        job.dispatch = Some(Dispatch {
+            indices: indices.to_vec(),
+            receipt: None,
+        });
         job.ready.take().ok_or_else(|| EXPIRED.to_string())
     }
 
     pub(crate) fn resume(&self, id: &str, mut batch: Batch, left: &[usize]) -> Result<(), String> {
         let mut pending = self.0.lock().map_err(|_| EXPIRED)?;
         let job = pending.get_mut(id).ok_or(EXPIRED)?;
+        let dispatch = job.dispatch.take().ok_or(EXPIRED)?;
+        let sent = batch.items.get(dispatch.indices[0]).ok_or(EXPIRED)?.sent;
+        if left.is_empty() || left != &dispatch.indices[usize::from(sent)..] {
+            return Err(EXPIRED.into());
+        }
+        if sent {
+            job.receipt = dispatch.receipt;
+        }
         batch.remaining = Some(left.to_vec());
         job.ready = Some(batch);
         Ok(())
@@ -948,6 +1111,17 @@ pub(crate) fn review(
     request: Option<String>,
     files: &[(String, Vec<String>)],
     booth_id: Option<&str>,
+) -> Result<Review, String> {
+    review_for_project(app, owner, request, files, booth_id, None)
+}
+
+pub(crate) fn review_for_project(
+    app: &AppHandle,
+    owner: Owner,
+    request: Option<String>,
+    files: &[(String, Vec<String>)],
+    booth_id: Option<&str>,
+    expected_project: Option<&str>,
 ) -> Result<Review, String> {
     let registry = app.state::<Registry>();
     let desktop = matches!(owner, Owner::Desktop(..));
@@ -963,9 +1137,12 @@ pub(crate) fn review(
     .background();
     let result = (|| {
         let destination = match &owner {
-            Owner::Desktop(mode, target) => {
-                Some(commands::Destination::capture(app, *mode, target.as_ref())?)
-            }
+            Owner::Desktop(mode, target) => Some(commands::Destination::capture(
+                app,
+                *mode,
+                target.as_ref(),
+                expected_project,
+            )?),
             Owner::Extension(_) => None,
         };
         let mode = commands::import_confirmation(app)?;
@@ -1066,6 +1243,8 @@ fn prepare_with_index(
     let stop = || cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline;
     let mut packages = Vec::new();
     let mut captures = HashMap::new();
+    #[cfg(feature = "uno-host")]
+    let mut source_stamps = Vec::new();
     let mut remaining = MAX_BYTES;
     for (n, (raw, entries)) in files.iter().enumerate() {
         if stop() {
@@ -1084,9 +1263,11 @@ fn prepare_with_index(
             );
         }
         let source = import::allowed_source(raw, library, remote)?;
+        #[cfg(feature = "uno-host")]
+        let before = cache::stamp(&source);
         let list = import::list_packages(&source)?;
         if list.truncated {
-            return Err("圧縮ファイルの一覧を最後まで確認できません".into());
+            return Err("書庫の一覧を最後まで確認できません".into());
         }
         let count = if list.kind == "zip" { entries.len() } else { 1 };
         if count > MAX_PACKAGES - packages.len() {
@@ -1107,6 +1288,12 @@ fn prepare_with_index(
             return Err(STOPPED.into());
         }
         let prepared = prepared?;
+        #[cfg(feature = "uno-host")]
+        source_stamps.push(before.filter(|stamp| {
+            matches!(list.kind, "zip" | "package")
+                && prepared.len() == entries.len()
+                && cache::stamp(&source).as_ref() == Some(stamp)
+        }));
         for file in prepared {
             remaining = remaining.checked_sub(file.size).ok_or(TOO_BIG)?;
             library_files::carry_internet_mark(&source, Path::new(&file.path));
@@ -1168,6 +1355,8 @@ fn prepare_with_index(
         return Err(STOPPED.into());
     }
     Ok(Batch {
+        #[cfg(feature = "uno-host")]
+        source_stamps,
         skip_review: false,
         root: work,
         items,
@@ -1227,7 +1416,7 @@ fn prepare_source(
             return crate::unity_wrap::wrap_file(source, &place, dest, remaining, stop)
                 .map(|file| vec![file]);
         }
-        let failed = "検査用のコピーを作れません。ファイルと空き容量を確認してください";
+        let failed = "検査用のコピーを作れません。ファイルと空き容量を確かめてください";
         fs::create_dir_all(dest).map_err(|_| failed)?;
         let mut input = File::open(source).map_err(|_| failed)?;
         let label = package_label(&file.name).unwrap_or_else(|| "package".into());
@@ -1492,6 +1681,78 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(feature = "uno-host")]
+    #[test]
+    fn scoped_desktop_set_keeps_project_on_retry_and_revokes_a_changed_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        let target = UnityTarget {
+            window: "12".into(),
+            pid: 99,
+        };
+        let owner = Owner::Desktop(LaunchMode::Unity, Some(target.clone()));
+        let project = "0123456789abcdef";
+        let (id, cancelled) = registry.start(owner.clone(), Some("set".into())).unwrap();
+        let mut batch = make_batch(dir.path(), &["Assets/a.png", "Assets/b.png"]);
+        batch.cancelled = cancelled.clone();
+        let destination = commands::Destination::Window {
+            setting: String::new(),
+            target: target.clone(),
+            project: "Example".into(),
+            version: "2022.3.22f1".into(),
+            editor_path: String::new(),
+            registered: Some(project.into()),
+            project_scoped: true,
+        };
+        batch.destination = Some(destination.clone());
+        let review = registry.finish(id.clone(), Ok(batch)).unwrap();
+        assert_eq!(review.destination_project.as_deref(), Some(project));
+        assert!(registry.offer_direct_desktop(&id));
+        let busy = registry.take(&id, &owner, &[0, 1], false).unwrap();
+        registry.resume(&id, busy, &[0, 1]).unwrap();
+        let mut first = registry.take(&id, &owner, &[0, 1], false).unwrap();
+        assert_eq!(first.destination.as_ref(), Some(&destination));
+        first.mark_sent(&[0]);
+        registry.resume(&id, first, &[1]).unwrap();
+        let foreign = Owner::Extension(project.into());
+        assert!(registry.take(&id, &foreign, &[1], true).is_err());
+        assert!(registry.permits_direct_desktop(&id, &[1]));
+        // Even an identical HWND with a different process requires reinspection.
+        let changed = Owner::Desktop(LaunchMode::Unity, Some(UnityTarget { pid: 100, ..target }));
+        assert!(registry.take(&id, &changed, &[1], false).is_err());
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(!registry.permits_direct_desktop(&id, &[1]));
+        assert!(registry.take(&id, &owner, &[1], true).is_err());
+        assert!(registry.import_status(&id, 1).is_err());
+    }
+
+    #[cfg(feature = "uno-host")]
+    #[test]
+    fn desktop_direct_requires_the_whole_operation_then_only_its_remaining_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        let owner = Owner::Desktop(LaunchMode::System, None);
+        let (id, cancel) = registry.start(owner.clone(), None).unwrap();
+        let mut batch = make_batch(dir.path(), &["Assets/a.png", "Assets/b.png"]);
+        batch.destination = Some(commands::Destination::System);
+        batch.cancelled = cancel;
+        registry.finish(id.clone(), Ok(batch)).unwrap();
+        assert!(!registry.permits_direct_desktop(&id, &[0, 1]));
+        assert!(registry.offer_direct_desktop(&id));
+        for bad in [vec![], vec![0], vec![1], vec![1, 0], vec![0, 0], vec![0, 2]] {
+            assert!(!registry.permits_direct_desktop(&id, &bad));
+        }
+        assert!(registry.permits_direct_desktop(&id, &[0, 1]));
+        let mut batch = registry.take(&id, &owner, &[0, 1], false).unwrap();
+        assert!(!registry.permits_direct_desktop(&id, &[0, 1]));
+        batch.mark_sent(&[0]);
+        registry.resume(&id, batch, &[1]).unwrap();
+        assert!(registry.permits_direct_desktop(&id, &[1]));
+        assert!(!registry.permits_direct_desktop(&id, &[0, 1]));
+        registry.invalidate_scans();
+        assert!(!registry.permits_direct_desktop(&id, &[1]));
+    }
+
     #[test]
     fn confirmation_mode_only_skips_known_complete_interactive_batches() {
         use ImportConfirmation::*;
@@ -1705,6 +1966,90 @@ mod tests {
         assert!(registry.take(&id, &owner, &[2], true).is_err());
         registry.cancel(&id, &owner);
         assert!(registry.import_status(&id, 2).is_err());
+    }
+
+    #[test]
+    fn import_receipts_survive_a_busy_retry_and_stop_on_late_failure() {
+        for (outcome, during_attempt, expected) in [
+            (ImportOutcome::Cancelled, true, "cancelled"),
+            (ImportOutcome::Failed, false, "failed"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let owner = Owner::Desktop(LaunchMode::Unity, None);
+            let registry = Registry::default();
+            let (id, _) = registry.start(owner.clone(), None).unwrap();
+            let batch = make_batch(
+                dir.path(),
+                &["Assets/a.png", "Assets/b.png", "Assets/c.png"],
+            );
+            let original = dir.path().join("1.unitypackage");
+            let bytes = fs::read(&original).unwrap();
+            registry.finish(id.clone(), Ok(batch)).unwrap();
+            let mut first = registry.take(&id, &owner, &[0, 1, 2], true).unwrap();
+            let old = first.tag_import(0).unwrap();
+            registry.watch_import(&id, 42, old.clone()).unwrap();
+            first.sending(0).unwrap();
+            registry.resume(&id, first, &[1, 2]).unwrap();
+
+            // Manual continuation while the old callback is still pending.
+            let mut busy = registry.take(&id, &owner, &[1, 2], true).unwrap();
+            let unused = busy.tag_import(1).unwrap();
+            registry.watch_import(&id, 42, unused.clone()).unwrap();
+            registry.authorize_import(&id).unwrap();
+            registry.report_import(42, &unused, ImportOutcome::Completed);
+            if during_attempt {
+                registry.report_import(42, &old, outcome);
+                assert!(registry.authorize_import(&id).is_err());
+            }
+            // No package was sent. Even an early result for the speculative
+            // stamp must not obscure the previous package's result.
+            registry.resume(&id, busy, &[1, 2]).unwrap();
+            if !during_attempt {
+                assert_eq!(registry.import_status(&id, 1).unwrap(), "pending");
+                registry.report_import(42, &old, outcome);
+            }
+            registry.report_import(42, &unused, ImportOutcome::Completed);
+            assert_eq!(registry.import_status(&id, 1).unwrap(), expected);
+            assert!(registry.take(&id, &owner, &[1, 2], true).is_err());
+            assert_eq!(fs::read(original).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn import_receipts_commit_only_the_stamp_actually_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owner::Desktop(LaunchMode::Unity, None);
+        let registry = Registry::default();
+        let (id, _) = registry
+            .start(owner.clone(), Some("attempt".into()))
+            .unwrap();
+        let batch = make_batch(
+            dir.path(),
+            &["Assets/a.png", "Assets/b.png", "Assets/c.png"],
+        );
+        registry.finish(id.clone(), Ok(batch)).unwrap();
+        let mut busy = registry.take(&id, &owner, &[0, 2], true).unwrap();
+        let unused = busy.tag_import(0).unwrap();
+        registry.watch_import(&id, 42, unused.clone()).unwrap();
+        registry.resume(&id, busy, &[0, 2]).unwrap();
+        assert_eq!(registry.import_status(&id, 0).unwrap(), "manual");
+
+        let mut sent = registry.take(&id, &owner, &[0, 2], true).unwrap();
+        let stamp = sent.tag_import(0).unwrap();
+        registry.watch_import(&id, 42, stamp.clone()).unwrap();
+        registry.report_import(42, &unused, ImportOutcome::Failed);
+        registry.authorize_import(&id).unwrap();
+        sent.sending(0).unwrap();
+        // Unity can finish before the window message returns.
+        registry.report_import(42, &stamp, ImportOutcome::Completed);
+        registry.resume(&id, sent, &[2]).unwrap();
+        assert_eq!(registry.import_status(&id, 2).unwrap(), "completed");
+        let last = registry.take(&id, &owner, &[2], true).unwrap();
+        registry.resume(&id, last, &[2]).unwrap();
+        assert_eq!(registry.import_status(&id, 2).unwrap(), "completed");
+        let _last = registry.take(&id, &owner, &[2], true).unwrap();
+        registry.cancel_desktop_request("attempt");
+        assert!(registry.authorize_import(&id).is_err());
     }
 
     #[test]

@@ -31,16 +31,45 @@ pub(crate) fn import_confirmation(connection: &Connection) -> Result<ImportConfi
     })
 }
 
-const WINDOWS_AV_SCAN: &str = "windows_av_scan";
-const SHOW_ADULT_IMAGES: &str = "show_adult_images";
+pub(crate) fn set_import_confirmation(
+    connection: &Connection,
+    level: ImportConfirmation,
+) -> Result<(), String> {
+    let value = match level {
+        ImportConfirmation::Strict => "strict",
+        ImportConfirmation::Standard => "standard",
+        ImportConfirmation::Minimal => "minimal",
+    };
+    set_setting(connection, IMPORT_CONFIRMATION, value)
+}
 
-pub(crate) fn show_adult_images(connection: &Connection) -> Result<bool, String> {
-    Ok(setting(connection, SHOW_ADULT_IMAGES)?.as_deref() == Some("1"))
+const WINDOWS_AV_SCAN: &str = "windows_av_scan";
+use libmanor_domain::storage::SHOW_ADULT_IMAGES;
+pub(crate) use libmanor_domain::storage::show_adult_images;
+
+pub(crate) fn set_show_adult_images(connection: &Connection, enabled: bool) -> Result<(), String> {
+    set_setting(
+        connection,
+        SHOW_ADULT_IMAGES,
+        if enabled { "1" } else { "0" },
+    )
 }
 
 /// 既定はオフ。未設定や壊れた設定を追加検査への同意として扱わない。
 pub(crate) fn windows_av_scan(connection: &Connection) -> Result<bool, String> {
     Ok(cfg!(windows) && setting(connection, WINDOWS_AV_SCAN)?.as_deref() == Some("1"))
+}
+
+fn validate_windows_av_scan(enabled: bool) -> Result<(), String> {
+    if enabled && !cfg!(windows) {
+        return Err("セキュリティ製品による追加検査は Windows 専用です".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn set_windows_av_scan(connection: &Connection, enabled: bool) -> Result<(), String> {
+    validate_windows_av_scan(enabled)?;
+    set_setting(connection, WINDOWS_AV_SCAN, if enabled { "1" } else { "0" })
 }
 
 pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
@@ -194,9 +223,7 @@ pub(super) fn save_settings_values(
     patch: Option<&SettingsPatch>,
 ) -> Result<(), String> {
     let windows_av_scan_patch = patch.and_then(|p| p.windows_av_scan);
-    if !cfg!(windows) && windows_av_scan_patch == Some(true) {
-        return Err("セキュリティ製品による追加検査は Windows 専用です".into());
-    }
+    validate_windows_av_scan(windows_av_scan_patch == Some(true))?;
     let (background_mode, launch_at_login) =
         crate::presence::normalize_presence(input.background_mode, input.launch_at_login);
     let library = input.library_folder.trim();
@@ -246,22 +273,13 @@ pub(super) fn save_settings_values(
         set_setting(connection, crate::local_history::DEFAULT_ROOT_KEY, root)?;
     }
     if let Some(level) = patch.and_then(|p| p.import_confirmation) {
-        let value = match level {
-            ImportConfirmation::Strict => "strict",
-            ImportConfirmation::Standard => "standard",
-            ImportConfirmation::Minimal => "minimal",
-        };
-        set_setting(connection, IMPORT_CONFIRMATION, value)?;
+        set_import_confirmation(connection, level)?;
     }
     if let Some(enabled) = windows_av_scan_patch {
-        set_setting(connection, WINDOWS_AV_SCAN, if enabled { "1" } else { "0" })?;
+        set_windows_av_scan(connection, enabled)?;
     }
     if let Some(enabled) = patch.and_then(|p| p.show_adult_images) {
-        set_setting(
-            connection,
-            SHOW_ADULT_IMAGES,
-            if enabled { "1" } else { "0" },
-        )?;
+        set_show_adult_images(connection, enabled)?;
     }
     set_setting(
         connection,

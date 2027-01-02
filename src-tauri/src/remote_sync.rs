@@ -138,19 +138,6 @@ fn folder_forms(path: &Path) -> Vec<PathBuf> {
     forms
 }
 
-// v11. Files that automatic sync copied to, or found in, one remote folder. A sync client,
-// another device, or the user may later rename, move, or delete the remote copy. Copying it
-// again on every pass recreated the product folder each time, and Nextcloud kept renaming the
-// new one to "7770415 2", "7770415 3", ... So a recorded file is only reported. Manual copies
-// are recorded too. This is local state and stays out of the data export.
-pub(crate) const PUSHES_TABLE: &str = "CREATE TABLE IF NOT EXISTS remote_pushes (
-    remote_root TEXT NOT NULL,
-    booth_id TEXT NOT NULL,
-    filename TEXT NOT NULL,
-    recorded_at TEXT NOT NULL,
-    PRIMARY KEY (remote_root, booth_id, filename)
-);";
-
 fn is_recorded(
     connection: &rusqlite::Connection,
     root: &str,

@@ -58,7 +58,7 @@ pub(crate) fn integrations(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-mod detection {
+pub(crate) mod detection {
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::{Foundation::*, Storage::Packaging::Appx::*, System::Registry::*};
@@ -66,7 +66,7 @@ mod detection {
     // PackageFamilyNameFromId(KeisXR.LibManor, CN=95ACE3D7-A07B-4438-AB65-4319B0AB1725).
     const FAMILY: &str = "KeisXR.LibManor_wynnhfzktajyy";
 
-    pub(super) fn store() -> Result<Option<String>, ()> {
+    pub(crate) fn store(require_single: bool) -> Result<Option<String>, ()> {
         let family: Vec<u16> = FAMILY.encode_utf16().chain([0]).collect();
         let (mut count, mut size) = (0, 0);
         let query = |count: &mut u32, names, size: &mut u32, buf| unsafe {
@@ -98,6 +98,7 @@ mod detection {
             buffer.as_mut_ptr(),
         ) != ERROR_SUCCESS
             || count == 0
+            || (require_single && count != 1)
         {
             return Err(());
         }
@@ -193,7 +194,7 @@ mod detection {
         }
     }
 
-    pub(super) fn github() -> Result<Option<String>, ()> {
+    pub(crate) fn github(allowed: impl Fn(&Path) -> bool) -> Result<Option<String>, ()> {
         for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
             let Some(location) = value(view, "InstallLocation")? else {
                 if value(view, "DisplayName")?.is_some() {
@@ -204,6 +205,7 @@ mod detection {
             let dir = Path::new(location.trim_matches('"'));
             if !dir.is_absolute()
                 || !matches!(dir.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+                || !allowed(dir)
                 || !dir.join("LibManor.exe").is_file()
                 || value(view, "Publisher")?.as_deref() != Some("LibManor")
                 || value(view, "DisplayName")?.as_deref() != Some("LibManor")
@@ -228,9 +230,9 @@ pub(crate) fn other() -> Result<Option<String>, ()> {
     #[cfg(windows)]
     if formal() {
         return if crate::distribution::is_store() {
-            detection::github()
+            detection::github(|_| true)
         } else {
-            detection::store()
+            detection::store(false)
         };
     }
     Ok(None)

@@ -190,7 +190,7 @@ export function ImportMethodWizard({
           </>
         ) : (
           <>
-            <p className="meta import-wizard-step">2 / 2 · 確認</p>
+            <p className="meta import-wizard-step">2 / 2 · 確かめる</p>
             <h2 id={titleId}>{method.action}前に</h2>
             {switchNotes(current, method.mode).map((group) => (
               <div key={group.title} className={group.tone === "warn" ? "import-wizard-notes is-warn" : "import-wizard-notes"}>

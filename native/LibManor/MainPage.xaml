@@ -1,0 +1,790 @@
+<Page x:Class="LibManor.MainPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:local="using:LibManor"
+      Background="Transparent">
+  <Page.Resources>
+    <local:AvatarLinkDecoration x:Key="AvatarLinkDecoration"/>
+    <!-- A NavigationViewItemHeader disables nested controls. Keep the add button actionable. -->
+    <ControlTemplate x:Key="PinsHeading" TargetType="NavigationViewItem">
+      <ContentPresenter Margin="16,2,12,2" Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch"/>
+    </ControlTemplate>
+    <ControlTemplate x:Key="FooterTemplate" TargetType="NavigationViewItem">
+      <ContentPresenter Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch"/>
+    </ControlTemplate>
+    <Style x:Key="Divider" TargetType="local:ResizeGrip">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="IsTabStop" Value="True"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="local:ResizeGrip">
+            <Grid Background="{TemplateBinding Background}">
+              <Border Width="1" Background="{ThemeResource RuleBrush}" HorizontalAlignment="Center"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="MinWidth" Value="32"/>
+      <Setter Property="Padding" Value="8,6"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="RowAction" TargetType="Button" BasedOn="{StaticResource InlineActionStyle}">
+      <Setter Property="MinWidth" Value="25"/>
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="Padding" Value="4,3"/>
+    </Style>
+    <Style x:Key="FileStatusAction" TargetType="Button" BasedOn="{StaticResource InlineActionStyle}">
+      <Setter Property="MinHeight" Value="20"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    </Style>
+    <Style x:Key="FileShortcutStyle" TargetType="Button" BasedOn="{StaticResource InlineActionStyle}">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="MinHeight" Value="24"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Padding" Value="4,0"/>
+      <!-- A brush created in a shared Setter would adopt the last loaded theme. -->
+      <Setter Property="Background" Value="{ThemeResource FileShortcutBrush}"/>
+      <!-- The shortcut must still read as a button on a selected row. -->
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{ThemeResource FieldBorderBrush}"/>
+    </Style>
+    <Style x:Key="Caption" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{ThemeResource MutedBrush}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <!-- Keep gaps between controls hit-testable when the temporary hover
+         fill is cleared. A local Background would be lost on ClearValue. -->
+    <Style x:Key="RowHitSurface" TargetType="Grid">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <DataTemplate x:Key="Row" x:DataType="local:AssetRow">
+      <Grid RightTapped="RowMenu" CanDrag="True" DragStarting="StartProductDrag" DropCompleted="FinishProductDrag" Style="{StaticResource RowHitSurface}" Padding="8" ColumnSpacing="8" MinHeight="62" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,0,0,1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="20"/><ColumnDefinition Width="42"/>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Border Grid.ColumnSpan="7" Margin="-8" BorderThickness="2" CornerRadius="5" BorderBrush="{ThemeResource LibManorIndicator}"
+                IsHitTestVisible="False" Visibility="{x:Bind LinkCue}"/>
+        <Border Width="3" Height="32" Margin="-6,0,0,0" HorizontalAlignment="Left" Background="{ThemeResource LibManorIndicator}" CornerRadius="2" Visibility="{x:Bind Indicator,Mode=OneWay}"/>
+        <CheckBox MinWidth="20" Width="20" Padding="0" HorizontalAlignment="Left" IsChecked="{x:Bind Checked,Mode=OneWay}" Click="CheckItem"
+                  AutomationProperties.Name="{x:Bind Item.Title}" VerticalAlignment="Center"/>
+        <ContentControl Grid.Column="1" IsTabStop="False" IsHitTestVisible="False" Content="{x:Bind Art}"/>
+        <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Center">
+          <ToolTipService.ToolTip>
+            <ToolTip IsHitTestVisible="False" Content="{x:Bind TitleHint}"/>
+          </ToolTipService.ToolTip>
+          <ContentControl Content="{x:Bind Heading}" IsTabStop="False" HorizontalContentAlignment="Stretch"/>
+          <TextBlock Text="{x:Bind MatchCaption,Mode=OneWay}" Visibility="{x:Bind ShowMatch,Mode=OneWay}" Style="{StaticResource Caption}"/>
+          <TextBlock Text="{x:Bind InlineShop}" Visibility="{x:Bind Columns.InlineShop,Mode=OneWay}" Style="{StaticResource Caption}"/>
+        </StackPanel>
+        <TextBlock Grid.Column="3" Width="{x:Bind Columns.Shop,Mode=OneWay}" Text="{x:Bind Shop}" Visibility="{x:Bind Columns.ShowShop,Mode=OneWay}" Style="{StaticResource Caption}">
+          <ToolTipService.ToolTip>
+            <ToolTip IsHitTestVisible="False" Content="{x:Bind Shop}"/>
+          </ToolTipService.ToolTip>
+        </TextBlock>
+        <Grid Grid.Column="4" Width="{x:Bind Columns.Target,Mode=OneWay}" Visibility="{x:Bind Columns.ShowTarget,Mode=OneWay}">
+          <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="RowAvatarLink" Style="{StaticResource InlineActionStyle}" Padding="0" HorizontalContentAlignment="Left"
+                    IsTabStop="{x:Bind HasTarget}" IsHitTestVisible="{x:Bind HasTarget}"
+                    Click="AvatarRow" ToolTipService.ToolTip="{x:Bind TargetHint}" AutomationProperties.Name="{x:Bind Target}">
+              <TextBlock Text="{x:Bind Target}" TextTrimming="CharacterEllipsis"
+                         TextDecorations="{Binding IsPointerOver, ElementName=RowAvatarLink, Converter={StaticResource AvatarLinkDecoration}}"/>
+            </Button>
+            <Button Grid.Column="1" Style="{StaticResource InlineActionStyle}" Content="{x:Bind MoreTargetCount}"
+                    Padding="5,3" FontSize="12" Foreground="{ThemeResource MutedBrush}" Visibility="{x:Bind MoreTargets}"
+                    Click="MoreAvatars" ToolTipService.ToolTip="{x:Bind TargetHint}" AutomationProperties.Name="{x:Bind MoreTargetHint}"/>
+          </Grid>
+        </Grid>
+        <StackPanel Grid.Column="5" Width="{x:Bind Columns.Status,Mode=OneWay}" VerticalAlignment="Center" Spacing="2">
+          <Button Style="{StaticResource FileStatusAction}" Click="OpenRowStatus" Loaded="WatchFileStatus"
+                  IsTabStop="{x:Bind CanCheckFiles}" IsHitTestVisible="{x:Bind CanCheckFiles}"
+                  ToolTipService.ToolTip="{x:Bind StatusHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusHint,Mode=OneWay}">
+            <Grid ColumnSpacing="2">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBlock Text="{x:Bind Status,Mode=OneWay}" Style="{StaticResource Caption}" Foreground="{x:Bind StatusBrush,Mode=OneWay}"/>
+              <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="9" Visibility="{x:Bind StatusArrow}"/>
+            </Grid>
+          </Button>
+          <Button Style="{StaticResource FileShortcutStyle}" FontSize="{x:Bind ListShortcutSize,Mode=OneWay}" Padding="{x:Bind ListShortcutPadding,Mode=OneWay}" Click="OpenRowFiles" Content="{x:Bind FileCaption,Mode=OneWay}" Visibility="{x:Bind ShowFiles,Mode=OneWay}" ToolTipService.ToolTip="{x:Bind FileHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind FileHint,Mode=OneWay}"/>
+        </StackPanel>
+        <Grid Grid.Column="6" Width="{x:Bind Columns.Actions,Mode=OneWay}">
+          <StackPanel Orientation="Horizontal" Spacing="1" HorizontalAlignment="Right">
+            <Button Style="{StaticResource RowAction}" Click="QuickAddRow" Visibility="{x:Bind ShowQuick,Mode=OneWay}" ToolTipService.ToolTip="{x:Bind QuickHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind QuickHint,Mode=OneWay}"><FontIcon FontSize="14" Glyph="{x:Bind QuickGlyph,Mode=OneWay}"/></Button>
+            <Button Style="{StaticResource RowAction}" Click="PreviewRow" ToolTipService.ToolTip="詳細を開く" AutomationProperties.Name="{x:Bind PreviewHint}"><FontIcon FontSize="16" Glyph="&#xE8A1;"/></Button>
+            <Button Style="{StaticResource RowAction}" Click="BoothRow" Content="BOOTH" BorderThickness="1" BorderBrush="{ThemeResource FieldBorderBrush}" MinHeight="28" Padding="5,1" CornerRadius="7" FontSize="11" ToolTipService.ToolTip="BOOTH で開く" Visibility="{x:Bind Columns.ShowTarget,Mode=OneWay}"/>
+            <Button Style="{StaticResource RowAction}" Click="RowActions" ToolTipService.ToolTip="その他の操作" AutomationProperties.Name="その他の操作"><FontIcon FontSize="14" Glyph="&#xE712;"/></Button>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="Tile" x:DataType="local:AssetRow">
+      <Grid RightTapped="RowMenu" CanDrag="True" DragStarting="StartProductDrag" DropCompleted="FinishProductDrag" Width="{x:Bind Columns.CardWidth,Mode=OneWay}" Padding="9" CornerRadius="10"
+            Style="{StaticResource RowHitSurface}" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" RowSpacing="6">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/><RowDefinition Height="38"/><RowDefinition Height="18"/>
+          <RowDefinition Height="18"/><RowDefinition Height="24"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ContentControl Content="{x:Bind Art}" Height="{x:Bind Columns.ArtHeight,Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" IsHitTestVisible="False"/>
+        <Border Grid.RowSpan="6" Margin="-9" BorderThickness="2" CornerRadius="9" BorderBrush="{ThemeResource LibManorIndicator}"
+                IsHitTestVisible="False" Visibility="{x:Bind LinkCue}"/>
+        <Border Grid.RowSpan="6" Width="3" Margin="-7,60,0,60" HorizontalAlignment="Left" Background="{ThemeResource LibManorIndicator}" CornerRadius="2" Visibility="{x:Bind Indicator,Mode=OneWay}"/>
+        <CheckBox VerticalAlignment="Top" HorizontalAlignment="Left" MinWidth="20" MinHeight="20" Width="20" Height="20" Margin="4" Padding="0" IsChecked="{x:Bind Checked,Mode=OneWay}" Click="CheckItem" AutomationProperties.Name="{x:Bind Item.Title}"/>
+        <Grid Grid.Row="1" Grid.RowSpan="2" RowSpacing="3" ToolTipService.ToolTip="{x:Bind TitleHint}">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <ContentControl Content="{x:Bind Heading}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" IsTabStop="False"/>
+          <TextBlock Grid.Row="1" Text="{x:Bind TileSubtitle,Mode=OneWay}" Style="{StaticResource Caption}" VerticalAlignment="Top"
+                     TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind TileSubtitle,Mode=OneWay}"/>
+        </Grid>
+        <Grid Grid.Row="3" HorizontalAlignment="Left">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Button x:Name="TileAvatarLink" Style="{StaticResource InlineActionStyle}" HorizontalContentAlignment="Left" MinHeight="0" Padding="0"
+                  FontSize="12" Foreground="{ThemeResource MutedBrush}" IsTabStop="{x:Bind HasTarget}"
+                  IsHitTestVisible="{x:Bind HasTarget}" Click="AvatarRow" ToolTipService.ToolTip="{x:Bind TargetHint}"
+                  AutomationProperties.Name="{x:Bind Target}">
+            <TextBlock Text="{x:Bind Target}" TextTrimming="CharacterEllipsis"
+                       TextDecorations="{Binding IsPointerOver, ElementName=TileAvatarLink, Converter={StaticResource AvatarLinkDecoration}}"/>
+          </Button>
+          <Button Grid.Column="1" Style="{StaticResource InlineActionStyle}" Content="{x:Bind MoreTargetCount}"
+                  Padding="5,0" FontSize="12" Foreground="{ThemeResource MutedBrush}" Visibility="{x:Bind MoreTargets}"
+                  Click="MoreAvatars" ToolTipService.ToolTip="{x:Bind TargetHint}" AutomationProperties.Name="{x:Bind MoreTargetHint}"/>
+        </Grid>
+        <Grid Grid.Row="4" ColumnSpacing="4">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Button Style="{StaticResource FileStatusAction}" Click="OpenRowStatus" Loaded="WatchFileStatus"
+                  IsTabStop="{x:Bind CanCheckFiles}" IsHitTestVisible="{x:Bind CanCheckFiles}"
+                  ToolTipService.ToolTip="{x:Bind StatusHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusHint,Mode=OneWay}">
+            <Grid ColumnSpacing="2">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBlock Text="{x:Bind Status,Mode=OneWay}" Style="{StaticResource Caption}" Foreground="{x:Bind StatusBrush,Mode=OneWay}"/>
+              <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="9" Visibility="{x:Bind StatusArrow}"/>
+            </Grid>
+          </Button>
+          <Button Grid.Column="1" Style="{StaticResource FileShortcutStyle}" Click="OpenRowFiles" Content="{x:Bind FileCaption,Mode=OneWay}" Visibility="{x:Bind ShowFiles,Mode=OneWay}" ToolTipService.ToolTip="{x:Bind FileHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind FileHint,Mode=OneWay}"/>
+        </Grid>
+        <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+          <Button Style="{StaticResource RowAction}" Click="QuickAddRow" Visibility="{x:Bind ShowQuick,Mode=OneWay}" ToolTipService.ToolTip="{x:Bind QuickHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind QuickHint,Mode=OneWay}"><FontIcon FontSize="14" Glyph="{x:Bind QuickGlyph,Mode=OneWay}"/></Button>
+          <Button Style="{StaticResource RowAction}" Click="PreviewRow" ToolTipService.ToolTip="詳細を開く" AutomationProperties.Name="{x:Bind PreviewHint}"><FontIcon FontSize="16" Glyph="&#xE8A1;"/></Button>
+          <Button Style="{StaticResource RowAction}" Click="BoothRow" Content="BOOTH" BorderThickness="1" BorderBrush="{ThemeResource FieldBorderBrush}" MinHeight="28" Padding="5,1" CornerRadius="7" FontSize="11" ToolTipService.ToolTip="BOOTH で開く"/>
+          <Button Style="{StaticResource RowAction}" Click="RowActions" ToolTipService.ToolTip="その他の操作" AutomationProperties.Name="その他の操作"><FontIcon FontSize="14" Glyph="&#xE712;"/></Button>
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
+    <Style x:Key="SearchGroup" TargetType="ListViewItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0,3,0,5"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <DataTemplate x:Key="SearchDestination">
+      <!-- Keep the same hover surface as ProductCard when moving onto row actions. -->
+      <Grid Padding="12,5" CornerRadius="8" Style="{StaticResource RowHitSurface}" Loaded="DestinationLoaded" DataContextChanged="DestinationChanged"/>
+    </DataTemplate>
+    <DataTemplate x:Key="ProductCard" x:DataType="local:AssetRow">
+      <Grid RightTapped="RowMenu" CanDrag="True" DragStarting="StartProductDrag" DropCompleted="FinishProductDrag"
+            Style="{StaticResource RowHitSurface}" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource RuleBrush}">
+        <!-- Search and world cards have SelectionMode=None. Only these cards
+             paint the selection themselves, independent of the container fill. -->
+        <Border Visibility="{x:Bind Indicator,Mode=OneWay}" IsHitTestVisible="False">
+          <Border.Background><SolidColorBrush Color="{ThemeResource SurfaceSelectedColor}"/></Border.Background>
+        </Border>
+        <Border BorderThickness="2" CornerRadius="7" BorderBrush="{ThemeResource LibManorIndicator}"
+                IsHitTestVisible="False" Visibility="{x:Bind LinkCue}"/>
+        <Border Background="{ThemeResource LibManorIndicator}" Width="3" Height="32" Margin="0,16,0,0" CornerRadius="2"
+                VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="{x:Bind Indicator,Mode=OneWay}" IsHitTestVisible="False"/>
+        <Grid Padding="12,12,12,8" RowSpacing="4">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid ColumnSpacing="10">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ContentControl Content="{x:Bind Art}" VerticalAlignment="Top" IsTabStop="False" IsHitTestVisible="False"/>
+            <StackPanel Grid.Column="1" Spacing="3" ToolTipService.ToolTip="{x:Bind Item.Title}">
+              <local:CommandStrip>
+                <TextBlock Text="{x:Bind Item.Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+                <Button Style="{StaticResource FileStatusAction}" Click="OpenRowStatus" Loaded="WatchFileStatus"
+                        IsTabStop="{x:Bind CanCheckFiles}" IsHitTestVisible="{x:Bind CanCheckFiles}"
+                        ToolTipService.ToolTip="{x:Bind StatusHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusHint,Mode=OneWay}"
+                        Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="5" Padding="6,1" Margin="4,0,0,0">
+                  <StackPanel Orientation="Horizontal" Spacing="3">
+                    <TextBlock Text="{x:Bind Status,Mode=OneWay}" FontSize="12" Foreground="{x:Bind StatusBrush,Mode=OneWay}"/>
+                    <FontIcon Glyph="&#xE76C;" FontSize="9" Visibility="{x:Bind StatusArrow}"/>
+                  </StackPanel>
+                </Button>
+              </local:CommandStrip>
+              <TextBlock Text="{x:Bind Item.Shop}" Style="{StaticResource Caption}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Spacing="3">
+              <Button Style="{StaticResource RowAction}" Click="QuickAddRow" Visibility="{x:Bind ShowQuick,Mode=OneWay}" ToolTipService.ToolTip="{x:Bind QuickHint,Mode=OneWay}" AutomationProperties.Name="{x:Bind QuickHint,Mode=OneWay}"><FontIcon Glyph="{x:Bind QuickGlyph,Mode=OneWay}" FontSize="14"/></Button>
+              <Button Style="{StaticResource RowAction}" Click="PreviewRow" Visibility="{x:Bind ShowPreview}" ToolTipService.ToolTip="プレビューで見る" AutomationProperties.Name="プレビューで見る"><FontIcon Glyph="&#xE8A1;" FontSize="14"/></Button>
+              <Button Style="{StaticResource RowAction}" Click="BoothRow" Content="BOOTH" BorderThickness="1" BorderBrush="{ThemeResource FieldBorderBrush}" Padding="7,3" FontSize="12" ToolTipService.ToolTip="BOOTH で開く"/>
+              <Button Style="{StaticResource RowAction}" Click="RowActions" ToolTipService.ToolTip="その他の操作" AutomationProperties.Name="その他の操作"><FontIcon FontSize="14" Glyph="&#xE712;"/></Button>
+            </StackPanel>
+          </Grid>
+          <Border Grid.Row="1" Loaded="CardBodyLoaded" DataContextChanged="CardBodyChanged" SizeChanged="CardBodyResized"/>
+        </Grid>
+      </Grid>
+    </DataTemplate>
+  </Page.Resources>
+  <Grid x:Name="Root" Background="{ThemeResource FrameTint}" RowSpacing="0" SizeChanged="Resize" PointerPressed="MouseNavigation">
+    <Grid.RowDefinitions><RowDefinition x:Name="TitleHeight" Height="48"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid x:Name="TitleArea" Padding="12,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.25*" MaxWidth="460"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel x:Name="TitleButtons" HorizontalAlignment="Left" Orientation="Horizontal" Spacing="2">
+        <Button x:Name="MainToggle" Style="{StaticResource Quiet}" Click="ToggleRail" ToolTipService.ToolTip="サイドバーの開閉" AutomationProperties.Name="サイドバーの開閉"><FontIcon Glyph="&#xE8A0;" FontSize="16"/></Button>
+        <Button x:Name="Previous" Style="{StaticResource Quiet}" Click="GoBack" AutomationProperties.Name="戻る" ToolTipService.ToolTip="戻る"><FontIcon Glyph="&#xE72B;" FontSize="16"/></Button>
+        <Button x:Name="Next" Style="{StaticResource Quiet}" Click="GoForward" AutomationProperties.Name="進む" ToolTipService.ToolTip="進む"><FontIcon Glyph="&#xE72A;" FontSize="16"/></Button>
+        <StackPanel x:Name="Brand" Orientation="Horizontal" Margin="12,0,0,0" Spacing="8">
+          <Image Source="ms-appx:///Assets/LibManor.png" Width="22" Height="22"/>
+          <TextBlock Text="LibManor" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </StackPanel>
+      </StackPanel>
+      <Grid x:Name="SearchArea" Grid.Column="1" VerticalAlignment="Center">
+        <TextBox x:Name="GlobalSearch" Style="{StaticResource SearchField}" Height="32" Padding="34,5,8,5"
+                 PlaceholderText="ライブラリ・設定を検索" AutomationProperties.Name="ライブラリ・設定を検索" KeyDown="FindAll"/>
+        <Button HorizontalAlignment="Left" Style="{StaticResource Quiet}" Width="32" Height="30" Margin="1,0,0,0"
+                Click="SubmitGlobalSearch" AutomationProperties.Name="検索を実行" ToolTipService.ToolTip="検索を実行 (Enter)">
+          <FontIcon Glyph="&#xE721;" FontSize="14" Opacity=".8"/>
+        </Button>
+      </Grid>
+      <Button x:Name="PanelLauncher" Grid.Column="2" HorizontalAlignment="Right" Style="{StaticResource Quiet}" Click="ToggleDetails" ToolTipService.ToolTip="右パネルを開く (Ctrl+Shift+B)" AutomationProperties.Name="パネル">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <FontIcon Glyph="&#xE8A1;" FontSize="17"/>
+          <TextBlock x:Name="PanelLabel" Text="パネル"/>
+        </StackPanel>
+      </Button>
+    </Grid>
+    <NavigationView x:Name="Rail" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="212" CompactPaneLength="60"
+        IsPaneToggleButtonVisible="False" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+        IsTitleBarAutoPaddingEnabled="False" IsPaneOpen="True" ItemInvoked="RailInvoked">
+      <NavigationView.Resources>
+        <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent"/>
+        <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
+        <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+      </NavigationView.Resources>
+      <NavigationView.FooterMenuItems>
+        <NavigationViewItem x:Name="RailFooterItem" Template="{StaticResource FooterTemplate}" SelectsOnInvoked="False" IsTabStop="False">
+          <StackPanel Margin="8,4,8,10" Spacing="5" x:Name="RailFoot">
+            <Grid x:Name="TrialUpdateBadge" Visibility="Collapsed" ColumnSpacing="3">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            </Grid>
+            <Button x:Name="ConnectionButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    MinWidth="0" Style="{StaticResource SurfaceButtonStyle}"
+                    Padding="7,7" CornerRadius="10" Click="OpenConnection" AutomationProperties.Name="ブラウザ拡張の接続">
+              <!-- This content is descriptive. Keep a single hit target even
+                   when the connection or the labels change under the mouse. -->
+              <Grid x:Name="BridgeContent" ColumnSpacing="8" IsHitTestVisible="False">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Border Grid.Column="1" Width="34" Height="34" CornerRadius="17" Background="{ThemeResource ArtworkBrush}">
+                  <FontIcon Glyph="&#xEA86;" FontSize="15"/>
+                </Border>
+                <Grid x:Name="BridgeBadge" Width="11" Height="11" VerticalAlignment="Center" CornerRadius="6"
+                      Background="{ThemeResource PageBrush}">
+                  <Ellipse x:Name="BridgeDot" Width="7" Height="7" Fill="{ThemeResource MutedBrush}"/>
+                  <FontIcon x:Name="BridgeUnknown" FontSize="10" Glyph="&#xE897;" Visibility="Collapsed"/>
+                </Grid>
+                <StackPanel Grid.Column="2" x:Name="BridgeLabels" VerticalAlignment="Center">
+                  <TextBlock x:Name="BridgeTitle" Text="拡張未接続" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="BridgeDetail" Style="{StaticResource Caption}" Text="接続の設定を開く"/>
+                </StackPanel>
+              </Grid>
+            </Button>
+            <TextBlock x:Name="RailVersion" Style="{StaticResource Caption}" Margin="6,0"/>
+          </StackPanel>
+        </NavigationViewItem>
+      </NavigationView.FooterMenuItems>
+      <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="0"/>
+        <ColumnDefinition Width="6"/>
+        <ColumnDefinition x:Name="GenreColumn" Width="200"/>
+        <ColumnDefinition x:Name="GenreGap" Width="6"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <local:ResizeGrip Grid.Column="1" x:Name="RailDivider" Style="{StaticResource Divider}" AutomationProperties.Name="メインナビの幅" ToolTipService.ToolTip="メインナビの幅を変更　ダブルクリックで初期値に戻す"/>
+      <Border Grid.Column="2" Grid.ColumnSpan="3" Background="{ThemeResource PageBrush}" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0"/>
+      <Grid Grid.Column="2" x:Name="GenreBox" Margin="6,14,8,8">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid Margin="3,0,0,6">
+          <TextBlock x:Name="GenreTitle" Text="ジャンル" FontSize="12" Margin="8,0" VerticalAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
+          <Button x:Name="GenreToggle" Style="{StaticResource Quiet}" HorizontalAlignment="Right" Click="ToggleGenre" ToolTipService.ToolTip="ジャンル欄の開閉" AutomationProperties.Name="ジャンル欄の開閉"><FontIcon Glyph="&#xE8A0;" FontSize="16"/></Button>
+        </Grid>
+        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="0">
+            <ListView x:Name="Scopes" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="GenreInvoked" SelectionChanged="GenreSelected"
+                      AutomationProperties.Name="保存状態" ScrollViewer.VerticalScrollMode="Disabled"/>
+            <Border x:Name="ScopeDivider" Height="1" Margin="0,6,0,5" Background="{ThemeResource RuleBrush}"/>
+            <ListView x:Name="Genres" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="GenreInvoked" SelectionChanged="GenreSelected"
+                      AutomationProperties.Name="ジャンル" ScrollViewer.VerticalScrollMode="Disabled"/>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+      <local:ResizeGrip Grid.Column="3" x:Name="GenreDivider" Style="{StaticResource Divider}" AutomationProperties.Name="ジャンル欄の幅" ToolTipService.ToolTip="ジャンル欄の幅を変更　ダブルクリックで初期値に戻す"/>
+      <Grid Grid.Column="4" x:Name="Stage">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="0"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <StackPanel>
+          <Border x:Name="NoticeSpace" Height="0"/>
+          <Grid x:Name="ClassificationBand" Visibility="Collapsed" Margin="24,8,24,0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+              <TextBlock x:Name="ClassificationLabel" TextWrapping="Wrap" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+              <ProgressBar x:Name="ClassificationProgress" Minimum="0" AutomationProperties.Name="商品の分類"/>
+            </StackPanel>
+            <Button x:Name="ClassificationStop" Grid.Column="1" Content="分類を中止" Click="StopClassification"/>
+          </Grid>
+          <Border x:Name="SetIndicator" Visibility="Collapsed" Margin="24,8,24,0" CornerRadius="6" Padding="10,5"
+                  Background="{ThemeResource SurfaceHoverBrush}">
+            <Grid x:Name="IndicatorContent" SizeChanged="SizeSetIndicator" ColumnSpacing="8">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="EditIdentityColumn" Width="Auto"/><ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Grid ColumnSpacing="7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="EditCover" VerticalAlignment="Center"/>
+                <TextBlock x:Name="EditCaption" Grid.Column="1" Text="編集中" FontSize="13" VerticalAlignment="Center"/>
+                <Button Grid.Column="2" x:Name="EditLink" Style="{StaticResource Quiet}" MinWidth="0" Padding="2,4"
+                        HorizontalAlignment="Left" HorizontalContentAlignment="Left" Click="OpenEditingSet">
+                  <TextBlock x:Name="EditTitle" FontSize="13" FontWeight="SemiBold" TextDecorations="Underline" TextTrimming="CharacterEllipsis"/>
+                </Button>
+              </Grid>
+              <ComboBox x:Name="EditFolder" Grid.Column="1" MinWidth="68" FontSize="13" Padding="8,4,26,4"
+                        AutomationProperties.Name="編集中の追加先" SelectionChanged="ChangeEditFolder"/>
+              <TextBlock x:Name="EditMessage" Grid.Column="2" VerticalAlignment="Center" FontSize="13"
+                         Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+              <StackPanel Grid.Column="3" x:Name="EditActions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                <Button x:Name="EditUndo" Content="元に戻す" FontSize="13" Padding="8,4" MinWidth="0" Click="UndoEditingChange" Visibility="Collapsed"/>
+                <Button x:Name="EditFinish" Content="完了" FontSize="13" Padding="8,4" MinWidth="0" Click="FinishFromIndicator"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+        </StackPanel>
+        <Grid Grid.Row="1" x:Name="Explorer" Margin="18,18,18,0">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <!-- Keep the virtualized results outside this scroll area. At high
+               scaling or low heights, extra filter and selection rows scroll. -->
+          <ScrollViewer x:Name="ExplorerHeaderScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                        HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="一覧の検索と操作">
+          <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Grid x:Name="ExplorerHeading" ColumnSpacing="8" Margin="0,0,0,15">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="PathColumn" Width="0.64*"/><ColumnDefinition x:Name="SearchColumn" Width="0.36*" MinWidth="0" MaxWidth="350"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid x:Name="ExplorerPath" ColumnSpacing="5">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Button x:Name="PathButton" Style="{StaticResource Quiet}" Click="Home" Padding="0" ToolTipService.ToolTip="一覧に戻る">
+                <TextBlock x:Name="Breadcrumb" FontSize="22" FontWeight="SemiBold"/>
+              </Button>
+              <Button Grid.Column="1" x:Name="SubPath" Style="{StaticResource Quiet}" Click="ClearAvatar" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Left" Padding="0" ToolTipService.ToolTip="対応アバターの絞り込みを解除">
+                <TextBlock x:Name="Trail" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+              </Button>
+              <Button Grid.Column="2" x:Name="WorldBrowse" Visibility="Collapsed" Style="{StaticResource Quiet}" Click="ChangeWorldView" ToolTipService.ToolTip="商品カードに戻る" AutomationProperties.Name="商品カードに戻る"><FontIcon Glyph="&#xE8A9;" FontSize="16"/></Button>
+            </Grid>
+            <Grid Grid.Column="1" x:Name="ExplorerQuery">
+              <TextBox x:Name="Search" Style="{StaticResource SearchField}" Height="34" Padding="34,5,8,5" FontSize="13" PlaceholderText="この一覧を検索" AutomationProperties.Name="この一覧を検索"/>
+              <FontIcon Glyph="&#xE721;" FontSize="15" IsHitTestVisible="False" HorizontalAlignment="Left" Margin="10,0,0,0" Opacity=".7"/>
+            </Grid>
+          </Grid>
+          <Border x:Name="ExplorerBar" Grid.Row="1" Padding="0,5" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,1">
+            <local:CommandStrip x:Name="Actions" AutomationProperties.Name="一覧の操作">
+              <Button x:Name="ImportButton" Style="{StaticResource Quiet}" Click="ImportFromList" ToolTipService.ToolTip="インポートへ" AutomationProperties.Name="追加">
+                <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE710;" FontSize="14"/><TextBlock Text="追加" FontSize="13"/></StackPanel>
+              </Button>
+              <ComboBox x:Name="SortBy" CornerRadius="6" AutomationProperties.Name="並べ替え" ToolTipService.ToolTip="並べ替え" SelectionChanged="SortChanged"
+                        Background="Transparent" BorderThickness="0" Padding="6,5,3,5" FontSize="13" MinWidth="0" Width="112" Height="32">
+                <ComboBoxItem Content="商品名順"/><ComboBoxItem Content="ショップ順"/><ComboBoxItem Content="最近見た順"/>
+              </ComboBox>
+              <StackPanel Orientation="Horizontal" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1,0" Padding="4,0">
+                <Button x:Name="ListMode" Click="SwitchMode" Style="{StaticResource Quiet}" ToolTipService.ToolTip="リスト" AutomationProperties.Name="リスト">
+                  <FontIcon Glyph="&#xEA37;" FontSize="17"/>
+                </Button>
+                <Button x:Name="GridMode" Click="SwitchMode" Style="{StaticResource Quiet}" ToolTipService.ToolTip="グリッド" AutomationProperties.Name="グリッド">
+                  <FontIcon Glyph="&#xF0E2;" FontSize="17"/>
+                </Button>
+              </StackPanel>
+              <Button x:Name="Filters" Style="{StaticResource Quiet}" Click="FilterAvatar" AutomationProperties.Name="絞り込み" ToolTipService.ToolTip="絞り込み">
+                <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE71C;" FontSize="15"/><TextBlock x:Name="FilterText" Text="絞り込み" FontSize="13"/></StackPanel>
+              </Button>
+              <Button x:Name="Pin" Style="{StaticResource Quiet}" Click="PinCurrent">
+                <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE718;" FontSize="15"/><TextBlock x:Name="PinText" Text="固定" FontSize="13"/></StackPanel>
+              </Button>
+              <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                <Button x:Name="DetailsButton" Style="{StaticResource Quiet}" Content="詳細" Click="ToggleDetails" ToolTipService.ToolTip="右パネルのプレビューで詳細を表示"/>
+                <CheckBox x:Name="AutoShow" IsChecked="True" Content="自動表示" MinWidth="0" FontSize="13" VerticalContentAlignment="Center" Padding="4,0" ToolTipService.ToolTip="右パネルを閉じているとき、行を選ぶと詳細を開きます"/>
+              </StackPanel>
+            </local:CommandStrip>
+          </Border>
+          <StackPanel Grid.Row="2" Spacing="6" x:Name="FilterArea">
+            <Grid x:Name="NarrowGenres" Visibility="Collapsed" ColumnSpacing="4">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Button x:Name="CompactGenres" Style="{StaticResource Quiet}" Click="ToggleGenre" ToolTipService.ToolTip="ジャンルをアイコンで表示" AutomationProperties.Name="ジャンルをアイコンで表示"><FontIcon Glyph="&#xE8A0;" FontSize="15"/></Button>
+              <ScrollViewer Grid.Column="1" x:Name="ChipScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="Chips" Orientation="Horizontal" Spacing="4"/>
+              </ScrollViewer>
+            </Grid>
+            <Grid x:Name="FilterBar" Margin="0,5" Visibility="Collapsed" ColumnSpacing="6">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <ComboBox x:Name="Scope" Width="136" AutomationProperties.Name="状態で絞り込み" SelectionChanged="ScopeChanged">
+                <ComboBoxItem Content="すべて"/><ComboBoxItem Content="最近見た項目"/><ComboBoxItem Content="未取得"/><ComboBoxItem Content="保存済み"/><ComboBoxItem Content="更新あり"/><ComboBoxItem Content="手動分類"/>
+              </ComboBox>
+              <ComboBox Grid.Column="1" x:Name="TargetAvatar" HorizontalAlignment="Stretch" AutomationProperties.Name="対応アバターで絞り込み" SelectionChanged="AvatarChanged"/>
+              <Button Grid.Column="2" x:Name="ClearFilterButton" Content="条件をクリア" Click="ClearFilters" Style="{StaticResource Quiet}"/>
+            </Grid>
+            <Button x:Name="ScopeBadge" Margin="0,5" Visibility="Collapsed" Style="{StaticResource Quiet}" Click="ClearScope"/>
+          </StackPanel>
+          <StackPanel Grid.Row="3" x:Name="WorldHeading" Visibility="Collapsed" Spacing="10" Margin="4,4,14,8">
+            <Grid ColumnSpacing="8">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Spacing="3">
+                <TextBlock Text="ワールド" FontSize="24" FontWeight="SemiBold"/>
+                <TextBlock Text="ワールド用の商品をジャンルごとに見られます。" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" FontSize="13"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Spacing="6">
+                <Button x:Name="WorldManage" Click="ChangeWorldView" Style="{StaticResource Quiet}" ToolTipService.ToolTip="一覧で管理" AutomationProperties.Name="一覧で管理">
+                  <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xEA37;" FontSize="16"/><TextBlock x:Name="WorldManageLabel" Text="一覧で管理" FontSize="13"/></StackPanel>
+                </Button>
+                <Button x:Name="WorldPreview" Click="ToggleDetails" Content="プレビュー" FontSize="13" ToolTipService.ToolTip="商品のプレビューを切り替える"/>
+              </StackPanel>
+            </Grid>
+            <Grid>
+              <TextBox x:Name="WorldSearch" Style="{StaticResource SearchField}" Height="34" Padding="34,5,8,5" FontSize="13" PlaceholderText="商品名・ショップ名で絞り込み" AutomationProperties.Name="ワールドを絞り込む"/>
+              <FontIcon Glyph="&#xE721;" FontSize="15" IsHitTestVisible="False" HorizontalAlignment="Left" Margin="10,0,0,0" Opacity=".7"/>
+            </Grid>
+            <TextBlock x:Name="WorldNotice" Visibility="Collapsed" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource MutedBrush}"/>
+            <TextBlock x:Name="WorldResult" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+          <Border Grid.Row="3" x:Name="SelectionBar" Padding="9,7,9,5" Background="{ThemeResource SelectedBrush}" Visibility="Collapsed">
+            <StackPanel Spacing="5">
+              <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="SelectionCount" FontSize="12" FontWeight="SemiBold"/>
+                <TextBlock x:Name="Names" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+              </Grid>
+              <local:CommandStrip>
+                <Button x:Name="AddSelection" Style="{StaticResource Quiet}" AutomationProperties.Name="セットに追加" Click="AddToSet"
+                        Background="{ThemeResource PrimaryBrush}" Foreground="{ThemeResource OnPrimaryBrush}" FontWeight="SemiBold">
+                  <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE8F1;" FontSize="14"/><TextBlock Text="セットに追加" FontSize="13"/></StackPanel>
+                </Button>
+                <Button x:Name="DownloadSelection" Style="{StaticResource Quiet}" Content="ダウンロード" Click="DownloadSelected"/>
+                <Button x:Name="EditSelection" Style="{StaticResource Quiet}" Content="分類" Click="ClassifySelection"/>
+                <Button x:Name="ClearSelection" Style="{StaticResource Quiet}" Content="選択解除" Click="Clear"/>
+              </local:CommandStrip>
+            </StackPanel>
+          </Border>
+          <Grid x:Name="ColumnBar" Grid.Row="4" Margin="0,0,14,0" MinHeight="38" Padding="8,0" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,0,0,1">
+            <CheckBox x:Name="All" Click="SelectAll" Content="商品名" FontSize="12" AutomationProperties.Name="検索結果をすべて選択"/>
+            <StackPanel x:Name="ColumnLabels" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <TextBlock x:Name="ShopLabel" Text="ショップ" Width="116" Style="{StaticResource Caption}"/>
+              <TextBlock x:Name="TargetLabel" Text="対応アバター" Width="105" Style="{StaticResource Caption}"/>
+              <TextBlock x:Name="StatusLabel" Text="状態" Width="90" Style="{StaticResource Caption}"/>
+              <Border x:Name="RowActionSpace" Width="110"/>
+            </StackPanel>
+          </Grid>
+          </Grid>
+          </ScrollViewer>
+          <ListView Grid.Row="1" x:Name="Rows" Padding="0,0,14,0" SelectionMode="Extended" SelectionChanged="AssetSelectionChanged" IsItemClickEnabled="True" ItemClick="Choose" ItemTemplate="{StaticResource Row}">
+            <ListView.Resources>
+              <!-- The presenter owns selection and press. The template keeps the unselected hover across child actions. -->
+              <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="{ThemeResource SurfaceHoverColor}"/>
+              <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="{ThemeResource SurfacePressedColor}"/>
+              <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SurfaceSelectedColor}"/>
+              <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="{ThemeResource SurfaceSelectedColor}"/>
+              <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPressed" Color="{ThemeResource SurfacePressedColor}"/>
+            </ListView.Resources>
+            <ListView.ItemContainerStyle>
+              <Style TargetType="ListViewItem">
+                <Setter Property="CornerRadius" Value="0"/>
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0"/>
+              </Style>
+            </ListView.ItemContainerStyle>
+          </ListView>
+          <GridView Grid.Row="1" x:Name="Tiles" Visibility="Collapsed" SelectionMode="Extended" SelectionChanged="AssetSelectionChanged" IsItemClickEnabled="True" ItemClick="Choose" ItemTemplate="{StaticResource Tile}" Padding="1,10,1,0">
+            <GridView.Resources>
+              <SolidColorBrush x:Key="GridViewItemBackgroundPointerOver" Color="{ThemeResource SurfaceHoverColor}"/>
+              <SolidColorBrush x:Key="GridViewItemBackgroundPressed" Color="{ThemeResource SurfacePressedColor}"/>
+              <SolidColorBrush x:Key="GridViewItemBackgroundSelected" Color="{ThemeResource SurfaceSelectedColor}"/>
+              <SolidColorBrush x:Key="GridViewItemBackgroundSelectedPointerOver" Color="{ThemeResource SurfaceSelectedColor}"/>
+              <SolidColorBrush x:Key="GridViewItemBackgroundSelectedPressed" Color="{ThemeResource SurfacePressedColor}"/>
+            </GridView.Resources>
+            <GridView.ItemsPanel>
+              <ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal"/></ItemsPanelTemplate>
+            </GridView.ItemsPanel>
+            <GridView.ItemContainerStyle>
+              <Style TargetType="GridViewItem">
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0,0,12,12"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                <Setter Property="CornerRadius" Value="10"/>
+              </Style>
+            </GridView.ItemContainerStyle>
+          </GridView>
+          <ListView Grid.Row="1" x:Name="WorldList" Visibility="Collapsed" SelectionMode="None" IsItemClickEnabled="True"
+                    ItemClick="WorldClicked" AutomationProperties.Name="ワールドの商品" ItemTemplate="{StaticResource ProductCard}" Padding="4,0,14,10">
+            <ListView.Resources>
+              <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="{ThemeResource SurfaceHoverColor}"/>
+              <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="{ThemeResource SurfacePressedColor}"/>
+            </ListView.Resources>
+            <ListView.ItemContainerStyle>
+              <Style TargetType="ListViewItem">
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0,0,0,10"/>
+                <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+              </Style>
+            </ListView.ItemContainerStyle>
+          </ListView>
+          <StackPanel Grid.Row="1" x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+            <TextBlock x:Name="EmptyText" Text="読み込み中…" TextWrapping="Wrap"/>
+            <Button x:Name="EmptyImport" HorizontalAlignment="Center" Content="インポートへ" Click="ImportFromList" Visibility="Collapsed"/>
+            <Button x:Name="Retry" HorizontalAlignment="Center" Click="TryAgain" Content="再試行" Visibility="Collapsed"/>
+          </StackPanel>
+          <Border x:Name="ExplorerFooter" Grid.Row="2" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,1,0,0" Padding="4,10">
+            <local:CommandStrip>
+              <TextBlock x:Name="Counts" Style="{StaticResource Caption}" Margin="0,0,17,0"/>
+              <TextBlock x:Name="SelectedCounts" Style="{StaticResource Caption}" Margin="0,0,17,0"/>
+              <TextBlock x:Name="SavedCounts" Style="{StaticResource Caption}" Margin="0,0,17,0"/>
+              <TextBlock x:Name="MatchCounts" Style="{StaticResource Caption}" Visibility="Collapsed"/>
+            </local:CommandStrip>
+          </Border>
+        </Grid>
+        <Grid Grid.Row="1" x:Name="PageHost" Margin="28,22,28,12" Visibility="Collapsed"/>
+        <Border Grid.Row="1" x:Name="SetTray" Visibility="Collapsed" VerticalAlignment="Bottom" Margin="12,0,12,14"
+                Background="{ThemeResource PageBrush}" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="8" MaxWidth="820">
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="SetTrayLabel" FontWeight="SemiBold" FontSize="13" Margin="4,0"/>
+            <Grid x:Name="SetDestinations" ColumnSpacing="6"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+      </Grid>
+    </NavigationView>
+    <Grid Grid.Row="1" x:Name="Inspector" Visibility="Collapsed" Background="{ThemeResource PageBrush}"
+          BorderBrush="{ThemeResource RuleBrush}" HorizontalAlignment="Right">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <local:ResizeGrip x:Name="InspectorGrip" Style="{StaticResource Divider}" Width="6" AutomationProperties.Name="右パネルの幅" ToolTipService.ToolTip="右パネルの幅を変更　ダブルクリックで初期値に戻す"/>
+          <Grid Grid.Column="1" Margin="2,8,8,8">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid Padding="0,0,0,8" ColumnSpacing="2" Background="Transparent" RightTapped="PanelHeaderMenu">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <local:PanelHandle x:Name="FloatGrip" Width="24" Height="32" Visibility="Collapsed" IsTabStop="True"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="Transparent"
+                    ToolTipService.ToolTip="矢印で移動、Shift＋矢印でサイズ変更、Home で右上に戻す" AutomationProperties.Name="右パネルを移動">
+                <FontIcon Glyph="&#xE7C2;" FontSize="14"/>
+              </local:PanelHandle>
+              <ScrollViewer Grid.Column="1" x:Name="TabScroll" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled"
+                            HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" ZoomMode="Disabled"
+                            IsTabStop="False" VerticalAlignment="Center" PointerWheelChanged="ScrollPanelTabs">
+                <StackPanel Orientation="Horizontal" x:Name="Tabs" Spacing="4" AutomationProperties.Name="右パネルのタブ"/>
+              </ScrollViewer>
+              <Button Grid.Column="2" x:Name="NewTab" Style="{StaticResource Quiet}" Click="AddTab" ToolTipService.ToolTip="タブを追加" AutomationProperties.Name="タブを追加"><FontIcon Glyph="&#xE710;" FontSize="13"/></Button>
+              <local:PanelHandle Grid.Column="3" x:Name="FloatStrip" Visibility="Collapsed" IsTabStop="False" Background="Transparent"/>
+              <StackPanel x:Name="PanelActions" Orientation="Horizontal" Grid.Column="4">
+                <Button x:Name="FloatButton" Style="{StaticResource Quiet}" Click="ToggleFloating"><FontIcon x:Name="FloatIcon" Glyph="&#xE8A7;" FontSize="13"/></Button>
+                <Button x:Name="ExpandPanel" Style="{StaticResource Quiet}" Click="MaximizeDetails" ToolTipService.ToolTip="右パネルの最大化と復元" AutomationProperties.Name="右パネルの最大化と復元"><FontIcon x:Name="ExpandIcon" Glyph="&#xE740;" FontSize="13"/></Button>
+                <Button Style="{StaticResource Quiet}" Click="CloseDetails" ToolTipService.ToolTip="閉じる（Ctrl+Shift+B）" AutomationProperties.Name="右パネルを閉じる"><FontIcon Glyph="&#xE711;" FontSize="13"/></Button>
+              </StackPanel>
+            </Grid>
+            <Border Grid.Row="1" Background="{ThemeResource PageBrush}" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" CornerRadius="10">
+              <ScrollViewer x:Name="DetailScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="Detail" Margin="12,12,12,14" Spacing="12"/>
+              </ScrollViewer>
+            </Border>
+            <Grid Grid.Row="2" x:Name="Editing" RowSpacing="5" Margin="6,0,6,0" Visibility="Collapsed">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+              <local:PanelHandle x:Name="SetSplitter" IsTabStop="True" Height="10" Background="Transparent"
+                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                 AutomationProperties.Name="下のセット欄の高さ"
+                                 ToolTipService.ToolTip="ドラッグまたは上下キーで高さを調整、ダブルクリックか Home で初期化">
+                <Grid Background="Transparent">
+                  <Border Height="1" Background="{ThemeResource RuleBrush}"/>
+                  <Border Width="32" Height="4" CornerRadius="2" Background="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+              </local:PanelHandle>
+              <StackPanel Grid.Row="1" x:Name="EditingHeader" Spacing="4"/>
+              <ScrollViewer Grid.Row="2" x:Name="EditingScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="EditingItems" Spacing="3"/>
+              </ScrollViewer>
+            </Grid>
+          </Grid>
+          <Grid x:Name="FloatEdges" Grid.ColumnSpan="2" Visibility="Collapsed"/>
+    </Grid>
+    <ScrollViewer Grid.Row="1" x:Name="TrialWelcome" Visibility="Collapsed" HorizontalScrollMode="Disabled"
+                  HorizontalContentAlignment="Stretch" KeyDown="TrialKeyDown">
+      <StackPanel MaxWidth="612" Padding="26,32" Spacing="18" VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+          <Image Source="ms-appx:///Assets/LibManor.png" Width="28" Height="28"/>
+          <TextBlock Text="LibManor    /    Windows 試用版" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock x:Name="TrialTitle" Text="ライブラリを準備する" FontSize="28" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <StackPanel x:Name="TrialChoices" Spacing="12" Visibility="Collapsed">
+          <TextBlock Text="この PC に試用版専用のライブラリを作ります。次回からは同じライブラリを開きます。試用中の変更はコピー元に書き戻しません。" TextWrapping="Wrap" Margin="0,0,0,6"/>
+          <InfoBar x:Name="TrialChoiceError" Severity="Warning" IsClosable="False" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite"/>
+          <Border x:Name="TrialEditionCheck" Visibility="Collapsed"/>
+          <Button x:Name="TrialInspect" Click="InspectTrial" AutomationProperties.Name="2.x をコピーして試す"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,16" CornerRadius="8">
+            <Grid ColumnSpacing="16">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
+              <FontIcon Glyph="&#xE8C8;" FontSize="20" Foreground="{ThemeResource LibManorIndicator}"/>
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="2.x をコピーして試す" FontSize="17" FontWeight="SemiBold"/>
+                <TextBlock Text="GitHub 版の保存先を確認します。トレイの LibManor も終了してください。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              </StackPanel>
+              <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12"/>
+            </Grid>
+          </Button>
+          <Button x:Name="TrialZip" Click="InspectTrialZip" AutomationProperties.Name="引き継ぎ用 ZIP から復元"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,16" CornerRadius="8">
+            <Grid ColumnSpacing="16">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
+              <FontIcon Glyph="&#xE8B7;" FontSize="20" Foreground="{ThemeResource LibManorIndicator}"/>
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="引き継ぎ用 ZIP から復元" FontSize="17" FontWeight="SemiBold"/>
+                <TextBlock Text="Microsoft Store 版または GitHub 版の「アプリ情報」で作った ZIP を確認して復元します。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              </StackPanel>
+              <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12"/>
+            </Grid>
+          </Button>
+          <Button x:Name="TrialEmpty" Click="StartEmptyTrial" AutomationProperties.Name="空のライブラリから始める"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,16" CornerRadius="8">
+            <Grid ColumnSpacing="16">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
+              <FontIcon Glyph="&#xE710;" FontSize="20" Foreground="{ThemeResource LibManorIndicator}"/>
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="空のライブラリから始める" FontSize="17" FontWeight="SemiBold"/>
+                <TextBlock Text="書き出し JSON や PC にあるファイルを取り込んで使います。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              </StackPanel>
+              <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12"/>
+            </Grid>
+          </Button>
+          <Expander x:Name="TrialOtherSources" Header="VRCLibMan・LibManor Preview からコピー"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="10">
+              <TextBlock Text="VRCLibMan、LibManor Preview、LibManor をトレイからも終了してください。選んだ版の内容と空き容量を確認してからコピーできます。" TextWrapping="Wrap"/>
+              <Button x:Name="TrialLegacy" Content="VRCLibMan の内容を確認" Click="InspectTrial" HorizontalAlignment="Stretch"/>
+              <Button x:Name="TrialPreview" Content="LibManor Preview の内容を確認" Click="InspectTrial" HorizontalAlignment="Stretch"/>
+            </StackPanel>
+          </Expander>
+          <TextBlock Text="起動時はオフラインです。BOOTH から取り込むときは「インポート」で拡張機能を接続してください。" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
+        <StackPanel x:Name="TrialZipReview" Visibility="Collapsed" Spacing="16">
+          <TextBlock x:Name="TrialZipName" TextWrapping="Wrap" FontWeight="SemiBold" IsTextSelectionEnabled="True"/>
+          <Border BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="18,16">
+            <TextBlock x:Name="TrialZipSummary" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          </Border>
+          <TextBlock Text="この内容で試用版のライブラリを作ります。復元後に別のライブラリを上書きしたり、統合したりすることはできません。" TextWrapping="Wrap"/>
+          <TextBlock Text="配布ファイルや Unity プロジェクトの本体、改変履歴、ログイン状態は含まれません。元の ZIP はそのまま残ります。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          <StackPanel Spacing="8" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="戻る" x:Name="TrialZipBack" Click="LeaveTrialReview" MinWidth="80"/>
+            <Button x:Name="TrialZipRestore" Content="復元して始める" Click="RestoreTrialZip" Style="{StaticResource AccentButtonStyle}"/>
+          </StackPanel>
+        </StackPanel>
+        <StackPanel x:Name="TrialReviewPanel" Visibility="Collapsed" Spacing="16" SizeChanged="SizeTrialActions">
+          <TextBlock x:Name="TrialSource" TextWrapping="Wrap"/>
+          <StackPanel x:Name="TrialRegistrations" Spacing="4" Visibility="Collapsed">
+            <TextBlock Text="引き継ぐ登録内容" FontWeight="SemiBold"/>
+            <TextBlock x:Name="TrialRegistrationCounts" TextWrapping="Wrap" LineHeight="23"/>
+          </StackPanel>
+          <Border BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="18,16">
+            <Grid ColumnSpacing="12" RowSpacing="12">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <TextBlock x:Name="TrialDestination" Grid.ColumnSpan="2" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="1" Text="コピーに必要な空き容量の目安" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TrialRequired" HorizontalAlignment="Right"/>
+              <TextBlock Grid.Row="2" Text="現在の空き容量" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" x:Name="TrialAvailable" HorizontalAlignment="Right"/>
+              <Border Grid.Row="3" Grid.ColumnSpan="2" Background="{ThemeResource RuleBrush}" Height="1"/>
+              <TextBlock Grid.Row="4" x:Name="TrialBalanceLabel" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="4" Grid.Column="1" x:Name="TrialBalance" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+            </Grid>
+          </Border>
+          <InfoBar x:Name="TrialShortage" Severity="Warning" IsClosable="False" Visibility="Collapsed"
+                   Title="空き容量が足りません" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock Text="必要量にはデータベースの作業領域を含みます。ログイン情報、連携設定、配布ファイル本体はコピーしません。登録済みファイルとプロジェクトは元の場所を参照します。配布ファイルの保存先は、初めて「Unityで開く」を使うときにも指定できます。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          <StackPanel x:Name="TrialActions" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="戻る" Click="LeaveTrialReview" MinWidth="88" ToolTipService.ToolTip="開始方法の選択に戻る (Esc)"/>
+            <Button x:Name="TrialRecheck" Content="空き容量を再確認" Click="InspectTrial"/>
+            <Button x:Name="TrialCopy" Content="コピーして始める" Click="CopyTrial" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
+          </StackPanel>
+        </StackPanel>
+        <StackPanel x:Name="TrialChangesPanel" Visibility="Collapsed" Spacing="16" SizeChanged="SizeTrialChangeActions">
+          <TextBlock x:Name="TrialChangesSummary" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          <Border BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="18,16">
+            <StackPanel Spacing="8">
+              <TextBlock Text="このまま試用版を使う場合" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock x:Name="TrialChangesNote" TextWrapping="Wrap"/>
+              <TextBlock Text="引き継ぎ元の内容を見るには、このウィンドウを閉じて元のアプリを開いてください。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+          </Border>
+          <TextBlock Text="「後で確認」を選ぶと、今回は確認を保留して試用版を開きます。通知や設定から再確認できます。" TextWrapping="Wrap"/>
+          <StackPanel x:Name="TrialChangeActions" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button x:Name="TrialDeferChanges" Content="後で確認" Click="DecideTrialChanges" MinWidth="88"/>
+            <Button x:Name="TrialRecheckChanges" Content="再確認" Click="DecideTrialChanges" MinWidth="88"/>
+            <Button x:Name="TrialAcceptChanges" Content="試用版のデータで続ける" Click="DecideTrialChanges" Style="{StaticResource AccentButtonStyle}"/>
+          </StackPanel>
+        </StackPanel>
+        <ProgressBar x:Name="TrialProgress" IsIndeterminate="True" AutomationProperties.Name="ライブラリの準備"/>
+        <TextBlock x:Name="TrialStatus" Text="試用版の保存先を確認しています…" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <Button x:Name="TrialZipCancel" Content="中止" Click="CancelTrialZip" Visibility="Collapsed" HorizontalAlignment="Right"/>
+        <StackPanel x:Name="TrialRescue" Spacing="12" Visibility="Collapsed">
+          <TextBlock Text="保存済みの改変履歴があれば、ライブラリを開かずに Unity プロジェクトを別のフォルダーに取り出せます。元のプロジェクトとライブラリには書き戻しません。" TextWrapping="Wrap"/>
+          <Button Content="保存済み履歴を別フォルダへ救出…" Style="{StaticResource AccentButtonStyle}" Click="RescueTrial"/>
+        </StackPanel>
+        <Button x:Name="TrialRetry" Content="もう一度確認" Click="TryAgain" Visibility="Collapsed"/>
+      </StackPanel>
+    </ScrollViewer>
+    <ContentControl x:Name="RescueHost" Grid.Row="1" Visibility="Collapsed" Padding="28,16,24,8"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    <ProgressBar x:Name="FileProgress" VerticalAlignment="Bottom" Visibility="Collapsed"
+                 IsIndeterminate="True" IsHitTestVisible="False" AutomationProperties.Name="ファイルを確認中"/>
+    <StackPanel Grid.Row="1" x:Name="Banners" VerticalAlignment="Top" HorizontalAlignment="Stretch">
+      <InfoBar x:Name="ErrorNotice" CornerRadius="8" Severity="Error" IsOpen="False"/>
+      <Grid x:Name="NoticeBand">
+        <InfoBar x:Name="Notice" CornerRadius="8" Severity="Informational" IsOpen="False"/>
+        <ProgressBar x:Name="NoticeTime" Height="2" VerticalAlignment="Bottom" Margin="8,0,8,2"
+                     IsHitTestVisible="False" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+      </Grid>
+    </StackPanel>
+  </Grid>
+</Page>

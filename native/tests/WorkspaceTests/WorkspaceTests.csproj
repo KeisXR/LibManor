@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../LibManor/ProjectTransfer.cs" />
+    <Compile Include="../../LibManor/LocalFileChecks.cs" />
+    <Compile Include="../../LibManor/ExplorerLabels.cs" />
+    <Compile Include="../../LibManor/ActivityView.cs" />
+    <Compile Include="../../LibManor/ClassificationView.cs" />
+    <Compile Include="../../LibManor/ProjectImport.cs" />
+    <Compile Include="../../LibManor/ProjectDistribution.cs" />
+    <Compile Include="../../LibManor/ProjectBrowseModel.cs" />
+    <Compile Include="../../LibManor/HistoryStoreTarget.cs" />
+    <Compile Include="../../LibManor/RowHover.cs" />
+    <Compile Include="../../LibManor/NoticeState.cs" />
+    <Compile Include="../../LibManor/FilterInput.cs" />
+    <Compile Include="../../LibManor/FolderDraft.cs" />
+    <Compile Include="../../LibManor/ProjectDiscovery.cs" />
+    <Compile Include="../../LibManor/UnityIndexRefresh.cs" />
+    <Compile Include="../../LibManor/HistoryVisualDisplay.cs" />
+    <Compile Include="../../LibManor/AvatarHeroBlur.cs" />
+    <Compile Include="../../LibManor/AvatarHeroLayout.cs" />
+    <Compile Include="../../LibManor/SetSyncPlan.cs" />
+    <Compile Include="../../LibManor/SetDestinations.cs" />
+    <Compile Include="../../LibManor/SetEditUndo.cs" />
+    <Compile Include="../../LibManor/SetBrowseIndex.cs" />
+    <Compile Include="../../LibManor/SavedAvatarModel.cs" />
+    <Compile Include="../../LibManor/KnowledgeAliases.cs" />
+    <Compile Include="../../LibManor/UnitySelection.cs" />
+    <Compile Include="../../LibManor/UnityPrecheck.cs" />
+    <Compile Include="../../LibManor/UnitySetSession.cs" />
+    <Compile Include="../../LibManor/UnitySetFilters.cs" />
+    <Compile Include="../../LibManor/UnityFileDestination.cs" />
+    <Compile Include="../../LibManor/UnityArchiveSelection.cs" />
+    <Compile Include="../../LibManor/UnitySourceChoice.cs" />
+    <Compile Include="../../LibManor/UnityDestination.cs" />
+    <Compile Include="../../LibManor/UnityPreparation.cs" />
+    <Compile Include="../../LibManor/LibrarySearch.cs" />
+    <Compile Include="../../LibManor/ReadOnlySetFile.cs" />
+    <Compile Include="../../LibManor/ExplorerFiles.cs" />
+    <Compile Include="../../LibManor/ExplorerRows.cs" />
+    <Compile Include="../../LibManor/ExplorerAnchor.cs" />
+    <Compile Include="../../LibManor/FileActionFilter.cs" />
+    <Compile Include="../../LibManor/DownloadChoices.cs" />
+    <Compile Include="../../LibManor/DownloadSetup.cs" />
+    <Compile Include="../../LibManor/ExistingFileSelection.cs" />
+    <Compile Include="../../LibManor/TrialCopyReview.cs" />
+    <Compile Include="../../LibManor/TrialBuildCheck.cs" />
+    <Compile Include="../../LibManor/TrialEditions.cs" />
+    <Compile Include="../../LibManor/TrialTransferReview.cs" />
+    <Compile Include="../../LibManor/SetupFlow.cs" />
+    <Compile Include="../../LibManor/SetupConnectionWatch.cs" />
+    <Compile Include="../../LibManor/PanelFilesModel.cs" />
+    <Compile Include="../../LibManor/UnlinkedPage.cs" />
+    <Compile Include="../../LibManor/PurchaseDisplay.cs" />
+    <Compile Include="../../LibManor/PurchaseReadState.cs" />
+    <Compile Include="../../LibManor/ClassificationDisplay.cs" />
+    <Compile Include="../../LibManor/CatalogDisplay.cs" />
+    <Compile Include="../../LibManor/SyncProgressDisplay.cs" />
+    <Compile Include="../../LibManor/SyncNoticeBatch.cs" />
+    <Compile Include="../../LibManor/SyncRegistration.cs" />
+    <Compile Include="../../LibManor/SyncRelocate.cs" />
+    <Compile Include="../../LibManor/SyncLockAction.cs" />
+    <Compile Include="../../LibManor/SyncNoticeFocus.cs" />
+    <Compile Include="../../LibManor/SyncServer.cs" />
+    <Compile Include="../../LibManor/SyncReceive.cs" />
+    <Compile Include="../../LibManor/SyncFirstSend.cs" />
+    <Compile Include="../../LibManor/AgentAccess.cs" />
+    <Compile Include="../../LibManor/PresenceRules.cs" />
+    <Compile Include="../../LibManor/TrialProtocolRules.cs" />
+    <Compile Include="../../LibManor/DownloadJournal.cs" />
+    <Compile Include="../../LibManor/InspectionDisplay.cs" />
+    <Compile Include="../../LibManor/ShellLayout.cs;../../LibManor/FloatRect.cs;../../LibManor/Workspace.cs;../../LibManor/LibraryClient.cs;../../LibManor/DesktopHost.cs" />
+    <None Include="$(CoreLibrary)" CopyToOutputDirectory="PreserveNewest" Condition="'$(CoreLibrary)' != ''" />
+  </ItemGroup>
+</Project>

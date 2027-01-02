@@ -114,7 +114,8 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
         .filter(|link| active.contains(link.product_id.as_str()))
         .cloned()
         .collect();
-    let mut avatars = load_avatars(connection)?;
+    let editions = crate::purchased_editions::Catalog::load(connection)?.into_snapshot();
+    let mut avatars = editions.avatars;
     let active_bodies: HashSet<_> = products
         .iter()
         .filter(|p| p.category == Some(Category::Avatar))
@@ -129,7 +130,6 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
     for avatar in &mut avatars {
         avatar.owned = avatar.owned && owned.contains(avatar.id.as_str());
     }
-    let editions = crate::purchased_editions::Catalog::load(connection)?;
     let account_slots = list_booth_accounts(connection).unwrap_or_default();
     let account_badges = if account_slots.len() > 1 {
         account_slots
@@ -147,7 +147,7 @@ pub(crate) fn load_snapshot(connection: &Connection) -> Result<Snapshot, String>
     let file_account_downloads = load_file_account_downloads(connection).unwrap_or_default();
     let file_account_owners = load_file_account_owners(connection).unwrap_or_default();
     Ok(Snapshot {
-        purchased_editions: editions.scopes(),
+        purchased_editions: editions.scopes,
         manual_editions: editions.manual,
         products,
         files: load_files(connection)?
@@ -271,17 +271,6 @@ pub(crate) fn product_excluded(connection: &Connection, booth_id: &str) -> Resul
             [booth_id],
             |row| row.get(0),
         )
-        .sql()
-}
-
-pub(super) fn excluded_product_ids(connection: &Connection) -> Result<HashSet<String>, String> {
-    let mut query = connection
-        .prepare("SELECT booth_id FROM product_exclusions")
-        .sql()?;
-    query
-        .query_map([], |row| row.get(0))
-        .sql()?
-        .collect::<Result<_, _>>()
         .sql()
 }
 

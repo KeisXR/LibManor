@@ -1,7 +1,5 @@
 use super::*;
-use tauri::Emitter;
-
-const EVENT: &str = "inspection-index-changed";
+use crate::changes::{Change, NotifyChange};
 
 fn supported(path: &Path) -> bool {
     crate::archive::supported(path)
@@ -223,7 +221,7 @@ pub(crate) fn prefetch(
             && supported(&path)
             && cache.scan(raw, &path, &initial, &stop, &|_, _| {}).is_ok()
         {
-            let _ = app.emit(EVENT, ());
+            app.notify_change(Change::InspectionIndex);
         }
         if stop() {
             break;

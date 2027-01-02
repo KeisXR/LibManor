@@ -1255,7 +1255,7 @@ export function ItemCard({
         {!explorer && <div id={`files-${item.boothId}`}>
           {/* 「ファイル情報なし」は題の横の印で分かる。ファイルを読むボタンが無いときだけ、次にすることを添える。 */}
           {!hideFiles && item.downloads.length === 0 && item.localFileCount === 0 && !checkKind && (
-            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを紐づける」でフォルダをスキャンしてください。</p>
+            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを結び付ける」でフォルダをスキャンしてください。</p>
           )}
           {!hideFiles && checkKind && (
             <div className="free-file-check">
@@ -1400,7 +1400,7 @@ function DownloadFiles({
     <>
       {unnamed && (
         <p className="meta">
-          ファイル名を取得できていません。BOOTH から商品情報を再読み込みしてください。
+          ファイル名を取得できていません。BOOTH から商品情報を読み込み直してください。
         </p>
       )}
       <ul className="file-list">

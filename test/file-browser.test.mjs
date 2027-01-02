@@ -80,7 +80,8 @@ test("preview fake lists folders and zips with the app's wording", async () => {
 
 test("the file tab stays read-only and keeps the Unity slot behind a flag", () => {
   const tab = readFileSync("src/components/FilesTab.tsx", "utf8");
-  const rust = readFileSync("src-tauri/src/file_browser.rs", "utf8");
+  assert.match(readFileSync("src-tauri/src/file_browser.rs", "utf8"), /use libmanor_domain::file_browser::\*/);
+  const rust = readFileSync("native/domain/src/file_browser.rs", "utf8");
   assert.match(tab, /UNITY_OPEN_AVAILABLE/);
   assert.match(tab, /revealInFolder/);
   assert.doesNotMatch(tab, /deleteFile|removeFile|renameFile|writeFile/);

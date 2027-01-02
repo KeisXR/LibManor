@@ -190,7 +190,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await click(button("次へ", document.querySelector(".setup-screen")));
         // 2 / 4: ダウンロードしたファイルの置き場所。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
         const screen = () => document.querySelector(".setup-screen");
-        await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの保存先"));
+        await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         assert.ok(button("次へ", screen()).disabled, "next waits for an organizing choice");
         const routedBefore = (await api.settings()).routeDownloads;
         const originalSettings = api.settings;
@@ -212,7 +212,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await click(button("厳格", screen()));
         assert.equal((await api.settings()).importConfirmation, "standard");
         await click(button("戻る", screen()));
-        await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの保存先"));
+        await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         await wait(() => screen().querySelector('input[aria-label="ライブラリのフォルダ"]').value !== "");
         await click(button("ライブラリへ自動整理する", screen()));
         await click(button("次へ", screen()));
@@ -257,7 +257,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => text().includes("最後の受信:"));
         assert.deepEqual(
           [...document.querySelectorAll("main .import-card h2")].map((h) => h.textContent),
-          ["BOOTH からの取得", "PC のファイルを紐づける"],
+          ["BOOTH からの取得", "PC のファイルを結び付ける"],
         );
         assert.deepEqual(
           [
@@ -370,7 +370,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       async () => {
         assert.equal(button("設定を保存"), undefined);
         assert.ok(text().includes("ほとんどの設定は自動保存"));
-        assert.ok(text().includes("対応表は、項目ごとのバッジ（保存で確定・すぐ保存）のとおりに保存します"));
+        assert.ok(text().includes("対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します"));
         await click(radio("大（400px）"));
         await wait(async () => (await api.settings()).avatarHero === "large");
         await click(radio("小（320px）"));
@@ -1568,7 +1568,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await click(trigger());
       assert.equal(trigger().getAttribute("aria-expanded"), "true");
       assert.ok(button("画像を変更", hero()));
-      assert.equal(button("サムネイルに戻す", hero()).disabled, true, "nothing to clear without a custom image");
+      assert.equal(button("サムネに戻す", hero()).disabled, true, "nothing to clear without a custom image");
       assert.equal(button("画像を変更", main().querySelector(".avatar-hero-toolbar")), undefined);
       await click(button("画像を変更", hero()));
       await wait(() => document.querySelector(".banner.error, .banner.fail")?.textContent.includes("デスクトップアプリ"));

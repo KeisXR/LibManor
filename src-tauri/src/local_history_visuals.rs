@@ -1529,13 +1529,43 @@ fn validate_settings(settings: &VisualSettings) -> Result<(), String> {
 
 /// プロジェクトのビジュアル設定を読み込む（未作成時は既定値を返し、ディレクトリは作らない）。
 pub fn load_settings(store_root: &Path) -> Result<VisualSettings, String> {
+    load_profile_settings(store_root, false)
+}
+
+// The main app defaults to automatic photography. Trial history existed
+// before the editor could send photos, so a pre-existing settings file,
+// or opting in to history recording alone, cannot authorize this feature.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrialVisualSettings {
+    #[serde(flatten)]
+    settings: VisualSettings,
+    #[serde(default)]
+    trial_auto_capture_consent: bool,
+}
+
+pub(crate) fn load_profile_settings(
+    store_root: &Path,
+    trial_private: bool,
+) -> Result<VisualSettings, String> {
     let path = visuals_root(store_root).join(SETTINGS_FILE);
     reject_reparse_ancestors_within(store_root, &path)?;
     let Some(bytes) = read_regular_optional(&path)? else {
-        return Ok(VisualSettings::default());
+        let mut settings = VisualSettings::default();
+        if trial_private {
+            settings.auto_capture_enabled = false;
+        }
+        return Ok(settings);
     };
-    let settings: VisualSettings = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("ビジュアル設定を読み取れません: {e}"))?;
+    let settings = if trial_private {
+        serde_json::from_slice::<TrialVisualSettings>(&bytes).map(|mut stored| {
+            stored.settings.auto_capture_enabled &= stored.trial_auto_capture_consent;
+            stored.settings
+        })
+    } else {
+        serde_json::from_slice(&bytes)
+    }
+    .map_err(|e| format!("ビジュアル設定を読み取れません: {e}"))?;
     validate_settings(&settings)?;
     Ok(settings)
 }
@@ -1545,11 +1575,19 @@ pub fn update_settings(
     store_root: &Path,
     patch: VisualSettingsPatch,
 ) -> Result<VisualSettings, String> {
+    update_profile_settings(store_root, patch, false)
+}
+
+pub(crate) fn update_profile_settings(
+    store_root: &Path,
+    patch: VisualSettingsPatch,
+    trial_private: bool,
+) -> Result<VisualSettings, String> {
     if patch.eval_mode == Some(VisualEvalMode::NdmfPreview) {
         return Err("NDMF プレビュー撮影は未実装です".into());
     }
     ensure_visuals_layout(store_root)?;
-    let mut settings = load_settings(store_root)?;
+    let mut settings = load_profile_settings(store_root, trial_private)?;
     if let Some(v) = patch.auto_capture_enabled {
         settings.auto_capture_enabled = v;
     }
@@ -1580,7 +1618,17 @@ pub fn update_settings(
     validate_settings(&settings)?;
     let settings_path = visuals_root(store_root).join(SETTINGS_FILE);
     reject_reparse_ancestors_within(store_root, &settings_path)?;
-    atomic_write_json(&settings_path, &settings)?;
+    if trial_private {
+        atomic_write_json(
+            &settings_path,
+            &TrialVisualSettings {
+                settings: settings.clone(),
+                trial_auto_capture_consent: settings.auto_capture_enabled,
+            },
+        )?;
+    } else {
+        atomic_write_json(&settings_path, &settings)?;
+    }
     let avatars = load_avatars(store_root).unwrap_or_default();
     let _ = touch_manifest(store_root, avatars.len())?;
     Ok(settings)
@@ -3309,6 +3357,38 @@ mod tests {
 
         assert!(!store_root.join(VISUALS_DIR_NAME).exists());
         assert!(!cache_root.exists());
+    }
+
+    #[test]
+    fn trial_automatic_images_require_consent_not_inherited_history_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let read = || load_profile_settings(root, true).unwrap();
+        assert!(!read().auto_capture_enabled);
+        assert!(!visuals_root(root).exists());
+        assert!(load_settings(root).unwrap().auto_capture_enabled);
+        // A file from a build using the main app's enabled-by-default rule
+        // must not silently enable future uploads when the trial is updated.
+        update_settings(root, VisualSettingsPatch::default()).unwrap();
+        assert!(load_settings(root).unwrap().auto_capture_enabled);
+        assert!(!read().auto_capture_enabled);
+
+        let save = |enabled, seconds| {
+            let patch = VisualSettingsPatch {
+                auto_capture_enabled: enabled,
+                debounce_seconds: Some(seconds),
+                ..Default::default()
+            };
+            let changed = update_profile_settings(root, patch, true).unwrap();
+            assert_eq!(read(), changed);
+            assert_eq!(changed.debounce_seconds, seconds);
+            changed.auto_capture_enabled
+        };
+        assert!(!save(None, 4));
+        assert!(save(Some(true), 5));
+        assert!(save(None, 6));
+        assert!(!save(Some(false), 7));
+        assert!(!save(None, 8));
     }
 
     #[test]

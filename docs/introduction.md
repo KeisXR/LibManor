@@ -3,7 +3,7 @@
 「このアバターに着せられる衣装、何を持っていたっけ？」「落とした zip はどのフォルダに置いた？」。  
 LibManor は、BOOTH の購入情報と PC の手元ファイルを結び付け、改変に使いたいアセットをすぐ見つけられるデスクトップアプリです。
 
-**[Microsoft Store](https://apps.microsoft.com/detail/9NSVWXFJN8ZS) · [Windows 版の選び方](../README.md#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [画面付きの使い方ガイド](../how-to-use.md) · [対応環境と注意](../README.md)**
+**[Windows 版の選び方](../README.md#対応環境) · [GitHub Releases](https://github.com/KeisXR/LibManor/releases) · [Chrome Web Store](https://chromewebstore.google.com/detail/libmanor/gngehcinnoepbclfdenmnicbdbhpchol) · [画面付きの使い方ガイド](../how-to-use.md) · [対応環境と注意](../README.md)**
 
 ---
 

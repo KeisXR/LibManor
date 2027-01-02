@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::Connection;
 
-pub(super) fn migration_tempdir() -> tempfile::TempDir {
+fn migration_tempdir() -> tempfile::TempDir {
     let base = std::env::temp_dir();
     // SQLite's NOFOLLOW also rejects symlinked ancestors such as /var on macOS.
     // Resolve only the system temp base, leaving links inside the fixture intact.

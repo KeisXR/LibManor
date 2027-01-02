@@ -1,0 +1,33 @@
+[package]
+name = "libmanor-domain"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MPL-2.0"
+
+[features]
+# The app test suite checks the index against the actual installed dictionary.
+test-support = []
+# Keep host-only change stamps out of the serialized listings.
+file-stamps = ["unity-index"]
+# Only hosts that read Unity packages need the archive decoders.
+unity-index = ["dep:encoding_rs", "dep:flate2", "dep:rar-reader", "dep:sevenz-rust2", "dep:zip"]
+
+[dependencies]
+encoding_rs = { version = "0.8", optional = true }
+flate2 = { version = "1.1", optional = true, default-features = false, features = ["zlib-rs"] }
+rar-reader = { version = "0.1", optional = true }
+sevenz-rust2 = { version = "0.28", optional = true, default-features = false, features = ["deflate", "ppmd", "bzip2"] }
+zip = { version = "4.6", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+getrandom = "0.3"
+regex = "1.13.1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+same-file = "1.0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3.27"
+unicode-normalization = "0.1.26"
+url = "2.5.8"
+walkdir = "2.5.0"

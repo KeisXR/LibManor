@@ -1,0 +1,61 @@
+<Project Sdk="Uno.Sdk/7.0.22">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows10.0.26100;net10.0-desktop</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationTitle>LibManor</ApplicationTitle>
+    <DefaultLanguage>ja-JP</DefaultLanguage>
+    <UnoDisableHotDesign>true</UnoDisableHotDesign>
+    <UnoDisableMCPSupport>true</UnoDisableMCPSupport>
+    <ApplicationId>app.libmanor.uno.dev</ApplicationId>
+    <ApplicationPublisher>LibManor</ApplicationPublisher>
+    <UnoFeatures Condition="$(TargetFramework.Contains('-desktop'))">Skia</UnoFeatures>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(TargetFramework.Contains('-windows'))">
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationIcon>../../src-tauri/icons/libmanor/icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LibManorTrial)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIBMANOR_TRIAL</DefineConstants>
+    <ApplicationId>app.libmanor.uno.trial</ApplicationId>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(LibManorTrialSmoke)' == 'true' and '$(LibManorTrial)' == 'true'">
+    <Compile Include="../tests/SyncSamples.cs" />
+    <Compile Include="../tests/HoverSamples.cs" />
+    <Compile Include="../tests/ProjectCardSamples.cs" />
+    <Compile Include="../tests/TransferSamples.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(LibManorTrialSmoke)' == 'true' and '$(LibManorTrial)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIBMANOR_TRIAL_SMOKE</DefineConstants>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(LibManorTrial)' == 'true'">
+    <RuntimeHostConfigurationOption Include="LibManor.Trial" Value="true" />
+    <RuntimeHostConfigurationOption Include="LibManor.TrialClassic" Value="$(LibManorTrialClassic)" Condition="'$(LibManorTrialClassic)' != '' and '$(LibManorTrialSmoke)' != 'true'" />
+    <AssemblyMetadata Include="LibManorTrialBuild" Value="Classic $(LibManorTrialClassic)" Condition="'$(LibManorTrialClassic)' != ''" />
+    <EmbeddedResource Include="../../scripts/uno/trial-notes.json" LogicalName="LibManor.TrialNotes.json" />
+    <Content Include="../../src-tauri/agent-skill/vrclibman/**/*.md"
+             Link="agent-skill/vrclibman/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
+    <Content Include="../../LICENSE;../../THIRD_PARTY_NOTICES.md" Link="%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(LibManorHostPath)' != ''">
+    <Content Include="$(LibManorHostPath)" Link="LibManor.Host$([System.IO.Path]::GetExtension('$(LibManorHostPath)'))"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(LibManorCorePath)' != ''">
+    <Content Include="$(LibManorCorePath)" Link="%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../src-tauri/icons/libmanor/48x48.png" Link="Assets/LibManor.png"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

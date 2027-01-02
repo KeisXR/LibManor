@@ -14,10 +14,14 @@ const chromePath = process.env.CHROME_PATH ?? ["/usr/bin/google-chrome", "/usr/b
 
 test("acquisition classification defers, retries failed saves, and classifies multiple products in Chromium", { timeout: 90000, skip: chromePath ? false : "Chrome not installed (set CHROME_PATH)" }, async (t) => {
   const { createServer } = await import("vite");
-  const vite = process.env.VRCLIBMAN_UI_TEST_URL ? null : await createServer({ server: { host: "127.0.0.1", port: 0, hmr: false }, appType: "spa", logLevel: "error" });
+  const profile = await mkdtemp(path.join(os.tmpdir(), "vrclibman-auto-classification-"));
+  t.after(() => rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+  const vite = process.env.VRCLIBMAN_UI_TEST_URL ? null : await createServer({
+    server: { host: "127.0.0.1", port: 0, hmr: false },
+    cacheDir: path.join(profile, "vite"), appType: "spa", logLevel: "error",
+  });
   await vite?.listen();
   const baseUrl = process.env.VRCLIBMAN_UI_TEST_URL ?? `http://127.0.0.1:${vite.httpServer.address().port}`;
-  const profile = await mkdtemp(path.join(os.tmpdir(), "vrclibman-auto-classification-"));
   const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1600,1000", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let socket;
   try {
@@ -209,6 +213,5 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     chrome.kill();
     await vite?.close();
     await pause(200);
-    await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 });

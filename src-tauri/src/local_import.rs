@@ -4,6 +4,7 @@ use crate::model::ImportReport;
 use http::Request;
 use std::collections::HashMap;
 use std::io::Read;
+use crate::changes::{Change, NotifyChange};
 use tauri::{AppHandle, Emitter, Manager};
 use tiny_http::{Header, Response, StatusCode};
 
@@ -86,17 +87,53 @@ fn thumb_client() -> Result<&'static reqwest::Client, String> {
 }
 
 pub fn start_receiver(app: AppHandle) -> Result<(), String> {
-    let listener = std::net::TcpListener::bind(bind_addr()).map_err(|err| {
-        format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
-    })?;
-    let (request_tx, request_rx) = std::sync::mpsc::channel::<Request>();
-    let requeue_tx = request_tx.clone();
+    let listener = bind_receiver()?;
+    let requests = receiver_queue(app)?;
     std::thread::Builder::new()
         .name("vrclibman-http".into())
-        .spawn(move || http::serve(listener, request_tx))
+        .spawn(move || http::serve(listener, requests))
         .map_err(|err| {
             format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
         })?;
+    Ok(())
+}
+
+fn bind_receiver() -> Result<std::net::TcpListener, String> {
+    std::net::TcpListener::bind(bind_addr()).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            "接続用のポートが使用中です。トレイにある別の本体も終了し、使う本体だけを起動してください。".to_string()
+        } else {
+            format!("拡張機能との接続を開始できません。アプリを再起動してください（{err}）")
+        }
+    })
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) type DesktopReceiver =
+    libmanor_host::receiver::Receivers<std::sync::mpsc::Sender<Request>>;
+
+#[cfg(feature = "uno-host")]
+pub(crate) fn start_desktop_receiver(app: &AppHandle) -> Result<(), String> {
+    app.state::<DesktopReceiver>().start(
+        || {
+            // An isolated debug host must not compete with the installed app.
+            if cfg!(debug_assertions) && std::env::var_os("LIBMANOR_UNO_TEST_NAME").is_some() {
+                std::net::TcpListener::bind("127.0.0.1:0")
+                    .map_err(|_| "試験用の受信を開始できません。".into())
+            } else {
+                bind_receiver()
+            }
+        },
+        || receiver_queue(app.clone()),
+        |listener, requests, signal| {
+            http::serve_until(listener, requests, || signal.try_recv().is_ok())
+        },
+    )
+}
+
+fn receiver_queue(app: AppHandle) -> Result<std::sync::mpsc::Sender<Request>, String> {
+    let (request_tx, request_rx) = std::sync::mpsc::channel::<Request>();
+    let requeue_tx = request_tx.clone();
     let (thumb_tx, thumb_rx) = std::sync::mpsc::sync_channel::<Request>(LIBRARY_THUMB_QUEUE);
     let thumb_rx = std::sync::Arc::new(std::sync::Mutex::new(thumb_rx));
     for _ in 0..LIBRARY_THUMB_WORKERS {
@@ -115,6 +152,11 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                     let Ok(mut request) = received else {
                         break;
                     };
+                    #[cfg(feature = "uno-host")]
+                    if !crate::uno_host::allows_request(&app, "/library/thumb") {
+                        let _ = request.respond(mcp_error(403, "この連携はオフです"));
+                        continue;
+                    }
                     let response = respond(&app, &mut request);
                     let _ = request.respond(response);
                 }
@@ -130,6 +172,15 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                 if crate::edition::restricted(&app) {
                     discard_body(&mut request);
                     let _ = request.respond(mcp_error(503, "配布版を確認してください"));
+                    continue;
+                }
+                #[cfg(feature = "uno-host")]
+                if !crate::uno_host::allows_request(
+                    &app,
+                    request.url().split('?').next().unwrap_or(""),
+                ) {
+                    discard_body(&mut request);
+                    let _ = request.respond(mcp_error(403, "この連携はオフです"));
                     continue;
                 }
                 if request.method().as_str().eq_ignore_ascii_case("POST")
@@ -212,7 +263,7 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
         .map_err(|err| {
             format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
         })?;
-    Ok(())
+    Ok(request_tx)
 }
 
 /// 本文を受け口のスレッドの外で先に読むか。読むなら上限を返す。
@@ -681,11 +732,11 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         return match outcome {
             Ok(outcome) => {
                 if outcome.purchases_changed {
-                    let _ = app.emit("purchases-changed", ());
+                    app.notify_change(Change::Purchases);
                     state.extension_bridge.notify_purchases_changed();
                 }
                 if outcome.library_changed {
-                    let _ = app.emit("library-changed", ());
+                    app.notify_change(Change::Library);
                     state.extension_bridge.notify_library_changed();
                 }
                 if outcome.prompt {
@@ -1059,7 +1110,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 .flatten()
             });
             if resolved.is_none() {
-                let err = "どのファイルか確認できません。ページを再読み込みしてください";
+                let err = "どのファイルか確かめられません。ページを再読み込みしてください";
                 if let Some(cmd_id) = bridge_command_id.as_deref() {
                     state
                         .extension_bridge
@@ -1130,7 +1181,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                         .extension_bridge
                         .complete_download(cmd_id, Ok(placed.display().to_string()));
                 }
-                let _ = app.emit("library-changed", ());
+                app.notify_change(Change::Library);
                 state.extension_bridge.notify_library_changed();
                 crate::unity_index_jobs::wake(app);
                 crate::arrival_notice::file_added(app, &plan.booth_id);
@@ -1227,7 +1278,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
     };
     match imported {
         Ok(report) => {
-            let _ = app.emit("library-changed", ());
+            app.notify_change(Change::Library);
             state.extension_bridge.notify_library_changed();
             let download = request.url().split('?').next() == Some("/import-download");
             // 拡張から受け取った商品は、公開情報が未取得なら補完したうえで未分類を分類する。
@@ -1247,7 +1298,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                         .await
                         .is_ok()
                     {
-                        let _ = app_for_scan.emit("library-changed", ());
+                        app_for_scan.notify_change(Change::Library);
                         app_for_scan
                             .state::<AppState>()
                             .extension_bridge
@@ -1875,6 +1926,13 @@ fn serve_unity(
     match unity_bridge::handle(app, route, &text) {
         Ok(unity_bridge::BridgeReply::Json(value)) => plain_json(200, value.to_string()),
         Ok(unity_bridge::BridgeReply::Open { route }) => {
+            #[cfg(feature = "uno-host")]
+            if app.try_state::<crate::uno_host::Desktop>().is_some() {
+                return match crate::uno_host::editor::open(app, route) {
+                    Ok(()) => plain_json(200, r#"{"ok":true}"#.into()),
+                    Err(()) => mcp_error(403, "Unity 連携を確認してください"),
+                };
+            }
             if let Ok(mut pending) = state.extension_route.lock() {
                 *pending = Some(route);
             }
@@ -1943,6 +2001,17 @@ fn serve_mcp(
     // 記録は問い合わせの種類だけ。検索語・商品名・パスは残さない。
     eprintln!("AI エージェント連携: {}", route.name());
     match reply {
+        #[cfg(feature = "uno-host")]
+        Ok(mcp_api::Reply::Json {
+            status: 200,
+            mut body,
+        }) if route == mcp_api::Route::Capabilities
+            && !crate::uno_host::allows_request(app, "/mcp/download_file") =>
+        {
+            body["download"] = serde_json::json!("off");
+            body["downloadFile"] = serde_json::json!(false);
+            plain_json(200, body.to_string())
+        }
         Ok(mcp_api::Reply::Json { status, body }) => plain_json(status, body.to_string()),
         // パスの確認と zip の目次はファイルを読むので、データベースのロックの外で行う。
         Ok(mcp_api::Reply::Files(pending)) => {
@@ -1958,6 +2027,10 @@ fn serve_mcp(
         // 画面の「ダウンロード」と同じ経路と条件。進み具合はサイドバーのダウンロード一覧にも出る。
         // 内蔵ブラウザが無効（拡張機能モード）のときは、拡張ブリッジ経由で受け取る。
         Ok(mcp_api::Reply::Download(plan)) => {
+            #[cfg(feature = "uno-host")]
+            if !crate::uno_host::allows_request(app, "/mcp/download_file") {
+                return mcp_error(403, "ブラウザ拡張の受信がオフです");
+            }
             let builtin_on = state
                 .db
                 .lock()
@@ -1965,6 +2038,11 @@ fn serve_mcp(
                 .and_then(|c| db::settings(&c).ok())
                 .map(|s| s.builtin_browser)
                 .unwrap_or(false);
+            // A desktop host has no built-in browser, even when a copied
+            // database retains that preference. Keep the web app's choice.
+            #[cfg(feature = "uno-host")]
+            let builtin_on =
+                builtin_on && app.try_state::<crate::changes::DesktopEvents>().is_none();
             let result = if builtin_on {
                 tauri::async_runtime::block_on(crate::browser::download_one_file(
                     app.clone(),
@@ -1979,6 +2057,7 @@ fn serve_mcp(
                     plan.variation.clone(),
                     plan.filename.clone(),
                     None,
+                    crate::extension_bridge::DownloadSource::Agent,
                 ))
             };
             match result {
@@ -2939,8 +3018,19 @@ mod http {
 
     /// 接続を受け、ヘッダーを読み終えた要求を `requests` へ渡す。戻らない。
     pub fn serve(listener: TcpListener, requests: mpsc::Sender<Request>) {
+        serve_until(listener, requests, || false);
+    }
+
+    pub(super) fn serve_until(
+        listener: TcpListener,
+        requests: mpsc::Sender<Request>,
+        stopped: impl Fn() -> bool,
+    ) {
         let active = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
+            if stopped() {
+                break;
+            }
             let stream = match stream {
                 Ok(stream) => stream,
                 Err(_) => {

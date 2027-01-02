@@ -1,0 +1,257 @@
+<Application x:Class="LibManor.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls"/>
+                <ResourceDictionary Source="ms-appx:///NavigationIcons.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="ArtworkBrush" Color="#222226"/>
+                    <SolidColorBrush x:Key="MutedBrush" Color="#9B9BA6"/>
+                    <SolidColorBrush x:Key="FieldBorderBrush" Color="#36363D"/>
+                    <!-- Match tokens.css while preserving the system high-contrast theme. -->
+                    <Color x:Key="SystemAccentColor">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorDark1">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorDark2">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorDark3">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorLight1">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorLight2">#8EBAFD</Color>
+                    <Color x:Key="SystemAccentColorLight3">#8EBAFD</Color>
+                    <SolidColorBrush x:Key="FrameTint" Color="#BD111722"/>
+                    <SolidColorBrush x:Key="ShellBrush" Color="#111722"/>
+                    <SolidColorBrush x:Key="PageBrush" Color="#18181B"/>
+                    <!-- Use the LibManor overrides in tokens.css. Composite the
+                         selection tint over the page once, never over hover. -->
+                    <Color x:Key="SurfaceHoverColor">#222934</Color>
+                    <Color x:Key="SurfacePressedColor">#2C2C31</Color>
+                    <Color x:Key="SurfaceSelectedColor">#263042</Color>
+                    <SolidColorBrush x:Key="FileShortcutBrush" Color="{ThemeResource SurfaceSelectedColor}"/>
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{ThemeResource SurfaceHoverColor}"/>
+                    <SolidColorBrush x:Key="SurfacePressedBrush" Color="{ThemeResource SurfacePressedColor}"/>
+                    <SolidColorBrush x:Key="RuleBrush" Color="#29292E"/>
+                    <SolidColorBrush x:Key="SelectedBrush" Color="#2B6BA7FF"/>
+                    <SolidColorBrush x:Key="LibManorIndicator" Color="#8EBAFD"/>
+                    <SolidColorBrush x:Key="GoodBrush" Color="#8FCEAB"/>
+                    <SolidColorBrush x:Key="PrimaryBrush" Color="#F5F5F7"/>
+                    <SolidColorBrush x:Key="OnPrimaryBrush" Color="#161618"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="ArtworkBrush" Color="#F4F4F6"/>
+                    <SolidColorBrush x:Key="MutedBrush" Color="#62636D"/>
+                    <SolidColorBrush x:Key="FieldBorderBrush" Color="#D8D9DF"/>
+                    <!-- Match tokens.css while preserving the system high-contrast theme. -->
+                    <Color x:Key="SystemAccentColor">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorDark1">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorDark2">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorDark3">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorLight1">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorLight2">#486FA9</Color>
+                    <Color x:Key="SystemAccentColorLight3">#486FA9</Color>
+                    <SolidColorBrush x:Key="FrameTint" Color="#BDF3F7FC"/>
+                    <SolidColorBrush x:Key="ShellBrush" Color="#F3F7FC"/>
+                    <SolidColorBrush x:Key="PageBrush" Color="White"/>
+                    <Color x:Key="SurfaceHoverColor">#EDF2F9</Color>
+                    <Color x:Key="SurfacePressedColor">#E7E7EB</Color>
+                    <Color x:Key="SurfaceSelectedColor">#EBF1FB</Color>
+                    <SolidColorBrush x:Key="FileShortcutBrush" Color="{ThemeResource SurfaceSelectedColor}"/>
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{ThemeResource SurfaceHoverColor}"/>
+                    <SolidColorBrush x:Key="SurfacePressedBrush" Color="{ThemeResource SurfacePressedColor}"/>
+                    <SolidColorBrush x:Key="RuleBrush" Color="#EBEBEF"/>
+                    <SolidColorBrush x:Key="SelectedBrush" Color="#1A3575D4"/>
+                    <SolidColorBrush x:Key="LibManorIndicator" Color="#486FA9"/>
+                    <SolidColorBrush x:Key="GoodBrush" Color="#2F6F4E"/>
+                    <SolidColorBrush x:Key="PrimaryBrush" Color="#1C1D22"/>
+                    <SolidColorBrush x:Key="OnPrimaryBrush" Color="#FFFFFF"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="ArtworkBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="MutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="FieldBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="FrameTint" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="ShellBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="PageBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <StaticResource x:Key="SurfaceHoverColor" ResourceKey="SystemColorHighlightColor"/>
+                    <StaticResource x:Key="SurfacePressedColor" ResourceKey="SystemColorHighlightColor"/>
+                    <StaticResource x:Key="SurfaceSelectedColor" ResourceKey="SystemColorHighlightColor"/>
+                    <SolidColorBrush x:Key="FileShortcutBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{ThemeResource SurfaceHoverColor}"/>
+                    <SolidColorBrush x:Key="SurfacePressedBrush" Color="{ThemeResource SurfacePressedColor}"/>
+                    <SolidColorBrush x:Key="RuleBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="SelectedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                    <SolidColorBrush x:Key="LibManorIndicator" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                    <SolidColorBrush x:Key="GoodBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="PrimaryBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OnPrimaryBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+            <!-- Solid surfaces use discrete states. The stock Button interpolates
+                 from our opaque page color to a translucent white/black fill. -->
+            <Style x:Key="SurfaceButtonStyle" TargetType="Button">
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource RuleBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <ContentPresenter x:Name="Face" Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}"
+                                BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                                AutomationProperties.AccessibilityView="Raw">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <!-- KeepRowHover owns the fill even while a child action
+                                             changes the native button's pointer state. -->
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Face.Foreground" Value="{ThemeResource ButtonForegroundPointerOver}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Face.Background" Value="{ThemeResource SurfacePressedBrush}"/>
+                                                <Setter Target="Face.Foreground" Value="{ThemeResource ButtonForegroundPressed}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="Face.Foreground" Value="{ThemeResource ButtonForegroundDisabled}"/>
+                                                <Setter Target="Face.BorderBrush" Value="{ThemeResource ButtonBorderBrushDisabled}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </ContentPresenter>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Inline actions share the row's hover surface. Only ink/outline
+                 changes on hover, including when the parent row is selected. -->
+            <Style x:Key="InlineActionStyle" TargetType="Button">
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <ContentPresenter x:Name="ActionFace" Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}"
+                                BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                                AutomationProperties.AccessibilityView="Raw">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ActionFace.Foreground" Value="{ThemeResource LibManorIndicator}"/>
+                                                <Setter Target="ActionFace.BorderBrush" Value="{ThemeResource LibManorIndicator}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ActionFace.Background" Value="{ThemeResource SurfacePressedBrush}"/>
+                                                <Setter Target="ActionFace.Foreground" Value="{ThemeResource ButtonForegroundPressed}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ActionFace.Foreground" Value="{ThemeResource ButtonForegroundDisabled}"/>
+                                                <Setter Target="ActionFace.BorderBrush" Value="{ThemeResource ButtonBorderBrushDisabled}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </ContentPresenter>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="ProjectActionStyle" TargetType="Button" BasedOn="{StaticResource InlineActionStyle}">
+                <Setter Property="Background" Value="{ThemeResource ButtonBackground}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource ButtonBorderBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="4"/>
+            </Style>
+            <Style x:Key="ProjectSwitchTrack" TargetType="Border">
+                <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="Padding" Value="3"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource FieldBorderBrush}"/>
+                <Setter Property="Background" Value="{ThemeResource ArtworkBrush}"/>
+            </Style>
+            <Style x:Key="ProjectSwitchSelection" TargetType="Border">
+                <Setter Property="CornerRadius" Value="5"/>
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource FieldBorderBrush}"/>
+            </Style>
+            <Style x:Key="ProjectKindSelection" TargetType="Border">
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="Background" Value="{ThemeResource SelectedBrush}"/>
+            </Style>
+            <!-- The selected fill lives under the label, inside the native
+                 radio button. Keep keyboard focus and selection independent. -->
+            <Style x:Key="ProjectOption" TargetType="RadioButton">
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <ContentPresenter x:Name="OptionFace" Content="{TemplateBinding Content}"
+                                CornerRadius="6" Background="Transparent" Foreground="{TemplateBinding Foreground}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="OptionFace.Background" Value="{ThemeResource SurfaceHoverBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="OptionFace.Background" Value="{ThemeResource SurfacePressedBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </ContentPresenter>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="SearchField" TargetType="TextBox">
+              <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+              <Setter Property="BorderBrush" Value="{ThemeResource FieldBorderBrush}"/>
+              <Setter Property="BorderThickness" Value="1"/>
+              <Setter Property="CornerRadius" Value="8"/>
+              <Setter Property="PlaceholderForeground" Value="{ThemeResource MutedBrush}"/>
+              <Setter Property="FontSize" Value="13"/>
+            </Style>
+            <Style x:Key="PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource PrimaryBrush}"/>
+                <Setter Property="Foreground" Value="{ThemeResource OnPrimaryBrush}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

@@ -9,6 +9,8 @@ import test from "node:test";
 // Narrow windows in real Chromium: the left sidebar stays a column (icons only at 860px or less),
 // and the genre column turns into the sticky chip bar when the list would get less than 480px.
 // Set SCREENSHOT_DIR to also save pr1-<width>.png shots of the asset page.
+import { previewDependencies } from "./preview-deps.mjs";
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const chromePath = process.env.CHROME_PATH ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((file) => existsSync(file));
 
@@ -17,7 +19,10 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
   const profile = await mkdtemp(path.join(os.tmpdir(), "vrclibman-narrow-"));
   // The whole app loads here, so keep its own dependency cache: npm test runs other Vite
   // servers at the same time, and a shared cache rebuilt mid-load leaves a blank page.
-  const vite = await createServer({ server: { host: "127.0.0.1", port: 0 }, cacheDir: path.join(profile, "vite"), appType: "spa", logLevel: "error" });
+  const vite = await createServer({
+    server: { host: "127.0.0.1", port: 0 }, cacheDir: path.join(profile, "vite"), appType: "spa", logLevel: "error",
+    optimizeDeps: previewDependencies(),
+  });
   await vite.listen();
   const baseUrl = `http://127.0.0.1:${vite.httpServer.address().port}`;
   const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1400,900", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });

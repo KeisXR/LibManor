@@ -3,23 +3,6 @@
 use super::*;
 use crate::unity_projects::{ProjectAvatar, StoredProject};
 
-pub(crate) const UNITY_PROJECT_TABLES: &str = "
-CREATE TABLE IF NOT EXISTS unity_projects (
-    id TEXT PRIMARY KEY,
-    path TEXT NOT NULL,
-    manual INTEGER NOT NULL DEFAULT 0,
-    hidden INTEGER NOT NULL DEFAULT 0,
-    thumbnail_path TEXT,
-    thumbnail_source TEXT
-);
-CREATE TABLE IF NOT EXISTS unity_project_avatars (
-    project_id TEXT NOT NULL REFERENCES unity_projects(id) ON DELETE CASCADE,
-    avatar_id TEXT NOT NULL REFERENCES avatars(id) ON DELETE CASCADE,
-    PRIMARY KEY (project_id, avatar_id)
-);
-CREATE INDEX IF NOT EXISTS unity_project_avatars_by_avatar ON unity_project_avatars(avatar_id);
-";
-
 pub(crate) fn stored_unity_projects(connection: &Connection) -> Result<Vec<StoredProject>, String> {
     let mut statement = connection
         .prepare(

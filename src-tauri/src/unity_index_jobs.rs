@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::changes::{Change, NotifyChange};
+use tauri::{AppHandle, Manager};
 
 pub(crate) const JOB: &str = "unity-index";
 pub(crate) const PROJECT_SYNC_JOB: &str = "unity-project-sync";
@@ -34,6 +35,64 @@ const BETWEEN_PROJECTS: Duration = Duration::from_millis(100);
 struct Worker {
     wake: mpsc::SyncSender<()>,
     index_dirty: Arc<AtomicBool>,
+    local_only: bool,
+    stopping: AtomicBool,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+pub(crate) fn stopping(app: &AppHandle) -> bool {
+    app.try_state::<Worker>()
+        .is_some_and(|w| w.stopping.load(Ordering::Acquire))
+}
+
+fn local_worker(app: &AppHandle) -> bool {
+    app.try_state::<Worker>().is_some_and(|w| w.local_only)
+}
+
+// Inspect each ancestor before touching its children. A mapped drive or a
+// junction must not turn an idle pass into a network request.
+pub(crate) fn local_path(path: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path.components().any(|part| match part {
+            Component::ParentDir => true,
+            Component::Normal(name) => name.to_string_lossy().contains(':'),
+            _ => false,
+        })
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let std::path::Prefix::Disk(letter) = prefix.kind() else {
+            return false;
+        };
+        let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: a live, NUL-terminated drive root.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr()) } != 3 {
+            return false;
+        }
+    }
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let meta = match ancestor.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
+        };
+        if meta.is_symlink() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// 前面の操作（手動「調べ直す」・エディタ拡張の scan）が `PASS` を待っている／使っている件数。
@@ -78,7 +137,7 @@ fn clear_deferred(project_id: &str) {
     map.remove(project_id);
 }
 
-fn snapshot_deferred(now: Instant) -> HashMap<String, Instant> {
+pub(crate) fn snapshot_deferred(now: Instant) -> HashMap<String, Instant> {
     let mut map = deferred_projects()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -97,7 +156,7 @@ pub(crate) fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Windows は大文字小文字を区別しない。区切りも `\` にそろえる。
-fn path_key(path: &str) -> String {
+pub(crate) fn path_key(path: &str) -> String {
     if cfg!(windows) {
         path.replace('/', "\\").to_lowercase()
     } else {
@@ -194,15 +253,15 @@ fn query_pairs(
 ) -> Result<Vec<(String, String)>, String> {
     let mut statement = connection
         .prepare(query)
-        .map_err(|err| format!("インデックスの対象を読めません: {err}"))?;
+        .map_err(|err| format!("索引の対象を読めません: {err}"))?;
     let rows = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|err| format!("インデックスの対象を読めません: {err}"))?;
+        .map_err(|err| format!("索引の対象を読めません: {err}"))?;
     let mut found = Vec::new();
     for row in rows {
-        found.push(row.map_err(|err| format!("インデックスの対象を読めません: {err}"))?);
+        found.push(row.map_err(|err| format!("索引の対象を読めません: {err}"))?);
     }
     Ok(found)
 }
@@ -250,6 +309,13 @@ fn present(path: &Path, remote_root: &str, remote_reachable: bool) -> Presence {
         Probe::Absent => Presence::Gone,
         Probe::Unreachable => Presence::Unknown,
     }
+}
+
+fn local_presence(path: &Path, remote: &str) -> Presence {
+    if inside(&path.to_string_lossy(), remote) || !local_path(path) {
+        return Presence::Unknown;
+    }
+    present(path, remote, false)
 }
 
 /// 商品とファイル名ごとの候補（ライブラリの中、リモートの中）。並びは最初に見た順。
@@ -369,7 +435,8 @@ pub(crate) fn pick_sources(candidates: &Candidates, present: impl Fn(&Path) -> P
 
 fn busy(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    state.extract_running.load(Ordering::SeqCst)
+    stopping(app)
+        || state.extract_running.load(Ordering::SeqCst)
         || crate::browser::library_walk_running()
         || crate::browser::download_job_armed()
 }
@@ -470,14 +537,26 @@ fn refresh_sources(
     };
     // ファイルがあるかはロックの外で確かめる。リモートのフォルダは 1 回だけ確かめる。
     let remote_root = candidates.remote.trim().to_string();
-    let remote_reachable = !remote_root.is_empty()
+    let local_only = background && local_worker(app);
+    let remote_reachable = !local_only
+        && !remote_root.is_empty()
         && crate::library_files::probe_path(
             Path::new(&remote_root),
             crate::library_files::PROBE_TIMEOUT,
         ) == crate::library_files::Probe::Present;
     let picked = pick_sources(&candidates, |path| {
+        if local_only {
+            return if stopping(app) || foreground_waiting() {
+                Presence::Unknown
+            } else {
+                local_presence(path, &remote_root)
+            };
+        }
         present(path, &remote_root, remote_reachable)
     });
+    if background && (stopping(app) || foreground_waiting()) {
+        return Ok((0, picked));
+    }
     // 進捗は、読むファイルがあるときだけ出す（最初の 1 件を読む前に作る）。
     // 届かないファイル（切れた共有）は読まず、索引からも消さない（`picked.keep`）。
     let progress: std::cell::RefCell<Option<ProgressGuard>> = std::cell::RefCell::new(None);
@@ -499,7 +578,7 @@ fn refresh_sources(
                 done as u32,
                 total as u32,
                 crate::progress::counted_message(
-                    "Unity パッケージをスキャンしています",
+                    "Unity パッケージを調べています",
                     done as u32,
                     total as u32,
                     "",
@@ -512,7 +591,7 @@ fn refresh_sources(
         match &counted {
             Ok((count, _)) => progress.done_with(
                 *count as u32,
-                format!("Unity パッケージ {count} 件をスキャンしました"),
+                format!("Unity パッケージ {count} 件を調べました"),
             ),
             Err(error) => progress.fail(error.clone()),
         }
@@ -520,7 +599,7 @@ fn refresh_sources(
     let (read, removed) = counted?;
     // 消しただけでも、前に調べた結果は古くなっている（開いている画面に読み直させる）。
     if read > 0 || removed > 0 {
-        let _ = app.emit(CHANGED_EVENT, ());
+        app.notify_change(Change::UnityIndex);
     }
     Ok((read, picked))
 }
@@ -552,21 +631,34 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
     let picked = {
         let _pass = store::PASS
             .lock()
-            .map_err(|_| "インデックスを更新できません".to_string())?;
+            .map_err(|_| "索引を更新できません".to_string())?;
         let mut connection = store::open(&index_path(app)?)?;
         refresh_sources(app, &mut connection, true)?.1
     };
     if busy(app) || foreground_waiting() {
         return Ok(NextWait::Retry(BUSY_RETRY));
     }
-    let list = crate::commands::unity_project_list_blocking(app)?;
+    #[cfg(feature = "uno-host")]
+    let projects = if local_worker(app) {
+        crate::uno_host::index_projects::local_projects(app)?
+    } else {
+        crate::commands::unity_project_list_blocking(app)?.projects
+    };
+    #[cfg(not(feature = "uno-host"))]
+    let projects = crate::commands::unity_project_list_blocking(app)?.projects;
     let states = read(app, store::scan_states)?;
     let now = Instant::now();
     let deferred = snapshot_deferred(now);
     let (targets, next_deferred) = select_projects_to_scan(
-        &list.projects,
+        &projects,
         &states,
-        store::project_stamps,
+        |path| {
+            if stopping(app) || foreground_waiting() {
+                (None, None)
+            } else {
+                store::project_stamps(path)
+            }
+        },
         &deferred,
         now,
     );
@@ -608,10 +700,32 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
             .map(|package| (package.name.clone(), package.version.clone()))
             .collect();
         let project_path = Path::new(&project.path);
+        #[cfg(feature = "uno-host")]
+        if local_worker(app)
+            && (!crate::uno_host::index_projects::local_inputs(project_path)
+                || vpm.iter().any(|(name, _)| {
+                    store::vpm_folder_name(name)
+                        && !local_path(
+                            &project_path
+                                .join("Packages")
+                                .join(name)
+                                .join("package.json"),
+                        )
+                }))
+        {
+            continue;
+        }
         let scanned = {
             let _pass = store::PASS
                 .lock()
-                .map_err(|_| "インデックスを更新できません".to_string())?;
+                .map_err(|_| "索引を更新できません".to_string())?;
+            if stopping(app)
+                || foreground_waiting()
+                || snapshot_deferred(Instant::now()).contains_key(&project.id)
+            {
+                progress.cancel("ほかの作業を優先して一時停止しました");
+                return Ok(NextWait::Retry(BUSY_RETRY));
+            }
             let mut connection = store::open(&index_path(app)?)?;
             let state = store::project_scan_state(&connection, &project.id)?;
             let needs = match state.as_ref() {
@@ -621,10 +735,26 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
             };
             if needs {
                 // 1 件だけ失敗しても残りのプロジェクトの照合は続ける（プロジェクト名・パスはログに出さない）。
-                match store::scan_project(&mut connection, &project.id, project_path, &vpm) {
+                let worker = app.state::<Worker>();
+                let pause = || {
+                    worker.stopping.load(Ordering::Acquire)
+                        || foreground_waiting()
+                        || index_dirty.load(Ordering::SeqCst)
+                };
+                match store::scan_project_until(
+                    &mut connection,
+                    &project.id,
+                    project_path,
+                    &vpm,
+                    pause,
+                ) {
                     Ok(()) => {
                         clear_deferred(&project.id);
                         true
+                    }
+                    Err(_) if pause() => {
+                        progress.cancel("ほかの作業を優先して一時停止しました");
+                        return Ok(NextWait::Retry(BUSY_RETRY));
                     }
                     Err(_) => false,
                 }
@@ -634,7 +764,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         };
         done += 1;
         if scanned {
-            let _ = app.emit(CHANGED_EVENT, ());
+            app.notify_change(Change::UnityIndex);
         }
         if index + 1 < targets.len() {
             std::thread::sleep(BETWEEN_PROJECTS);
@@ -646,30 +776,75 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
 
 /// ワーカーを始める。起動の少しあとに 1 回、以降は `wake` や定期チェックで起きる。
 pub(crate) fn start(app: &AppHandle) {
+    start_worker(app, false);
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) fn start_trial(app: &AppHandle) {
+    if app.try_state::<Worker>().is_none() {
+        start_worker(app, true);
+    }
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) fn stop_trial(app: &AppHandle) {
+    let Some(worker) = app.try_state::<Worker>() else {
+        return;
+    };
+    if !worker.local_only {
+        return;
+    }
+    worker.stopping.store(true, Ordering::Release);
+    let _ = worker.wake.try_send(());
+    let thread = worker
+        .thread
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(thread) = thread {
+        let _ = thread.join();
+    }
+}
+
+fn start_worker(app: &AppHandle, local_only: bool) {
     let (sender, receiver) = mpsc::sync_channel(1);
     let index_dirty = Arc::new(AtomicBool::new(false));
-    app.manage(Worker {
+    if !app.manage(Worker {
         wake: sender,
         index_dirty: Arc::clone(&index_dirty),
-    });
+        local_only,
+        stopping: AtomicBool::new(false),
+        thread: Mutex::new(None),
+    }) {
+        return;
+    }
+    let worker = app.state::<Worker>();
     let app = app.clone();
-    std::thread::spawn(move || {
-        let mut wait = STARTUP_DELAY;
-        loop {
-            match receiver.recv_timeout(wait) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            wait = match run_pass(&app, &index_dirty) {
-                Ok(NextWait::Now) => {
-                    let _ = receiver.try_recv();
-                    Duration::ZERO
+    let thread = std::thread::Builder::new()
+        .name("unity-index".into())
+        .spawn(move || {
+            let mut wait = STARTUP_DELAY;
+            while !stopping(&app) {
+                match receiver.recv_timeout(wait) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                Ok(NextWait::Retry(duration)) | Ok(NextWait::Idle(duration)) => duration,
-                Err(_) => BUSY_RETRY,
-            };
-        }
-    });
+                if stopping(&app) {
+                    break;
+                }
+                wait = match run_pass(&app, &index_dirty) {
+                    Ok(NextWait::Now) => {
+                        let _ = receiver.try_recv();
+                        Duration::ZERO
+                    }
+                    Ok(NextWait::Retry(duration)) | Ok(NextWait::Idle(duration)) => duration,
+                    Err(_) => BUSY_RETRY,
+                };
+            }
+        });
+    if let Ok(thread) = thread {
+        *worker.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+    }
 }
 
 /// 索引を作り直し、プロジェクトも照合するよう起こす（ダウンロードやスキャンのあと）。
@@ -702,7 +877,7 @@ pub(crate) fn scan_project(
     let result = (|| -> Result<store::ProjectContents, String> {
         let _pass = store::PASS
             .lock()
-            .map_err(|_| "インデックスを更新できません".to_string())?;
+            .map_err(|_| "索引を更新できません".to_string())?;
         let mut connection = store::open(&index_path(app)?)?;
         refresh_index(app, &mut connection, false)?;
         let should_scan = if force {
@@ -717,16 +892,16 @@ pub(crate) fn scan_project(
         };
         if should_scan {
             let progress = ProgressGuard::new(app.clone(), "unity-project-scan");
-            progress.update(0, 0, "プロジェクトをスキャンしています");
+            progress.update(0, 0, "プロジェクトを調べています");
             match store::scan_project(&mut connection, project_id, project_path, vpm) {
-                Ok(()) => progress.done("プロジェクトをスキャンしました"),
+                Ok(()) => progress.done("プロジェクトを調べました"),
                 Err(error) => {
                     progress.fail(error.clone());
                     return Err(error);
                 }
             }
             let contents = store::project_contents(&connection, project_id)?;
-            let _ = app.emit(CHANGED_EVENT, ());
+            app.notify_change(Change::UnityIndex);
             Ok(contents)
         } else {
             store::project_contents(&connection, project_id)
@@ -756,7 +931,7 @@ pub(crate) fn mark_project_stale(app: &AppHandle, project_id: String) {
             .and_then(|connection| store::mark_project_stale(&connection, &project_id));
         match marked {
             Ok(()) => {
-                let _ = app.emit(CHANGED_EVENT, ());
+                app.notify_change(Change::UnityIndex);
                 wake_projects(&app);
             }
             Err(error) => {
@@ -778,6 +953,33 @@ pub(crate) fn read<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_pass_keeps_unchecked_remote_sources_even_on_a_fixed_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = tmp.path().join("saved");
+        let remote = tmp.path().join("remote");
+        let saved = library.join("coat.unitypackage");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(&saved, []).unwrap();
+        let candidates = Candidates {
+            library: library.to_string_lossy().into_owned(),
+            remote: remote.to_string_lossy().into_owned(),
+            recorded: vec![("1100".into(), saved.to_string_lossy().into_owned())],
+            names: vec![("1100".into(), "other.zip".into())],
+        };
+        let found = pick_sources(&candidates, |path| local_presence(path, &candidates.remote));
+        assert_eq!(found.read.len(), 1);
+        assert_eq!(found.read[0].path, saved);
+        // Both supported share layouts must survive a local-only pass.
+        assert_eq!(found.keep.len(), 2);
+        assert_eq!(found.keep[0].path, remote.join("1100").join("other.zip"));
+        assert_eq!(found.keep[1].path, remote.join("other.zip"));
+        assert!(!local_path(&library.join("..").join("unknown")));
+        assert!(!local_path(Path::new("relative.zip")));
+        #[cfg(windows)]
+        assert!(!local_path(Path::new(r"\\invalid.invalid\share\test")));
+    }
 
     #[test]
     fn inside_compares_text_only() {

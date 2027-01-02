@@ -9,7 +9,11 @@ const waitFor = async (check) => { for (let i = 0; i < 200; i++) { if (check()) 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
 test("bounded IPC reads and ordered panel reports recover without replaying mutations", async (t) => {
-  const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom" });
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+    // This isolated server bypasses the SSR-only test settings in vite.config.ts.
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
   try {
     const { installIpcRecovery, readWithTimeout } = await server.ssrLoadModule("/src/ipcRecovery.ts");
     const { createPanelReporter } = await server.ssrLoadModule("/src/panelReporter.ts");

@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
+use crate::changes::{Change, NotifyChange};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// ロングポーリングの最大待機時間。
@@ -471,7 +472,7 @@ impl ExtensionBridge {
                         }
                     };
                     if action {
-                        let _ = app.emit("extension-bridge-changed", false);
+                        app.notify_change(Change::Extension(false));
                         return;
                     }
                 }
@@ -577,7 +578,7 @@ impl ExtensionBridge {
             }));
         }
         if should_emit_connected && let Some(app) = app {
-            let _ = app.emit("extension-bridge-changed", true);
+            app.notify_change(Change::Extension(true));
         }
 
         let Ok(mut guard) = self.inner.lock() else {
@@ -808,7 +809,7 @@ impl ExtensionBridge {
             }));
         }
         if let Some(app) = app {
-            let _ = app.emit("extension-bridge-changed", false);
+            app.notify_change(Change::Extension(false));
         }
     }
 
@@ -1049,8 +1050,38 @@ fn truncate_text(text: String, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-fn emit_file_status(app: &AppHandle, status: BoothFileStatus) {
-    let _ = app.emit("booth-file-download", status);
+#[derive(Clone, Copy)]
+pub(crate) enum DownloadSource {
+    Screen,
+    Agent,
+}
+
+impl DownloadSource {
+    // Select the destination once, before moving the request into a worker.
+    // The web board already keys its entries by product, variation and file.
+    fn reporter(self, app: &AppHandle) -> impl Fn(&AppHandle, BoothFileStatus) + use<> {
+        #[cfg(feature = "uno-host")]
+        let desktop = app
+            .try_state::<crate::changes::DesktopEvents>()
+            .map(|s| s.inner().clone());
+        #[cfg(feature = "uno-host")]
+        let agent = (desktop.is_some() && matches!(self, Self::Agent))
+            .then(libmanor_host::AgentDownload::start);
+        #[cfg(not(feature = "uno-host"))]
+        let _ = app;
+        move |app: &AppHandle, status: BoothFileStatus| {
+            #[cfg(feature = "uno-host")]
+            if let Some(sink) = &desktop {
+                if let Some(agent) = &agent {
+                    agent.report(&status.phase, status.received, status.total);
+                } else {
+                    sink.download(&status.phase, status.received, status.total);
+                }
+                return;
+            }
+            let _ = app.emit("booth-file-download", status);
+        }
+    }
 }
 
 fn ensure_bridge_ready(app: &AppHandle) -> Result<(), String> {
@@ -1101,7 +1132,7 @@ pub async fn import_library(
             0,
             0,
             if incremental {
-                "拡張機能で新しい商品を確認しています…"
+                "拡張機能で新しい商品を確かめています…"
             } else {
                 "拡張機能でライブラリを読み込んでいます…"
             },
@@ -1293,7 +1324,7 @@ pub async fn import_purchases(
     .await
     .map_err(|err| format!("購入履歴の読み込みを完了できませんでした: {err}"))?;
 
-    let _ = app.emit("purchases-changed", ());
+    app.notify_change(Change::Purchases);
     result
 }
 
@@ -1385,7 +1416,7 @@ pub async fn fetch_purchased_files(
             notice: Some(crate::commands::PURCHASED_FILES_NOT_FOUND.to_string()),
         });
     }
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(FreeFilesReport {
         files,
         notice: None,
@@ -1396,12 +1427,13 @@ pub async fn fetch_purchased_files(
 ///
 /// 利用者が明示的に「ダウンロード」を押した 1 件だけを実行する。Cookie はアプリへ渡さず、
 /// Chrome / Edge 自身のダウンロード機能で受け取り、既存のステージング検査とライブラリ配置を通す。
-pub async fn download_one_file(
+pub(crate) async fn download_one_file(
     app: AppHandle,
     booth_id: String,
     variation: String,
     filename: String,
     expected_downloadable_id: Option<String>,
+    source: DownloadSource,
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
     if state.extension_bridge.library_walk_running() {
@@ -1411,6 +1443,7 @@ pub async fn download_one_file(
 
     let key = format!("{}\x1f{}\x1f{}", booth_id.trim(), variation, filename);
     state.extension_bridge.claim_download_key(&key)?;
+    let emit_file_status = source.reporter(&app);
 
     let app_for_plan = app.clone();
     let booth_for_plan = booth_id.clone();
@@ -1999,6 +2032,53 @@ mod tests {
         let reply = handle.join().unwrap();
         assert_eq!(reply["routeDownloads"], false);
         assert_eq!(reply["routeRev"], new_rev);
+    }
+
+    #[test]
+    fn two_extension_clients_receive_each_app_command_only_once() {
+        let bridge = ExtensionBridge::new();
+        let poll = |client: &str| {
+            bridge.poll(
+                None,
+                PollRequest {
+                    wait_ms: Some(0),
+                    client_id: Some(client.into()),
+                    ..Default::default()
+                },
+                || true,
+            )
+        };
+        let clients = ["manual", "web-store"];
+        for client in clients {
+            poll(client);
+        }
+        assert!(bridge.claim_download_key("one-file").is_ok());
+        assert!(bridge.claim_download_key("one-file").is_err());
+        for kind in ["import-library", "download-file"] {
+            let (target, _rx) = bridge
+                .enqueue_command(BridgeCommand {
+                    id: kind.into(),
+                    kind: kind.into(),
+                    mode: None,
+                    force_full: None,
+                    booth_id: None,
+                    downloadable_id: None,
+                    variation: None,
+                    filename: None,
+                    title: None,
+                    target_command_id: None,
+                })
+                .unwrap();
+            for client in clients {
+                let reply = poll(client);
+                let commands = reply["commands"].as_array().unwrap();
+                assert_eq!(commands.len(), usize::from(client == target));
+                if client == target {
+                    assert_eq!(commands[0]["id"], kind);
+                }
+                assert_eq!(poll(client)["commands"], serde_json::json!([]));
+            }
+        }
     }
 
     #[test]

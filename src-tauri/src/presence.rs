@@ -126,6 +126,11 @@ pub(crate) fn start(
 }
 
 pub(crate) fn show_main_later<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(feature = "uno-host")]
+    if app.try_state::<crate::uno_host::Desktop>().is_some() {
+        crate::uno_host::open_pending();
+        return;
+    }
     let app = app.clone();
     // Queue onto the main thread from another thread. A direct call, or
     // `run_on_main_thread` from the main thread, runs inside the current
@@ -164,12 +169,9 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
         .map_err(|err| format!("ウィンドウを用意できません: {err}"))?;
     let builder = if crate::edition::formal() {
         builder.initialization_script("window.__LIBMANOR_TRANSFER__ = true;")
-    } else {
-        builder
-    };
+    } else { builder };
     let builder = if crate::distribution::is_store() {
-        builder
-            .data_directory(crate::edition::local(app)?.join("WebView"))
+        builder.data_directory(crate::edition::local(app)?.join("WebView"))
             .initialization_script("window.__LIBMANOR_DISTRIBUTION__ = 'msstore';")
     } else {
         builder

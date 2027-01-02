@@ -149,10 +149,10 @@ LibManor は商品名・配置先・元のパスを検査名や引数に入れ�
 
 ### 今のコードから再利用する部分
 
-- [unity_index.rs](../src-tauri/src/unity_index.rs) の `read_package_within` → `read_tar` は gzip → tar を順次読む。現在の `Entry` は `Assets/` 配下かどうか、拡張子、サイズを保持する。索引の `package_guids` からは拡張子ごとの概数を取れるが、フォルダもあり得るので実体の有無を区別する。元のパスは残らず、`Assets/` 外は集計から外れる。`asset.meta` は読み飛ばし、小さな `asset` から探すのは YAML の GUID 参照。既存の `complete` はセキュリティ検査の完了を表さない。
+- [unity_index.rs](../native/domain/src/unity_index.rs) の `read_package_within` → `read_tar` は gzip → tar を順次読む。現在の `Entry` は `Assets/` 配下かどうか、拡張子、サイズを保持する。索引の `package_guids` からは拡張子ごとの概数を取れるが、フォルダもあり得るので実体の有無を区別する。元のパスは残らず、`Assets/` 外は集計から外れる。`asset.meta` は読み飛ばし、小さな `asset` から探すのは YAML の GUID 参照。既存の `complete` はセキュリティ検査の完了を表さない。
 - Rust の共通読み取り部分から、絞り込み前のヘッダー・配置先・本文の観測結果を検査用の処理へ渡す。既存の GUID 照合と判定結果は変えない。[unity_wrap.rs](../src-tauri/src/unity_wrap.rs) の `write_asset` 自体が `asset → asset.meta → pathname` 順で書く。順序を仮定せず、GUID ごとに種別、サイズ、必要なフラグだけを持って突き合わせる。フォルダのように本体がない正当な項目と、本体の配置先が欠けた項目を区別する。
 - 検査では生の tar 名と `pathname` の両方を扱う。既知の末尾形式（既存テストの改行後の `00` 等）を許容し、切り詰め・不正な符号化・矛盾する重複・未知の名前指定は黙って捨てない。ヘッダー検証、本文長、終端、gzip の整合性まで読み切れたかを記録する。先頭のゼロブロックで戻る現行の索引処理だけでは完了としない。
-- [archive.rs](../src-tauri/src/archive.rs) の `Archive::open / entries / visit` は ZIP・7z・RAR に対応。目次では除外・正規化・表示用の省略が入る。[file_browser.rs](../src-tauri/src/file_browser.rs) と ZIP 索引の名前の復号も異なる。生の項目番号と表示名を分け、名前の衝突を検出する。書庫の検査を追加するなら除外前の情報を使う。書庫全体の網羅性と、選択した 1 件の検査完了を別々に示す。
+- [reader.rs](../native/domain/src/archive/reader.rs) の `Archive::open / entries / visit` は ZIP・7z・RAR に対応。目次では除外・正規化・表示用の省略が入る。[file_browser.rs](../src-tauri/src/file_browser.rs) と ZIP 索引は同じ処理で名前を復号する。生の項目番号と表示名を分け、名前の衝突を検出する。書庫の検査を追加するなら除外前の情報を使う。書庫全体の網羅性と、選択した 1 件の検査完了を別々に示す。
 - `loose` / `looseZip` では許可された画像・音声・モデル・動画をアプリが包む。既存の種類・配置先制限を維持し、「選択素材と生成先を確認」と表示する。メディア内部、モデルの変換処理、入れ子の書庫は検査範囲外。例えば [Unity のモデル形式の仕様](https://docs.unity3d.com/2022.3/Documentation/Manual/3D-formats.html) には Blender 形式の変換がある。
 
 ### 現行の上限と追加する制約
@@ -205,7 +205,7 @@ LibManor は商品名・配置先・元のパスを検査名や引数に入れ�
 
 ### 結果の保存
 
-初版は操作中のメモリだけでも成立する。次段階で [unity_index_store.rs](../src-tauri/src/unity_index_store.rs) の再生成可能な `unity-index.sqlite` に専用表を追加する。現在の `INDEX_VERSION` は 7。初回の構造変更では版を上げると既存索引も再構築されるため、初回の負荷を計測する。検査規則の更新は独立した版で管理し、プロジェクトの再走査を誘発しない。利用者の恒久的な許可リストは設けず、`library.sqlite` の構造変更は不要とする。
+初版は操作中のメモリだけでも成立する。次段階で [unity_index_store.rs](../native/domain/src/unity_index_store.rs) の再生成可能な `unity-index.sqlite` に専用表を追加する。`INDEX_VERSION` は 8。版 7 からは検査表を追加し、既存の GUID 索引と照合結果を残す。検査規則の更新は独立した版で管理し、プロジェクトの再走査を誘発しない。利用者の恒久的な許可リストは設けず、`library.sqlite` の構造変更は不要とする。
 
 | 保存単位 | 最小限の項目 |
 | --- | --- |

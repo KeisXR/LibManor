@@ -103,6 +103,10 @@ pub(crate) fn browser_auto_pending(
 }
 
 pub(crate) fn browser_auto_finish(connection: &mut Connection, id: &str) -> Result<(), String> {
+    finish_pending_in(connection, id)
+}
+
+pub(super) fn finish_pending_in(connection: &Connection, id: &str) -> Result<(), String> {
     let p = require_product(connection, id)?;
     if !p.user_confirmed && !classification_pinned(&p) {
         return Err("分類先を選んでから確定してください".into());

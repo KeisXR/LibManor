@@ -1,47 +1,16 @@
-use crate::{AppState, db, library_files, scan};
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+use crate::{AppState, db, library_files};
+#[cfg(test)]
+use libmanor_domain::existing_import::validate;
+pub use libmanor_domain::existing_import::{Preview, Selection, browser_name, catalog, preview};
+use libmanor_domain::existing_import::{
+    checked_root, file_stamp, record, source, validate_unregistered,
 };
+use libmanor_domain::storage::Sql;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::Path};
 use tauri::{AppHandle, Manager};
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Choice {
-    booth_id: String,
-    title: String,
-    variation: String,
-    filename: String,
-    size_bytes: Option<u64>,
-    registered: bool,
-    #[serde(skip)]
-    local_path: Option<String>,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-    path: String,
-    filename: String,
-    size: u64,
-    choices: Vec<Choice>,
-    status: String,
-}
-#[derive(Serialize)]
-pub struct Preview {
-    entries: Vec<Entry>,
-    truncated: bool,
-}
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Selection {
-    path: String,
-    booth_id: String,
-    variation: String,
-    filename: String,
-    size: u64,
-}
 /// 選んだファイルの扱い方。`Register` は元の場所のまま、`Copy` はライブラリへ写して元を残し、
 /// `Move` はライブラリへ移して元の場所から消す。どれも既存のファイルを上書きしない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -55,190 +24,31 @@ pub enum Mode {
 pub struct Report {
     registered: usize,
     errors: Vec<String>,
-}
-fn sql(e: rusqlite::Error) -> String {
-    format!("登録情報を処理できません: {e}")
+    // Only the native host can request these transient snapshots. Never
+    // expose local destinations in the ordinary web registration response.
+    #[serde(skip)]
+    pub(crate) placements: Vec<Placement>,
 }
 
-pub fn catalog(c: &Connection) -> Result<Vec<Choice>, String> {
-    let mut stmt = c.prepare("SELECT f.booth_id,p.title,f.variation,f.filename,f.size_bytes,f.local_path FROM product_files f JOIN products p ON p.booth_id=f.booth_id WHERE f.filename!='' AND f.booth_id NOT IN (SELECT booth_id FROM product_exclusions)").map_err(sql)?;
-    let rows = stmt
-        .query_map([], |r| {
-            let size: Option<i64> = r.get(4)?;
-            Ok(Choice {
-                booth_id: r.get(0)?,
-                title: r.get(1)?,
-                variation: r.get(2)?,
-                filename: r.get(3)?,
-                size_bytes: size.and_then(|v| u64::try_from(v).ok()),
-                local_path: r.get(5)?,
-                registered: false,
-            })
-        })
-        .map_err(sql)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql)?;
-    Ok(rows)
-}
-// Only remove the browser's space + parenthesized numeric suffix. Version text stays intact.
-pub(crate) fn browser_name(name: &str) -> Option<String> {
-    let path = Path::new(name);
-    let stem = path.file_stem()?.to_str()?;
-    let (base, suffix) = stem.rsplit_once(" (")?;
-    let digits = suffix.strip_suffix(')')?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("{}.{}", base, path.extension()?.to_str()?))
-}
-pub fn preview(rows: Vec<Choice>, root: &Path) -> Result<Preview, String> {
-    let root = checked_root(root)?;
-    let outcome = scan::scan_import_packages(&root)?;
-    let mut names: HashMap<String, Vec<Choice>> = HashMap::new();
-    for mut row in rows {
-        row.registered = row.local_path.is_some();
-        names.entry(row.filename.clone()).or_default().push(row);
-    }
-    let mut entries = Vec::new();
-    for e in outcome.entries.into_iter().filter(|e| !e.is_dir) {
-        let exact = names.get(&e.filename);
-        let choices = exact
-            .or_else(|| browser_name(&e.filename).and_then(|n| names.get(&n)))
-            .cloned()
-            .unwrap_or_default();
-        let status = if choices.is_empty() {
-            "unmatched"
-        } else if choices.iter().all(|c| c.registered) {
-            "registered"
-        } else if exact.is_some() && choices.len() == 1 && compatible(&choices[0], e.size) {
-            "matched"
-        } else {
-            "review"
-        };
-        entries.push(Entry {
-            path: e.path,
-            filename: e.filename,
-            size: e.size,
-            choices,
-            status: status.into(),
-        });
-    }
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Preview {
-        entries,
-        truncated: outcome.truncated,
-    })
-}
-fn compatible(c: &Choice, size: u64) -> bool {
-    !c.registered && c.size_bytes.is_none_or(|n| n == size)
-}
-fn checked_root(root: &Path) -> Result<PathBuf, String> {
-    if !root.is_absolute() || root.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("親ディレクトリを含まない絶対パスを選んでください".into());
-    }
-    scan::validate_scan_root(root)?;
-    root.canonicalize()
-        .map_err(|_| "フォルダを確認できません".into())
-}
-fn source(root: &Path, s: &Selection) -> Result<PathBuf, String> {
-    let path = Path::new(&s.path);
-    if !scan::is_import_package(path) || !scan::is_import_package(Path::new(&s.filename)) {
-        return Err("ZIP・7z・RAR・Unitypackage・OBJ・EXR・HDR・MP4 を選んでください".into());
-    }
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| "取り込み元の外にあるファイルです")?;
-    let mut current = root.to_path_buf();
-    for part in relative.components() {
-        if !matches!(part, Component::Normal(_)) {
-            return Err("ファイルの場所が不正です".into());
-        }
-        current.push(part);
-        if std::fs::symlink_metadata(&current)
-            .map_err(|_| "ファイルを確認できません")?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("リンクは取り込めません".into());
-        }
-    }
-    let meta = std::fs::metadata(&current).map_err(|_| "ファイルを確認できません")?;
-    if !meta.is_file() || meta.len() != s.size {
-        return Err("ファイルが変更されました。再スキャンしてください".into());
-    }
-    let disk_name = current.file_name().and_then(|v| v.to_str()).unwrap_or("");
-    if disk_name != s.filename && browser_name(disk_name).as_deref() != Some(s.filename.as_str()) {
-        return Err("配布ファイル名と一致しません".into());
-    }
-    Ok(current)
-}
-fn validate(rows: &[Choice], s: &Selection) -> Result<(), String> {
-    if !rows.iter().any(|c| {
-        c.booth_id == s.booth_id
-            && c.variation == s.variation
-            && c.filename == s.filename
-            && c.size_bytes.is_none_or(|n| n == s.size)
-    }) {
-        return Err("候補またはサイズが変わりました。再スキャンしてください".into());
-    }
-    Ok(())
-}
-/// `moved_from` は移動したときの元の場所。その場所の古い記録を消す（もうファイルが無いため）。
-fn record(
-    c: &mut Connection,
-    s: &Selection,
-    path: &Path,
-    moved_from: Option<&Path>,
-) -> Result<(), String> {
-    let tx = c.transaction().map_err(sql)?;
-    validate(&catalog(&tx)?, s)?;
-    let path = library_files::without_verbatim_prefix(path)
-        .display()
-        .to_string();
-    let linked: Option<(Option<String>, Option<String>)> = tx
-        .query_row(
-            "SELECT linked_product_id, link_source FROM local_files WHERE path=?1",
-            [&path],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(sql)?;
-    if linked.is_some_and(|(id, source)| {
-        id.is_some_and(|id| id != s.booth_id) && source.as_deref() != Some("auto")
-    }) {
-        return Err("別の商品への登録を保持しました".into());
-    }
-    let existing: Option<String>=tx.query_row("SELECT local_path FROM product_files WHERE booth_id=?1 AND variation=?2 AND filename=?3",params![s.booth_id,s.variation,s.filename],|r|r.get(0)).map_err(sql)?;
-    // Do not replace a different registered path, even when its disk is temporarily unavailable.
-    if existing.as_deref().is_some_and(|p| p != path) {
-        return Err("登録済みの保存先を保持しました".into());
-    }
-    tx.execute("UPDATE product_files SET downloaded=1,local_path=?1 WHERE booth_id=?2 AND variation=?3 AND filename=?4",params![path,s.booth_id,s.variation,s.filename]).map_err(sql)?;
-    let filename = Path::new(&path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("ファイル名を確認できません")?;
-    tx.execute("INSERT INTO local_files(path,filename,size,linked_product_id,candidate_product_id,match_score,link_source,scanned_at) VALUES(?1,?2,?3,?4,?4,1,'manual',datetime('now')) ON CONFLICT(path) DO UPDATE SET filename=excluded.filename,size=excluded.size,linked_product_id=excluded.linked_product_id,candidate_product_id=excluded.candidate_product_id,match_score=1,link_source='manual'",params![path,filename,s.size as i64,s.booth_id]).map_err(sql)?;
-    if let Some(old) = moved_from {
-        let old = library_files::without_verbatim_prefix(old)
-            .display()
-            .to_string();
-        if old != path {
-            tx.execute("DELETE FROM local_files WHERE path=?1", [&old])
-                .map_err(sql)?;
-        }
-    }
-    tx.commit().map_err(sql)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Placement {
+    booth_id: String,
+    filename: String,
+    variation: String,
+    path: String,
+    stamp: String,
 }
 // A different variation or product can have the same distribution filename.
-// Check both ends before moving anything, including records hidden from the catalog.
-fn check_move_links(
+// Even an absent destination can belong to another edition. Only moves
+// remove the source, so a registered source still permits copying.
+fn check_placement_links(
     c: &Connection,
-    source: &Path,
+    moved_from: Option<&Path>,
     dest: &Path,
     booth_id: &str,
 ) -> Result<(), String> {
-    let source = library_files::without_verbatim_prefix(source);
+    let source = moved_from.map(library_files::without_verbatim_prefix);
     let dest = library_files::without_verbatim_prefix(dest);
     let mut stmt = c
         .prepare(
@@ -247,20 +57,25 @@ fn check_move_links(
          SELECT path FROM local_files WHERE linked_product_id <> ?1
            AND COALESCE(link_source, '') <> 'auto'",
         )
-        .map_err(sql)?;
+        .sql()?;
     let paths = stmt
         .query_map([booth_id], |row| row.get::<_, String>(0))
-        .map_err(sql)?;
+        .sql()?;
     for path in paths {
-        let linked = library_files::without_verbatim_prefix(Path::new(&path.map_err(sql)?));
-        if library_files::same_path(&source, &linked) {
+        let linked = library_files::without_verbatim_prefix(Path::new(&path.sql()?));
+        if source
+            .as_ref()
+            .is_some_and(|p| library_files::same_path(p, &linked))
+        {
             return Err("登録済みのファイルは移動できません。元の場所に残すには「ライブラリへコピー」を選んでください".into());
         }
         if library_files::same_path(&dest, &linked) {
-            return Err(
+            return Err(if source.is_some() {
                 "移動先は別のファイルの保存先として登録済みです。元のファイルは移動していません"
-                    .into(),
-            );
+            } else {
+                "コピー先は別のファイルの保存先として登録済みです。コピーしていません"
+            }
+            .into());
         }
     }
     Ok(())
@@ -271,10 +86,17 @@ pub fn register(
     root: &Path,
     selections: Vec<Selection>,
     mode: Mode,
+    confirmed_folder: Option<&str>,
 ) -> Result<Report, String> {
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _busy = BUSY.try_lock().map_err(|_| "別の取り込みを実行中です")?;
-    register_with_db(&app.state::<AppState>().db, root, selections, mode)
+    register_with_db(
+        &app.state::<AppState>().db,
+        root,
+        selections,
+        mode,
+        confirmed_folder,
+    )
 }
 
 fn register_with_db(
@@ -282,6 +104,7 @@ fn register_with_db(
     root: &Path,
     selections: Vec<Selection>,
     mode: Mode,
+    confirmed_folder: Option<&str>,
 ) -> Result<Report, String> {
     let to_library = mode != Mode::Register;
     let root = checked_root(root)?;
@@ -292,6 +115,27 @@ fn register_with_db(
     if to_library && library.is_empty() {
         return Err("設定でライブラリの保存先を選んでください".into());
     }
+    // Native moves and copies with receipts pin the chosen folder and
+    // require a stamp for each source before touching the first file.
+    let confirmed_root = if let Some(folder) = confirmed_folder {
+        if !to_library || folder != library {
+            return Err("保存先が変更されました。ライブラリを確認してください".into());
+        }
+        if selections.is_empty()
+            || selections
+                .iter()
+                .any(|s| s.stamp.as_deref().is_none_or(str::is_empty))
+        {
+            return Err("取り込むファイルを再度調べてください".into());
+        }
+        let dest = checked_root(Path::new(folder))?;
+        if dest.ancestors().any(crate::unity_projects::is_project_dir) {
+            return Err("Unity プロジェクト内にはコピー・移動できません".into());
+        }
+        Some(dest)
+    } else {
+        None
+    };
     let mut report = Report::default();
     let mut targets = HashSet::new();
     let mut paths = HashSet::new();
@@ -305,23 +149,50 @@ fn register_with_db(
             let source = source(&root, &s)?;
             {
                 let c = database.lock().map_err(|_| "登録情報を読めません")?;
-                let rows = catalog(&c)?;
-                validate(&rows, &s)?;
-                if rows.iter().any(|row| {
-                    row.booth_id == s.booth_id
-                        && row.variation == s.variation
-                        && row.filename == s.filename
-                        && row.local_path.is_some()
-                }) {
-                    return Err("登録済みの保存先を保持しました".into());
+                if confirmed_root.is_some() && db::settings(&c)?.library_folder != library {
+                    return Err("保存先が変更されました。ライブラリを確認してください".into());
                 }
-                if mode == Mode::Move {
+                validate_unregistered(&catalog(&c)?, &s)?;
+                if to_library {
                     let dest = library_files::library_destination(
                         Path::new(&library),
                         &s.booth_id,
                         &s.filename,
                     )?;
-                    check_move_links(&c, &source, &dest, &s.booth_id)?;
+                    let moved_from = (mode == Mode::Move).then_some(source.as_path());
+                    check_placement_links(&c, moved_from, &dest, &s.booth_id)?;
+                }
+            }
+            if let Some(dest) = &confirmed_root {
+                if mode == Mode::Move {
+                    let actual = source
+                        .canonicalize()
+                        .map_err(|_| "ファイルを確認できません")?;
+                    if !actual.starts_with(&root)
+                        || !library_files::same_path(&actual, &source)
+                        || actual
+                            .ancestors()
+                            .any(|p| library_files::same_path(p, dest))
+                    {
+                        return Err("移動元にはライブラリ外のファイルを選んでください".into());
+                    }
+                    if actual
+                        .ancestors()
+                        .any(crate::unity_projects::is_project_dir)
+                    {
+                        return Err("Unity プロジェクト内のファイルは移動できません".into());
+                    }
+                }
+                let parent = dest.join(&s.booth_id);
+                if crate::unity_projects::is_project_dir(&parent)
+                    || (parent.exists() && parent.canonicalize().as_ref().ok() != Some(&parent))
+                {
+                    return Err("Unity プロジェクトやリンクを含む場所には保存できません".into());
+                }
+                if Path::new(&library).canonicalize().as_ref().ok() != Some(dest)
+                    || file_stamp(&source) != s.stamp
+                {
+                    return Err("ファイルまたは保存先が変更されました。再度調べてください".into());
                 }
             }
             let dest = match mode {
@@ -345,12 +216,18 @@ fn register_with_db(
                     )?
                 }
                 // Renames (or copies, then removes the source) without replacing anything.
-                Mode::Move => library_files::move_into_library(
-                    &source,
-                    Path::new(&library),
-                    &s.booth_id,
-                    &s.filename,
-                )?,
+                Mode::Move => {
+                    let moved = library_files::move_into_library(
+                        &source,
+                        Path::new(&library),
+                        &s.booth_id,
+                        &s.filename,
+                    )?;
+                    if confirmed_root.is_some() {
+                        library_files::mark_from_internet(&moved);
+                    }
+                    moved
+                }
                 Mode::Register => source.clone(),
             };
             let mut c = database.lock().map_err(|_| "登録情報を読めません")?;
@@ -362,12 +239,31 @@ fn register_with_db(
                 .into());
             }
             let moved_from = (mode == Mode::Move).then_some(source.as_path());
-            record(&mut c, &s, &dest, moved_from)
+            record(&mut c, &s, &dest, moved_from)?;
+            Ok::<_, String>(dest)
         })();
         match result {
-            Ok(()) => report.registered += 1,
+            Ok(dest) => {
+                report.registered += 1;
+                if confirmed_root.is_some()
+                    && let Some(stamp) = file_stamp(&dest)
+                {
+                    report.placements.push(Placement {
+                        booth_id: s.booth_id,
+                        filename: s.filename,
+                        variation: s.variation,
+                        path: library_files::without_verbatim_prefix(&dest)
+                            .display()
+                            .to_string(),
+                        stamp,
+                    });
+                }
+            }
             Err(e) => report.errors.push(format!("{}: {e}", s.filename)),
         }
+    }
+    if !report.errors.is_empty() || report.placements.len() != report.registered {
+        report.placements.clear();
     }
     Ok(report)
 }
@@ -384,6 +280,7 @@ mod tests {
     }
     fn selection(root: &Path) -> Selection {
         Selection {
+            stamp: None,
             path: root.join("outfit_v1.zip").display().to_string(),
             booth_id: "123456".into(),
             variation: "".into(),
@@ -493,6 +390,121 @@ mod tests {
         assert!(path.is_file());
     }
     #[test]
+    fn copy_keeps_a_missing_destination_reserved_for_another_edition() {
+        let (dir, c) = fixture();
+        let library = tempfile::tempdir().unwrap();
+        let folder = library.path().to_str().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut s = selection(&root);
+        s.stamp = file_stamp(Path::new(&s.path));
+        s.variation = "青".into();
+        let dest = library.path().join(&s.booth_id).join(&s.filename);
+        c.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('library_folder',?1)",
+            [folder],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE product_files SET variation='赤',local_path=?1 WHERE booth_id='123456'",
+            [dest.to_str().unwrap()],
+        )
+        .unwrap();
+        c.execute("INSERT INTO product_files(booth_id,variation,filename,size_bytes) VALUES('123456','青','outfit_v1.zip',4)", []).unwrap();
+        let db = std::sync::Mutex::new(c);
+        for confirmed in [None, Some(folder)] {
+            let result =
+                register_with_db(&db, &root, vec![s.clone()], Mode::Copy, confirmed).unwrap();
+            assert_eq!(result.registered, 0);
+            assert!(
+                result.errors[0].contains("コピー先は別"),
+                "{:?}",
+                result.errors
+            );
+            assert!(result.placements.is_empty());
+            assert!(!dest.exists());
+            assert_eq!(std::fs::read(&s.path).unwrap(), b"test");
+        }
+        // A registered source, in contrast, stays in place during a copy.
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE product_files SET local_path=?1 WHERE variation='赤'",
+                [&s.path],
+            )
+            .unwrap();
+        let result =
+            register_with_db(&db, &root, vec![s.clone()], Mode::Copy, Some(folder)).unwrap();
+        assert_eq!(result.registered, 1, "{:?}", result.errors);
+        assert!(dest.is_file());
+        assert!(Path::new(&s.path).is_file());
+    }
+    #[test]
+    fn placement_receipts_are_bound_to_the_new_file_and_stay_out_of_web_replies() {
+        for mode in [Mode::Copy, Mode::Move] {
+            let (dir, c) = fixture();
+            let library = tempfile::tempdir().unwrap();
+            let folder = library.path().to_str().unwrap();
+            c.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('library_folder',?1)",
+                [folder],
+            )
+            .unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let mut s = selection(&root);
+            let db = std::sync::Mutex::new(c);
+            let run = |s: Selection| register_with_db(&db, &root, vec![s], mode, Some(folder));
+            assert!(run(s.clone()).is_err());
+            s.stamp = Some("4:stale".into());
+            let stale = run(s.clone()).unwrap();
+            assert_eq!(stale.registered, 0);
+            assert!(stale.placements.is_empty());
+            assert!(!library.path().join("123456").exists());
+            s.stamp = file_stamp(Path::new(&s.path));
+            let report = run(s.clone()).unwrap();
+            assert_eq!(report.registered, 1, "{:?}", report.errors);
+            assert_eq!(report.placements.len(), 1);
+            let placed = &report.placements[0];
+            let path = library.path().join(&s.booth_id).join(&s.filename);
+            assert!(library_files::same_path(Path::new(&placed.path), &path));
+            assert_eq!(Some(placed.stamp.clone()), file_stamp(&path));
+            assert_eq!(placed.filename, s.filename);
+            assert_eq!(placed.booth_id, s.booth_id);
+            assert_eq!(placed.variation, s.variation);
+            assert_eq!(Path::new(&s.path).exists(), mode == Mode::Copy);
+            assert_eq!(
+                serde_json::to_value(&report).unwrap(),
+                serde_json::json!({"registered":1,"errors":[]})
+            );
+        }
+    }
+    #[test]
+    fn confirmed_move_protects_projects_and_the_library() {
+        let (dir, c) = fixture();
+        let library = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut s = selection(&root);
+        s.stamp = file_stamp(Path::new(&s.path));
+        let db = std::sync::Mutex::new(c);
+        let run = |folder: &Path| {
+            let value = folder.to_str().unwrap();
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO settings(key,value) VALUES('library_folder',?1)",
+                    [value],
+                )
+                .unwrap();
+            register_with_db(&db, &root, vec![s.clone()], Mode::Move, Some(value)).unwrap()
+        };
+        assert!(run(&root).errors[0].contains("ライブラリ外"));
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        std::fs::create_dir(root.join("ProjectSettings")).unwrap();
+        std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "test").unwrap();
+        assert!(run(library.path()).errors[0].contains("Unity"));
+        assert_eq!(std::fs::read(&s.path).unwrap(), b"test");
+        assert!(!library.path().join("123456").exists());
+    }
+    #[test]
     fn move_keeps_another_products_file_and_link() {
         let (dir, c) = fixture();
         let library = tempfile::tempdir().unwrap();
@@ -507,7 +519,7 @@ mod tests {
         c.execute_batch("INSERT INTO products(booth_id,title,imported_at,updated_at) VALUES('123457','別の商品','t','t');").unwrap();
         c.execute("INSERT INTO product_files(booth_id,filename,local_path) VALUES('123457','outfit_v1.zip',?1)", [src.display().to_string()]).unwrap();
         let db = std::sync::Mutex::new(c);
-        let run = || register_with_db(&db, &root, vec![s.clone()], Mode::Move).unwrap();
+        let run = || register_with_db(&db, &root, vec![s.clone()], Mode::Move, None).unwrap();
         let report = run();
         assert_eq!(report.registered, 0);
         assert!(report.errors[0].contains("登録済み"), "{:?}", report.errors);

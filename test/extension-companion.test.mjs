@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {stageExtension} from '../scripts/stage-extension.mjs';
+import {stageTrialExtension} from '../scripts/uno/trial-extension.mjs';
 import {createRequire} from 'node:module';
 import vm from 'node:vm';
 import {webcrypto,createHmac} from 'node:crypto';
@@ -110,6 +111,38 @@ test('a stopped app is woken with a visible launch tab, which closes once the ap
   assert.deepEqual(w.sent.map(r=>r.path),['/health','/import-download']);
 });
 
+test('the staged trial wakes only the trial, waits for consent and delivers one product through the authenticated receiver', async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'LibManor-trial-wake-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const extensionDir=stageTrialExtension(dir);
+  const open={type:'open-in-app',id:'123456'};
+  for(const readyAfter of [0,12000,Infinity]){
+    const w=worker({},[],{extensionDir,online:readyAfter===0});
+    let waited=0;
+    // Advance the worker's clock, without touching the real browser or timer queue.
+    w.context.Date=class extends Date {static now(){return 1700000000000+waited;}};
+    const timer=w.context.setTimeout;
+    w.context.setTimeout=(fn,ms)=>{
+      if(ms!==500)return timer(fn,ms);
+      waited+=ms;
+      if(waited>=readyAfter)w.online();
+      queueMicrotask(fn);
+    };
+    const result=await w.message(open);
+    assert.equal(waited,Math.min(readyAfter,30000));
+    assert.deepEqual(structuredClone(w.opened),readyAfter===0?[]:[{url:'libmanor-trial://import',active:true}]);
+    assert.deepEqual(w.removed,readyAfter===12000?[99]:[]);
+    if(readyAfter===Infinity){
+      assert.ok(result.error);
+      assert.deepEqual(w.sent,[]);
+    }else{
+      assert.equal(result.ok,true);
+      assert.deepEqual(w.sent.map(r=>r.path),readyAfter===0?['/library/open']:['/health','/library/open']);
+      assert.deepEqual(w.sent.at(-1).body,{id:'123456'});
+    }
+  }
+});
+
 test('ambiguous file or missing pairing does not launch the app or import', async()=>{
   for (const [initial,id] of [[UNPAIRED,'555555'],[{},'999999']]) {
     const w=worker(initial);
@@ -150,7 +183,7 @@ test('only an explicit file button starts one download, from our popup or our pa
   assert.equal(w.items.length,1);assert.equal(w.items[0].url,'https://booth.pm/downloadables/555555');
   assert.match(w.items[0].filename,/VRCLibMan\/123456\/sample.zip$/);
   assert.equal(w.data.downloadIntents[0].file.variation,'見本A用');
-  assert.match((await w.message({type:'start-download',downloadableId:'555555'},page())).error,/すでにダウンロード中/);
+  assert.match((await w.message({type:'start-download',downloadableId:'555555'},page())).error,/すでに取得中/);
   const fromPage=worker();
   assert.equal((await fromPage.message({type:'start-download',downloadableId:'555555'},page())).ok,true);
   assert.equal(fromPage.items.length,1);

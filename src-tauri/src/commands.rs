@@ -14,7 +14,8 @@ use crate::view::{
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::changes::{Change, NotifyChange};
+use tauri::{AppHandle, Manager, State};
 
 struct ClearRunning(Arc<std::sync::atomic::AtomicBool>);
 
@@ -225,7 +226,7 @@ pub async fn prepare_asset_set_import(
 ) -> Result<unity_handoff::Review, String> {
     require_main(&view)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::asset_set_import::prepare_blocking(&app, &set_id, target, request_id, files)
+        crate::asset_set_import::prepare_blocking(&app, &set_id, target, request_id, files, None)
     })
     .await
     .map_err(|_| "セットの Unity パッケージを検査できません".to_string())?
@@ -561,7 +562,7 @@ pub fn set_booth_import_mode(
     let mut connection = db(&state)?;
     crate::integration::set_mode(&mut connection, &mode)?;
     drop(connection);
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(())
 }
 
@@ -584,7 +585,7 @@ pub fn set_product_excluded(
     let mut connection = db(&state)?;
     db::set_product_excluded(&mut connection, &boothId, excluded)?;
     drop(connection);
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(())
 }
 
@@ -755,6 +756,13 @@ pub async fn set_unity_editor(
     if view.label() != "main" {
         return Err("この画面から Unity の設定は変更できません".into());
     }
+    set_unity_editor_native(app, path).await
+}
+
+pub(crate) async fn set_unity_editor_native(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::unity::UnityStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let os = crate::unity::Os::current();
         let value = if path.trim().is_empty() {
@@ -863,11 +871,18 @@ pub fn undo_classification_entry(
     if view.label() != "main" {
         return Err("この画面から分類は戻せません".into());
     }
+    undo_classification_entry_native(state, entryId)
+}
+
+pub(crate) fn undo_classification_entry_native(
+    state: State<'_, AppState>,
+    entry_id: i64,
+) -> Result<(), String> {
     if state.extract_running.load(Ordering::SeqCst) {
         return Err("分類の実行中は戻せません".into());
     }
     let mut connection = db(&state)?;
-    db::undo_entry(&mut connection, entryId)?;
+    db::undo_entry(&mut connection, entry_id)?;
     // Undoing a registered body can remove its placeholder avatar and that avatar's image.
     let _ = crate::hero_image::prune(&connection, &state.hero_images_dir);
     Ok(())
@@ -940,7 +955,7 @@ fn apply_presence_on_ui(
             launch_at_login,
         ));
     })
-    .map_err(|err| format!("画面の処理を開始できません: {err}"))?;
+    .map_err(|err| format!("画面の処理を予約できません: {err}"))?;
     receiver
         .recv()
         .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
@@ -1090,6 +1105,12 @@ pub(crate) fn library_roots(app: &AppHandle) -> Result<(String, String), String>
 }
 
 pub(crate) fn unity_cache_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    #[cfg(all(debug_assertions, feature = "uno-host"))]
+    if let Some(cache) = crate::uno_host::isolated_unity_cache(app)
+        .map_err(|_| "試験用キャッシュの場所を確認できません。".to_string())?
+    {
+        return Ok(cache);
+    }
     if crate::distribution::is_store() || crate::dev_isolated_data_dir().is_some() {
         return crate::edition::local(app);
     }
@@ -1210,14 +1231,30 @@ pub async fn prepare_unity_packages(
     request_id: String,
 ) -> Result<unity_handoff::Review, String> {
     require_main(&view)?;
+    prepare_unity_packages_native(app, path, entries, booth_id, mode, target, request_id, None)
+        .await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn prepare_unity_packages_native(
+    app: AppHandle,
+    path: String,
+    entries: Vec<String>,
+    booth_id: Option<String>,
+    mode: String,
+    target: Option<crate::unity_import::UnityTarget>,
+    request_id: String,
+    expected_project: Option<String>,
+) -> Result<unity_handoff::Review, String> {
     let owner = Owner::Desktop(crate::unity_import::LaunchMode::parse(&mode)?, target);
     tauri::async_runtime::spawn_blocking(move || {
-        unity_handoff::review(
+        unity_handoff::review_for_project(
             &app,
             owner,
             Some(request_id),
             &[(path, entries)],
             booth_id.as_deref(),
+            expected_project.as_deref(),
         )
     })
     .await
@@ -1231,6 +1268,14 @@ pub async fn cancel_unity_packages(
     request_id: String,
 ) -> Result<(), String> {
     require_main(&view)?;
+    cancel_unity_packages_native(app, request_id).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn cancel_unity_packages_native(
+    app: AppHandle,
+    request_id: String,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Registry>().cancel_desktop_request(&request_id)
     })
@@ -1255,6 +1300,21 @@ pub fn unity_instances(
 pub(crate) fn unity_project_list_blocking(
     app: &AppHandle,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
+    read_project_catalog(app, false)
+}
+
+// An edit that refreshes the screen needs the same running-state checks as
+// a manual reload. Internal lookups verify their own chosen window instead.
+fn display_project_list(
+    app: &AppHandle,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
+    read_project_catalog(app, true)
+}
+
+fn read_project_catalog(
+    app: &AppHandle,
+    for_display: bool,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     use crate::unity_projects as projects;
     let (stored, links, selected) = {
         let state = app.state::<AppState>();
@@ -1276,7 +1336,8 @@ pub(crate) fn unity_project_list_blocking(
     let alcom = alcom_json.as_deref().map(projects::parse_user_projects);
     let editors =
         crate::unity::status(&selected, &crate::unity::Sources::for_current_os(), os).editors;
-    let running = projects::running_projects();
+    let windows = crate::unity_import::running_instances();
+    let running = projects::running_projects(&windows);
     let input = projects::ListInput {
         alcom: alcom.as_deref(),
         stored: &stored,
@@ -1289,6 +1350,13 @@ pub(crate) fn unity_project_list_blocking(
     let paths: Vec<String> = found.iter().map(|(_, path, _)| path.clone()).collect();
     let reads = projects::read_projects(&paths, projects::READ_TIMEOUT, projects::LIST_TIMEOUT);
     let mut list = projects::build_list(&input, &found, &reads);
+    if for_display && running.is_some() && !windows.is_empty() {
+        projects::confirm_running(
+            &mut list,
+            &windows,
+            crate::unity_project_process::snapshot(),
+        );
+    }
     let installed_counts =
         crate::unity_index_jobs::read(app, crate::unity_index_store::project_installed_counts)
             .unwrap_or_default();
@@ -1483,6 +1551,13 @@ pub(crate) async fn prepare_saved_avatar_set(
 pub async fn unity_projects(
     app: AppHandle,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
+    unity_project_task(app, display_project_list).await
+}
+
+#[cfg(feature = "uno-host")]
+pub(crate) async fn unity_project_catalog(
+    app: AppHandle,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     unity_project_task(app, unity_project_list_blocking).await
 }
 
@@ -1508,7 +1583,7 @@ pub async fn product_unity_projects(
             return Ok(Vec::new());
         }
         Ok(crate::unity_projects::projects_for_product(
-            unity_project_list_blocking(app)?.projects,
+            display_project_list(app)?.projects,
             &avatars,
             world,
         ))
@@ -1523,6 +1598,14 @@ pub async fn add_unity_project(
     path: String,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
     require_main(&view)?;
+    add_unity_project_native(app, path).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn add_unity_project_native(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     unity_project_task(app, move |app| {
         let os = crate::unity::Os::current();
         let path = crate::unity_projects::validate_new_project(&path, os)?;
@@ -1533,7 +1616,7 @@ pub async fn add_unity_project(
             db::add_manual_unity_project(&mut connection, &id, &path)?;
         }
         crate::unity_index_jobs::wake_projects(app);
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1547,6 +1630,14 @@ pub async fn remove_unity_project(
     projectId: String,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
     require_main(&view)?;
+    remove_unity_project_native(app, projectId).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn remove_unity_project_native(
+    app: AppHandle,
+    projectId: String,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
         if project.source == "alcom" {
@@ -1559,7 +1650,7 @@ pub async fn remove_unity_project(
             crate::project_thumb::remove_files(&state.project_thumbs_dir, &project.id);
         }
         crate::avatar_portrait::forget(app, &project.id);
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1573,6 +1664,15 @@ pub async fn set_unity_project_hidden(
     hidden: bool,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
     require_main(&view)?;
+    set_unity_project_hidden_native(app, projectId, hidden).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn set_unity_project_hidden_native(
+    app: AppHandle,
+    projectId: String,
+    hidden: bool,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
         {
@@ -1583,7 +1683,7 @@ pub async fn set_unity_project_hidden(
         if !hidden {
             crate::unity_index_jobs::wake_projects(app);
         }
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1598,8 +1698,21 @@ pub async fn link_unity_project_avatar(
     linked: bool,
 ) -> Result<crate::unity_projects::UnityProjectList, String> {
     require_main(&view)?;
+    link_unity_project_avatar_native(app, projectId, avatarId, linked).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn link_unity_project_avatar_native(
+    app: AppHandle,
+    projectId: String,
+    avatarId: String,
+    linked: bool,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
+        if linked && project.kind == "world" {
+            return Err("ワールドのプロジェクトにはアバターを関連付けられません。".into());
+        }
         {
             let state = app.state::<AppState>();
             let mut connection = db(&state)?;
@@ -1614,7 +1727,7 @@ pub async fn link_unity_project_avatar(
         if linked {
             crate::unity_index_jobs::wake_projects(app);
         }
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1645,7 +1758,7 @@ pub async fn set_unity_project_thumbnail(
                 true,
             )?;
         }
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1671,7 +1784,7 @@ pub async fn clear_unity_project_thumbnail(
                 &project.path,
             )?;
         }
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1722,7 +1835,7 @@ pub async fn install_unity_bridge_to_project(
             std::path::Path::new(&bridge.folder),
             repair,
         )?;
-        unity_project_list_blocking(app)
+        display_project_list(app)
     })
     .await
 }
@@ -1758,7 +1871,7 @@ pub async fn install_unity_bridge_to_all_projects(
             .collect();
         if targets.is_empty() {
             return Ok(BulkInstallBridgeResult {
-                list: unity_project_list_blocking(app)?,
+                list: display_project_list(app)?,
                 added: 0,
                 failed: Vec::new(),
             });
@@ -1795,7 +1908,7 @@ pub async fn install_unity_bridge_to_all_projects(
             }
         }
         Ok(BulkInstallBridgeResult {
-            list: unity_project_list_blocking(app)?,
+            list: display_project_list(app)?,
             added,
             failed,
         })
@@ -1812,8 +1925,16 @@ pub async fn open_unity_project(
     projectId: String,
 ) -> Result<crate::unity_projects::OpenResult, String> {
     require_main(&view)?;
+    open_unity_project_native(app, projectId).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn open_unity_project_native(
+    app: AppHandle,
+    projectId: String,
+) -> Result<crate::unity_projects::OpenResult, String> {
     unity_project_task(app, move |app| {
-        let project = find_unity_project(app, &projectId)?;
+        let mut project = find_unity_project(app, &projectId)?;
         let selected = {
             let state = app.state::<AppState>();
             let connection = db(&state)?;
@@ -1822,9 +1943,18 @@ pub async fn open_unity_project(
         let os = crate::unity::Os::current();
         let editors =
             crate::unity::status(&selected, &crate::unity::Sources::for_current_os(), os).editors;
+        if os == crate::unity::Os::Windows {
+            crate::unity_projects::confirm_running(
+                std::slice::from_mut(&mut project),
+                &crate::unity_import::running_instances(),
+                crate::unity_project_process::snapshot(),
+            );
+        }
         match crate::unity_projects::editor_for_open(&project, &editors)? {
             None => Ok(crate::unity_projects::OpenResult { already_open: true }),
             Some(editor) => {
+                #[cfg(feature = "uno-host")]
+                crate::uno_host::projects::check_launch(app, std::path::Path::new(&project.path))?;
                 crate::unity_projects::launch(
                     std::path::Path::new(&editor.path),
                     std::path::Path::new(&project.path),
@@ -1864,6 +1994,10 @@ pub struct ProjectContentsView {
     pub complete: bool,
     pub stale: bool,
     pub products: Vec<ProjectProductView>,
+    // Windows の表示用だけに、確実に区別できる配布元を引き継ぐ。通常の IPC には含めない。
+    #[cfg(feature = "uno-host")]
+    #[serde(skip)]
+    pub(crate) editions: crate::uno_host::projects::Editions,
     /// 歩いた VPM パッケージの読みやすい名前（`jp.lilxyzw.liltoon` → lilToon）。「入っているパッケージ」に使う。
     pub package_names: std::collections::HashMap<String, String>,
 }
@@ -1893,6 +2027,8 @@ pub(crate) fn project_contents_view(
         scanned_at: contents.scanned_at,
         complete: contents.complete,
         stale: contents.stale,
+        #[cfg(feature = "uno-host")]
+        editions: crate::uno_host::projects::Editions::from_files(&files),
         package_names,
         products: contents
             .products
@@ -1935,6 +2071,15 @@ pub async fn scan_unity_project(
     force: Option<bool>,
 ) -> Result<ProjectContentsView, String> {
     require_main(&view)?;
+    scan_unity_project_native(app, projectId, force).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn scan_unity_project_native(
+    app: AppHandle,
+    projectId: String,
+    force: Option<bool>,
+) -> Result<ProjectContentsView, String> {
     let force = force.unwrap_or(true);
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
@@ -2033,6 +2178,7 @@ pub(crate) enum Destination {
         version: String,
         editor_path: String,
         registered: Option<String>,
+        project_scoped: bool,
     },
 }
 
@@ -2041,8 +2187,12 @@ impl Destination {
         app: &AppHandle,
         mode: crate::unity_import::LaunchMode,
         target: Option<&crate::unity_import::UnityTarget>,
+        expected_project: Option<&str>,
     ) -> Result<Self, String> {
         use crate::unity_import as unity;
+        if expected_project.is_some() && (target.is_none() || mode != unity::LaunchMode::Unity) {
+            return Err(DESTINATION_CHANGED.into());
+        }
         if mode == unity::LaunchMode::System {
             return if target.is_none() {
                 Ok(Self::System)
@@ -2070,7 +2220,22 @@ impl Destination {
             },
         };
         if let Some(i) = instance {
-            let registered = project_for_instance(app, i).map(|p| p.id);
+            let registered = if let Some(expected) = expected_project {
+                let projects = unity_project_list_blocking(app)?.projects;
+                let status = crate::unity_projects::project_destination(
+                    &projects,
+                    &instances,
+                    expected,
+                    crate::unity_project_process::verify,
+                );
+                if !matches!(status, crate::unity_projects::ProjectDestination::Ready(index) if instances[index].window == i.window && instances[index].pid == i.pid)
+                {
+                    return Err("指定したプロジェクトのフォルダーと Unity の一致を確認できません。プロジェクトの「渡す先を確認」で再確認してください。".into());
+                }
+                Some(expected.to_owned())
+            } else {
+                project_for_instance(app, i).map(|p| p.id)
+            };
             Ok(Self::Window {
                 setting,
                 target: unity::UnityTarget {
@@ -2086,6 +2251,7 @@ impl Destination {
                 version: i.version.clone(),
                 editor_path: i.editor_path.clone(),
                 registered,
+                project_scoped: expected_project.is_some(),
             })
         } else {
             let path = unity::editor_from_setting(&setting)?;
@@ -2097,12 +2263,21 @@ impl Destination {
 
     fn confirm(&self, app: &AppHandle) -> Result<(), String> {
         use crate::unity_import::LaunchMode;
-        let target = match self {
+        let (target, expected) = match self {
             Self::System => return Ok(()),
-            Self::Window { target, .. } => Some(target),
-            Self::Editor { .. } => None,
+            Self::Window {
+                target,
+                registered,
+                project_scoped: true,
+                ..
+            } => (
+                Some(target),
+                Some(registered.as_deref().ok_or(DESTINATION_CHANGED)?),
+            ),
+            Self::Window { target, .. } => (Some(target), None),
+            Self::Editor { .. } => (None, None),
         };
-        if &Self::capture(app, LaunchMode::Unity, target)? != self {
+        if &Self::capture(app, LaunchMode::Unity, target, expected)? != self {
             return Err(DESTINATION_CHANGED.into());
         }
         Ok(())
@@ -2151,7 +2326,7 @@ impl Destination {
                 app.opener()
                     .open_path(package.display().to_string(), None::<&str>)
                     .map_err(|_| {
-                        "関連付けで開けませんでした。設定を確認してください".to_string()
+                        "関連付けで開けませんでした。設定を確かめてください".to_string()
                     })?;
                 sent = 1;
                 Ok(unity::LaunchResult {
@@ -2198,6 +2373,18 @@ pub async fn launch_unity_packages(
     target: Option<crate::unity_import::UnityTarget>,
 ) -> Result<crate::unity_import::LaunchResult, String> {
     require_main(&view)?;
+    launch_unity_packages_native(app, operation_id, indices, confirmed, mode, target).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn launch_unity_packages_native(
+    app: AppHandle,
+    operation_id: String,
+    indices: Vec<usize>,
+    confirmed: bool,
+    mode: String,
+    target: Option<crate::unity_import::UnityTarget>,
+) -> Result<crate::unity_import::LaunchResult, String> {
     let mode = crate::unity_import::LaunchMode::parse(&mode)?;
     tauri::async_runtime::spawn_blocking(move || {
         let registry = app.state::<Registry>();
@@ -2220,7 +2407,9 @@ pub async fn launch_unity_packages(
         {
             registry.watch_import(&operation_id, target.pid, stamp)?;
         }
-        let (_, result) = destination.send(&app, &mut batch, &indices, || Ok(()));
+        let (_, result) = destination.send(&app, &mut batch, &indices, || {
+            registry.authorize_import(&operation_id)
+        });
         if let Ok(launched) = &result
             && launched.launched < indices.len()
         {
@@ -2235,7 +2424,7 @@ pub async fn launch_unity_packages(
 }
 
 /// 渡す先の Unity が開いているプロジェクト。`target` が無ければ、開いている Unity が 1 つのときだけ。
-/// 窓の見出しと版で照らし、当てはまるプロジェクトがちょうど 1 つのときだけ返す（Windows のみ）。
+/// 窓の見出しと版で候補を 1 つに絞り、プロセスの実フォルダーも一致したときだけ返す（Windows のみ）。
 pub(crate) fn instance_project(
     app: &AppHandle,
     target: Option<&crate::unity_import::UnityTarget>,
@@ -2262,14 +2451,12 @@ fn project_for_instance(
     instance: &crate::unity_import::UnityInstance,
 ) -> Option<crate::unity_projects::UnityProject> {
     let projects = unity_project_list_blocking(app).ok()?.projects;
-    let mut matched = projects.into_iter().filter(|project| {
-        project.state == "ok"
-            && !project.version.is_empty()
-            && project.version == instance.version
-            && crate::unity_projects::heading_names(&instance.heading, &project.name)
-    });
-    let project = matched.next()?;
-    matched.next().is_none().then_some(project)
+    crate::unity_projects::project_for_heading(&projects, &instance.heading, &instance.version)
+        .filter(|p| {
+            crate::unity_project_process::verify(instance.pid, &p.path)
+                == crate::unity_project_process::ProjectMatch::Ready
+        })
+        .cloned()
 }
 
 /// 渡す先のプロジェクトに足りないもの 1 つ（段階 3）。
@@ -2559,7 +2746,7 @@ pub(crate) fn agent_project(
         )),
         (None, _) => Err((
             404,
-            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、アプリの「プロジェクト」で追加したものだけをスキャンできます".into(),
+            "プロジェクトが見つかりません。ALCOM の一覧にあるプロジェクトか、アプリの「プロジェクト」で追加したものだけを調べられます".into(),
         )),
     }
 }
@@ -2624,7 +2811,7 @@ fn resolve_project_target(
         _ => Err((
             409,
             format!(
-                "プロジェクト「{}」の Unity が複数開いています。不要なウィンドウを閉じてからもう一度お試しください",
+                "プロジェクト「{}」の Unity が複数開いています。不要な窓を閉じてからもう一度お試しください",
                 project.name
             ),
         )),
@@ -2653,7 +2840,7 @@ pub(crate) fn agent_import_to_unity(
         .map_err(|err| (400, err))?;
     let mut list = crate::unity_import::list_packages(&allowed).map_err(|err| (400, err))?;
     if list.truncated {
-        return Err((400, "圧縮ファイルの一覧を最後まで確認できません".into()));
+        return Err((400, "書庫の一覧を最後まで確認できません".into()));
     }
     if !matches!(list.kind, "zip" | "looseZip") && !plan.entries.is_empty() {
         return Err((400, "単体ファイルには entries を指定できません".into()));
@@ -2695,7 +2882,7 @@ pub(crate) fn agent_import_to_unity(
                         return Err((
                             400,
                             format!(
-                                "指定されたパッケージが見つかりません: {entry}。product_files で entry を確認してください"
+                                "指定されたパッケージが見つかりません: {entry}。product_files で entry を確かめてください"
                             ),
                         ));
                     }
@@ -2750,9 +2937,13 @@ pub(crate) fn agent_import_to_unity(
         },
     };
 
-    let destination =
-        Destination::capture(app, crate::unity_import::LaunchMode::Unity, target.as_ref())
-            .map_err(|e| (409, e))?;
+    let destination = Destination::capture(
+        app,
+        crate::unity_import::LaunchMode::Unity,
+        target.as_ref(),
+        None,
+    )
+    .map_err(|e| (409, e))?;
     if let Some(project) = &receiver
         && !matches!(&destination, Destination::Window { registered:Some(id), .. } if *id == project.id)
     {
@@ -2885,6 +3076,14 @@ pub fn route_staged_download(
     path: String,
 ) -> Result<(), String> {
     main_view_only(&view)?;
+    route_staged_download_native(app, state, path)
+}
+
+pub(crate) fn route_staged_download_native(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
     let source = std::path::PathBuf::from(path.trim());
     {
         let mut connection = db(&state)?;
@@ -2895,7 +3094,7 @@ pub fn route_staged_download(
         let shown = source.display().to_string();
         left.retain(|item| item.path != shown && item.path != path);
     }
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(())
 }
 
@@ -2964,6 +3163,16 @@ pub async fn pull_remote_file(
     overwrite: Option<bool>,
 ) -> Result<CopyResult, String> {
     main_view_only(&view)?;
+    pull_remote_file_native(app, booth_id, variation, filename, overwrite).await
+}
+
+pub(crate) async fn pull_remote_file_native(
+    app: AppHandle,
+    booth_id: String,
+    variation: String,
+    filename: String,
+    overwrite: Option<bool>,
+) -> Result<CopyResult, String> {
     let label = filename.clone();
     let progress = ProgressGuard::new(app.clone(), "copy");
     progress.update(
@@ -3023,6 +3232,16 @@ pub async fn push_remote_file(
     overwrite: Option<bool>,
 ) -> Result<CopyResult, String> {
     main_view_only(&view)?;
+    push_remote_file_native(app, booth_id, variation, filename, overwrite).await
+}
+
+pub(crate) async fn push_remote_file_native(
+    app: AppHandle,
+    booth_id: String,
+    variation: String,
+    filename: String,
+    overwrite: Option<bool>,
+) -> Result<CopyResult, String> {
     let label = filename.clone();
     let progress = ProgressGuard::new(app.clone(), "copy");
     progress.update(
@@ -3121,7 +3340,7 @@ pub async fn import_booth_page(
     })
     .await
     .map_err(|err| err.to_string())??;
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     let report = imported.report;
     // 拡張と全取得と同じく、取り込んだ商品は続けて未分類を分類する。公開情報（カテゴリとタグ）が
     // まだ無い商品は、先にそれを 1 件ずつ確かめてから分類を頼む。
@@ -3162,7 +3381,7 @@ pub async fn import_booth_library(
     } else {
         crate::extension_bridge::import_library(app.clone(), incremental).await?
     };
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     app.state::<AppState>()
         .extension_bridge
         .notify_library_changed();
@@ -3181,7 +3400,7 @@ pub async fn import_booth_library(
                 Ok(scan_report) => {
                     report.scanned_files = scan_report.indexed;
                     report.linked_files = scan_report.linked;
-                    let _ = app.emit("library-changed", ());
+                    app.notify_change(Change::Library);
                     app.state::<AppState>()
                         .extension_bridge
                         .notify_library_changed();
@@ -3509,6 +3728,7 @@ pub async fn download_booth_file(
             variation,
             filename,
             downloadable_id,
+            crate::extension_bridge::DownloadSource::Screen,
         )
         .await
     }
@@ -3649,7 +3869,7 @@ pub async fn fetch_free_files(
     })
     .await
     .map_err(|_| "ファイル情報を保存できません".to_string())??;
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(FreeFilesReport {
         files: count,
         notice: None,
@@ -3742,6 +3962,14 @@ pub async fn open_local_path(
     path: String,
 ) -> Result<(), String> {
     main_view_only(&view)?;
+    open_local_path_native(app, path).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn open_local_path_native(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let known = {
             let state = app.state::<AppState>();
@@ -3755,7 +3983,7 @@ pub async fn open_local_path(
             return Err("ライブラリに登録されていない場所は開けません".to_string());
         }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            return Err("ファイルが見つかりません。フォルダを再スキャンしてください".to_string());
+            return Err("ファイルが見つかりません。フォルダを調べ直してください".to_string());
         };
         // 開くと実行される種類（プログラム、スクリプト、ショートカット）は既定のアプリへ渡さない。
         // 登録済みでも、押しただけで動かさないため。代わりに保存先のフォルダで示す。
@@ -3894,6 +4122,16 @@ pub fn link_file(
     productId: Option<String>,
 ) -> Result<(), String> {
     main_view_only(&view)?;
+    link_file_native(app, state, path, productId)
+}
+
+#[allow(non_snake_case)]
+pub(crate) fn link_file_native(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    productId: Option<String>,
+) -> Result<(), String> {
     {
         let connection = db(&state)?;
         db::link_file(&connection, &path, productId.as_deref())?;
@@ -4006,22 +4244,37 @@ pub fn reresolve(state: State<'_, AppState>) -> Result<u32, String> {
 pub(crate) async fn run_library_scan(app: &AppHandle, path: &str) -> Result<ScanReport, String> {
     let root = path.to_string();
     let progress = ProgressGuard::new(app.clone(), "scan");
-    progress.update(0, 0, "フォルダをスキャンしています");
-    let outcome =
-        match tauri::async_runtime::spawn_blocking(move || scan::scan_folder(Path::new(&root)))
-            .await
-            .map_err(|err| format!("スキャンを実行できません: {err}"))
-            .and_then(|inner| inner)
-        {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                progress.fail(&err);
-                return Err(err);
-            }
+    progress.update(0, 0, "フォルダを調べています");
+    // At most one count per 128 discovered / 64 matched entries. No paths or
+    // transport I/O on the worker holding the DB mutex.
+    let (counts, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let worker = app.clone();
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let outcome = scan::scan_folder(Path::new(&root), |found| {
+            let _ = counts.send((found, 0));
+        })?;
+        if counts.is_closed() {
+            return Err("スキャンを中止しました".to_string());
+        }
+        let state = worker.state::<AppState>();
+        let mut connection = db(&state)?;
+        db::apply_library_scan(&mut connection, &root, &outcome, |current, total| {
+            let _ = counts.send((current, total));
+        })
+    });
+    while let Some((current, total)) = updates.recv().await {
+        let message = if total == 0 {
+            format!("フォルダを調べています　{current} 件")
+        } else {
+            format!("商品と照合しています　{current} / {total}")
         };
-    let state = app.state::<AppState>();
-    let mut connection = db(&state)?;
-    let report = match db::apply_library_scan(&mut connection, path, &outcome) {
+        progress.update(current, total, message);
+    }
+    let report = match task
+        .await
+        .map_err(|err| format!("スキャンを実行できません: {err}"))
+        .and_then(|r| r)
+    {
         Ok(report) => report,
         Err(err) => {
             progress.fail(&err);
@@ -4032,7 +4285,7 @@ pub(crate) async fn run_library_scan(app: &AppHandle, path: &str) -> Result<Scan
     progress.done_with(
         report.indexed,
         format!(
-            "{} 件をスキャンし、{} 件を商品と紐づけました",
+            "{} 件を調べ、{} 件を商品と紐づけました",
             report.indexed, report.linked
         ),
     );
@@ -4267,7 +4520,7 @@ pub async fn refresh_avatar_catalog(
         report.total,
         format!("対応表を更新しました（{} 件）", report.total),
     );
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(report)
 }
 
@@ -4831,7 +5084,7 @@ pub fn browser_auto_finish(
 ) -> Result<(), String> {
     let mut connection = db(&state)?;
     db::browser_auto_finish(&mut connection, &boothId)?;
-    let _ = app.emit("library-changed", ());
+    app.notify_change(Change::Library);
     Ok(())
 }
 
@@ -4888,6 +5141,14 @@ pub async fn preview_existing_import(
     path: String,
 ) -> Result<crate::existing_import::Preview, String> {
     trusted_updater(&view)?;
+    preview_existing_import_native(app, path).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn preview_existing_import_native(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::existing_import::Preview, String> {
     let rows = {
         let state = app.state::<AppState>();
         let connection = db(&state)?;
@@ -4897,7 +5158,7 @@ pub async fn preview_existing_import(
         crate::existing_import::preview(rows, Path::new(&path))
     })
     .await
-    .map_err(|_| "フォルダをスキャンできません")?
+    .map_err(|_| "フォルダを調べられません")?
 }
 #[tauri::command]
 pub async fn register_existing_import(
@@ -4908,9 +5169,24 @@ pub async fn register_existing_import(
     mode: crate::existing_import::Mode,
 ) -> Result<crate::existing_import::Report, String> {
     trusted_updater(&view)?;
+    register_existing_import_native(app, path, selections, mode, None).await
+}
+
+#[allow(non_snake_case)]
+pub(crate) async fn register_existing_import_native(
+    app: AppHandle,
+    path: String,
+    selections: Vec<crate::existing_import::Selection>,
+    mode: crate::existing_import::Mode,
+    destination: Option<String>,
+) -> Result<crate::existing_import::Report, String> {
     let report = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
-        move || crate::existing_import::register(&app, Path::new(&path), selections, mode)
+        move || {
+            crate::existing_import::register(
+                &app, Path::new(&path), selections, mode, destination.as_deref(),
+            )
+        }
     })
     .await
     .map_err(|_| "取り込みを実行できません")??;
